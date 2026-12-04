@@ -43,7 +43,7 @@ def test_execute_refused_without_authorization(tmp_path):
         ex.execute(SPECS[0], ledger_path=tmp_path / "ledger.md")
 
 
-def test_execute_with_authorization_still_does_not_run_gpu(tmp_path):
+def test_legacy_step_list_spec_is_refused_even_when_authorized(tmp_path):
     spec = ex.load_spec(SPECS[0])
     ledger.record_authorization(spec["authorization_step"], "test", ledger_path=tmp_path / "ledger.md")
     with pytest.raises(ex.GpuExecutionUnavailableError):
