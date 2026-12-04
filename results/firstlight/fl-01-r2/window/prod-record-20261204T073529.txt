@@ -1,0 +1,69 @@
+recorded=2026-12-04T07:35:29-08:00
+unit=inkling2-rtx.service active=active main_pid=4007306
+exec_identity=9ba03949f33ee21d
+--- systemctl cat
+# /etc/systemd/system/inkling2-rtx.service -> /nix/store/mb33jyilgra1ax5cr0v5acayxqhqy6qd-unit-inkling2-rtx.service/inkling2-rtx.service
+[Unit]
+After=arcane-gpu-lock.service network.target
+Description=Inkling 2 Mini on RTX 5090 (Basalt)
+Requires=arcane-gpu-lock.service
+StartLimitBurst=5
+StartLimitIntervalSec=600
+
+[Service]
+Environment="ARCANE_GPU_LOCK=/run/arcane-gpu/5090.lock"
+Environment="BASALT_BATCH_SPEC_MAX=7"
+Environment="BASALT_BATCH_SPEC_MIN=1"
+Environment="BASALT_CKPT_MSG=2"
+Environment="BASALT_CKPT_MSG_IDS=200000,200001,200002,200003"
+Environment="BASALT_CKPT_SLOT_ALL=1"
+Environment="BASALT_CKPT_STRIDE=2048"
+Environment="BASALT_DSPARK_KV=nvfp4"
+Environment="BASALT_NVFP4_READER=d1"
+Environment="BASALT_NVFP4_WRITER=f6"
+Environment="BASALT_PROMPT_ATTN=fp8"
+Environment="BASALT_PROMPT_QUANTUM=4096"
+Environment="BASALT_XT_U=3"
+Environment="HOME=/var/lib/inkling2-rtx"
+Environment="LOCALE_ARCHIVE=/nix/store/rbvrn9kch96rr5nm7jdp3913d51nm09g-glibc-locales-2.44-57/lib/locale/locale-archive"
+Environment="PATH=/nix/store/a50ml7za6h61m4mv4cdbvkl33c6sx5yn-coreutils-9.12/bin:/nix/store/5zsc280i2i7bqgjn7kln87w1ss6li22f-findutils-4.11.0/bin:/nix/store/5sgjjiqn90zmvlvlgadw7ss00nn3hpjb-gnugrep-3.12/bin:/nix/store/x275j18p7dx6kv7vfj45saapbhbljia4-gnused-4.10/bin:/nix/store/kh0kk4mi6hr0cdvsc8rzd0jvr2c2vhwk-systemd-262/bin:/nix/store/a50ml7za6h61m4mv4cdbvkl33c6sx5yn-coreutils-9.12/sbin:/nix/store/5zsc280i2i7bqgjn7kln87w1ss6li22f-findutils-4.11.0/sbin:/nix/store/5sgjjiqn90zmvlvlgadw7ss00nn3hpjb-gnugrep-3.12/sbin:/nix/store/x275j18p7dx6kv7vfj45saapbhbljia4-gnused-4.10/sbin:/nix/store/kh0kk4mi6hr0cdvsc8rzd0jvr2c2vhwk-systemd-262/sbin"
+Environment="TZDIR=/nix/store/s92hlmg73b3zlw38dfgm13v9cah2bm80-tzdata-2026f/share/zoneinfo"
+Environment="XDG_CACHE_HOME=/var/lib/inkling2-rtx/cache"
+ExecStart=/nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin/python3 /nix/store/fp2xscy37j0666xxrmp23m8k35gclfvb-gpu_launch.py /nix/store/k99aqkaf722nxxh8jj20j68mckb6m91l-inkling2-candidate/bin/inkling2-api --model /var/lib/vllm/models/ratfire2-A-f6-allnvfp4-dspark.basalt --host 127.0.0.1 --port 18081 --alias inkling-2-mini --kv nvfp4 --parallel 6 --max-context 262144 --conversation-cache-mib 32768 --conversation-cache-slots 16 --engine-bin /nix/store/yancml03zch3s9r801d0pa1d9y9534x5-basalt-inkling2-ratfire-pool-0.5.7/bin/basalt --prompt-cache 24 --checkpoint-pool-mib 8192
+
+ExecStartPost=/nix/store/qmjllrv5znaiy0bfj63160rxc8qs8nxl-curl-8.23.0-bin/bin/curl --silent --fail --output /dev/null --retry 1000 --retry-delay 2 --retry-connrefused --retry-max-time 600 http://127.0.0.1:18081/health
+Group=vllm
+IPAddressAllow=localhost
+IPAddressDeny=any
+KillSignal=SIGTERM
+LimitCORE=0
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run/arcane-gpu
+Restart=on-failure
+RestartSec=10
+StateDirectory=inkling2-rtx
+StateDirectoryMode=0750
+SyslogIdentifier=inkling2-rtx
+TimeoutStartSec=600
+TimeoutStopSec=60
+UMask=0027
+User=vllm
+
+[Install]
+WantedBy=multi-user.target
+--- systemctl show
+FragmentPath=/etc/systemd/system/inkling2-rtx.service
+DropInPaths=
+ExecStart={ path=/nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin/python3 ; argv[]=/nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin/python3 /nix/store/fp2xscy37j0666xxrmp23m8k35gclfvb-gpu_launch.py /nix/store/k99aqkaf722nxxh8jj20j68mckb6m91l-inkling2-candidate/bin/inkling2-api --model /var/lib/vllm/models/ratfire2-A-f6-allnvfp4-dspark.basalt --host 127.0.0.1 --port 18081 --alias inkling-2-mini --kv nvfp4 --parallel 6 --max-context 262144 --conversation-cache-mib 32768 --conversation-cache-slots 16 --engine-bin /nix/store/yancml03zch3s9r801d0pa1d9y9534x5-basalt-inkling2-ratfire-pool-0.5.7/bin/basalt --prompt-cache 24 --checkpoint-pool-mib 8192 ; ignore_errors=no ; start_time=[Fri 2026-12-04 07:23:44 PST] ; stop_time=[n/a] ; pid=4007306 ; code=(null) ; status=0/0 }
+Environment=ARCANE_GPU_LOCK=/run/arcane-gpu/5090.lock BASALT_BATCH_SPEC_MAX=7 BASALT_BATCH_SPEC_MIN=1 BASALT_CKPT_MSG=2 BASALT_CKPT_MSG_IDS=200000,200001,200002,200003 BASALT_CKPT_SLOT_ALL=1 BASALT_CKPT_STRIDE=2048 BASALT_DSPARK_KV=nvfp4 BASALT_NVFP4_READER=d1 BASALT_NVFP4_WRITER=f6 BASALT_PROMPT_ATTN=fp8 BASALT_PROMPT_QUANTUM=4096 BASALT_XT_U=3 HOME=/var/lib/inkling2-rtx LOCALE_ARCHIVE=/nix/store/rbvrn9kch96rr5nm7jdp3913d51nm09g-glibc-locales-2.44-57/lib/locale/locale-archive PATH=/nix/store/a50ml7za6h61m4mv4cdbvkl33c6sx5yn-coreutils-9.12/bin:/nix/store/5zsc280i2i7bqgjn7kln87w1ss6li22f-findutils-4.11.0/bin:/nix/store/5sgjjiqn90zmvlvlgadw7ss00nn3hpjb-gnugrep-3.12/bin:/nix/store/x275j18p7dx6kv7vfj45saapbhbljia4-gnused-4.10/bin:/nix/store/kh0kk4mi6hr0cdvsc8rzd0jvr2c2vhwk-systemd-262/bin:/nix/store/a50ml7za6h61m4mv4cdbvkl33c6sx5yn-coreutils-9.12/sbin:/nix/store/5zsc280i2i7bqgjn7kln87w1ss6li22f-findutils-4.11.0/sbin:/nix/store/5sgjjiqn90zmvlvlgadw7ss00nn3hpjb-gnugrep-3.12/sbin:/nix/store/x275j18p7dx6kv7vfj45saapbhbljia4-gnused-4.10/sbin:/nix/store/kh0kk4mi6hr0cdvsc8rzd0jvr2c2vhwk-systemd-262/sbin TZDIR=/nix/store/s92hlmg73b3zlw38dfgm13v9cah2bm80-tzdata-2026f/share/zoneinfo XDG_CACHE_HOME=/var/lib/inkling2-rtx/cache
+User=vllm
+--- artifacts (binary sha256; model files by size and mtime: set HASH_ARTIFACTS=1 to hash them, slow)
+binary /nix/store/bya4ansy58az5133kryqp2cvrxbnz8qy-python3-3.14.10/bin/python3 037ce5c074b5a35070f2b8ab0174d933c8e23b9642ee2804c7ed3d972238d7bc
+model /var/lib/vllm/models/ratfire2-A-f6-allnvfp4-dspark.basalt 17708453204 1796062214
+--- gpu
+NVIDIA GeForce RTX 5090, 19448 MiB, 32607 MiB
+gpu_pids: 4007757 
+established_connections_to_18081: 0
