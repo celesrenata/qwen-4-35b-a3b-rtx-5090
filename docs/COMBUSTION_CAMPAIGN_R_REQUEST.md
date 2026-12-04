@@ -6,8 +6,8 @@ One maintenance window on esnixi. It stops `inkling2-rtx.service` once and runs 
 
 | | |
 |---|---|
-| Host manifest | `/var/lib/foxfire/stage/cr-host-frozen-plans.json`, SHA-256 `dca47b169dc4474b45e95f7832f74b9d823929ca435e02f0fefce8b4a69bbbe6` (written by `campaign.py freeze` on esnixi; `validate` re-froze every plan with no drift) |
-| Host repository | `/var/lib/foxfire/repo` = commit `6769071`, archive SHA-256 `a261766cd620d67e9ce84651828aabedeac85242b4dc4c50ed79707ca5aae20b` (restaged later only for controller code, which is not a plan input; `validate` re-checks the hashes) |
+| Host manifest | `/var/lib/foxfire/stage/cr-host-frozen-plans.json`, SHA-256 `d66f34d674115eeb1d6e6d6dce95b475a5d4410bd27f6826c630cbfb15186e6a` (written by `campaign.py freeze` on esnixi; `validate` re-froze every plan with no drift) |
+| Host repository | `/var/lib/foxfire/repo` = commit `819622b`, archive SHA-256 `32e6704b9026ff7262b9e5781607ed5046bb1496ffa4e3a00fa43594234c0192` |
 | Engine (all plans) | control, CUDA 13.3, `/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2`, `bin/basalt` `2a4a5a79...`, closure = FIRST LIGHT's (`2aefbff0...`, 18 paths) |
 | Pack | R0-Basalt `/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt`, SHA-256 `6dd4272a...` (unchanged) |
 | Nsight Systems | `/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425` (closure `212bb586...`, 304 paths, NAR-verified on esnixi) |
