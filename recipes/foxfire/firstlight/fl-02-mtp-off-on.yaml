@@ -1,0 +1,106 @@
+# FIRST LIGHT experiment (prepared only). Needs its own scoped authorization for its exact frozen plan; see docs/FIRST_LIGHT_AUTHORIZATION_PROPOSAL.md.
+id: fl-02-mtp-off-on
+description: The same prompt through the server with speculation off (--spec 0) and on (--spec 2)
+backend: gpu
+target: local
+authorization_step: gpu:fl-02-mtp-off-on
+variables:
+- FOXFIRE_ENGINE_BIN
+- FOXFIRE_PACK
+- FOXFIRE_PY
+- FOXFIRE_RUN_ROOT
+dependency_locks:
+- pins/radixark-repro.lock
+- pins/foxfire-candidate.lock
+inputs:
+- kind: file
+  path: results/firstlight/prompts.json
+- kind: file
+  path: ${FOXFIRE_PACK}
+- kind: file
+  path: tools/firstlight/fl_step.py
+- kind: file
+  path: tools/firstlight/serve_probe.py
+write_prefixes:
+- ${FOXFIRE_RUN_ROOT}
+budgets:
+  gpu_memory_gib: 31
+  host_memory_gib: 48
+  nvme_gib: 5
+  wall_time_hours: 1.0
+commands:
+- id: mtp_off
+  cwd: .
+  timeout_s: 2400
+  outputs: []
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/serve_probe.py
+  - --label
+  - mtp_off
+  - --prompts
+  - results/firstlight/prompts.json
+  - --port
+  - '18190'
+  - --checks
+  - completion
+  - --max-tokens
+  - '64'
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - serve
+  - ${FOXFIRE_PACK}
+  - --port
+  - '18190'
+  - --max-context
+  - '8192'
+  - --spec
+  - '0'
+  - --prefill
+  - '256'
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+- id: mtp_on
+  cwd: .
+  timeout_s: 2400
+  outputs: []
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/serve_probe.py
+  - --label
+  - mtp_on
+  - --prompts
+  - results/firstlight/prompts.json
+  - --port
+  - '18190'
+  - --checks
+  - completion
+  - --max-tokens
+  - '64'
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - serve
+  - ${FOXFIRE_PACK}
+  - --port
+  - '18190'
+  - --max-context
+  - '8192'
+  - --spec
+  - '2'
+  - --prefill
+  - '256'
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+measurements:
+- FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py
+recovery:
+  mechanism: no persistent state; a failed or interrupted run leaves only logs under FOXFIRE_RUN_ROOT
+  checkpoint_dir: ${FOXFIRE_RUN_ROOT}
+  resume_command: re-freeze and re-authorize; there is no resume
+acceptance:
+- both servers become healthy and exit on SIGINT
+- greedy completion text identical with MTP off and on, or the first divergence position is reported

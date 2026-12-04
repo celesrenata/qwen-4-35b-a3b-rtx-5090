@@ -130,6 +130,25 @@ def dry_run(spec: Mapping[str, Any] | str | Path, root: Path = REPO_ROOT,
         spec = load_spec(spec)
     report = DryRunReport(str(spec.get("id", "<unnamed>")))
     errors = report.errors
+    if spec.get("commands"):                    # executable spec: validate by freezing it (no hashing, no execution)
+        import os  # noqa: PLC0415
+        from foxfire_quantize import executor  # noqa: PLC0415
+        env = {n: os.environ.get(n, "/dry-run/" + n.lower()) for n in spec.get("variables", [])}
+        saved = {n: os.environ.get(n) for n in env}
+        os.environ.update(env)
+        try:
+            plan = executor.freeze(spec, root=root, hash_inputs=False)
+            report.resolved.append(f"frozen plan {plan.plan_sha256[:12]} (variables placeholder-filled, nothing hashed)")
+        except (executor.PlanError, ValueError) as e:
+            errors.extend(getattr(e, "problems", [str(e)]))
+        finally:
+            for n, v in saved.items():
+                if v is None:
+                    os.environ.pop(n, None)
+                else:
+                    os.environ[n] = v
+        _check_budgets(spec, errors)
+        return report
     if not spec.get("id"):
         errors.append("id: missing")
     recipe = spec.get("recipe")
@@ -169,8 +188,11 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     dr = sub.add_parser("dry-run", help="validate specs on the CPU (default: all)")
     dr.add_argument("specs", nargs="*")
-    ex = sub.add_parser("execute", help="run a GPU_Experiment (requires an Authorized_Action)")
+    ex = sub.add_parser("execute", help="run an experiment (GPU specs need a scoped authorization for the frozen plan)")
     ex.add_argument("spec")
+    fr = sub.add_parser("freeze", help="print the frozen plan and its SHA-256 (no execution); this is what an authorization names")
+    fr.add_argument("spec")
+    fr.add_argument("--write", help="write plan.json here")
     args = ap.parse_args(argv)
     if args.cmd == "dry-run":
         paths = [Path(s) for s in args.specs] or list_specs()
@@ -185,6 +207,13 @@ def main(argv: list[str] | None = None) -> int:
     path = Path(args.spec)
     if not path.exists():
         path = EXPERIMENTS_DIR / (args.spec if args.spec.endswith(".yaml") else args.spec + ".yaml")
+    if args.cmd == "freeze":
+        from foxfire_quantize import executor  # noqa: PLC0415
+        plan = executor.freeze(load_spec(path))
+        print(plan.to_json())
+        if args.write:
+            Path(args.write).write_text(plan.to_json() + "\n")
+        return 0
     execute(path)
     return 0
 
