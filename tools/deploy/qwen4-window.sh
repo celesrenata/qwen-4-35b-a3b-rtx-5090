@@ -333,7 +333,7 @@ run_fl() { # run <window_seconds> [--precheck CMD ARG... --] -- CMD...
   log "starting $FL_UNIT for at most ${left}s: $*"
   # a transient unit inherits nothing: the plan's variables (FOXFIRE_*) are passed explicitly, and nothing else of this shell
   local envargs=() v sandbox=()
-  for v in $(compgen -e | grep '^FOXFIRE_' || true); do envargs+=("--setenv=$v=${!v}"); done
+  for v in ${!FOXFIRE_@}; do envargs+=("--setenv=$v=${!v}"); done   # parameter expansion: nixpkgs bash has no compgen
   envargs+=("--setenv=PYTHONDONTWRITEBYTECODE=1")
   if [ "$FL_SANDBOX" = 1 ]; then   # the unprivileged run writes only FL_RW_PATHS and the lease directory; ExecStopPost (+) is outside it
     sandbox=(--property=ProtectSystem=strict --property=ProtectHome=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes
