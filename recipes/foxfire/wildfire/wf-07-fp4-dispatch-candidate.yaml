@@ -1,0 +1,647 @@
+# WILDFIRE experiment (prepared only, never run by tests). Needs its own scoped authorization for its exact frozen plan.
+# Engine: .#basalt-fp4-candidate. Control engine (CUDA 13.3, 2a4a5a79) is not touched.
+id: wf-07-fp4-dispatch-candidate
+description: 'Native FP4 prompt-expert dispatch: prefill of 512 to 4096 tokens in one chunk, default threshold (1024) versus BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS=16, on the FP4 candidate engine; one generated
+  token per run'
+backend: gpu
+target: local
+authorization_step: gpu:wf-07-fp4-dispatch-candidate
+variables:
+- FOXFIRE_ENGINE_BIN
+- FOXFIRE_ENGINE_ROOT
+- FOXFIRE_CLOSURE_MANIFEST
+- FOXFIRE_PACK
+- FOXFIRE_PY
+- FOXFIRE_RUN_ROOT
+dependency_locks:
+- pins/radixark-repro.lock
+- pins/foxfire-candidate.lock
+- pins/basalt.lock
+inputs:
+- kind: file
+  path: results/firstlight/prompts.json
+- kind: file
+  path: ${FOXFIRE_PACK}
+- kind: file
+  path: results/firstlight/expert-profile-qwen4exp-40x256.prof
+- kind: tree
+  path: ${FOXFIRE_ENGINE_ROOT}
+- kind: file
+  path: ${FOXFIRE_CLOSURE_MANIFEST}
+- kind: file
+  path: tools/firstlight/fl_step.py
+- kind: file
+  path: tools/firstlight/serve_probe.py
+- kind: file
+  path: tools/firstlight/validate.py
+- kind: file
+  path: tools/quantize/executor.py
+- kind: file
+  path: tools/quantize/experiments.py
+- kind: file
+  path: tools/quantize/ledger.py
+- kind: file
+  path: tools/foxfire_env.py
+- kind: file
+  path: results/wildfire/ids/ramp_512.txt
+- kind: file
+  path: results/wildfire/ids/ramp_1024.txt
+- kind: file
+  path: results/wildfire/ids/ramp_2048.txt
+- kind: file
+  path: results/wildfire/ids/ramp_4096.txt
+- kind: file
+  path: tools/wildfire/fp4_microbench_spec.json
+write_prefixes:
+- ${FOXFIRE_RUN_ROOT}
+budgets:
+  gpu_memory_gib: 31
+  host_memory_gib: 48
+  nvme_gib: 5
+  wall_time_hours: 1.0
+commands:
+- id: version
+  argv:
+  - ${FOXFIRE_ENGINE_BIN}
+  - --version
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 60
+- id: prefill_512_default
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - prefill_512_default
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_default.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_default.stderr
+  - --expect
+  - fused flat NVFP4
+  - --expect
+  - prompt experts
+  - --expect
+  - NVFP4|nvfp4
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - session is up
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/wildfire/ids/ramp_512.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '0'
+  - --prefill
+  - '512'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 420
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_default.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_default.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_default.stdout.gpu.jsonl
+- id: prefill_512_fp4_16
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - prefill_512_fp4_16
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_fp4_16.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_fp4_16.stderr
+  - --expect
+  - fused flat NVFP4
+  - --expect
+  - prompt experts
+  - --expect
+  - NVFP4|nvfp4
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - session is up
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/wildfire/ids/ramp_512.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '0'
+  - --prefill
+  - '512'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+    BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS: '16'
+  hermetic_env: true
+  timeout_s: 420
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_fp4_16.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_fp4_16.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_512_fp4_16.stdout.gpu.jsonl
+- id: prefill_1024_default
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - prefill_1024_default
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_default.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_default.stderr
+  - --expect
+  - fused flat NVFP4
+  - --expect
+  - prompt experts
+  - --expect
+  - NVFP4|nvfp4
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - session is up
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/wildfire/ids/ramp_1024.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '0'
+  - --prefill
+  - '1024'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 420
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_default.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_default.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_default.stdout.gpu.jsonl
+- id: prefill_1024_fp4_16
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - prefill_1024_fp4_16
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_fp4_16.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_fp4_16.stderr
+  - --expect
+  - fused flat NVFP4
+  - --expect
+  - prompt experts
+  - --expect
+  - NVFP4|nvfp4
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - session is up
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/wildfire/ids/ramp_1024.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '0'
+  - --prefill
+  - '1024'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+    BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS: '16'
+  hermetic_env: true
+  timeout_s: 420
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_fp4_16.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_fp4_16.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_1024_fp4_16.stdout.gpu.jsonl
+- id: prefill_2048_default
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - prefill_2048_default
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_default.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_default.stderr
+  - --expect
+  - fused flat NVFP4
+  - --expect
+  - prompt experts
+  - --expect
+  - NVFP4|nvfp4
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - session is up
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/wildfire/ids/ramp_2048.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '0'
+  - --prefill
+  - '2048'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 420
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_default.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_default.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_default.stdout.gpu.jsonl
+- id: prefill_2048_fp4_16
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - prefill_2048_fp4_16
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_fp4_16.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_fp4_16.stderr
+  - --expect
+  - fused flat NVFP4
+  - --expect
+  - prompt experts
+  - --expect
+  - NVFP4|nvfp4
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - session is up
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/wildfire/ids/ramp_2048.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '0'
+  - --prefill
+  - '2048'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+    BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS: '16'
+  hermetic_env: true
+  timeout_s: 420
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_fp4_16.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_fp4_16.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_2048_fp4_16.stdout.gpu.jsonl
+- id: prefill_4096_default
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - prefill_4096_default
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_default.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_default.stderr
+  - --expect
+  - fused flat NVFP4
+  - --expect
+  - prompt experts
+  - --expect
+  - NVFP4|nvfp4
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - session is up
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/wildfire/ids/ramp_4096.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '0'
+  - --prefill
+  - '4096'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 420
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_default.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_default.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_default.stdout.gpu.jsonl
+- id: prefill_4096_fp4_16
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - prefill_4096_fp4_16
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_fp4_16.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_fp4_16.stderr
+  - --expect
+  - fused flat NVFP4
+  - --expect
+  - prompt experts
+  - --expect
+  - NVFP4|nvfp4
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - session is up
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/wildfire/ids/ramp_4096.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '0'
+  - --prefill
+  - '4096'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+    BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS: '16'
+  hermetic_env: true
+  timeout_s: 420
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_fp4_16.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_fp4_16.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-07-fp4-dispatch-candidate/prefill_4096_fp4_16.stdout.gpu.jsonl
+measurements:
+- FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py
+recovery:
+  mechanism: no persistent state; a failed or interrupted run leaves only logs under FOXFIRE_RUN_ROOT
+  checkpoint_dir: ${FOXFIRE_RUN_ROOT}
+  resume_command: re-freeze and re-authorize; there is no resume
+acceptance:
+- every step exits 0; the candidate engine's drvPath is recorded by the staged closure manifest
+- the first generated token id of prefill_L_default and prefill_L_fp4_16 is reported for every L (numerical effect of NVFP4 activations)
+- the stderr of each step shows which prompt-expert path ran (the fused flat NVFP4 line appears only on the FP4 path)
+- prefill wall time per length and policy is reported as measured, never as production throughput of a profiled run
+run_dir: ${FOXFIRE_RUN_ROOT}/executor
+ledger: docs/QUANTIZATION_EXECUTION_LEDGER.md

@@ -1,0 +1,93 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 7f275fb8..b039c170 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -213,6 +213,11 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_kv_batch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+   target_link_libraries(qwen4exp_kv_batch_test PRIVATE warnings)
+   basalt_cpu_test(NAME qwen4exp_kv_batch_test COMMAND qwen4exp_kv_batch_test)
++  # the opt-in threshold for the NVFP4 prompt-expert kernels: default, accepted range, refusals (host only)
++  add_executable(qwen4exp_fp4_policy_test tests/models/qwen4exp/prefill/fp4_policy_test.cpp)
++  target_include_directories(qwen4exp_fp4_policy_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
++  target_link_libraries(qwen4exp_fp4_policy_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_fp4_policy_test COMMAND qwen4exp_fp4_policy_test)
+   # the geometry a pack's metadata states: the two shapes, the refusals and the knobs (host only)
+   add_executable(qwen4exp_meta_test tests/models/qwen4exp/meta_test.cpp)
+   target_include_directories(qwen4exp_meta_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+diff --git a/src/models/qwen4exp/prefill/fp4_policy.hpp b/src/models/qwen4exp/prefill/fp4_policy.hpp
+new file mode 100644
+index 00000000..1e1cdd56
+--- /dev/null
++++ b/src/models/qwen4exp/prefill/fp4_policy.hpp
+@@ -0,0 +1,21 @@
++// fp4_policy.hpp - the chunk size from which a prompt's NVFP4 experts run on the block-scaled FP4 kernels (host only)
++#pragma once
++#include <cstdint>
++#include <cstdlib>
++namespace basalt::prefill {
++// The built-in rule: a chunk shorter than this leaves most expert tiles nearly empty and MMQ is faster.
++inline constexpr int64_t kFp4MinTokensDefault = 1024;
++// Opt-in policy (BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS): an integer in [kFp4MinTokensFloor, kFp4MinTokensCeil] moves
++// the threshold.  Unset, empty, non-numeric, trailing text or out of range keeps the default, so a bad value never
++// changes the dispatch.  Pure: the caller reads the environment.
++inline constexpr int64_t kFp4MinTokensFloor = 16;
++inline constexpr int64_t kFp4MinTokensCeil = 1 << 20;
++inline int64_t fp4_min_tokens(const char* value) {
++    if (value == nullptr || *value == '\0') return kFp4MinTokensDefault;
++    char* end = nullptr;
++    const long long v = std::strtoll(value, &end, 10);
++    if (end == value || *end != '\0' || v < kFp4MinTokensFloor || v > kFp4MinTokensCeil) return kFp4MinTokensDefault;
++    return (int64_t) v;
++}
++inline int64_t fp4_min_tokens_from_env() { return fp4_min_tokens(std::getenv("BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS")); }
++}  // namespace basalt::prefill
+diff --git a/src/models/qwen4exp/prefill/layout.hpp b/src/models/qwen4exp/prefill/layout.hpp
+index 8722bade..42bc9dfd 100644
+--- a/src/models/qwen4exp/prefill/layout.hpp
++++ b/src/models/qwen4exp/prefill/layout.hpp
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "common.hpp"
++#include "fp4_policy.hpp"
+ #include "basalt/models/qwen4exp/decode/mtp.hpp"
+ #include "basalt/models/qwen4exp/decode/layout.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+@@ -59,7 +60,8 @@ struct MmqPlan {
+ };
+ 
+ // A chunk shorter than this leaves most expert tiles nearly empty and the per-expert launches dominate: MMQ is faster.
+-constexpr int64_t FP4_MIN_TOKENS = 1024;
++// Fixed per process (the scratch layout is sized from it); 1024 unless BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS says otherwise.
++inline const int64_t FP4_MIN_TOKENS = fp4_min_tokens_from_env();
+ // The peer card takes the rows of routed-only chunks up to this size, no more: past it a slower peer's share binds the
+ // chunk.
+ constexpr int64_t kPeerSlowRows = 2559;
+diff --git a/tests/models/qwen4exp/prefill/fp4_policy_test.cpp b/tests/models/qwen4exp/prefill/fp4_policy_test.cpp
+new file mode 100644
+index 00000000..9cd55ff6
+--- /dev/null
++++ b/tests/models/qwen4exp/prefill/fp4_policy_test.cpp
+@@ -0,0 +1,22 @@
++// tests/models/qwen4exp/prefill/fp4_policy_test.cpp - the NVFP4 prompt-expert threshold: default, range, refusals
++#include "models/qwen4exp/prefill/fp4_policy.hpp"
++#include <cstdio>
++static int failures = 0;
++static void check(bool ok, const char* what) {
++    std::printf("%s   %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) ++failures;
++}
++int main() {
++    using basalt::prefill::fp4_min_tokens;
++    check(fp4_min_tokens(nullptr) == 1024, "unset keeps 1024");
++    check(fp4_min_tokens("") == 1024, "empty keeps 1024");
++    check(fp4_min_tokens("128") == 128, "128 moves the threshold");
++    check(fp4_min_tokens("16") == 16, "the floor is accepted");
++    check(fp4_min_tokens("15") == 1024, "below the floor keeps 1024");
++    check(fp4_min_tokens("0") == 1024 && fp4_min_tokens("-5") == 1024, "zero and negatives keep 1024");
++    check(fp4_min_tokens("4096") == 4096, "raising it is accepted");
++    check(fp4_min_tokens("1048576") == 1048576 && fp4_min_tokens("1048577") == 1024, "the ceiling is 2^20");
++    check(fp4_min_tokens("12x") == 1024 && fp4_min_tokens("abc") == 1024, "trailing or non-numeric text is refused");
++    std::printf("%s\n", failures ? "FAILED" : "all passed");
++    return failures ? 1 : 0;
++}
