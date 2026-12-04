@@ -1,26 +1,46 @@
 # FIRST LIGHT experiment (prepared only). Needs its own scoped authorization for its exact frozen plan; see docs/FIRST_LIGHT_AUTHORIZATION_PROPOSAL.md.
 id: fl-01-load-greedy
-description: 'One sequence, 8K context, fp16 KV, MTP as the pack provides it: load, GPU residency, dispatch evidence, deterministic greedy completion'
+description: 'One GPU, one sequence, 8K context, fp16 KV, MTP as the pack provides it: one-token smoke, then two greedy completions of one authoritative-encoder prompt; memory before load, after load and
+  at peak; dispatch evidence; EOS behaviour'
 backend: gpu
 target: local
 authorization_step: gpu:fl-01-load-greedy
 variables:
 - FOXFIRE_ENGINE_BIN
+- FOXFIRE_ENGINE_ROOT
+- FOXFIRE_CLOSURE_MANIFEST
 - FOXFIRE_PACK
 - FOXFIRE_PY
 - FOXFIRE_RUN_ROOT
 dependency_locks:
 - pins/radixark-repro.lock
 - pins/foxfire-candidate.lock
+- pins/basalt.lock
 inputs:
 - kind: file
   path: results/firstlight/prompts.json
 - kind: file
   path: ${FOXFIRE_PACK}
 - kind: file
+  path: results/firstlight/expert-profile-qwen4exp-40x256.prof
+- kind: tree
+  path: ${FOXFIRE_ENGINE_ROOT}
+- kind: file
+  path: ${FOXFIRE_CLOSURE_MANIFEST}
+- kind: file
   path: tools/firstlight/fl_step.py
 - kind: file
   path: tools/firstlight/serve_probe.py
+- kind: file
+  path: tools/firstlight/validate.py
+- kind: file
+  path: tools/quantize/executor.py
+- kind: file
+  path: tools/quantize/experiments.py
+- kind: file
+  path: tools/quantize/ledger.py
+- kind: file
+  path: tools/foxfire_env.py
 - kind: file
   path: results/firstlight/ids/greedy_short.txt
 write_prefixes:
@@ -36,6 +56,16 @@ commands:
   - ${FOXFIRE_ENGINE_BIN}
   - --version
   cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
   timeout_s: 60
 - id: load
   argv:
@@ -43,6 +73,12 @@ commands:
   - tools/firstlight/fl_step.py
   - --step
   - load
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
   - --stdout-file
   - ${FOXFIRE_RUN_ROOT}/fl-01/load.stdout
   - --stderr-file
@@ -57,15 +93,22 @@ commands:
   - qsa|QSA
   - --expect
   - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
   - --
   - ${FOXFIRE_ENGINE_BIN}
-  - generate
   - --model
   - ${FOXFIRE_PACK}
   - --tokens-file
   - results/firstlight/ids/greedy_short.txt
   - --max-context
   - '8192'
+  - --kv
+  - fp16
   - --spec
   - '2'
   - --prefill
@@ -75,19 +118,40 @@ commands:
   - '0'
   - --vram-reserve-mib
   - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
   - --max-new
   - '1'
   cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
   timeout_s: 1800
   outputs:
   - ${FOXFIRE_RUN_ROOT}/fl-01/load.stdout
   - ${FOXFIRE_RUN_ROOT}/fl-01/load.stderr
+  - ${FOXFIRE_RUN_ROOT}/fl-01/load.stdout.gpu.jsonl
 - id: greedy_run_1
   argv:
   - ${FOXFIRE_PY}
   - tools/firstlight/fl_step.py
   - --step
   - greedy_run_1
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
   - --stdout-file
   - ${FOXFIRE_RUN_ROOT}/fl-01/greedy_run_1.stdout
   - --stderr-file
@@ -102,15 +166,22 @@ commands:
   - qsa|QSA
   - --expect
   - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
   - --
   - ${FOXFIRE_ENGINE_BIN}
-  - generate
   - --model
   - ${FOXFIRE_PACK}
   - --tokens-file
   - results/firstlight/ids/greedy_short.txt
   - --max-context
   - '8192'
+  - --kv
+  - fp16
   - --spec
   - '2'
   - --prefill
@@ -120,19 +191,40 @@ commands:
   - '0'
   - --vram-reserve-mib
   - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
   - --max-new
   - '64'
   cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
   timeout_s: 1800
   outputs:
   - ${FOXFIRE_RUN_ROOT}/fl-01/greedy_run_1.stdout
   - ${FOXFIRE_RUN_ROOT}/fl-01/greedy_run_1.stderr
+  - ${FOXFIRE_RUN_ROOT}/fl-01/greedy_run_1.stdout.gpu.jsonl
 - id: greedy_run_2
   argv:
   - ${FOXFIRE_PY}
   - tools/firstlight/fl_step.py
   - --step
   - greedy_run_2
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
   - --stdout-file
   - ${FOXFIRE_RUN_ROOT}/fl-01/greedy_run_2.stdout
   - --stderr-file
@@ -147,15 +239,22 @@ commands:
   - qsa|QSA
   - --expect
   - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
   - --
   - ${FOXFIRE_ENGINE_BIN}
-  - generate
   - --model
   - ${FOXFIRE_PACK}
   - --tokens-file
   - results/firstlight/ids/greedy_short.txt
   - --max-context
   - '8192'
+  - --kv
+  - fp16
   - --spec
   - '2'
   - --prefill
@@ -165,13 +264,28 @@ commands:
   - '0'
   - --vram-reserve-mib
   - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
   - --max-new
   - '64'
   cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
   timeout_s: 1800
   outputs:
   - ${FOXFIRE_RUN_ROOT}/fl-01/greedy_run_2.stdout
   - ${FOXFIRE_RUN_ROOT}/fl-01/greedy_run_2.stderr
+  - ${FOXFIRE_RUN_ROOT}/fl-01/greedy_run_2.stdout.gpu.jsonl
 measurements:
 - FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py
 recovery:
@@ -179,7 +293,10 @@ recovery:
   checkpoint_dir: ${FOXFIRE_RUN_ROOT}
   resume_command: re-freeze and re-authorize; there is no resume
 acceptance:
-- every engine step exits 0
-- GPU memory delta at load is consistent with 20.06 GiB of resident weights
-- stderr reports NVFP4 expert, PLE, GDN, QSA and hc8 components
-- two greedy runs write byte-identical stdout
+- every engine step exits 0 and stdout and stderr are separate files
+- one-token smoke yields exactly one generated token id
+- GPU memory is recorded before launch, after loading (the engine's `session is up` line) and at peak; allocation findings are recorded, and residency is judged by a person against the engine's placement
+  line, never by a threshold
+- stderr reports NVFP4 expert, PLE, GDN, QSA and hc8 components (log evidence only)
+- 'two greedy runs produce identical generated token ids (stdout bytes differ: timing lines)'
+- generated ids, EOS position and the way the run ended (eos or max-new) are captured

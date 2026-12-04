@@ -196,6 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("specs", nargs="*")
     ex = sub.add_parser("execute", help="run an experiment (GPU specs need a scoped authorization for the frozen plan)")
     ex.add_argument("spec")
+    ck = sub.add_parser("check-gpu", help="read-only: freeze, preflight, and confirm an unused scoped authorization exists for exactly this plan (consumes nothing)")
+    ck.add_argument("spec")
+    ck.add_argument("--ledger", default=str(DEFAULT_LEDGER_PATH))
     fr = sub.add_parser("freeze", help="print the frozen plan and its SHA-256 (no execution); this is what an authorization names")
     fr.add_argument("spec")
     fr.add_argument("--write", help="write plan.json here")
@@ -214,6 +217,13 @@ def main(argv: list[str] | None = None) -> int:
     if not path.exists():
         fname = args.spec if args.spec.endswith(".yaml") else args.spec + ".yaml"
         path = next((d / fname for d in (EXPERIMENTS_DIR, FIRSTLIGHT_DIR) if (d / fname).exists()), EXPERIMENTS_DIR / fname)
+    if args.cmd == "check-gpu":
+        from foxfire_quantize import executor, ledger  # noqa: PLC0415
+        plan = executor.freeze(load_spec(path))
+        auth = ledger.require_scoped_authorization(plan.authorization_step, plan.experiment_id, plan.plan_sha256, args.ledger)
+        info = executor.preflight(plan)
+        print(f"READY experiment={plan.experiment_id} plan_sha256={plan.plan_sha256} authorization_ts={auth.get('timestamp', auth.get('ts', '?'))} {info}")
+        return 0
     if args.cmd == "freeze":
         from foxfire_quantize import executor  # noqa: PLC0415
         plan = executor.freeze(load_spec(path))

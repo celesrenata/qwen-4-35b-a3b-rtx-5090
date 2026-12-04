@@ -6,21 +6,40 @@ target: local
 authorization_step: gpu:fl-02-mtp-off-on
 variables:
 - FOXFIRE_ENGINE_BIN
+- FOXFIRE_ENGINE_ROOT
+- FOXFIRE_CLOSURE_MANIFEST
 - FOXFIRE_PACK
 - FOXFIRE_PY
 - FOXFIRE_RUN_ROOT
 dependency_locks:
 - pins/radixark-repro.lock
 - pins/foxfire-candidate.lock
+- pins/basalt.lock
 inputs:
 - kind: file
   path: results/firstlight/prompts.json
 - kind: file
   path: ${FOXFIRE_PACK}
 - kind: file
+  path: results/firstlight/expert-profile-qwen4exp-40x256.prof
+- kind: tree
+  path: ${FOXFIRE_ENGINE_ROOT}
+- kind: file
+  path: ${FOXFIRE_CLOSURE_MANIFEST}
+- kind: file
   path: tools/firstlight/fl_step.py
 - kind: file
   path: tools/firstlight/serve_probe.py
+- kind: file
+  path: tools/firstlight/validate.py
+- kind: file
+  path: tools/quantize/executor.py
+- kind: file
+  path: tools/quantize/experiments.py
+- kind: file
+  path: tools/quantize/ledger.py
+- kind: file
+  path: tools/foxfire_env.py
 write_prefixes:
 - ${FOXFIRE_RUN_ROOT}
 budgets:
@@ -31,6 +50,16 @@ budgets:
 commands:
 - id: mtp_off
   cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
   timeout_s: 2400
   outputs: []
   argv:
@@ -62,8 +91,20 @@ commands:
   - '0'
   - --vram-reserve-mib
   - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
 - id: mtp_on
   cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
   timeout_s: 2400
   outputs: []
   argv:
@@ -95,6 +136,8 @@ commands:
   - '0'
   - --vram-reserve-mib
   - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
 measurements:
 - FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py
 recovery:

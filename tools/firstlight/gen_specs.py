@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the FIRST LIGHT prompt-id files and the four experiment specs (recipes/foxfire/experiments/fl-*.yaml).
+"""Generate the FIRST LIGHT prompt-id files and the four experiment specs (recipes/foxfire/firstlight/fl-*.yaml).
 Deterministic; rerun after changing prompts. Specs are plans for separate scoped authorizations, never one combined run."""
 from __future__ import annotations
 
@@ -9,10 +9,30 @@ import pathlib
 import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-EXP = ["nvfp4|NVFP4", "ple|PLE", "gdn|GDN", "qsa|QSA", "hc8"]
+# stderr patterns counted as dispatch evidence (log wording only). The last three are engine lines read from the pinned source:
+# dispatch.cpp:113 expert placement, token_path.cpp:84 and :293 the resident-expert GPU hit path.
+EXP = ["nvfp4|NVFP4", "ple|PLE", "gdn|GDN", "qsa|QSA", "hc8", "experts live in VRAM", "R4 hit path ON", "token graph hit path"]
 RUN = "${FOXFIRE_RUN_ROOT}"
-COMMON = ["--max-context", "8192", "--spec", "2", "--prefill", "256", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024"]
+PROFILE = "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+# `basalt` has no `generate` subcommand: the CLI takes its flags directly (src/program/cli/arguments.cpp rejects an unknown first
+# word with "unknown argument"); "basalt generate" is only the log label. Each choice below is explicit, so the frozen argv and not
+# an engine default states the configuration:
+#   --kv fp16          the engine default (cli/options.cpp:83), now written out
+#   --spec 2           the MTP window. With prompt lookup on by default (--suffix-draft 3) the engine widens it to mtp_max_t=2,
+#                      spec=4 (cli/options.cpp normalize_speculation_options). That is the existing configuration, left unchanged
+#   --expert-profile   needed by --spec for a 40x256 pack (decode.cpp:62); a placeholder, see make_expert_profile.py
+#   --eos-ids          stop_eos is off in generate mode unless ids are given. 248046 <|im_end|>, 248044 <|endoftext|> (generation_config.json)
+COMMON = ["--max-context", "8192", "--kv", "fp16", "--spec", "2", "--prefill", "256", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024",
+          "--expert-profile", PROFILE, "--eos-ids", "248046,248044"]
 IDS = "results/firstlight/ids"
+# Everything a command may see is frozen: the executor runs it with exactly this environment (hermetic_env), nothing inherited.
+ENV = {"PATH": "/run/current-system/sw/bin", "HOME": f"{RUN}/home", "XDG_CACHE_HOME": f"{RUN}/home/.cache", "TMPDIR": f"{RUN}/tmp",
+       "LANG": "C.UTF-8", "CUDA_VISIBLE_DEVICES": "0", "CUDA_MODULE_LOADING": "LAZY",
+       "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi"}
+# Scripts that run (or run the run) are plan inputs: a change to any of them changes plan_sha256.
+CODE_INPUTS = ["tools/firstlight/fl_step.py", "tools/firstlight/serve_probe.py", "tools/firstlight/validate.py",
+               "tools/quantize/executor.py", "tools/quantize/experiments.py", "tools/quantize/ledger.py", "tools/foxfire_env.py"]
+VARIABLES = ["FOXFIRE_ENGINE_BIN", "FOXFIRE_ENGINE_ROOT", "FOXFIRE_CLOSURE_MANIFEST", "FOXFIRE_PACK", "FOXFIRE_PY", "FOXFIRE_RUN_ROOT"]
 
 
 def gen_ids():
@@ -24,28 +44,36 @@ def gen_ids():
 
 
 def step(name, run, engine_args, ids_file):
-    argv = ["${FOXFIRE_PY}", "tools/firstlight/fl_step.py", "--step", name, "--stdout-file", f"{RUN}/{run}/{name}.stdout",
+    argv = ["${FOXFIRE_PY}", "tools/firstlight/fl_step.py", "--step", name, "--smi-interval", "0.5",
+            "--mkdir", f"{RUN}/home", "--mkdir", f"{RUN}/tmp", "--stdout-file", f"{RUN}/{run}/{name}.stdout",
             "--stderr-file", f"{RUN}/{run}/{name}.stderr"]
     for e in EXP:
         argv += ["--expect", e]
-    argv += ["--", "${FOXFIRE_ENGINE_BIN}", "generate", "--model", "${FOXFIRE_PACK}", "--tokens-file", ids_file] + engine_args
-    return {"id": name, "argv": argv, "cwd": ".", "timeout_s": 1800, "outputs": [f"{RUN}/{run}/{name}.stdout", f"{RUN}/{run}/{name}.stderr"]}
+    argv += ["--", "${FOXFIRE_ENGINE_BIN}", "--model", "${FOXFIRE_PACK}", "--tokens-file", ids_file] + engine_args
+    return {"id": name, "argv": argv, "cwd": ".", "env": dict(ENV), "hermetic_env": True, "timeout_s": 1800,
+            "outputs": [f"{RUN}/{run}/{name}.stdout", f"{RUN}/{run}/{name}.stderr", f"{RUN}/{run}/{name}.stdout.gpu.jsonl"]}
 
 
 def serve_step(label, spec, port, checks, max_ctx, max_tokens):
-    return {"id": label, "cwd": ".", "timeout_s": 2400, "outputs": [],
+    # `basalt serve MODEL [server args]` is a real subcommand (cli/serve.cpp). The server flags beyond --port, --max-context and
+    # --spec are NOT checked against serve/config.py yet: FL-02 to FL-04 stay unverified until FL-01 has run.
+    return {"id": label, "cwd": ".", "env": dict(ENV), "hermetic_env": True, "timeout_s": 2400, "outputs": [],
             "argv": ["${FOXFIRE_PY}", "tools/firstlight/serve_probe.py", "--label", label, "--prompts", "results/firstlight/prompts.json", "--port", str(port),
                      "--checks", checks, "--max-tokens", str(max_tokens), "--", "${FOXFIRE_ENGINE_BIN}", "serve", "${FOXFIRE_PACK}", "--port", str(port),
-                     "--max-context", str(max_ctx), "--spec", str(spec), "--prefill", "256", "--gpu", "0", "--vram-reserve-mib", "1024"]}
+                     "--max-context", str(max_ctx), "--spec", str(spec), "--prefill", "256", "--gpu", "0", "--vram-reserve-mib", "1024",
+                     "--expert-profile", PROFILE]}
 
 
 def base(eid, desc, hours, cmds, extra_inputs, acceptance):
+    inputs = [{"kind": "file", "path": "results/firstlight/prompts.json"}, {"kind": "file", "path": "${FOXFIRE_PACK}"},
+              {"kind": "file", "path": PROFILE}, {"kind": "tree", "path": "${FOXFIRE_ENGINE_ROOT}"},
+              {"kind": "file", "path": "${FOXFIRE_CLOSURE_MANIFEST}"}]
+    inputs += [{"kind": "file", "path": c} for c in CODE_INPUTS] + extra_inputs
     return {
         "id": eid, "description": desc, "backend": "gpu", "target": "local", "authorization_step": f"gpu:{eid}",
-        "variables": ["FOXFIRE_ENGINE_BIN", "FOXFIRE_PACK", "FOXFIRE_PY", "FOXFIRE_RUN_ROOT"],
-        "dependency_locks": ["pins/radixark-repro.lock", "pins/foxfire-candidate.lock"],
-        "inputs": [{"kind": "file", "path": "results/firstlight/prompts.json"}, {"kind": "file", "path": "${FOXFIRE_PACK}"},
-                   {"kind": "file", "path": "tools/firstlight/fl_step.py"}, {"kind": "file", "path": "tools/firstlight/serve_probe.py"}] + extra_inputs,
+        "variables": VARIABLES,
+        "dependency_locks": ["pins/radixark-repro.lock", "pins/foxfire-candidate.lock", "pins/basalt.lock"],
+        "inputs": inputs,
         "write_prefixes": [RUN],
         "budgets": {"gpu_memory_gib": 31, "host_memory_gib": 48, "nvme_gib": 5, "wall_time_hours": hours},
         "commands": cmds, "measurements": ["FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py"],
@@ -59,26 +87,32 @@ def main():
     gen_ids()
     idf = lambda n: {"kind": "file", "path": f"{IDS}/{n}.txt"}
     greedy = f"{IDS}/greedy_short.txt"
-    s1 = base("fl-01-load-greedy", "One sequence, 8K context, fp16 KV, MTP as the pack provides it: load, GPU residency, dispatch evidence, deterministic greedy completion", 1.0,
-              [{"id": "version", "argv": ["${FOXFIRE_ENGINE_BIN}", "--version"], "cwd": ".", "timeout_s": 60},
+    version = {"id": "version", "argv": ["${FOXFIRE_ENGINE_BIN}", "--version"], "cwd": ".", "env": dict(ENV), "hermetic_env": True, "timeout_s": 60}
+    s1 = base("fl-01-load-greedy", "One GPU, one sequence, 8K context, fp16 KV, MTP as the pack provides it: one-token smoke, then two greedy completions of one authoritative-encoder prompt; memory before load, after load and at peak; dispatch evidence; EOS behaviour", 1.0,
+              [version,
                step("load", "fl-01", COMMON + ["--max-new", "1"], greedy),
                step("greedy_run_1", "fl-01", COMMON + ["--max-new", "64"], greedy),
                step("greedy_run_2", "fl-01", COMMON + ["--max-new", "64"], greedy)], [idf("greedy_short")],
-              ["every engine step exits 0", "GPU memory delta at load is consistent with 20.06 GiB of resident weights",
-               "stderr reports NVFP4 expert, PLE, GDN, QSA and hc8 components", "two greedy runs write byte-identical stdout"])
+              ["every engine step exits 0 and stdout and stderr are separate files",
+               "one-token smoke yields exactly one generated token id",
+               "GPU memory is recorded before launch, after loading (the engine's `session is up` line) and at peak; allocation findings are recorded, and residency is judged by a person against the engine's placement line, never by a threshold",
+               "stderr reports NVFP4 expert, PLE, GDN, QSA and hc8 components (log evidence only)",
+               "two greedy runs produce identical generated token ids (stdout bytes differ: timing lines)",
+               "generated ids, EOS position and the way the run ended (eos or max-new) are captured"])
     s2 = base("fl-02-mtp-off-on", "The same prompt through the server with speculation off (--spec 0) and on (--spec 2)", 1.0,
               [serve_step("mtp_off", 0, 18190, "completion", 8192, 64), serve_step("mtp_on", 2, 18190, "completion", 8192, 64)], [],
               ["both servers become healthy and exit on SIGINT", "greedy completion text identical with MTP off and on, or the first divergence position is reported"])
-    s3 = base("fl-03-tokenizer-chat-tools", "Server tokenizer parity with the authoritative encoder, structured JSON, tool-call parsing, short prefill and decode", 1.0,
+    s3 = base("fl-03-tokenizer-chat-tools", "Server tokenizer parity with the authoritative encoder, structured JSON, tool-call parsing, short prefill and decode. The server's default chat template is a diagnostic subject, not the authority", 1.0,
               [serve_step("mtp_on_default", 2, 18191, "tokenize,completion,json,tool", 16384, 96)], [],
               ["server /tokenize ids equal the encoder ids for all four prompts, or each difference is reported",
                "chat completion with response_format yields valid JSON", "tool call parses to one get_weather call with a city"])
-    kv = ["--max-context", "32768", "--spec", "2", "--prefill", "256", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--kv", "nvfp4"]
+    kv = ["--max-context", "32768", "--spec", "2", "--prefill", "256", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--kv", "nvfp4",
+          "--expert-profile", PROFILE, "--eos-ids", "248046,248044"]
     ramp = f"{IDS}/ramp_4096.txt"
     s4 = base("fl-04-kv-allocation-rollback", "--kv nvfp4 at 32K context: measured KV allocation against docs/KV_ALLOCATION_MODEL.md, forced draft rejection against a clean run, shutdown", 1.5,
               [step("kv_load", "fl-04", kv + ["--max-new", "1"], ramp), step("rollback_clean", "fl-04", kv + ["--max-new", "64"], ramp),
                step("rollback_forced", "fl-04", kv + ["--max-new", "64", "--spec-corrupt", "3"], ramp)], [idf("ramp_4096")],
-              ["kv_load gives a KV allocation figure to set against the derived model", "forced-rejection stdout equals the clean run stdout (rollback exact), or the divergence is reported"])
+              ["kv_load gives a KV allocation figure to set against the derived model", "forced-rejection generated ids equal the clean run's (rollback exact), or the divergence is reported"])
     for s in (s1, s2, s3, s4):
         head = "# FIRST LIGHT experiment (prepared only). Needs its own scoped authorization for its exact frozen plan; see docs/FIRST_LIGHT_AUTHORIZATION_PROPOSAL.md.\n"
         (ROOT / "recipes" / "foxfire" / "firstlight" / f"{s['id']}.yaml").write_text(head + yaml.safe_dump(s, sort_keys=False, width=200))

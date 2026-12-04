@@ -16,26 +16,44 @@ state() { cat "$S/$1.state" 2>/dev/null || echo inactive; }
 case $op in
   is-active) [ "$(state "$u")" = active ];;
   is-failed) [ "$(state "$u")" = failed ];;
-  cat) [ -e "$S/$u.installed" ];;
-  stop) echo inactive > "$S/$u.state"; case $u in *inkling*) echo 100 > "$S/gpu";; *qwen4-rtx*) echo 100 > "$S/gpu";; esac;;
+  cat) [ "$u" = inkling2-rtx.service ] && { echo "[Service]"; echo "ExecStart=$(cat "$S/prod_exec")"; exit 0; }; [ -e "$S/$u.installed" ];;
+  stop) echo inactive > "$S/$u.state"; case $u in *inkling*) echo 100 > "$S/gpu"; rm -f "$S/lease_held";; *qwen4-rtx*|*foxfire-fl.service) echo 100 > "$S/gpu";; esac;;
   start) case $u in
-           *inkling*) [ -e "$S/prod_fail" ] && echo failed > "$S/$u.state" || { echo active > "$S/$u.state"; echo 26000 > "$S/gpu"; };;
+           *inkling*) [ -e "$S/prod_fail" ] && echo failed > "$S/$u.state" || { echo active > "$S/$u.state"; echo 26000 > "$S/gpu"; touch "$S/lease_held"; };;
            *qwen4-rtx*) if [ -e "$S/exp_fail" ]; then echo failed > "$S/$u.state"; else echo active > "$S/$u.state"; echo 24000 > "$S/gpu"; fi;;
          esac;;
   reset-failed) echo inactive > "$S/$u.state";;
   show) prop=${args[3]:-}; case ${args[2]} in
+          -p) case ${args[3]} in FragmentPath|DropInPaths|Environment|User) echo "stub-$prop";; esac;;
+        esac; case ${args[2]} in
           -p) case ${args[3]} in ExecStart) echo "{ path=/bin/p ; argv[]=$(cat "$S/prod_exec") ; ignore_errors=no }";; MainPID) echo 4242;; esac;; esac;;
 esac
 EOF
 cat > "$T/bin/nvidia-smi" <<'EOF'
 #!/usr/bin/env bash
-cat "$T_ST/gpu"
+case "$*" in
+  *query-compute-apps*) [ -e "$T_ST/gpu_pid" ] && cat "$T_ST/gpu_pid";;
+  *query-gpu=name*) echo "NVIDIA GeForce RTX 5090, $(cat "$T_ST/gpu"), 32607";;
+  *) cat "$T_ST/gpu";;
+esac
+EOF
+cat > "$T/bin/ss" <<'EOF'
+#!/usr/bin/env bash
+cat "$T_ST/conns" 2>/dev/null; exit 0
+EOF
+cat > "$T/bin/flock-lease" <<'EOF'
+#!/usr/bin/env bash
+# flock -n FILE CMD...: fails at once while the lease is held (the stub of production holding it), else runs CMD
+[ "$1" = -n ] && shift; shift
+[ -e "$T_ST/lease_held" ] && exit 1
+exec "$@"
 EOF
 cat > "$T/bin/curl" <<'EOF'
 #!/usr/bin/env bash
 url=${@: -1}
 case $url in
   *:18081/health) [ "$(cat "$T_ST/inkling2-rtx.service.state" 2>/dev/null)" = active ] && [ ! -e "$T_ST/prod_unhealthy" ];;
+  *:18081/v1/models) [ "$(cat "$T_ST/inkling2-rtx.service.state" 2>/dev/null)" = active ] && [ ! -e "$T_ST/prod_noendpoint" ];;
   *:18082/health) [ "$(cat "$T_ST/qwen4-rtx-exp.service.state" 2>/dev/null)" = active ] && [ ! -e "$T_ST/exp_nohealth" ];;
   *) exit 7;;
 esac
@@ -46,7 +64,12 @@ echo "systemd-run $*" >> "$T_ST/calls"
 [ -e "$T_ST/deadman_fail" ] && exit 1
 # keep the command that the timer would run: everything after the last option
 cmd=(); for a in "$@"; do case $a in --*) ;; *) cmd+=("$a");; esac; done
-printf '%s\n' "${cmd[*]}" > "$T_ST/deadman.cmd"
+unit=; for a in "$@"; do case $a in --unit=*) unit=${a#--unit=};; esac; done
+case $unit in
+  foxfire-fl.service) [ -e "$T_ST/fl_nostart" ] && exit 1; echo active > "$T_ST/foxfire-fl.service.state"; echo 24000 > "$T_ST/gpu"; echo "$*" > "$T_ST/fl.args";;
+  foxfire-fl-watch) echo "$*" > "$T_ST/watch.args";;
+  *) printf '%s\n' "${cmd[*]}" > "$T_ST/deadman.cmd";;
+esac
 EOF
 cat > "$T/bin/sleep" <<'EOF'
 #!/usr/bin/env bash
@@ -69,14 +92,16 @@ EOF
 chmod +x "$T/bin/"*
 export T_ST=$T/st PATH="$T/bin:$PATH"
 export STATE_DIR=$T/run LOG_DIR=$T/log POLL=1 READY_TIMEOUT=5 PROD_READY_TIMEOUT=5 GRACE=60 MEMINFO=$T/meminfo SELF=$SCRIPT
-export SYSTEMCTL=systemctl SYSTEMD_RUN=systemd-run NVIDIA_SMI=nvidia-smi CURL=curl
+export SYSTEMCTL=systemctl SYSTEMD_RUN=systemd-run NVIDIA_SMI=nvidia-smi CURL=curl SS=ss FLOCK=$T/bin/flock-lease PROC_ROOT=$T/proc LOCK_FILE=$T/lease
+mkdir -p "$T/proc/4242"; echo "0::/system.slice/inkling2-rtx.service" > "$T/proc/4242/cgroup"
 echo "MemAvailable: 83886080 kB" > "$T/meminfo"
 
 pass=0; fail=0
 ok() { if [ "$1" = 0 ]; then pass=$((pass+1)); echo "ok   $2"; else fail=$((fail+1)); echo "FAIL $2"; fi; }
 reset() {
   rm -f "$T/st/"* "$T/run/"*; : > "$T/st/calls"
-  echo active > "$T/st/inkling2-rtx.service.state"; echo inactive > "$T/st/qwen4-rtx-exp.service.state"
+  echo active > "$T/st/inkling2-rtx.service.state"; echo inactive > "$T/st/qwen4-rtx-exp.service.state"; echo inactive > "$T/st/foxfire-fl.service.state"
+  touch "$T/st/lease_held"; echo 4242 > "$T/st/gpu_pid"
   touch "$T/st/qwen4-rtx-exp.service.installed"; echo 26000 > "$T/st/gpu"; echo "/bin/inkling2-api --port 18081" > "$T/st/prod_exec"
 }
 run() { bash "$SCRIPT" "$@" >"$T/out" 2>&1; echo $? > "$T/rc"; }
@@ -131,4 +156,54 @@ kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 
 reset; grep -qE "pkill|killall" "$SCRIPT"; [ $? -ne 0 ]; ok $? "no pkill or killall in the script"
 grep -qi omniroute "$SCRIPT"; [ $? -ne 0 ]; ok $? "the script never mentions OmniRoute"
+
+# ------------------------------------------------------------------ FIRST LIGHT run mode
+reset; run record-prod; [ "$(rc)" = 0 ] && ! grep -qE "^systemctl (stop|start)" "$T/st/calls" && grep -q "ExecStart=" "$(ls "$T"/log/prod-record-*.txt | head -1)" \
+  && grep -q "gpu_pids: 4242" "$(ls "$T"/log/prod-record-*.txt | head -1)"
+ok $? "record-prod writes the production unit and GPU ownership and changes nothing"
+reset; echo "x" > "$T/st/conns"; run run 3600 -- /bin/true; [ "$(rc)" != 0 ] && ! grep -q "stop inkling" "$T/st/calls" && [ "$(st inkling2-rtx.service)" = active ]
+ok $? "run refuses while production has active connections, stops nothing"
+reset; rm "$T/st/lease_held"; run run 3600 -- /bin/true; [ "$(rc)" != 0 ] && grep -q "lease convention is not in force" "$T/out" && ! grep -q "stop inkling" "$T/st/calls"
+ok $? "run refuses when the 5090 lease is not held by production (convention not in force)"
+reset; run run 3600 --precheck false -- -- /bin/true; [ "$(rc)" != 0 ] && grep -q "precheck failed" "$T/out" && ! grep -q "stop inkling" "$T/st/calls" && [ ! -e "$T/run/armed" ]
+ok $? "run: a failing precheck (e.g. a missing authorization) changes nothing"
+reset; run run 3600 --precheck true -- -- /bin/echo go; [ "$(rc)" = 0 ] && grep -q "precheck passed" "$T/out" && [ "$(st foxfire-fl.service)" = active ]
+ok $? "run: a passing precheck lets the window proceed"
+reset; run run 200 -- /bin/true; [ "$(rc)" != 0 ] && ! grep -q "stop inkling" "$T/st/calls"; ok $? "run refuses a window shorter than 300 s"
+reset; FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/x FOXFIRE_PACK=/var/lib/foxfire/packs/p run run 3600 -- /bin/echo first-light
+[ "$(rc)" = 0 ] && [ "$(st inkling2-rtx.service)" = inactive ] && [ "$(st foxfire-fl.service)" = active ] && [ -e "$T/run/armed" ] && [ -e "$T/run/fl-started" ]
+ok $? "run: production stopped, FOXFIRE unit launched, window armed"
+first_dm=$(grep -n "unit=qwen4-window-deadman" "$T/st/calls" | head -1 | cut -d: -f1); first_w=$(grep -n "unit=foxfire-fl-watch" "$T/st/calls" | head -1 | cut -d: -f1)
+first_stop=$(grep -n "stop inkling" "$T/st/calls" | head -1 | cut -d: -f1); first_fl=$(grep -n "unit=foxfire-fl.service" "$T/st/calls" | head -1 | cut -d: -f1)
+[ "$first_dm" -lt "$first_stop" ] && [ "$first_w" -lt "$first_stop" ] && [ "$first_stop" -lt "$first_fl" ]
+ok $? "deadman and watcher are armed BEFORE production is stopped; FOXFIRE starts only after"
+grep -q -- "--property=RuntimeMaxSec=3600" "$T/st/fl.args" && grep -q -- "--property=KillSignal=SIGINT" "$T/st/fl.args" && grep -q -- "--property=ExecStopPost=+$SCRIPT restore-prod" "$T/st/fl.args"
+ok $? "FOXFIRE unit: hard runtime limit, SIGINT first, ExecStopPost restores production"
+grep -q -- "--setenv=FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/x" "$T/st/fl.args" && grep -q -- "--setenv=FOXFIRE_PACK=/var/lib/foxfire/packs/p" "$T/st/fl.args" && ! grep -q -- "--setenv=T_ST" "$T/st/fl.args"
+ok $? "the unit receives the plan's FOXFIRE_* variables and nothing else of the caller's environment"
+grep -q -- "-- $T/bin/flock-lease -n $T/lease /bin/echo first-light" "$T/st/fl.args"; ok $? "FOXFIRE takes the 5090 lease without waiting (flock -n) around the command"
+grep -q -- "--on-active=3660s" "$T/st/calls" && grep -q "mode=run" "$T/run/armed" && grep -q "record=$T/log/prod-record-" "$T/run/armed"
+ok $? "deadman at max+grace; production record path is in the armed state"
+# the run ends by itself: the watcher closes the window and verifies
+echo inactive > "$T/st/foxfire-fl.service.state"; echo 100 > "$T/st/gpu"
+UNIT_EXP=foxfire-fl.service run watch 3600
+[ "$(rc)" = 0 ] && [ "$(st inkling2-rtx.service)" = active ] && [ ! -e "$T/run/armed" ] && [ ! -e "$T/run/fl-started" ] && grep -q "verify: GET /v1/models answers" "$T/out" \
+  && grep -q "verify: 1 GPU process(es) belong to inkling2-rtx.service" "$T/out" && grep -q "reason=fl-ended" "$T/out"
+ok $? "run ended: watcher restores production, verifies GPU ownership and the endpoint, disarms"
+# failure and interruption paths
+reset; run run 3600 -- /bin/false; echo inactive > "$T/st/foxfire-fl.service.state"; echo 100 > "$T/st/gpu"; run restore-prod
+[ "$(st inkling2-rtx.service)" = active ]; ok $? "FOXFIRE command fails: ExecStopPost restore-prod brings production back"
+reset; run run 3600 -- /bin/sleep 9999; UNIT_EXP=foxfire-fl.service bash -c "$(cat "$T/st/deadman.cmd")" >/dev/null 2>&1
+[ "$(st inkling2-rtx.service)" = active ] && [ "$(st foxfire-fl.service)" = inactive ] && [ ! -e "$T/run/armed" ]
+ok $? "timeout/interruption with no operator: the deadman alone stops FOXFIRE and restores production"
+reset; touch "$T/st/fl_nostart"; run run 3600 -- /bin/true; [ "$(rc)" != 0 ] && [ "$(st inkling2-rtx.service)" = active ] && [ ! -e "$T/run/armed" ]
+ok $? "FOXFIRE unit cannot be started: production restored at once"
+reset; touch "$T/st/deadman_fail"; run run 3600 -- /bin/true; [ "$(rc)" != 0 ] && [ "$(st inkling2-rtx.service)" = active ] && ! grep -q "stop inkling" "$T/st/calls"
+ok $? "run: cannot arm the deadman, production is never stopped"
+reset; run run 3600 -- /bin/true; echo inactive > "$T/st/foxfire-fl.service.state"; echo 100 > "$T/st/gpu"; echo 9999 > "$T/st/gpu_pid"
+UNIT_EXP=foxfire-fl.service run watch 3600; [ "$(rc)" != 0 ] && grep -q "RESTORED BUT NOT VERIFIED" "$T/out" && grep -q "is not in inkling2-rtx.service" "$T/out"
+ok $? "restored but a GPU process outside production: reported as not verified"
+reset; run run 3600 -- /bin/true; echo inactive > "$T/st/foxfire-fl.service.state"; echo 100 > "$T/st/gpu"; touch "$T/st/prod_noendpoint"
+UNIT_EXP=foxfire-fl.service run watch 3600; [ "$(rc)" != 0 ] && grep -q "GET /v1/models failed" "$T/out"
+ok $? "restored but the production endpoint does not answer: reported as not verified"
 echo "passed $pass, failed $fail"; [ "$fail" = 0 ]

@@ -74,6 +74,8 @@ in
       { assertion = !(lib.hasPrefix "/home/" cfg.modelPath || lib.hasPrefix "/root/" cfg.modelPath); message = "services.qwen4-rtx-exp.modelPath must live outside /home and /root (ProtectHome)."; }
     ];
     environment.systemPackages = [ windowTool ];
+    # D3: the isolated FOXFIRE artifact hierarchy (staged runtime, packs, profile, repo checkout, run roots). Production's trees are not touched.
+    systemd.tmpfiles.rules = map (d: "d /var/lib/foxfire${d} 0750 ${cfg.user} ${cfg.group} -") [ "" "/repo" "/packs" "/engine" "/runs" "/stage" ];
     systemd.services.qwen4-rtx-exp = {
       description = "Qwen4-35B-A3B on RTX 5090 (Basalt) - EXPERIMENTAL";
       wantedBy = [ ];                       # never started at boot; a reboot returns the host to production only

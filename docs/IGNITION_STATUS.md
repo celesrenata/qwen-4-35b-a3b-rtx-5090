@@ -51,3 +51,6 @@ D1 to D4 in `docs/FIRST_LIGHT_AUTHORIZATION_PROPOSAL.md` (GPU host and who stops
 
 ## Next
 FL-01 on a host the owner names. Everything CPU-side that does not wait on a GPU has been done; the next milestone is real Qwen4 inference.
+
+## FIRST LIGHT readiness (after this status)
+The FL-01 plan as frozen here would not have run (wrong subcommand, no expert profile, stdout compared as bytes). It is corrected, with the build, staging, maintenance and authorization procedure, in `docs/FIRST_LIGHT_READINESS.md` and `docs/FL01_OWNER_AUTHORIZATION_REQUEST.md`; identities in `docs/CHECKPOINT_IDENTITIES.md`; IDX and MTP plans in `docs/IDX_MTP_WORKSTREAMS.md`. Nothing is authorized or executed.
