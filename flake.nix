@@ -29,6 +29,8 @@
       engine = mk { };
       # control series + patch 0002 (authoritative Qwen4 encoder in the server); Python-only change, not exposed to production
       engineServer = mk { patches = seriesPatches ./patches/basalt/series.server; pname = "basalt-qwen4-server"; };
+      # control series + 0002 + 0003 (opt-in BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS); unset, the engine dispatches as the control does
+      engineFp4 = mk { patches = seriesPatches ./patches/basalt/series.fp4; pname = "basalt-qwen4-fp4-candidate"; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -48,6 +50,7 @@
         basalt = engine;
         basalt-tests = engineTests;
         basalt-server = engineServer;
+        basalt-fp4-candidate = engineFp4;
         # A transient unit (the deadman timer, the watcher, ExecStopPost) has a minimal PATH: pin what the script calls so the
         # restore and its verification never depend on the caller's environment. nvidia-smi comes from the host's driver.
         window = pkgs.writeShellScriptBin "qwen4-window" ''

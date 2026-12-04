@@ -7,7 +7,7 @@ Base `0afc51f`, branch `wildfire`. Immutable: R0-Basalt `6dd4272a`, CUDA 13.3 en
 | Id | FEAT | Workstream | Depends on | Status |
 |----|------|-----------|-----------|--------|
 | WS-F | FEAT-001 | Authoritative encoder in the server (patch 0002), state record | none | completed |
-| WS-A | FEAT-002 | TENSORFIRE native FP4 dispatch | none | pending |
+| WS-A | FEAT-002 | TENSORFIRE native FP4 dispatch | none | completed |
 | WS-B | FEAT-003 | OVERDRIVE CUDA 13.5 static audit | none | pending |
 | WS-C | FEAT-004 | X-RAY Nsight tooling | none | pending |
 | WS-D | FEAT-005 | BASELINE and SPECTRE harness | none | pending |
@@ -27,6 +27,7 @@ Base `0afc51f`, branch `wildfire`. Immutable: R0-Basalt `6dd4272a`, CUDA 13.3 en
   with `"diagnostic": true`; `/tokenize` given `messages` returns the authoritative ids. Without the variable nothing changes.
   Flake output `basalt-server` (series `patches/basalt/series.server` = control series + 0002). Details: `docs/WILDFIRE_SERVER_CANDIDATE.md`.
 
+* **WS-A (FEAT-002).** `docs/TENSORFIRE_DISPATCH_REPORT.md`. The native NVFP4 prompt-expert path (`prefill::fp4`) exists and is linked; it is chosen when the prompt chunk has at least 1024 tokens (`prefill/experts.hpp:100-101`, `layout.hpp:62`). FIRST LIGHT used `--prefill 256`, so it could not reach it. `window_gemm_nvfp4.cu` is a BF16 window GEMM for dense models, not linked into qwen4exp. Opt-in candidate: patch 0003 (`BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS`, series `patches/basalt/series.fp4`, flake `basalt-fp4-candidate`, built on gremlin-1, `bin/basalt` SHA-256 `40f4991c...`); device SASS identical to the control (3752 functions, 10 native E2M1 OMMA). NVFP4 activations cost about 8 to 10 percent relative L2 per GEMM against 0.5 to 1.1 percent for q8_1 (`results/wildfire/fp4_act_error.json`). Spec `recipes/foxfire/wildfire/wf-07-fp4-dispatch-candidate.yaml` is prepared, not run. Later steps need: the candidate store path is `/nix/store/iaj996pabhasjgv6am6zbkph8f0kjm8n-basalt-qwen4-fp4-candidate-0.6.2` on gremlin-1 (stage it with the closure tooling before any GPU window); the kernel microbenchmark harness does not exist (`tools/wildfire/fp4_microbench_spec.json` is a spec only).
 ## Failed attempts
 None.
 
