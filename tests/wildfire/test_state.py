@@ -34,9 +34,11 @@ def test_bad_status_unknown_dependency_and_missing_evidence_are_reported(tmp_pat
 
 
 def test_cycle_and_blocker_without_workstream_are_reported(tmp_path):
+    index = {}
     def mutate(s):
+        index["n"] = len(s["blockers"])           # recorded blockers come first; the malformed one is appended after them
         s["workstreams"]["WS-A"]["depends_on"] = ["WS-B"]
         s["workstreams"]["WS-B"]["depends_on"] = ["WS-A"]
         s["blockers"].append({"what": "x"})
     problems = "\n".join(state.validate(_write(tmp_path, mutate)))
-    assert "dependency cycle" in problems and "blockers[0]" in problems
+    assert "dependency cycle" in problems and f"blockers[{index['n']}]" in problems
