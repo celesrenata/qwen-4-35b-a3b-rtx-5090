@@ -44,8 +44,11 @@ PROMPT_TOKENS = {"8K": 7663, "16K": 15799, "32K": 32250}           # results/wil
 MIN_CHUNKS = 3                                                       # a sweep prompt holds at least this many chunks
 CONTEXT = {"8K": 8192, "16K": 16384, "32K": 32768}
 EXPECT = ["experts live in VRAM", "session is up", "prompt experts", "fused flat NVFP4", "MMQ|mmq", "NVFP4|nvfp4"]
-HOST = {"hostname": "esnixi", "nixos_generation": 485, "nixos_system": "/nix/store/vhvk2l7ywk5phbx92glbbacm4wjk2ikk-nixos-system-esnixi-27.05.20261201.c555305",
-        "nvidia_driver": "620.85.02", "kernel": "7.3.7", "recorded": "2026-12-04, after the owner's reboot into generation 485 (owner confirmed as the baseline)"}
+HOST = {"hostname": "esnixi", "booted_nixos_generation": 485, "booted_system": "/nix/store/vhvk2l7ywk5phbx92glbbacm4wjk2ikk-nixos-system-esnixi-27.05.20261201.c555305",
+        "current_nixos_generation": 487, "current_system": "/nix/store/5456gnsknnsmda803sbymkzn0mzvb2ij-nixos-system-esnixi-27.05.20261201.c555305",
+        "nvidia_driver": "620.85.02", "kernel": "7.3.7", "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
+        "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline) and switched live to 487 at 13:34; "
+                    "plan hashes do not depend on the generation, the window records production identity at T0"}
 MEASURED = {"stop_s": [4, 3, 4], "restore_verify_s": [3, 3, 6], "outage_s": [12, 54, 67], "freeze_s_approx": 27, "warm_load_step_s": 17.8,
             "first_use_prefill_ms": 11780, "decode_tok_s": [258, 251], "source": "results/firstlight/fl-01-r2/window/outage-*.txt, docs/FL01_RESULTS.md"}
 
