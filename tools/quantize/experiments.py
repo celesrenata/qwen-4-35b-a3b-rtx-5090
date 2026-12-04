@@ -1,0 +1,186 @@
+"""Prepared GPU_Experiment specs and their CPU-side dry run (task 13.1; requirements 14.4, 14.5, 15.1, 15.4).
+
+Specs live in ``recipes/foxfire/experiments/*.yaml``. The dry run is CPU-only: it resolves every input
+(pins against pins/PINS.md, files on disk), validates every recipe step against the recipe registry and
+checks the budgets, recovery mechanism and acceptance criteria. It never imports torch or touches a GPU.
+
+``execute`` is the only entry point that could start a GPU_Experiment. It calls ``require_authorization``
+before anything else and, once authorized, still refuses to run in this CPU-only toolkit build.
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+from foxfire_quantize import pins
+from foxfire_quantize.ledger import DEFAULT_LEDGER_PATH, REPO_ROOT, require_authorization
+from foxfire_quantize.recipe_runner import RECIPES
+
+EXPERIMENTS_DIR = REPO_ROOT / "recipes" / "foxfire" / "experiments"
+RTX_5090_GIB = 32
+BUDGET_KEYS = ("gpu_memory_gib", "host_memory_gib", "nvme_gib", "wall_time_hours")
+RECOVERY_KEYS = ("mechanism", "checkpoint_dir", "resume_command")
+STEP_ACTIONS = ("check_resources", "load_bf16_source", "calibrate", "quantize", "export_bundle", "validate_reload")
+
+
+class ExperimentSpecError(ValueError):
+    """The spec is malformed or an input does not resolve."""
+
+
+class GpuExecutionUnavailableError(RuntimeError):
+    """Authorization exists, but GPU execution is not implemented in this CPU-only toolkit build."""
+
+
+@dataclass
+class DryRunReport:
+    experiment: str
+    errors: list[str] = field(default_factory=list)
+    resolved: list[str] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+def load_spec(path: str | Path) -> dict[str, Any]:
+    import yaml  # noqa: PLC0415
+    spec = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(spec, dict):
+        raise ExperimentSpecError(f"{path}: spec must be a mapping")
+    return spec
+
+
+def list_specs(directory: str | Path = EXPERIMENTS_DIR) -> list[Path]:
+    return sorted(Path(directory).glob("*.yaml"))
+
+
+def _check_budgets(spec: Mapping[str, Any], errors: list[str]) -> None:
+    budgets = spec.get("budgets")
+    if not isinstance(budgets, dict):
+        errors.append("budgets: missing")
+        return
+    for key in BUDGET_KEYS:
+        v = budgets.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+            errors.append(f"budgets.{key}: must be a positive number")
+    gpu = budgets.get("gpu_memory_gib")
+    if isinstance(gpu, (int, float)) and not isinstance(gpu, bool) and gpu > RTX_5090_GIB:
+        errors.append(f"budgets.gpu_memory_gib: {gpu} exceeds the RTX 5090's {RTX_5090_GIB} GiB")
+
+
+def _check_inputs(spec: Mapping[str, Any], root: Path, pins_path: Path | None, report: DryRunReport) -> None:
+    inputs = spec.get("inputs")
+    if not isinstance(inputs, list) or not inputs:
+        report.errors.append("inputs: must be a non-empty list")
+        return
+    for i, item in enumerate(inputs):
+        kind = item.get("kind") if isinstance(item, dict) else None
+        if kind == "pin":
+            name, sha = item.get("name"), item.get("sha")
+            try:
+                pins.verify_pin(name, sha, pins_path=pins_path)
+                report.resolved.append(f"pin {name}@{sha}")
+            except pins.PinMismatchError as e:
+                report.errors.append(f"inputs[{i}]: {e}")
+        elif kind == "file":
+            path = item.get("path")
+            if not path or not (root / path).is_file():
+                report.errors.append(f"inputs[{i}]: file {path!r} does not resolve under {root}")
+            else:
+                report.resolved.append(f"file {path}")
+        else:
+            report.errors.append(f"inputs[{i}]: unknown kind {kind!r}")
+
+
+def _check_steps(spec: Mapping[str, Any], errors: list[str]) -> None:
+    steps = spec.get("steps")
+    if not isinstance(steps, list) or not steps:
+        errors.append("steps: must be a non-empty list")
+        return
+    actions = []
+    for i, step in enumerate(steps):
+        action = step.get("action") if isinstance(step, dict) else None
+        if action not in STEP_ACTIONS:
+            errors.append(f"steps[{i}]: unknown action {action!r}")
+            continue
+        actions.append(action)
+        if action == "quantize":
+            recipe = step.get("recipe")
+            if recipe not in RECIPES:
+                errors.append(f"steps[{i}]: unknown recipe {recipe!r}")
+            elif recipe != spec.get("recipe"):
+                errors.append(f"steps[{i}]: recipe {recipe!r} differs from experiment recipe {spec.get('recipe')!r}")
+    if "quantize" not in actions:
+        errors.append("steps: no quantize step")
+    elif "load_bf16_source" not in actions or actions.index("load_bf16_source") > actions.index("quantize"):
+        errors.append("steps: load_bf16_source must precede quantize")
+    if actions and actions[0] != "check_resources":
+        errors.append("steps: first step must be check_resources")
+
+
+def dry_run(spec: Mapping[str, Any] | str | Path, root: Path = REPO_ROOT,
+            pins_path: Path | None = None) -> DryRunReport:
+    """Validate a spec on the CPU. Allocates no GPU, imports no GPU library, runs no recipe."""
+    if not isinstance(spec, Mapping):
+        spec = load_spec(spec)
+    report = DryRunReport(str(spec.get("id", "<unnamed>")))
+    errors = report.errors
+    if not spec.get("id"):
+        errors.append("id: missing")
+    recipe = spec.get("recipe")
+    adapter = RECIPES.get(recipe)
+    if adapter is None:
+        errors.append(f"recipe: unknown recipe {recipe!r}")
+    elif spec.get("authorization_step") != adapter.auth_step:
+        errors.append(f"authorization_step: expected {adapter.auth_step!r}, got {spec.get('authorization_step')!r}")
+    _check_budgets(spec, errors)
+    _check_inputs(spec, root, pins_path, report)
+    _check_steps(spec, errors)
+    recovery = spec.get("recovery")
+    if not isinstance(recovery, dict) or any(not recovery.get(k) for k in RECOVERY_KEYS):
+        errors.append(f"recovery: needs {', '.join(RECOVERY_KEYS)}")
+    acceptance = spec.get("acceptance")
+    if not isinstance(acceptance, list) or not acceptance or not all(isinstance(a, str) and a.strip() for a in acceptance):
+        errors.append("acceptance: needs at least one non-empty criterion")
+    return report
+
+
+def execute(spec: Mapping[str, Any] | str | Path, ledger_path: str | Path = DEFAULT_LEDGER_PATH) -> None:
+    """Entry point for running a GPU_Experiment. Authorization is checked before anything else (14.5)."""
+    if not isinstance(spec, Mapping):
+        spec = load_spec(spec)
+    require_authorization(str(spec.get("authorization_step", "")), ledger_path)
+    raise GpuExecutionUnavailableError(
+        f"experiment {spec.get('id')!r} is authorized, but GPU execution is not implemented in this CPU-only toolkit")
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    dr = sub.add_parser("dry-run", help="validate specs on the CPU (default: all)")
+    dr.add_argument("specs", nargs="*")
+    ex = sub.add_parser("execute", help="run a GPU_Experiment (requires an Authorized_Action)")
+    ex.add_argument("spec")
+    args = ap.parse_args(argv)
+    if args.cmd == "dry-run":
+        paths = [Path(s) for s in args.specs] or list_specs()
+        bad = 0
+        for p in paths:
+            rep = dry_run(p)
+            print(f"{'OK  ' if rep.ok else 'FAIL'} {rep.experiment}")
+            for e in rep.errors:
+                print(f"     {e}")
+            bad += not rep.ok
+        return 1 if bad else 0
+    path = Path(args.spec)
+    if not path.exists():
+        path = EXPERIMENTS_DIR / (args.spec if args.spec.endswith(".yaml") else args.spec + ".yaml")
+    execute(path)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

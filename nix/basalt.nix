@@ -1,0 +1,46 @@
+# Basalt (jesdga95/basalt, MIT) built for the qwen4exp model only (Qwen4-35B-A3B runs on the Flash-Next engine), sm_120.
+# Modelled on inkling-2-mini-rtx-5090/nix/basalt.nix. The build runs in the nix sandbox, which has no /dev/nvidia*:
+# it touches no GPU. `withTests` builds the parity programs (shipped, never run by the build).
+{ lib, stdenv, cmake, ninja, cuda, src, patches ? [ ], withTests ? false, pname ? "basalt-qwen4", jobs ? 8 }:
+stdenv.mkDerivation {
+  inherit pname src patches;
+  version = "0.6.2"; # CMakeLists.txt project() at the pinned rev
+  nativeBuildInputs = [ cmake ninja cuda.cuda_nvcc ];
+  # libcublas: tools/vision links CUDA::cublas (Inkling's build hit a configure error without it)
+  buildInputs = [ cuda.cuda_cudart (lib.getOutput "static" cuda.cuda_cudart) cuda.libcublas ];
+  cmakeFlags = [
+    "-GNinja"
+    "-DBASALT_MODELS=qwen4exp" # required by cmake/models.cmake (no default); leaves the other models out
+    "-DCMAKE_CUDA_ARCHITECTURES=120"
+    "-DCMAKE_BUILD_TYPE=Release"
+    "-DBUILD_TESTING=${if withTests then "ON" else "OFF"}"
+  ];
+  enableParallelBuilding = true;
+  # Bound compile parallelism: this derivation may be built on the production host, where Inkling serves requests.
+  ninjaFlags = [ "-j${toString jobs}" ];
+  # Only the `cpu` label (no GPU or driver needed). platform_cpu_test and model_layering cannot run in the sandbox
+  # (they read /sys/devices/system/cpu and `git ls-files`), the same two exclusions as the Inkling build.
+  doCheck = withTests;
+  checkPhase = ''
+    runHook preCheck
+    ctest -L cpu -E '^(platform_cpu_test|model_layering)$' --output-on-failure -j1
+    runHook postCheck
+  '';
+  # basalt_ship_to_bin puts the executables in <source>/bin; the engine finds data/ and sibling programs relative to bin/.
+  installPhase = ''
+    runHook preInstall
+    mkdir -p $out
+    cp -r "$NIX_BUILD_TOP/$sourceRoot/bin" $out/bin
+    cp -r "$NIX_BUILD_TOP/$sourceRoot"/{data,serve,tools,requirements.txt,LICENSE} $out/
+    ${lib.optionalString withTests ''
+      find . -maxdepth 3 -type f -executable \( -name 'qwen4exp_*' -o -name platform_cpu_test \) -exec cp {} $out/bin/ \;
+    ''}
+    runHook postInstall
+  '';
+  meta = {
+    description = "Basalt inference engine, qwen4exp (Qwen4-35B-A3B) only, sm_120";
+    homepage = "https://github.com/jesdga95/basalt";
+    license = lib.licenses.mit;
+    platforms = [ "x86_64-linux" ];
+  };
+}

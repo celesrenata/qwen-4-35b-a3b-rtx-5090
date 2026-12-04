@@ -1,0 +1,31 @@
+# GPU_Experiment spec (prepared only). Never run without an Authorized_Action in the Execution_Ledger.
+id: exp-modelopt-autoquantize
+description: ModelOpt AutoQuantize mixed NVFP4/FP8 search
+recipe: modelopt_autoquantize
+authorization_step: gpu:modelopt_autoquantize
+inputs:
+  - {kind: pin, name: Qwen/Qwen4-35B-A3B, sha: c06f0c19d9411aba77f8d5948f69ae825c7161cb}
+  - {kind: pin, name: NVIDIA/Model-Optimizer, sha: 3ef84ecd95b4ffa8fa8f972b2dde8231ca0fe8e2}
+  - {kind: file, path: docs/QUANTIZER_COMPATIBILITY.md}
+  - {kind: file, path: docs/CALIBRATION_PLAN.md}
+steps:
+  - {name: preflight, action: check_resources}
+  - {name: load_source, action: load_bf16_source}
+  - {name: calibrate, action: calibrate}
+  - {name: quantize, action: quantize, recipe: modelopt_autoquantize}
+  - {name: export, action: export_bundle}
+  - {name: validate, action: validate_reload}
+budgets:
+  gpu_memory_gib: 30
+  host_memory_gib: 128
+  nvme_gib: 300
+  wall_time_hours: 12
+recovery:
+  mechanism: layerwise checkpoint with resume
+  checkpoint_dir: work/experiments/exp-modelopt-autoquantize/layers
+  resume_command: python -m foxfire_quantize.experiments execute exp-modelopt-autoquantize
+  integrity: per-layer sha256 recorded in state.json
+acceptance:
+  - export/reload validation passes with zero tensor-name or shape mismatches
+  - numerical qualification report is generated and shows no regression against the RTN control
+  - peak GPU memory stays at or below the gpu_memory_gib budget
