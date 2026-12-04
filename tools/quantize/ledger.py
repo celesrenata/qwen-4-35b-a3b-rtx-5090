@@ -91,10 +91,17 @@ def record_authorization(
     approved_by: str,
     note: str = "",
     ledger_path: str | Path = DEFAULT_LEDGER_PATH,
+    *,
+    experiment_id: str | None = None,
+    plan_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Append an Authorized_Action for `step`. Only call on explicit user approval."""
+    """Append an Authorized_Action for `step`. Only call on explicit user approval.
+    With `experiment_id` and `plan_sha256` the authorization is scoped: it covers exactly that frozen plan, once
+    (see require_scoped_authorization). Without them it is the legacy step-wide form."""
     if not step or not approved_by:
         raise ValueError("step and approved_by are required")
+    if (experiment_id is None) != (plan_sha256 is None):
+        raise ValueError("experiment_id and plan_sha256 go together")
     entry = {
         "kind": "authorization",
         "timestamp": _now(),
@@ -102,6 +109,8 @@ def record_authorization(
         "approved_by": approved_by,
         "note": note,
     }
+    if experiment_id is not None:
+        entry.update(experiment_id=experiment_id, plan_sha256=plan_sha256, single_use=True)
     _append(Path(ledger_path), entry)
     return entry
 
@@ -125,3 +134,32 @@ def require_authorization(step: str, ledger_path: str | Path = DEFAULT_LEDGER_PA
     raise AuthorizationRequiredError(
         f"no Authorized_Action recorded in the Execution_Ledger for step {step!r}"
     )
+
+
+def require_scoped_authorization(step: str, experiment_id: str, plan_sha256: str,
+                                 ledger_path: str | Path = DEFAULT_LEDGER_PATH) -> dict[str, Any]:
+    """Return the unconsumed single-use authorization for exactly this step, experiment and frozen plan hash.
+    Authorizing experiment A never covers experiment B, a changed plan of A, or a second run of A.
+    Step-wide (unscoped) authorizations do not satisfy this check."""
+    entries = read_entries(ledger_path)
+    consumed = {(e.get("authorization_timestamp"), e.get("plan_sha256")) for e in entries if e.get("kind") == "consumption"}
+    saw_other_plan = False
+    for entry in reversed(entries):
+        if entry.get("kind") != "authorization" or entry.get("step") != step or entry.get("experiment_id") != experiment_id:
+            continue
+        if entry.get("plan_sha256") != plan_sha256:
+            saw_other_plan = True
+            continue
+        if (entry["timestamp"], plan_sha256) in consumed:
+            continue
+        return entry
+    why = "the frozen plan differs from the one authorized" if saw_other_plan else "no unconsumed authorization for this experiment"
+    raise AuthorizationRequiredError(f"step {step!r}, experiment {experiment_id!r}: {why}")
+
+
+def consume_authorization(entry: Mapping[str, Any], ledger_path: str | Path = DEFAULT_LEDGER_PATH) -> dict[str, Any]:
+    """Mark a scoped authorization as used. Call after verification and before the first side effect."""
+    rec = {"kind": "consumption", "timestamp": _now(), "authorization_timestamp": entry["timestamp"], "step": entry["step"],
+           "experiment_id": entry["experiment_id"], "plan_sha256": entry["plan_sha256"]}
+    _append(Path(ledger_path), rec)
+    return rec

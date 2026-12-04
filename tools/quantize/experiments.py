@@ -4,13 +4,15 @@ Specs live in ``recipes/foxfire/experiments/*.yaml``. The dry run is CPU-only: i
 (pins against pins/PINS.md, files on disk), validates every recipe step against the recipe registry and
 checks the budgets, recovery mechanism and acceptance criteria. It never imports torch or touches a GPU.
 
-``execute`` is the only entry point that could start a GPU_Experiment. It calls ``require_authorization``
-before anything else and, once authorized, still refuses to run in this CPU-only toolkit build.
+``execute`` is the only entry point that could start an experiment. A spec with ``commands`` is frozen and run by
+``executor`` (CPU directly; GPU only under a scoped single-use authorization for that exact plan). A legacy step-list spec
+checks its step authorization and then refuses, because it carries nothing executable.
 """
 from __future__ import annotations
 
 import argparse
 import sys
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -148,15 +150,20 @@ def dry_run(spec: Mapping[str, Any] | str | Path, root: Path = REPO_ROOT,
     return report
 
 
-def execute(spec: Mapping[str, Any] | str | Path, ledger_path: str | Path = DEFAULT_LEDGER_PATH) -> None:
-    """Entry point for running a GPU_Experiment. Authorization is checked before anything else (14.5)."""
+def execute(spec: Mapping[str, Any] | str | Path, ledger_path: str | Path = DEFAULT_LEDGER_PATH, run_dir: str | Path | None = None):
+    """Run a prepared experiment. A spec with `commands` goes to the executor: CPU specs run directly, GPU specs only with a
+    scoped single-use authorization for exactly that frozen plan (14.5). A legacy spec (step list, no commands) still checks
+    its step authorization first and then refuses, because it carries nothing executable."""
+    from foxfire_quantize import executor  # noqa: PLC0415
     if not isinstance(spec, Mapping):
         spec = load_spec(spec)
+    if spec.get("commands"):
+        rd = Path(run_dir) if run_dir else REPO_ROOT / "results" / "experiments" / str(spec.get("id")) / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+        runner = executor.execute_cpu if spec.get("backend", "gpu") == "cpu" else executor.execute_gpu
+        return runner(spec, run_dir=rd, ledger_path=ledger_path)
     require_authorization(str(spec.get("authorization_step", "")), ledger_path)
     raise GpuExecutionUnavailableError(
-        f"experiment {spec.get('id')!r} is authorized, but GPU execution is not implemented in this CPU-only toolkit")
-
-
+        f"experiment {spec.get('id')!r} has no frozen `commands` (legacy step list); add commands to make it executable")
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
