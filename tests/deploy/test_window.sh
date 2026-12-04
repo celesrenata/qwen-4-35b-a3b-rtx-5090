@@ -244,4 +244,9 @@ run watch; [ "$(st inkling2-rtx.service)" = active ] && grep -q "run controller 
 ok $? "watcher: the controller died after stopping production and before launching: production restored at once"
 reset; run run 3600 -- /bin/echo x; t0=$(grep "^t0=" "$T/run/armed" | cut -d= -f2); dm=$(grep "^deadman_at=" "$T/run/armed" | cut -d= -f2); fe=$(grep "^fl_end=" "$T/run/armed" | cut -d= -f2)
 [ $((fe + 30)) = "$dm" ] && [ $((dm + 180)) = $((t0 + 3600)) ]; ok $? "budget arithmetic: run end + kill = deadman time; deadman + restore = deadline"
+# nixpkgs' non-interactive bash has no `compgen` (no programmable completion): the plan variables must still reach the unit
+echo 'enable -n compgen 2>/dev/null || true' > "$T/nocompgen"
+reset; rm -rf "$T/rw/r4"; BASH_ENV=$T/nocompgen FOXFIRE_RUN_ROOT=$T/rw/r4 FOXFIRE_PACK=/p run run 3600 -- /bin/echo x
+[ "$(rc)" = 0 ] && grep -q -- "--setenv=FOXFIRE_RUN_ROOT=$T/rw/r4" "$T/st/fl.args" && grep -q -- "--setenv=FOXFIRE_PACK=/p" "$T/st/fl.args" && ! grep -q "command not found" "$T/out"
+ok $? "FOXFIRE_* reach the unit on a bash without compgen (the FIRST LIGHT attempt-1 defect)"
 echo "passed $pass, failed $fail"; [ "$fail" = 0 ]
