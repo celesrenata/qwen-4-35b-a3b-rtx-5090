@@ -1,0 +1,316 @@
+# WILDFIRE experiment (prepared only, never run by tests). Needs its own scoped authorization for its exact frozen plan.
+# Engine: .#basalt (control, CUDA 13.3, 2a4a5a79). Profilers: .#nsight-closure (pins/nsight.lock).
+# TEMPLATE: not frozen; needs stage-1 output (FOXFIRE_NCU_KERNEL_REGEX).
+id: wf-08-ncu-stage2
+description: 'X-RAY stage 2 TEMPLATE: Nsight Compute on the kernels stage 1 ranked highest (kernel filter from report.py select-for-ncu), kernel replay with bounded launch counts, clocks left unchanged'
+backend: gpu
+target: local
+authorization_step: gpu:wf-08-ncu-stage2
+variables:
+- FOXFIRE_ENGINE_BIN
+- FOXFIRE_ENGINE_ROOT
+- FOXFIRE_CLOSURE_MANIFEST
+- FOXFIRE_PACK
+- FOXFIRE_PY
+- FOXFIRE_RUN_ROOT
+- FOXFIRE_NCU_BIN
+- FOXFIRE_NCU_ROOT
+- FOXFIRE_NCU_KERNEL_REGEX
+dependency_locks:
+- pins/radixark-repro.lock
+- pins/foxfire-candidate.lock
+- pins/basalt.lock
+inputs:
+- kind: file
+  path: results/firstlight/prompts.json
+- kind: file
+  path: ${FOXFIRE_PACK}
+- kind: file
+  path: results/firstlight/expert-profile-qwen4exp-40x256.prof
+- kind: tree
+  path: ${FOXFIRE_ENGINE_ROOT}
+- kind: file
+  path: ${FOXFIRE_CLOSURE_MANIFEST}
+- kind: file
+  path: tools/firstlight/fl_step.py
+- kind: file
+  path: tools/firstlight/serve_probe.py
+- kind: file
+  path: tools/firstlight/validate.py
+- kind: file
+  path: tools/quantize/executor.py
+- kind: file
+  path: tools/quantize/experiments.py
+- kind: file
+  path: tools/quantize/ledger.py
+- kind: file
+  path: tools/foxfire_env.py
+- kind: file
+  path: results/firstlight/ids/ramp_1024.txt
+- kind: file
+  path: results/firstlight/ids/greedy_short.txt
+- kind: tree
+  path: ${FOXFIRE_NCU_ROOT}
+write_prefixes:
+- ${FOXFIRE_RUN_ROOT}
+budgets:
+  gpu_memory_gib: 31
+  host_memory_gib: 48
+  nvme_gib: 5
+  wall_time_hours: 1.0
+commands:
+- id: ncu_version
+  argv:
+  - ${FOXFIRE_NCU_BIN}
+  - --version
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 60
+- id: ncu_prefill
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - ncu_prefill
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_prefill.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_prefill.stderr
+  - --expect
+  - nvfp4|NVFP4
+  - --expect
+  - ple|PLE
+  - --expect
+  - gdn|GDN
+  - --expect
+  - qsa|QSA
+  - --expect
+  - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
+  - --
+  - ${FOXFIRE_NCU_BIN}
+  - --replay-mode
+  - kernel
+  - --clock-control
+  - none
+  - --cache-control
+  - all
+  - --kernel-name
+  - ${FOXFIRE_NCU_KERNEL_REGEX}
+  - --kernel-name-base
+  - function
+  - --launch-skip
+  - '20'
+  - --launch-count
+  - '40'
+  - --target-processes
+  - all
+  - --force-overwrite
+  - -o
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_prefill
+  - --section
+  - LaunchStats
+  - --section
+  - Occupancy
+  - --section
+  - SpeedOfLight
+  - --section
+  - MemoryWorkloadAnalysis
+  - --section
+  - SourceCounters
+  - --section
+  - WorkloadDistribution
+  - --metrics
+  - gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__t_sector_hit_rate.pct,lts__t_sector_hit_rate.pct,sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed,sm__inst_executed_pipe_tensor_subpipe_imma.sum,sm__inst_executed_pipe_tensor_subpipe_hmma.sum,sm__warps_active.avg.pct_of_peak_sustained_active,l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum,l1tex__t_bytes_pipe_lsu_mem_local_op_st.sum,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio,smsp__issue_active.avg.pct_of_peak_sustained_active,smsp__thread_inst_executed_per_inst_executed.ratio,smsp__inst_executed.sum
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/firstlight/ids/ramp_1024.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '2'
+  - --prefill
+  - '256'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '1'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 900
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_prefill.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_prefill.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_prefill.stdout.gpu.jsonl
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_prefill.ncu-rep
+- id: ncu_decode
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - ncu_decode
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_decode.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_decode.stderr
+  - --expect
+  - nvfp4|NVFP4
+  - --expect
+  - ple|PLE
+  - --expect
+  - gdn|GDN
+  - --expect
+  - qsa|QSA
+  - --expect
+  - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
+  - --
+  - ${FOXFIRE_NCU_BIN}
+  - --replay-mode
+  - kernel
+  - --clock-control
+  - none
+  - --cache-control
+  - all
+  - --kernel-name
+  - ${FOXFIRE_NCU_KERNEL_REGEX}
+  - --kernel-name-base
+  - function
+  - --launch-skip
+  - '400'
+  - --launch-count
+  - '60'
+  - --target-processes
+  - all
+  - --force-overwrite
+  - -o
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_decode
+  - --section
+  - LaunchStats
+  - --section
+  - Occupancy
+  - --section
+  - SpeedOfLight
+  - --section
+  - MemoryWorkloadAnalysis
+  - --section
+  - SourceCounters
+  - --section
+  - WorkloadDistribution
+  - --metrics
+  - gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__t_sector_hit_rate.pct,lts__t_sector_hit_rate.pct,sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed,sm__inst_executed_pipe_tensor_subpipe_imma.sum,sm__inst_executed_pipe_tensor_subpipe_hmma.sum,sm__warps_active.avg.pct_of_peak_sustained_active,l1tex__t_bytes_pipe_lsu_mem_local_op_ld.sum,l1tex__t_bytes_pipe_lsu_mem_local_op_st.sum,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio,smsp__issue_active.avg.pct_of_peak_sustained_active,smsp__thread_inst_executed_per_inst_executed.ratio,smsp__inst_executed.sum
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/firstlight/ids/greedy_short.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '2'
+  - --prefill
+  - '256'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '64'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 900
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_decode.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_decode.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_decode.stdout.gpu.jsonl
+  - ${FOXFIRE_RUN_ROOT}/wf-08-ncu-stage2/ncu_decode.ncu-rep
+measurements:
+- FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py
+recovery:
+  mechanism: no persistent state; a failed or interrupted run leaves only logs under FOXFIRE_RUN_ROOT
+  checkpoint_dir: ${FOXFIRE_RUN_ROOT}
+  resume_command: re-freeze and re-authorize; there is no resume
+acceptance:
+- every step exits 0
+- each profiled step leaves a .ncu-rep that `ncu --csv --page raw -i` exports and report.py ncu parses
+- requested metrics are classified present / not_collected / not_applicable per kernel
+- ncu durations are instrumented (serialised kernel replay) and are never compared with production timings
+template:
+  frozen: false
+  requires: results of wf-05-nsys-stage1 (tools/wildfire/nsight/report.py nsys, then select-for-ncu)
+  fill: FOXFIRE_NCU_KERNEL_REGEX = the `regex` field printed by select-for-ncu; re-freeze with executor.freeze, then a scoped authorization for that plan_sha256
+run_dir: ${FOXFIRE_RUN_ROOT}/executor
+ledger: docs/QUANTIZATION_EXECUTION_LEDGER.md
