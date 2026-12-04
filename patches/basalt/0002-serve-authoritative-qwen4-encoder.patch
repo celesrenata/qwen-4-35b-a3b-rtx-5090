@@ -1,0 +1,171 @@
+diff --git a/serve/handler.py b/serve/handler.py
+index a6b3f1c..323c8b3 100644
+--- a/serve/handler.py
++++ b/serve/handler.py
+@@ -1444,6 +1444,10 @@ def make_handler(target: Service | Router):
+         def _tokenize(self, req):
+             """llama.cpp's /tokenize: the model's token ids for `content`, special-token text read as its token unless
+             `parse_special` is false."""
++            if self.svc.authoritative is not None and "messages" in req:      # the prompt ids a chat request would send
++                messages, tools, kw = openai_to_messages(req)
++                self._json(200, {"tokens": self.svc.authoritative_ids(messages, tools, self.svc.thinking_kwargs(kw)), "authoritative": True})
++                return
+             content, parse = req.get("content"), req.get("parse_special", True)
+             if not isinstance(content, str):
+                 raise ValueError("content: a string")
+@@ -1468,6 +1472,10 @@ def make_handler(target: Service | Router):
+             messages, tools, kw = openai_to_messages(req)
+             tools, _ = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)
+             prompt, _ = self.svc.render_text(messages, tools, self.svc.thinking_kwargs(kw))
++            if self.svc.authoritative is not None:      # the template is not what the model is sent
++                self._json(200, {"prompt": prompt, "diagnostic": True,
++                                 "note": "diagnostic only: chat requests use the checkpoint's encoder (authoritative), not this template"})
++                return
+             self._json(200, {"prompt": prompt})
+ 
+         def _count_tokens(self, req):
+diff --git a/serve/qwen4_authoritative.py b/serve/qwen4_authoritative.py
+new file mode 100644
+index 0000000..1e536a4
+--- /dev/null
++++ b/serve/qwen4_authoritative.py
+@@ -0,0 +1,83 @@
++"""Authoritative Qwen4 prompt rendering for a server (CPU only). Vendored from tools/firstlight/qwen4_prompt_adapter.py (WILDFIRE).
++Opt-in: the server uses it only when BASALT_QWEN4_ENCODER_DIR names a checkpoint directory holding encoding_qwen4.py.
++
++The checkpoint's `encoding_qwen4.py` defines the prompt. This adapter is the thin layer a server needs on top of it: it maps an
++OpenAI-style chat request to the encoder's arguments, and tokenises segment by segment so that user data can never become a control
++token. It adds no text of its own. What it refuses to do:
++
++* render to one string and tokenise with special tokens enabled (what a Jinja template path does): a user message containing
++  `<|im_end|>` would then close the turn. The encoder tags each protocol delimiter `allow_special=True` and all data
++  `allow_special=False`; this adapter tokenises each segment under its own flag.
++* default the reasoning effort. The encoder maps (enable_thinking, reasoning_effort) to one of xhigh, high, low, off
++  (`THINKING_MAPPING`); no value means `high`. Unsupported values and conflicting settings raise, they are not corrected.
++  Basalt's `serve/chat_template.jinja` instead defaults to `xhigh`, rewrites `high` to `xhigh` and speaks of `medium`, which Qwen4 does not have.
++* let `response_format` change the prompt. The encoder has no structured-output text; a server enforces a schema by constrained
++  decoding. The adapter accepts the field and returns it as `constraint` for the server to apply.
++
++`tokenize_segment(text, allow_special)` is supplied by the caller (the pack's tokenizer in the server, tiktoken in the parity test).
++"""
++from __future__ import annotations
++
++import hashlib
++import importlib.util
++import pathlib
++import sys
++from dataclasses import dataclass, field
++from typing import Any, Callable, Mapping
++
++ENCODER_FILE = "encoding_qwen4.py"
++KNOWN_REQUEST_KEYS = {"messages", "tools", "reasoning_effort", "enable_thinking", "preserve_thinking", "chat_template_kwargs",
++                      "add_generation_prompt", "response_format", "tool_choice", "model", "stream", "max_tokens", "temperature"}
++
++
++@dataclass(frozen=True)
++class Rendered:
++    ids: list[int]
++    text: str
++    effective_reasoning_effort: str | None
++    constraint: Mapping[str, Any] | None = None
++    encoder_sha256: str = field(default="", compare=False)
++
++
++class Qwen4PromptAdapter:
++    def __init__(self, checkpoint_dir: str | pathlib.Path, tokenize_segment: Callable[..., list[int]]):
++        path = pathlib.Path(checkpoint_dir) / ENCODER_FILE
++        spec = importlib.util.spec_from_file_location("encoding_qwen4_authoritative", path)
++        mod = importlib.util.module_from_spec(spec)
++        sys.modules[spec.name] = mod          # dataclasses in the encoder resolve their own module by name
++        spec.loader.exec_module(mod)
++        self._mod = mod
++        self.encoder_sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
++
++        class _Tok:
++            def tokenize_segment(self, text, allow_special=False):
++                return tokenize_segment(text, allow_special=allow_special)
++
++            def decode(self, ids, **kw):
++                raise NotImplementedError
++
++        self._enc = mod.Qwen4ChatEncoder(_Tok())
++
++    def _controls(self, request: Mapping[str, Any]) -> dict[str, Any]:
++        kw = dict(request.get("chat_template_kwargs") or {})
++        out = {"enable_thinking": request.get("enable_thinking", kw.get("enable_thinking")),
++               "reasoning_effort": request.get("reasoning_effort", kw.get("reasoning_effort")),
++               "preserve_thinking": request.get("preserve_thinking", kw.get("preserve_thinking", True))}
++        unknown = set(kw) - {"enable_thinking", "reasoning_effort", "preserve_thinking"}
++        if unknown:
++            raise ValueError(f"unsupported chat_template_kwargs: {sorted(unknown)}")
++        return out
++
++    def render(self, request: Mapping[str, Any]) -> Rendered:
++        unknown = set(request) - KNOWN_REQUEST_KEYS
++        if unknown:
++            raise ValueError(f"unsupported request fields: {sorted(unknown)}")
++        if not request.get("messages"):
++            raise ValueError("messages is required and must not be empty")
++        controls = self._controls(request)
++        effort = self._mod.Qwen4ChatEncoder.normalize_thinking_controls(controls["enable_thinking"], controls["reasoning_effort"])
++        segs = self._enc.encode(list(request["messages"]), request.get("tools") or None,
++                                add_generation_prompt=request.get("add_generation_prompt", True), **controls)
++        ids = self._enc.to_tokens(segs)
++        return Rendered(ids=ids, text="".join(s.text for s in segs), effective_reasoning_effort=effort,
++                        constraint=request.get("response_format"), encoder_sha256=self.encoder_sha256)
+diff --git a/serve/server.py b/serve/server.py
+index 7936bf9..3d98c94 100644
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -384,6 +384,11 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
+                   sampling_defaults=sampling_defaults, fit_max_tokens=a.fit_max_tokens, grammar=a.grammar,
+                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect, video_max_tokens=a.video_max_tokens,
+                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
++    encoder_dir = os.environ.get("BASALT_QWEN4_ENCODER_DIR")      # opt-in: the checkpoint's encoding_qwen4.py is the prompt
++    if encoder_dir:
++        from serve.qwen4_authoritative import Qwen4PromptAdapter
++        svc.authoritative = Qwen4PromptAdapter(encoder_dir, lambda text, allow_special=False: svc.tok.encode(text, parse_special=allow_special))
++        print(f"[server] authoritative Qwen4 encoder: {encoder_dir} sha256={svc.authoritative.encoder_sha256}", flush=True)
+     svc.logs = logs
+     svc.idle_unload_s = a.idle_unload or 0
+     svc.idle_sleep_s = a.idle_sleep or 0
+diff --git a/serve/service.py b/serve/service.py
+index caa29ca..639b66c 100644
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -161,6 +161,7 @@ class Service:
+         # many models builds none), and so are the control texts read from the tokenizer
+         self._tok, self._template, self._literals = tokenizer, template, None
+         self.dialect = dialect or dialect_for(None)      # how this model's prompts and replies are written
++        self.authoritative = None                     # opt-in Qwen4PromptAdapter (server.py): the checkpoint's encoder renders and tokenizes
+         self.fit_max_tokens = fit_max_tokens          # clamp the output cap instead of a 400
+         self.video_max_tokens = video_max_tokens      # one video's merged tokens over all its groups
+         self.grammar = grammar                        # the `grammar` option: every tool or JSON request gets one
+@@ -1319,6 +1320,15 @@ class Service:
+         if not state.startswith("on"):
+             _refuse_images("this server cannot read video: " + state[4:].strip())
+ 
++    AUTHORITATIVE_CONTROLS = ("enable_thinking", "reasoning_effort", "preserve_thinking")
++    def authoritative_ids(self, messages, tools, kwargs) -> list[int]:
++        """The prompt ids from the checkpoint's own encoder: protocol delimiters are control tokens, every piece of user data
++        is tokenized with special-token parsing off (qwen4_authoritative). Unlike the template path nothing is defaulted."""
++        extra = set(kwargs) - set(self.AUTHORITATIVE_CONTROLS)
++        if extra:
++            raise ValueError(f"unsupported chat_template_kwargs for the authoritative encoder: {sorted(extra)}")
++        request = {"messages": messages, "tools": tools or None, **{k: kwargs[k] for k in self.AUTHORITATIVE_CONTROLS if k in kwargs}}
++        return self.authoritative.render(request).ids
+     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None):
+         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
+         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
+@@ -1370,6 +1380,11 @@ class Service:
+             self._check_images(messages, images)
+         if videos:
+             self._check_videos(videos)
++        if self.authoritative is not None and not media:      # ids from the checkpoint's encoder, never the engine's text path
++            ids = self.authoritative_ids(messages, tools, kwargs)
++            if force and kwargs.get("enable_thinking", True) is False:
++                ids = ids + self.tok.encode(self.dialect.nothink_lead + force, parse_special=True)
++            return self._fit(ids, kwargs, max_new)
+         if not media and getattr(self.engine, "takes_text", False):
+             return self._prepare_text(messages, tools, kwargs, max_new, force)
+         results, spliced = [], None
