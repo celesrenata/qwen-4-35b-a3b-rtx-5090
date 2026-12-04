@@ -79,4 +79,8 @@ def test_committed_manifest_matches_the_repo_files(key):
     m = json.loads((ROOT / "results" / "firstlight" / "stage-manifest.json").read_text())
     f = ROOT / m[key]["path"].replace("repo/", "", 1)
     assert sha(f.read_bytes()) == m[key]["sha256"]
-    assert m["pack"]["sha256"].startswith("6dd4272a") and m["engine"]["bin_sha256"] is None
+    assert m["pack"]["sha256"].startswith("6dd4272a")
+    # build identities are recorded by `record-build` on the builder: both 64-hex, and the committed closure manifest is the one hashed
+    import re
+    assert all(re.fullmatch(r"[0-9a-f]{64}", m["engine"][k] or "") for k in ("bin_sha256", "closure_sha256"))
+    assert sha((ROOT / "results" / "firstlight" / "closure-manifest.txt").read_bytes()) == m["engine"]["closure_sha256"]

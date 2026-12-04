@@ -1,76 +1,54 @@
 # FL-01 owner authorization request (NOT AUTHORIZED, NOT RECORDED)
-Nothing in this repository records an authorization. The commands below are for the owner to run, or to authorize an agent to run, one part at a time. An authorization covers one run of one frozen plan. See `docs/FIRST_LIGHT_READINESS.md` for the reasoning and the evidence.
+Nothing in this repository records an authorization. An authorization covers one run of one frozen plan. Evidence: `docs/FIRST_LIGHT_READINESS.md`, `docs/FL01_HOST_PREFLIGHT.md`, `docs/SM120_BASELINE.md`.
 
-## Decisions needed first
-| | Question | Proposed |
-|---|---|---|
-| D1 | GPU host | `esnixi`, with Inkling stopped for the window |
-| D2 | Build host | an x86_64-linux builder, no GPU needed (`gremlin-1..4` are configured builders in `nixos-k3s-configs`; confirm which, and that they are the BeeLink systems) |
-| D3 | Artifact path | `/var/lib/foxfire/` |
-| D4 | Prompt authority | `encoding_qwen4.py`; the Basalt server template stays a diagnostic |
-| W | Window | date, start time, maximum length (proposed 25 minutes of run time inside a 30-minute window: `run 1500`, deadman at +300 s), and who is available during it |
+## Accepted decisions
+D1 GPU host `esnixi`. D2 build host `gremlin-1`. D3 artifacts `/var/lib/foxfire/`. D4 prompt authority `encoding_qwen4.py`. Toolchain CUDA 13.3 (13.5 is a separate candidate branch). Window: 30 minutes, `run 1500`, deadman at +300 s. Reference model R0-Basalt.
 
-## Part A: build and staging (no GPU, production keeps running)
-Authorizes: (1) one `nix build` of the pinned flake on the named builder; (2) on `esnixi`: creating `/var/lib/foxfire/*`, adding the engine, window tool and Python store paths with `nix copy`, copying the 44,442,523,556-byte pack and the repository checkout, and read-only checks. Does not authorize: stopping or restarting any service, using the GPU, editing `/etc` or any NixOS configuration, `nixos-rebuild`, touching Inkling's files or OmniRoute, or running the engine.
-Builder:
-```
-git checkout <revision>; nix build .#basalt .#foxfire-python .#window --print-out-paths
-nix build .#checks.x86_64-linux.basalt-cpu-tests .#checks.x86_64-linux.foxfire-tests     # engine CPU tests and this repository's tests on the pinned Python 3.14
-python3 tools/deploy/foxfire_stage.py record-build results/firstlight/stage-manifest.json /nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2
-python3 tools/deploy/foxfire_stage.py closure /nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2 --out results/firstlight/closure-manifest.txt
-```
-Expected store paths: engine `fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2`; Python `lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env`; window `qwen4-window` (derivation `269fqwiiggm37xjnr9mzi48yr1jpc0fl`). A different engine path means the pins differ: stop.
-Host (as a user who may write `/var/lib/foxfire`; nothing here needs the GPU):
-```
-df -h /var/lib /nix/store                         # 60 GiB free needed
-sudo install -d -o vllm -g vllm -m 0750 /var/lib/foxfire/{repo,packs,engine,runs,stage}
-nix copy --from ssh://<builder> <engine out> <python out> <window out>
-nice -n 19 ionice -c3 rsync --partial <source>:work/packs/qwen4-radixark-nvfp4-text.basalt /var/lib/foxfire/packs/
-git archive <revision> | sudo -u vllm tar -x -C /var/lib/foxfire/repo
-cd /var/lib/foxfire/repo && <python out>/bin/python3 tools/deploy/foxfire_stage.py verify results/firstlight/stage-manifest.json --root /var/lib/foxfire --require-build
-```
-Part A is complete when `verify` prints `STAGING OK`: pack SHA-256 `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa`, engine binary and closure hashes as recorded by the builder.
+## Identities (built and recorded)
+| | |
+|---|---|
+| Revision | the commit containing this file (main, not pushed); the staged tree records it in `.foxfire-revision`, and the LIFTOFF report states it |
+| Engine | `/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2`, `bin/basalt` SHA-256 `2a4a5a79920ab250a1896b358d7673bc927714f86364044af5f1db070e2a8c7a` |
+| Runtime closure | 18 paths, manifest SHA-256 `2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3` (`results/firstlight/closure-manifest.txt`) |
+| FL-01 interpreter | `/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env` |
+| Window tool | `/nix/store/73x5bi2hlr8k9hcaa9zpqyhb2vf353vj-qwen4-window` |
+| Serve interpreter (FL-02..04 only) | `/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env` |
+| Pack | `qwen4-radixark-nvfp4-text.basalt`, 44,442,523,556 bytes, SHA-256 `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa` (re-hashed on esnixi: match) |
+| Closure export | `~celes/foxfire-incoming/foxfire-closure.nixexport`, SHA-256 `cea4bde4005e19fb56f4b83f5a1e6104a0eecce8dc872c4ab6f61aaf7e7b49ad` (6 store paths) |
+| FL-01 spec | canonical SHA-256 `54e38ed1e477a09f47fbd972dbbf1d84936ed2ae55817aebb1f2bf4061c01b80` |
+| FL-01 `plan_sha256` | `PLAN_PLACEHOLDER` for `FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/fl-01-r1` |
 
-## Part B: freeze and authorize (still no GPU)
+## Part A: remaining root step (no GPU, production keeps running)
+Done without root: build, tests, closure export, pack copy and hash, repository checkout, all under `~celes/foxfire-incoming` on esnixi. The account has no passwordless sudo and is not a Nix trusted user, so the owner runs, on esnixi:
+```
+cat ~celes/foxfire-incoming/repo/.foxfire-revision          # must equal the revision in the LIFTOFF report
+sudo bash ~celes/foxfire-incoming/repo/tools/deploy/foxfire_root_stage.sh "$(cat ~celes/foxfire-incoming/repo/.foxfire-revision)" PLAN_PLACEHOLDER
+```
+It imports the six store paths (root is trusted; no signature or configuration change), creates `/var/lib/foxfire/{repo,packs,engine,runs,stage}` as `vllm:vllm 0750`, moves the pack in by rename, copies the repository, adds GC roots in `/var/lib/foxfire/engine/`, runs the verifier as `vllm` (must print `STAGING OK`, hashing the pack), writes `/var/lib/foxfire/stage/fl-01.env`, freezes FL-01 to `/var/lib/foxfire/stage/fl-01.plan.json` and refuses if `plan_sha256` differs from the value above. It ends with `FOXFIRE PART A COMPLETE`.
+
+## Part B: authorize (still no GPU; the owner only)
+Read `/var/lib/foxfire/stage/fl-01.plan.json` first. Then:
 ```
 cd /var/lib/foxfire/repo
-export FOXFIRE_ENGINE_ROOT=/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2
-export FOXFIRE_ENGINE_BIN=$FOXFIRE_ENGINE_ROOT/bin/basalt
-export FOXFIRE_PY=/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3
-export FOXFIRE_PACK=/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt
-export FOXFIRE_CLOSURE_MANIFEST=/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt
-export FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/fl-01-<YYYYMMDD>           # must not exist
-$FOXFIRE_PY tools/quantize/experiments.py freeze fl-01-load-greedy --write /var/lib/foxfire/stage/fl-01.plan.json
-```
-Read the printed plan: argv of the four commands, the frozen environment, the SHA-256 of the engine binary, of the engine tree, closure manifest, pack, Python, wrapper scripts, prompt ids and profile, the lock files, write boundary `FOXFIRE_RUN_ROOT`, and `plan_sha256`. The owner then records, and only the owner:
-```
-$FOXFIRE_PY -c "import sys; sys.path.insert(0,'tools'); import foxfire_env; from foxfire_quantize import ledger; \
-  ledger.record_authorization('gpu:fl-01-load-greedy', '<name>', note='<window>', experiment_id='fl-01-load-greedy', plan_sha256='<plan_sha256>')"
-$FOXFIRE_PY tools/quantize/experiments.py check-gpu fl-01-load-greedy          # read-only: READY, and nothing is consumed
+sudo -u vllm env $(cat /var/lib/foxfire/stage/fl-01.env) /var/lib/foxfire/engine/foxfire-python/bin/python3 -c "import sys; sys.path.insert(0,'tools'); import foxfire_env; from foxfire_quantize import ledger; \
+  ledger.record_authorization('gpu:fl-01-load-greedy', '<name>', note='<window>', experiment_id='fl-01-load-greedy', plan_sha256='PLAN_PLACEHOLDER')"
+sudo -u vllm env $(cat /var/lib/foxfire/stage/fl-01.env) /var/lib/foxfire/engine/foxfire-python/bin/python3 tools/quantize/experiments.py check-gpu fl-01-load-greedy   # READY, consumes nothing
 ```
 
-## Part C: the maintenance window (the owner must approve this separately; it stops Inkling)
-Authorizes: stopping `inkling2-rtx.service` once, running the frozen FL-01 plan once on GPU 0, and the automatic restoration. Does not authorize: other experiments, OmniRoute changes, changing Inkling's unit or files, or a second run.
+## Part C: the maintenance window (separately approved; it stops Inkling)
+Authorizes: stopping `inkling2-rtx.service` once, running the frozen FL-01 plan once on GPU 0, and the automatic restoration. Not: other experiments, OmniRoute, Inkling's unit or files, a second run.
 ```
-qwen4-window record-prod                       # read-only: read it before going on
-qwen4-window run 1500 --precheck $FOXFIRE_PY /var/lib/foxfire/repo/tools/quantize/experiments.py check-gpu fl-01-load-greedy -- -- \
-    $FOXFIRE_PY /var/lib/foxfire/repo/tools/quantize/experiments.py execute fl-01-load-greedy
+W=/var/lib/foxfire/engine/window/bin/qwen4-window; P=/var/lib/foxfire/engine/foxfire-python/bin/python3; X=/var/lib/foxfire/repo/tools/quantize/experiments.py
+sudo $W record-prod                                   # read-only record of production; read it
+sudo env $(cat /var/lib/foxfire/stage/fl-01.env) $W run 1500 --precheck $P $X check-gpu fl-01-load-greedy -- -- $P $X execute fl-01-load-greedy
 ```
-What happens, all on the host without SSH:
-1. `precheck` confirms the unconsumed authorization for exactly this plan and the plan's preflight; failure changes nothing.
-2. `run` refuses unless production is active and healthy, has at most `ACTIVE_CONN_MAX` (0) established connections, nothing is armed, and **the lease `/run/arcane-gpu/5090.lock` is held**. It writes the production record.
-3. It arms the deadman timer (+300 s after the maximum) and the watcher, then stops Inkling and waits for GPU memory to fall under 1,500 MiB.
-4. It starts `foxfire-fl.service` as `vllm` with `flock -n` on the lease, `RuntimeMaxSec=1500`, SIGINT then SIGKILL after 90 s, `ExecStopPost=qwen4-window restore-prod`.
-5. The executor re-freezes, requires the authorization for the same hash, consumes it, and runs `--version`, the one-token smoke test and the two 64-token greedy runs. Outputs go only under `FOXFIRE_RUN_ROOT`.
-6. On completion, failure, timeout or a stop, `restore-prod` starts Inkling at once; the watcher then verifies unit health, `ExecStart` identity, GPU ownership, `GET /v1/models`, and an optional one-token probe, and disarms. The result line is `restored: ...` or `RESTORE FAILED / MISMATCH / RESTORED BUT NOT VERIFIED`. The log is `/var/lib/qwen4-rtx-exp/window/window.log`.
-Manual stop at any moment: `qwen4-window close --reason manual` (idempotent). Status: `qwen4-window status`.
+`sudo env $(cat ...)` matters: plain `sudo` drops the `FOXFIRE_*` variables, and the executor's re-freeze inside the unit would then fail after production had already stopped.
+
+What happens, all on the host without SSH: (1) the precheck confirms the unconsumed authorization for exactly this plan, before anything stops; (2) `run` refuses unless production is active, healthy, has 0 established connections, nothing is armed, and the lease is held; it records production; (3) it arms the deadman (1,800 s) and watcher, stops Inkling, waits for GPU memory under 1,500 MiB; (4) it starts `foxfire-fl.service` as `vllm` under `flock -n` on the lease, `RuntimeMaxSec=1500`, SIGINT then SIGKILL after 90 s, `ExecStopPost=restore-prod`; (5) the executor re-freezes, requires and consumes the authorization, runs `--version`, the one-token smoke and two 64-token greedy runs; (6) on any exit `restore-prod` starts Inkling and the watcher verifies health, `ExecStart` identity, GPU ownership and `/v1/models`. Log: `/var/lib/qwen4-rtx-exp/window/window.log`. Manual stop: `sudo $W close --reason manual`. Status: `sudo $W status`.
 
 ## Afterwards (CPU)
 ```
-$FOXFIRE_PY tools/firstlight/validate.py <result.json under the repo's results/experiments/fl-01-load-greedy/> --json <out>.json
+$P tools/firstlight/validate.py /var/lib/foxfire/repo/results/experiments/fl-01-load-greedy/<UTC time>/result.json --json fl-01.validation.json
+python3 tools/firstlight/decode_output.py /var/lib/foxfire/runs/fl-01-r1/fl-01 --pack <the pack>
 ```
-Each check is `passed`, `failed` or `unevaluable`. `actual_gpu_weight_residency` stays `unevaluable` until a person reconciles the engine's `experts live in VRAM` line with the sampled memory. Generated ids are decoded to text on a CPU machine with the pack's tokenizer:
-```
-python3 tools/firstlight/decode_output.py $FOXFIRE_RUN_ROOT/fl-01 --pack <the pack>        # writes decoded.json: prompt and output text, EOS position, how each run ended
-```
-FL-02 to FL-04 need separate, later requests.
+`actual_gpu_weight_residency` stays `unevaluable` until a person reconciles the engine's `experts live in VRAM` line with the sampled memory. FL-02 to FL-04 need separate requests (`docs/FL02_04_CAMPAIGN.md`).
