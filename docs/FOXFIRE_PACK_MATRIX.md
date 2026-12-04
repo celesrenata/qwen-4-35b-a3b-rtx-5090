@@ -1,5 +1,7 @@
 # FOXFIRE Pack matrix
 
+> **Superseded in part (IGNITION, engine-derived).** The capacity figures below use idealised payload bytes and an FP8 pooled indexer. The pinned engine stores FP32 indexer keys (128 B per position and layer), keeps the MTP layer's K/V persistent, and allocates rope tables and per-session regions. Use `docs/KV_ALLOCATION_MODEL.md` for capacity; this file's [T] numbers are kept as the idealised bound only.
+
 Generated-section convention: blocks between `<!-- BEGIN GENERATED: name -->` and `<!-- END GENERATED: name -->` are owned by the tool named in the block's first comment. A tool rewrites only its own named block. Task 13.2 adds a separate `experiment-ranking` block to this file.
 
 <!-- BEGIN GENERATED: pack-matrix -->
