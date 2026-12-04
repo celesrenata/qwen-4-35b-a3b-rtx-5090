@@ -19,7 +19,7 @@ All checks ran as `celes` over SSH without sudo. Nothing was stopped, started, w
 
 | Filesystem | Free | Need |
 |---|---|---|
-| `/` = `/home` = `/var/lib` = `/nix/store` (`nvme1n1p3`, 2.0 T) | 247 GiB before staging, 243 GiB after the pack copy | pack 41.4 GiB (already in `~/foxfire-incoming`, moved by rename: same device), closure import 0.22 GiB, run outputs under 1 GiB |
+| `/` = `/home` = `/var/lib` = `/nix/store` (`nvme1n1p3`, 2.0 T) | 247 GiB before staging, 226 GiB after all staging (pack, closure export, repository) | pack 41.4 GiB (already in `~/foxfire-incoming`, moved by rename: same device), closure import 0.22 GiB, run outputs under 1 GiB |
 | `/var/lib/vllm` (`nvme1n1p4`) | 314 GiB | not used |
 
 ## Runtime closure
