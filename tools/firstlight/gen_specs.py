@@ -25,6 +25,10 @@ PROFILE = "results/firstlight/expert-profile-qwen4exp-40x256.prof"
 COMMON = ["--max-context", "8192", "--kv", "fp16", "--spec", "2", "--prefill", "256", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024",
           "--expert-profile", PROFILE, "--eos-ids", "248046,248044"]
 IDS = "results/firstlight/ids"
+# FL-01 must fit the 30-minute maintenance window: version 60 s + three engine steps of 420 s = 1,320 s of step timeouts, inside
+# `qwen4-window run 1500` (RuntimeMaxSec); the deadman fires at 1500 + 300 s = 1,800 s. Production restore itself takes seconds
+# (observed on esnixi: Inkling stop 2 to 5 s idle, ready in 3 s, weights loaded in about 10 s).
+FL01_STEP_S = 420
 # Everything a command may see is frozen: the executor runs it with exactly this environment (hermetic_env), nothing inherited.
 ENV = {"PATH": "/run/current-system/sw/bin", "HOME": f"{RUN}/home", "XDG_CACHE_HOME": f"{RUN}/home/.cache", "TMPDIR": f"{RUN}/tmp",
        "LANG": "C.UTF-8", "CUDA_VISIBLE_DEVICES": "0", "CUDA_MODULE_LOADING": "LAZY",
@@ -43,14 +47,14 @@ def gen_ids():
         (d / f"{k}.txt").write_text(",".join(map(str, v["token_ids"])) + "\n")
 
 
-def step(name, run, engine_args, ids_file):
+def step(name, run, engine_args, ids_file, timeout_s=1800):
     argv = ["${FOXFIRE_PY}", "tools/firstlight/fl_step.py", "--step", name, "--smi-interval", "0.5",
             "--mkdir", f"{RUN}/home", "--mkdir", f"{RUN}/tmp", "--stdout-file", f"{RUN}/{run}/{name}.stdout",
             "--stderr-file", f"{RUN}/{run}/{name}.stderr"]
     for e in EXP:
         argv += ["--expect", e]
     argv += ["--", "${FOXFIRE_ENGINE_BIN}", "--model", "${FOXFIRE_PACK}", "--tokens-file", ids_file] + engine_args
-    return {"id": name, "argv": argv, "cwd": ".", "env": dict(ENV), "hermetic_env": True, "timeout_s": 1800,
+    return {"id": name, "argv": argv, "cwd": ".", "env": dict(ENV), "hermetic_env": True, "timeout_s": timeout_s,
             "outputs": [f"{RUN}/{run}/{name}.stdout", f"{RUN}/{run}/{name}.stderr", f"{RUN}/{run}/{name}.stdout.gpu.jsonl"]}
 
 
@@ -88,11 +92,11 @@ def main():
     idf = lambda n: {"kind": "file", "path": f"{IDS}/{n}.txt"}
     greedy = f"{IDS}/greedy_short.txt"
     version = {"id": "version", "argv": ["${FOXFIRE_ENGINE_BIN}", "--version"], "cwd": ".", "env": dict(ENV), "hermetic_env": True, "timeout_s": 60}
-    s1 = base("fl-01-load-greedy", "One GPU, one sequence, 8K context, fp16 KV, MTP as the pack provides it: one-token smoke, then two greedy completions of one authoritative-encoder prompt; memory before load, after load and at peak; dispatch evidence; EOS behaviour", 1.0,
+    s1 = base("fl-01-load-greedy", "One GPU, one sequence, 8K context, fp16 KV, MTP as the pack provides it: one-token smoke, then two greedy completions of one authoritative-encoder prompt; memory before load, after load and at peak; dispatch evidence; EOS behaviour", 0.5,
               [version,
-               step("load", "fl-01", COMMON + ["--max-new", "1"], greedy),
-               step("greedy_run_1", "fl-01", COMMON + ["--max-new", "64"], greedy),
-               step("greedy_run_2", "fl-01", COMMON + ["--max-new", "64"], greedy)], [idf("greedy_short")],
+               step("load", "fl-01", COMMON + ["--max-new", "1"], greedy, FL01_STEP_S),
+               step("greedy_run_1", "fl-01", COMMON + ["--max-new", "64"], greedy, FL01_STEP_S),
+               step("greedy_run_2", "fl-01", COMMON + ["--max-new", "64"], greedy, FL01_STEP_S)], [idf("greedy_short")],
               ["every engine step exits 0 and stdout and stderr are separate files",
                "one-token smoke yields exactly one generated token id",
                "GPU memory is recorded before launch, after loading (the engine's `session is up` line) and at peak; allocation findings are recorded, and residency is judged by a person against the engine's placement line, never by a threshold",
