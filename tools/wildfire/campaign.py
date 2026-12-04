@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import signal
 import socket
 import subprocess
@@ -219,8 +220,12 @@ def rss_kib_of_group(pgid: int) -> int:
     return sum(r[3] for r in _ps_rows() if r[2] == pgid)
 
 
+SYSTEM_SMI = "/run/current-system/sw/bin/nvidia-smi"   # the specs' FL_NVIDIA_SMI; the window's systemd-run unit has no nvidia-smi on PATH (esnixi)
 def smi() -> str:
-    return os.environ.get("FL_NVIDIA_SMI") or os.environ.get("NVIDIA_SMI") or "nvidia-smi"
+    env = os.environ.get("FL_NVIDIA_SMI") or os.environ.get("NVIDIA_SMI")
+    if env:
+        return env
+    return shutil.which("nvidia-smi") or SYSTEM_SMI
 
 
 def gpu_used_mib() -> float | None:
@@ -374,7 +379,14 @@ class Controller:
         old = {s: signal.signal(s, self._handler) for s in (signal.SIGTERM, signal.SIGINT)}
         code = EXIT_OK
         try:
-            for plan in plans_of(self.manifest, self.window):
+            # production is stopped before the controller starts, so any GPU compute app now is unexpected ownership: end before any
+            # plan starts or any authorization is consumed (a desktop client holding a context would otherwise fail the first release check)
+            pids = self.rt.gpu_pids()
+            if pids != []:
+                self.fatal = ("gpu_not_exclusive: GPU compute apps at start: " + (", ".join(map(str, pids)) if pids is not None
+                                                                                   else "unknown (nvidia-smi query failed)"))
+                code = EXIT_FATAL
+            for plan in plans_of(self.manifest, self.window) if code == EXIT_OK else []:
                 if self.stop_requested:
                     self.records.append({"experiment_id": plan["experiment_id"], "status": "not_started", "reason": "interrupted"})
                     code = EXIT_FATAL
@@ -395,7 +407,8 @@ class Controller:
             for plan in plans_of(self.manifest, self.window):
                 if plan["experiment_id"] not in started:
                     self.records.append({"experiment_id": plan["experiment_id"], "status": "not_started",
-                                         "reason": "an earlier plan ended the window" if self.fatal or code == EXIT_NO_TIME else "not reached"})
+                                         "reason": self.fatal if self.fatal and self.fatal.startswith("gpu_not_exclusive")
+                                         else "an earlier plan ended the window" if self.fatal or code == EXIT_NO_TIME else "not reached"})
             self.write_result(final=True)
         finally:
             for s, h in old.items():

@@ -30,7 +30,7 @@ def test_one_window_with_the_owner_cap_and_priority_order():
     assert ids[:6] == ["cr-01-kv-nvfp4-smoke", "cr-02-rollback-smoke", "cr-03-baseline", "cr-04-prefill-c256", "cr-04-prefill-c1024", "cr-05-nsys"]
     assert ids[-1] == "cr-06-prefill-c8192"                       # conditional cell last: nothing is scheduled after an allocation failure
     assert all(p["engine_role"] == "control" and p["plan_sha256"] is None for p in M["plans"])
-    assert M["host"]["nvidia_driver"] == "620.85.02" and M["host"]["nixos_generation"] == 485
+    assert M["host"]["nvidia_driver"] == "620.85.02" and M["host"]["booted_nixos_generation"] == 485
 
 
 def test_worst_cases_follow_the_stated_model_and_fit_the_window_individually():
@@ -94,3 +94,23 @@ def test_rehearsal_runs_campaign_r_in_order_and_defers_when_time_is_short(rig):
     assert all(recs[i]["status"] == "not_started" for i in ids[k:]), "nothing is launched after the first plan that does not fit"
     assert not any((rig["run_root"] / f"executor-{i}").exists() for i in ids[k:])
     assert code == cp.EXIT_NO_TIME and consumed(rig) == ids[:k]
+
+
+def test_foreign_gpu_process_at_start_ends_the_window_before_any_plan(rig):
+    m = gr.make(out_dir=rig["root"] / "recipes/foxfire/wildfire/campaign-r")
+    m["host_frozen"] = True
+    for p in m["plans"]:
+        p["plan_sha256"] = cp.freeze_plan(p, cp.load_spec(rig["root"], p), rig["root"], os.environ).plan_sha256
+    authorize(rig, m)
+    for pids in ([382548], None):                     # a desktop client's context; a failed nvidia-smi query
+        c = controller(rig, m, rt=runtime(gpu_pids=lambda pids=pids: pids))
+        assert c.run() == cp.EXIT_FATAL and c.fatal.startswith("gpu_not_exclusive")
+        assert all(r["status"] == "not_started" for r in c.records) and len(c.records) == len(m["plans"])
+    assert consumed(rig) == [] and not list(rig["run_root"].glob("executor-*"))
+
+
+def test_smi_falls_back_to_the_system_profile_when_not_on_path(monkeypatch):
+    monkeypatch.delenv("FL_NVIDIA_SMI", raising=False)
+    monkeypatch.delenv("NVIDIA_SMI", raising=False)
+    monkeypatch.setenv("PATH", "/nonexistent")
+    assert cp.smi() == "/run/current-system/sw/bin/nvidia-smi"

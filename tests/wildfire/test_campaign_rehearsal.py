@@ -137,6 +137,13 @@ class FakeClock:
         self.t += self.step
 
 
+def clean_at_start(fn):
+    """gpu_pids stub: no GPU app at the controller's start check (production is stopped), then fn() for the release checks."""
+    calls = []
+    def f():
+        calls.append(1)
+        return [] if len(calls) == 1 else fn()
+    return f
 def runtime(**kw):
     base = dict(gpu_pids=lambda: [], gpu_mib=lambda: 100.0, port_free=lambda p: True, poll_s=0.05)
     base.update(kw)
@@ -348,7 +355,7 @@ def test_engine_release_failure_is_fatal(rig):
     assert c.run() == cp.EXIT_FATAL
     assert c.records[0]["status"] == "release_failed" and "18555" in c.records[0]["release"]["detail"]
     assert c.records[1]["status"] == "not_started"
-    c2 = controller(rig, subset(rig, ["wf-07-fp4-dispatch-candidate"]), rt=runtime(gpu_pids=lambda: [4242]))
+    c2 = controller(rig, subset(rig, ["wf-07-fp4-dispatch-candidate"]), rt=runtime(gpu_pids=clean_at_start(lambda: [4242])))
     fc2 = FakeClock(step=20.0, real=0.01)
     c2.rt.clock, c2.rt.sleep = fc2.clock, fc2.sleep
     authorize(rig, c2.manifest)
@@ -359,7 +366,7 @@ def test_gpu_query_failure_does_not_count_as_released(rig):
     m = subset(rig, ["wf-06-cuda133-vs-135"])
     authorize(rig, m)
     fc = FakeClock(step=30.0, real=0.01)
-    c = controller(rig, m, rt=runtime(clock=fc.clock, sleep=fc.sleep, gpu_pids=lambda: None))
+    c = controller(rig, m, rt=runtime(clock=fc.clock, sleep=fc.sleep, gpu_pids=clean_at_start(lambda: None)))
     assert c.run() == cp.EXIT_FATAL and "unknown" in c.records[0]["release"]["detail"]
 
 
