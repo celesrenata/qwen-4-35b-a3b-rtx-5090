@@ -58,24 +58,32 @@ def step(name, run, engine_args, ids_file, timeout_s=1800):
             "outputs": [f"{RUN}/{run}/{name}.stdout", f"{RUN}/{run}/{name}.stderr", f"{RUN}/{run}/{name}.stdout.gpu.jsonl"]}
 
 
-def serve_step(label, spec, port, checks, max_ctx, max_tokens):
-    # `basalt serve MODEL [server args]` is a real subcommand (cli/serve.cpp). The server flags beyond --port, --max-context and
-    # --spec are NOT checked against serve/config.py yet: FL-02 to FL-04 stay unverified until FL-01 has run.
-    return {"id": label, "cwd": ".", "env": dict(ENV), "hermetic_env": True, "timeout_s": 2400, "outputs": [],
-            "argv": ["${FOXFIRE_PY}", "tools/firstlight/serve_probe.py", "--label", label, "--prompts", "results/firstlight/prompts.json", "--port", str(port),
-                     "--checks", checks, "--max-tokens", str(max_tokens), "--", "${FOXFIRE_ENGINE_BIN}", "serve", "${FOXFIRE_PACK}", "--port", str(port),
+SERVE_VARIABLES = VARIABLES + ["FOXFIRE_SERVE_PY", "FOXFIRE_REPO_ROOT"]
+# The server runs from the engine's install root (cli/serve.cpp changes directory to it), so every file it is given is absolute, and
+# the interpreter is the pinned serve-python env (jinja2, regex, pillow, pypdf, psutil), never `python3` from the frozen PATH.
+SERVE_ENV = {**ENV, "PYTHONDONTWRITEBYTECODE": "1"}      # the install root is a read-only store tree
+SERVE_PROFILE = "${FOXFIRE_REPO_ROOT}/" + PROFILE
+def serve_step(label, spec, port, checks, max_ctx, max_tokens, run):
+    # `basalt serve MODEL [--python PY] [server args]` is cli/serve.cpp. --port and --gpu are server options; --max-context, --spec,
+    # --prefill, --vram-reserve-mib and --expert-profile are engine flags, all listed by `basalt --list-flags` (checked on esnixi).
+    return {"id": label, "cwd": ".", "env": dict(SERVE_ENV), "hermetic_env": True, "timeout_s": 2400,
+            "outputs": [f"{RUN}/{run}/{label}.server.stdout", f"{RUN}/{run}/{label}.server.stderr", f"{RUN}/{run}/{label}.metrics.txt"],
+            "argv": ["${FOXFIRE_PY}", "tools/firstlight/serve_probe_v2.py", "--label", label, "--prompts", "results/firstlight/prompts.json", "--port", str(port),
+                     "--checks", checks, "--max-tokens", str(max_tokens), "--mkdir", f"{RUN}/home", "--mkdir", f"{RUN}/tmp",
+                     "--server-log-dir", f"{RUN}/{run}", "--", "${FOXFIRE_ENGINE_BIN}", "serve", "${FOXFIRE_PACK}",
+                     "--python", "${FOXFIRE_SERVE_PY}/bin/python3", "--port", str(port),
                      "--max-context", str(max_ctx), "--spec", str(spec), "--prefill", "256", "--gpu", "0", "--vram-reserve-mib", "1024",
-                     "--expert-profile", PROFILE]}
-
-
-def base(eid, desc, hours, cmds, extra_inputs, acceptance):
+                     "--expert-profile", SERVE_PROFILE]}
+def base(eid, desc, hours, cmds, extra_inputs, acceptance, serve=False):
     inputs = [{"kind": "file", "path": "results/firstlight/prompts.json"}, {"kind": "file", "path": "${FOXFIRE_PACK}"},
               {"kind": "file", "path": PROFILE}, {"kind": "tree", "path": "${FOXFIRE_ENGINE_ROOT}"},
               {"kind": "file", "path": "${FOXFIRE_CLOSURE_MANIFEST}"}]
     inputs += [{"kind": "file", "path": c} for c in CODE_INPUTS] + extra_inputs
+    if serve:
+        inputs += [{"kind": "tree", "path": "${FOXFIRE_SERVE_PY}"}, {"kind": "file", "path": "tools/firstlight/serve_probe_v2.py"}]
     return {
         "id": eid, "description": desc, "backend": "gpu", "target": "local", "authorization_step": f"gpu:{eid}",
-        "variables": VARIABLES,
+        "variables": SERVE_VARIABLES if serve else VARIABLES,
         "dependency_locks": ["pins/radixark-repro.lock", "pins/foxfire-candidate.lock", "pins/basalt.lock"],
         "inputs": inputs,
         "write_prefixes": [RUN],
@@ -104,12 +112,12 @@ def main():
                "two greedy runs produce identical generated token ids (stdout bytes differ: timing lines)",
                "generated ids, EOS position and the way the run ended (eos or max-new) are captured"])
     s2 = base("fl-02-mtp-off-on", "The same prompt through the server with speculation off (--spec 0) and on (--spec 2)", 1.0,
-              [serve_step("mtp_off", 0, 18190, "completion", 8192, 64), serve_step("mtp_on", 2, 18190, "completion", 8192, 64)], [],
-              ["both servers become healthy and exit on SIGINT", "greedy completion text identical with MTP off and on, or the first divergence position is reported"])
+              [serve_step("mtp_off", 0, 18190, "tokenize,completion", 8192, 64, "fl-02"), serve_step("mtp_on", 2, 18190, "tokenize,completion", 8192, 64, "fl-02")], [],
+              ["both servers become healthy and exit on SIGINT", "greedy completion text identical with MTP off and on, or the first divergence position is reported"], serve=True)
     s3 = base("fl-03-tokenizer-chat-tools", "Server tokenizer parity with the authoritative encoder, structured JSON, tool-call parsing, short prefill and decode. The server's default chat template is a diagnostic subject, not the authority", 1.0,
-              [serve_step("mtp_on_default", 2, 18191, "tokenize,completion,json,tool", 16384, 96)], [],
+              [serve_step("mtp_on_default", 2, 18191, "tokenize,template,completion,json,tool", 16384, 96, "fl-03")], [],
               ["server /tokenize ids equal the encoder ids for all four prompts, or each difference is reported",
-               "chat completion with response_format yields valid JSON", "tool call parses to one get_weather call with a city"])
+               "chat completion with response_format yields valid JSON", "tool call parses to one get_weather call with a city"], serve=True)
     kv = ["--max-context", "32768", "--spec", "2", "--prefill", "256", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--kv", "nvfp4",
           "--expert-profile", PROFILE, "--eos-ids", "248046,248044"]
     ramp = f"{IDS}/ramp_4096.txt"
