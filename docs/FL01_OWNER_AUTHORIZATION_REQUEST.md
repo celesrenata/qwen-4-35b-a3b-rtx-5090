@@ -16,13 +16,13 @@ D1 GPU host `esnixi`. D2 build host `gremlin-1`. D3 artifacts `/var/lib/foxfire/
 | Pack | `qwen4-radixark-nvfp4-text.basalt`, 44,442,523,556 bytes, SHA-256 `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa` (re-hashed on esnixi: match) |
 | Closure export | `~celes/foxfire-incoming/foxfire-closure.nixexport`, SHA-256 `cea4bde4005e19fb56f4b83f5a1e6104a0eecce8dc872c4ab6f61aaf7e7b49ad` (6 store paths) |
 | FL-01 spec | canonical SHA-256 `54e38ed1e477a09f47fbd972dbbf1d84936ed2ae55817aebb1f2bf4061c01b80` |
-| FL-01 `plan_sha256` | `PLAN_PLACEHOLDER` for `FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/fl-01-r1` |
+| FL-01 `plan_sha256` | `e0d0cb42f10d35e9624f3d4dc305564d0e8aa513b986216856beab1d7128a8bf` for `FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/fl-01-r1` |
 
 ## Part A: remaining root step (no GPU, production keeps running)
 Done without root: build, tests, closure export, pack copy and hash, repository checkout, all under `~celes/foxfire-incoming` on esnixi. The account has no passwordless sudo and is not a Nix trusted user, so the owner runs, on esnixi:
 ```
 cat ~celes/foxfire-incoming/repo/.foxfire-revision          # must equal the revision in the LIFTOFF report
-sudo bash ~celes/foxfire-incoming/repo/tools/deploy/foxfire_root_stage.sh "$(cat ~celes/foxfire-incoming/repo/.foxfire-revision)" PLAN_PLACEHOLDER
+sudo bash ~celes/foxfire-incoming/repo/tools/deploy/foxfire_root_stage.sh "$(cat ~celes/foxfire-incoming/repo/.foxfire-revision)" e0d0cb42f10d35e9624f3d4dc305564d0e8aa513b986216856beab1d7128a8bf
 ```
 It imports the six store paths (root is trusted; no signature or configuration change), creates `/var/lib/foxfire/{repo,packs,engine,runs,stage}` as `vllm:vllm 0750`, moves the pack in by rename, copies the repository, adds GC roots in `/var/lib/foxfire/engine/`, runs the verifier as `vllm` (must print `STAGING OK`, hashing the pack), writes `/var/lib/foxfire/stage/fl-01.env`, freezes FL-01 to `/var/lib/foxfire/stage/fl-01.plan.json` and refuses if `plan_sha256` differs from the value above. It ends with `FOXFIRE PART A COMPLETE`.
 
@@ -31,7 +31,7 @@ Read `/var/lib/foxfire/stage/fl-01.plan.json` first. Then:
 ```
 cd /var/lib/foxfire/repo
 sudo -u vllm env $(cat /var/lib/foxfire/stage/fl-01.env) /var/lib/foxfire/engine/foxfire-python/bin/python3 -c "import sys; sys.path.insert(0,'tools'); import foxfire_env; from foxfire_quantize import ledger; \
-  ledger.record_authorization('gpu:fl-01-load-greedy', '<name>', note='<window>', experiment_id='fl-01-load-greedy', plan_sha256='PLAN_PLACEHOLDER')"
+  ledger.record_authorization('gpu:fl-01-load-greedy', '<name>', note='<window>', experiment_id='fl-01-load-greedy', plan_sha256='e0d0cb42f10d35e9624f3d4dc305564d0e8aa513b986216856beab1d7128a8bf')"
 sudo -u vllm env $(cat /var/lib/foxfire/stage/fl-01.env) /var/lib/foxfire/engine/foxfire-python/bin/python3 tools/quantize/experiments.py check-gpu fl-01-load-greedy   # READY, consumes nothing
 ```
 

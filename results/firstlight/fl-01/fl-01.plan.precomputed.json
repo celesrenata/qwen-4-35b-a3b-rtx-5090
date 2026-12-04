@@ -1,0 +1,412 @@
+{
+  "acceptance": [
+    "every engine step exits 0 and stdout and stderr are separate files",
+    "one-token smoke yields exactly one generated token id",
+    "GPU memory is recorded before launch, after loading (the engine's `session is up` line) and at peak; allocation findings are recorded, and residency is judged by a person against the engine's placement line, never by a threshold",
+    "stderr reports NVFP4 expert, PLE, GDN, QSA and hc8 components (log evidence only)",
+    "two greedy runs produce identical generated token ids (stdout bytes differ: timing lines)",
+    "generated ids, EOS position and the way the run ended (eos or max-new) are captured"
+  ],
+  "authorization_step": "gpu:fl-01-load-greedy",
+  "backend": "gpu",
+  "boundaries": {
+    "run_dir": null,
+    "target": "local",
+    "write_prefixes": [
+      "/var/lib/foxfire/runs/fl-01-r1"
+    ]
+  },
+  "commands": [
+    {
+      "argv": [
+        "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "--version"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/fl-01-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/fl-01-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/fl-01-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "sha256": "2a4a5a79920ab250a1896b358d7673bc927714f86364044af5f1db070e2a8c7a"
+      },
+      "hermetic": true,
+      "id": "version",
+      "outputs": [],
+      "timeout_s": 60
+    },
+    {
+      "argv": [
+        "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "tools/firstlight/fl_step.py",
+        "--step",
+        "load",
+        "--smi-interval",
+        "0.5",
+        "--mkdir",
+        "/var/lib/foxfire/runs/fl-01-r1/home",
+        "--mkdir",
+        "/var/lib/foxfire/runs/fl-01-r1/tmp",
+        "--stdout-file",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/load.stdout",
+        "--stderr-file",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/load.stderr",
+        "--expect",
+        "nvfp4|NVFP4",
+        "--expect",
+        "ple|PLE",
+        "--expect",
+        "gdn|GDN",
+        "--expect",
+        "qsa|QSA",
+        "--expect",
+        "hc8",
+        "--expect",
+        "experts live in VRAM",
+        "--expect",
+        "R4 hit path ON",
+        "--expect",
+        "token graph hit path",
+        "--",
+        "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "--model",
+        "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "--tokens-file",
+        "results/firstlight/ids/greedy_short.txt",
+        "--max-context",
+        "8192",
+        "--kv",
+        "fp16",
+        "--spec",
+        "2",
+        "--prefill",
+        "256",
+        "--greedy",
+        "--gpu",
+        "0",
+        "--vram-reserve-mib",
+        "1024",
+        "--expert-profile",
+        "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "--eos-ids",
+        "248046,248044",
+        "--max-new",
+        "1"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/fl-01-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/fl-01-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/fl-01-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "sha256": "1e8c303688e853fe6e3016ae4e8e765ae174d8b1c9845b43046f21a5e09a6d24"
+      },
+      "hermetic": true,
+      "id": "load",
+      "outputs": [
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/load.stdout",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/load.stderr",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/load.stdout.gpu.jsonl"
+      ],
+      "timeout_s": 420,
+      "wrapped_executable": {
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "sha256": "2a4a5a79920ab250a1896b358d7673bc927714f86364044af5f1db070e2a8c7a"
+      }
+    },
+    {
+      "argv": [
+        "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "tools/firstlight/fl_step.py",
+        "--step",
+        "greedy_run_1",
+        "--smi-interval",
+        "0.5",
+        "--mkdir",
+        "/var/lib/foxfire/runs/fl-01-r1/home",
+        "--mkdir",
+        "/var/lib/foxfire/runs/fl-01-r1/tmp",
+        "--stdout-file",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_1.stdout",
+        "--stderr-file",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_1.stderr",
+        "--expect",
+        "nvfp4|NVFP4",
+        "--expect",
+        "ple|PLE",
+        "--expect",
+        "gdn|GDN",
+        "--expect",
+        "qsa|QSA",
+        "--expect",
+        "hc8",
+        "--expect",
+        "experts live in VRAM",
+        "--expect",
+        "R4 hit path ON",
+        "--expect",
+        "token graph hit path",
+        "--",
+        "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "--model",
+        "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "--tokens-file",
+        "results/firstlight/ids/greedy_short.txt",
+        "--max-context",
+        "8192",
+        "--kv",
+        "fp16",
+        "--spec",
+        "2",
+        "--prefill",
+        "256",
+        "--greedy",
+        "--gpu",
+        "0",
+        "--vram-reserve-mib",
+        "1024",
+        "--expert-profile",
+        "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "--eos-ids",
+        "248046,248044",
+        "--max-new",
+        "64"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/fl-01-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/fl-01-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/fl-01-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "sha256": "1e8c303688e853fe6e3016ae4e8e765ae174d8b1c9845b43046f21a5e09a6d24"
+      },
+      "hermetic": true,
+      "id": "greedy_run_1",
+      "outputs": [
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_1.stdout",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_1.stderr",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_1.stdout.gpu.jsonl"
+      ],
+      "timeout_s": 420,
+      "wrapped_executable": {
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "sha256": "2a4a5a79920ab250a1896b358d7673bc927714f86364044af5f1db070e2a8c7a"
+      }
+    },
+    {
+      "argv": [
+        "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "tools/firstlight/fl_step.py",
+        "--step",
+        "greedy_run_2",
+        "--smi-interval",
+        "0.5",
+        "--mkdir",
+        "/var/lib/foxfire/runs/fl-01-r1/home",
+        "--mkdir",
+        "/var/lib/foxfire/runs/fl-01-r1/tmp",
+        "--stdout-file",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_2.stdout",
+        "--stderr-file",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_2.stderr",
+        "--expect",
+        "nvfp4|NVFP4",
+        "--expect",
+        "ple|PLE",
+        "--expect",
+        "gdn|GDN",
+        "--expect",
+        "qsa|QSA",
+        "--expect",
+        "hc8",
+        "--expect",
+        "experts live in VRAM",
+        "--expect",
+        "R4 hit path ON",
+        "--expect",
+        "token graph hit path",
+        "--",
+        "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "--model",
+        "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "--tokens-file",
+        "results/firstlight/ids/greedy_short.txt",
+        "--max-context",
+        "8192",
+        "--kv",
+        "fp16",
+        "--spec",
+        "2",
+        "--prefill",
+        "256",
+        "--greedy",
+        "--gpu",
+        "0",
+        "--vram-reserve-mib",
+        "1024",
+        "--expert-profile",
+        "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "--eos-ids",
+        "248046,248044",
+        "--max-new",
+        "64"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/fl-01-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/fl-01-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/fl-01-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "sha256": "1e8c303688e853fe6e3016ae4e8e765ae174d8b1c9845b43046f21a5e09a6d24"
+      },
+      "hermetic": true,
+      "id": "greedy_run_2",
+      "outputs": [
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_2.stdout",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_2.stderr",
+        "/var/lib/foxfire/runs/fl-01-r1/fl-01/greedy_run_2.stdout.gpu.jsonl"
+      ],
+      "timeout_s": 420,
+      "wrapped_executable": {
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "sha256": "2a4a5a79920ab250a1896b358d7673bc927714f86364044af5f1db070e2a8c7a"
+      }
+    }
+  ],
+  "dependency_locks": {
+    "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+    "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+    "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+  },
+  "experiment_id": "fl-01-load-greedy",
+  "inputs": [
+    {
+      "bytes": 141159,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+      "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+    },
+    {
+      "bytes": 44442523556,
+      "kind": "file",
+      "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+      "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+    },
+    {
+      "bytes": 81940,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+      "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+    },
+    {
+      "bytes": 225965163,
+      "files": 343,
+      "kind": "tree",
+      "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+      "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+    },
+    {
+      "bytes": 2235,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+      "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+    },
+    {
+      "bytes": 8499,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+      "sha256": "b21ee27bd505c61fa3b8ae0159e6df5e034d15b08de046f3c9ba8153b479ff85"
+    },
+    {
+      "bytes": 6199,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+      "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+    },
+    {
+      "bytes": 11901,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+      "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+    },
+    {
+      "bytes": 17847,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+      "sha256": "735134d52071865f4b600c6a950432e0807b1abc2b9efc1d56dcd011aac3ca41"
+    },
+    {
+      "bytes": 11579,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+      "sha256": "1b25f14809f6a587b80ab22561f0e3216545a95d73172070775169276422106e"
+    },
+    {
+      "bytes": 6923,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+      "sha256": "45efee40c334d5480aecc1535b446b2a759feb05a29f73cd9fc612bd97e33ab0"
+    },
+    {
+      "bytes": 1128,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+      "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+    },
+    {
+      "bytes": 159,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/firstlight/ids/greedy_short.txt",
+      "sha256": "c249e0bba32c87202f3c61cdebe5c457f11ce84184e87321b9dc2e18789e605e"
+    }
+  ],
+  "measurements": [
+    "FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py"
+  ],
+  "plan_sha256": "e0d0cb42f10d35e9624f3d4dc305564d0e8aa513b986216856beab1d7128a8bf",
+  "python": "3.14.10",
+  "resources": {
+    "gpu_memory_gib": 31,
+    "host_memory_gib": 48,
+    "nvme_gib": 5,
+    "wall_time_hours": 0.5
+  },
+  "rollback_commands": [],
+  "spec_sha256": "54e38ed1e477a09f47fbd972dbbf1d84936ed2ae55817aebb1f2bf4061c01b80",
+  "variables": {
+    "FOXFIRE_CLOSURE_MANIFEST": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+    "FOXFIRE_ENGINE_BIN": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+    "FOXFIRE_ENGINE_ROOT": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+    "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+    "FOXFIRE_RUN_ROOT": "/var/lib/foxfire/runs/fl-01-r1"
+  }
+}
