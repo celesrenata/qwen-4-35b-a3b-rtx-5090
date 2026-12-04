@@ -7,7 +7,7 @@ Experiment: prompt prefill of 512, 1024, 2048 and 4096 tokens (L+1-token prefixe
 policy "default" (BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS unset: 1024, the control rule) and policy "fp4_16" (the variable set to 16).
 At L >= 1024 both policies take the native FP4 kernels; at L = 512 only fp4_16 does. FIRST LIGHT's `--prefill 256` never could.
 The first generated token of each pair is compared (activation precision changes the numerics), and wall time and GPU samples
-come from fl_step.py. The M-sweep kernel microbenchmark is listed in tools/wildfire/fp4_microbench_spec.json (harness pending)."""
+come from fl_step.py. The M-sweep kernel microbenchmark is listed in tools/wildfire/fp4_microbench_spec.json (harness built: tools/wildfire/microbench/fp4_microbench.cu, not a step of this plan)."""
 from __future__ import annotations
 import json
 import pathlib

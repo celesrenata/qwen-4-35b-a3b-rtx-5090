@@ -24,6 +24,19 @@
   ],
   "branch": "wildfire",
   "failed_attempts": [],
+  "full_suite": {
+    "command": "pytest -q (pytest.ini testpaths=tests)",
+    "result": "645 passed, 6 skipped, 0 failed in 124 s",
+    "seam_fixed": "tests/quantize/test_export_native.py globbed every patches/basalt/*.patch; with 0002-0004 present and third_party available, `patch` waited on /dev/tty for files outside tools/convert and the suite hung. It now uses the control series (0001 only).",
+    "skips": [
+      "test_decode_output: pack not present",
+      "test_f6_contract: no RATFIRE copies of kv_fp4.cuh",
+      "test_leak_check: FOXFIRE_CALIBRATION_JSONL unset",
+      "test_modelopt_adapter: RadixArk checkpoint not present",
+      "test_prompt_parity x2: checkpoint encoder or pack not present"
+    ],
+    "where": "worktree .worktrees/wildfire with third_party -> main checkout third_party (symlink, gitignored) and recon/raw present (27 files)"
+  },
   "immutable": {
     "control_basalt_drv_path": "/nix/store/r1kzd12bhvlvcdzlv27dlqgv954851g1-basalt-qwen4-0.6.2.drv",
     "cuda_13_3_engine_sha256_prefix": "2a4a5a79",
@@ -48,10 +61,12 @@
         "tools/wildfire/gen_wf07_spec.py",
         "tools/wildfire/fp4_microbench_spec.json",
         "recipes/foxfire/wildfire/wf-07-fp4-dispatch-candidate.yaml",
-        "tests/wildfire/test_wf07_spec.py"
+        "tests/wildfire/test_wf07_spec.py",
+        "tools/wildfire/microbench/fp4_microbench.cu",
+        "results/wildfire/fp4-microbench-sass.txt"
       ],
       "feat": "FEAT-002",
-      "notes": "Root cause: fp4_l needs T>=FP4_MIN_TOKENS=1024 (prefill/experts.hpp:100-101, layout.hpp:62); FIRST LIGHT used --prefill 256. Candidate 0003 opt-in env threshold built on gremlin-1, device SASS identical to control. GPU microbenchmark harness not implemented (spec only).",
+      "notes": "Root cause: fp4_l needs T>=FP4_MIN_TOKENS=1024 (prefill/experts.hpp:100-101, layout.hpp:62); FIRST LIGHT used --prefill 256. Candidate 0003 opt-in env threshold built on gremlin-1, device SASS identical to control. GPU microbenchmark harness built and compiled for sm_120a without a GPU (tools/wildfire/microbench/fp4_microbench.cu, .#fp4-microbench, SASS in results/wildfire/fp4-microbench-sass.txt: IDP.4A, HMMA.16816.BF16, OMMA.SF.16864.E2M1.E2M1.UE4M3.4X, no local memory); not run, needs a GPU window.",
       "status": "completed",
       "title": "TENSORFIRE native FP4 dispatch"
     },
