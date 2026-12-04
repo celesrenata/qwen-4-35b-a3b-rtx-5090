@@ -39,12 +39,17 @@ from foxfire_quantize import executor as xe  # noqa: E402
 from foxfire_quantize import ledger  # noqa: E402
 
 ROLE_VARS = ("ENGINE_BIN", "ENGINE_ROOT", "CLOSURE_MANIFEST")
-FATAL = ("timeout", "memory_limit", "deadline", "release_failed", "interrupted", "allocation_failure", "numerical_failure")
+FATAL = ("timeout", "memory_limit", "deadline", "release_failed", "interrupted", "allocation_failure", "numerical_failure", "monitor_failed")
 # a failed step whose stderr shows one of these ends the window (COMBUSTION: abort on allocation failures and unrecoverable numerical errors)
 ABORT_PATTERNS = (("allocation_failure", re.compile(r"out of memory|cudaErrorMemoryAllocation|CUDA_ERROR_OUT_OF_MEMORY|failed to allocate|cannot allocate", re.I)),
                   ("numerical_failure", re.compile(r"\bNaN\b|non-finite|not finite")))
 STATE_DIR_DEFAULT = "/run/qwen4-window"
 EXIT_OK, EXIT_NONFATAL, EXIT_FATAL, EXIT_NO_TIME = 0, 1, 2, 3
+# COMBUSTION admission accounting (one budget for admission, execution limit and release; see Controller.plan_budget)
+EXEC_ALLOWANCE_S = 60        # execution allowance beyond the plan's worst-case estimate; never reduced after admission
+GPU_QUERY_TIMEOUT_S = 10     # hard timeout of one nvidia-smi query (normally < 1 s)
+SPAWN_SLACK_S = 5            # admission recheck to Popen, result and log writes
+PORT_TIMEOUT_S = 1           # port_free connect timeout, per port per release poll
 
 
 # ---------------------------------------------------------------- manifest and evidence rules
@@ -232,20 +237,38 @@ def smi() -> str:
     return shutil.which("nvidia-smi") or SYSTEM_SMI
 
 
-def gpu_used_mib() -> float | None:
+def _smi_lines(args: list[str], timeout: float) -> list[str] | None:
+    """Non-empty output lines of one nvidia-smi query, or None when the query failed (non-zero exit, timeout, not runnable)."""
     try:
-        out = subprocess.run([smi(), "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20).stdout
-        return float(out.strip().splitlines()[0])
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        return None
-
-
-def gpu_compute_pids() -> list[int] | None:
-    try:
-        out = subprocess.run([smi(), "--query-compute-apps=pid", "--format=csv,noheader"], capture_output=True, text=True, timeout=20).stdout
-        return [int(x) for x in out.split() if x.strip().isdigit()]
+        r = subprocess.run([smi(), *args], capture_output=True, text=True, timeout=max(0.1, timeout))
     except (OSError, subprocess.SubprocessError):
         return None
+    if r.returncode != 0:
+        return None
+    return [x.strip() for x in r.stdout.splitlines() if x.strip()]
+
+
+def gpu_used_mib(timeout: float = GPU_QUERY_TIMEOUT_S) -> float | None:
+    """Whole-card memory.used of the one GPU; None when the query failed or its output is not exactly one number."""
+    lines = _smi_lines(["--query-gpu=memory.used", "--format=csv,noheader,nounits"], timeout)
+    if lines is None or len(lines) != 1:
+        return None
+    try:
+        return float(lines[0])
+    except ValueError:
+        return None
+
+
+def gpu_compute_pids(timeout: float = GPU_QUERY_TIMEOUT_S) -> list[int] | None:
+    """Compute-app PIDs; [] only from a successful query with empty output. None when the query failed or a line is not a PID."""
+    lines = _smi_lines(["--query-compute-apps=pid", "--format=csv,noheader"], timeout)
+    if lines is None or not all(x.isdigit() for x in lines):
+        return None
+    return [int(x) for x in lines]
+
+
+def group_alive(pgid: int) -> bool:
+    return any(r[2] == pgid for r in _ps_rows())
 
 
 def port_free(port: int) -> bool:
@@ -263,6 +286,9 @@ class Runtime:
     gpu_pids: Callable[[], list[int] | None] = gpu_compute_pids
     port_free: Callable[[int], bool] = port_free
     poll_s: float = 1.0
+    mono: Callable[[], float] = time.monotonic      # intervals; the absolute deadline is also checked against the wall clock
+    group_alive: Callable[[int], bool] = group_alive
+    query_timeout_s: float = GPU_QUERY_TIMEOUT_S
 
 
 @dataclass
@@ -281,6 +307,38 @@ class Controller:
     records: list = field(default_factory=list)
     fatal: str | None = None
 
+    def __post_init__(self):
+        # the absolute deadline as a monotonic instant, fixed once; remaining() takes the smaller of both clocks
+        self._mono_deadline = self.rt.mono() + (self.deadline - self.rt.clock())
+
+    # -- time accounting
+    def remaining(self) -> float:
+        return min(self.deadline - self.rt.clock(), self._mono_deadline - self.rt.mono())
+
+    @property
+    def reserve_s(self) -> float:
+        """Kept free at the end of the window: the window's restore budget plus the stop grace of the controller unit (RuntimeMaxSec ends it there)."""
+        return self.budgets.restore_s + self.budgets.kill_grace_s
+
+    def monitor_slack_s(self, plan: dict) -> float:
+        """Bounded monitoring overhead not in the plan estimate: overrun detection (one poll + one GPU query), the SIGINT-to-SIGKILL poll, spawn and
+        result writes, and port checks in the last release poll."""
+        return 2 * self.rt.poll_s + self.rt.query_timeout_s + SPAWN_SLACK_S + PORT_TIMEOUT_S * len(plan.get("ports", []))
+
+    def plan_budget(self, plan: dict) -> dict:
+        """The one budget for admission, execution limit and release. Admission needs `total_s` before the reserve; the execution limit is
+        always estimate + allowance; the kill grace and the release allowance are always the full values."""
+        b = {"estimate_s": plan["estimate_s"], "exec_allowance_s": EXEC_ALLOWANCE_S, "kill_grace_s": self.budgets.kill_grace_s,
+             "release_s": self.budgets.gpu_free_s, "monitor_s": self.monitor_slack_s(plan)}
+        b["exec_limit_s"] = b["estimate_s"] + b["exec_allowance_s"]
+        b["total_s"] = b["exec_limit_s"] + b["kill_grace_s"] + b["release_s"] + b["monitor_s"]
+        return b
+
+    def admission(self, plan: dict) -> tuple[bool, float, dict]:
+        b = self.plan_budget(plan)
+        avail = self.remaining() - self.reserve_s
+        return avail + 1e-3 >= b["total_s"], avail, b          # 1 ms: float rounding of epoch-scale sums
+
     # -- result file
     def write_result(self, final: bool = False, note: str = "") -> None:
         res = {"campaign": self.manifest.get("campaign_id"), "window": self.window, "deadline_epoch": self.deadline, "plans": self.records,
@@ -294,29 +352,44 @@ class Controller:
         self.stop_requested = True
 
     # -- engine release: port free and no compute app on the GPU
-    def release(self, plan: dict, pgid: int | None) -> tuple[bool, str]:
+    def release(self, plan: dict, child: subprocess.Popen | None) -> tuple[bool, str]:
+        """Released = the plan's process group is gone, its ports are free and a successful GPU query shows no compute app. Bounded by the
+        release allowance (monotonic): no query is started with less time than it may take, and a failed query never counts as released."""
+        pgid = child.pid if child is not None else None
         if pgid:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(pgid, signal.SIGKILL)
-        end = self.rt.clock() + self.budgets.gpu_free_s
-        why = ""
+        end = self.rt.mono() + self.budgets.gpu_free_s
+        why = "release allowance exhausted before any check"
         while True:
-            busy_ports = [pt for pt in plan.get("ports", []) if not self.rt.port_free(pt)]
-            pids = self.rt.gpu_pids()
-            if not busy_ports and pids == []:
-                return True, ""
-            why = f"ports still busy {busy_ports}; GPU compute apps {pids if pids is not None else 'unknown (nvidia-smi query failed)'}"
-            if self.rt.clock() >= end:
+            left = end - self.rt.mono()
+            if left <= 0:
                 return False, why
-            self.rt.sleep(self.rt.poll_s)
+            if child is not None:
+                child.poll()
+            gone = child is None or (child.returncode is not None and not self.rt.group_alive(pgid))
+            busy_ports = [pt for pt in plan.get("ports", []) if not self.rt.port_free(pt)]
+            left = end - self.rt.mono()
+            if left <= 0:
+                return False, why
+            pids = self.rt.gpu_pids(min(self.rt.query_timeout_s, left))
+            if gone and not busy_ports and pids == []:
+                return True, ""
+            why = (f"process group {'gone' if gone else 'still running'}; ports still busy {busy_ports}; GPU compute apps "
+                   f"{pids if pids is not None else 'unknown (nvidia-smi query failed)'}")
+            left = end - self.rt.mono()
+            if left <= 0:
+                return False, why
+            self.rt.sleep(min(self.rt.poll_s, left))
 
     # -- one plan
     def run_plan(self, plan: dict) -> dict:
         eid = plan["experiment_id"]
         rec: dict[str, Any] = {"experiment_id": eid, "plan_sha256": plan["plan_sha256"], "status": "not_started"}
-        remaining = self.deadline - self.rt.clock() - self.budgets.restore_s - self.budgets.kill_grace_s
-        if remaining < plan["estimate_s"]:
-            rec.update(status="not_started", reason=f"insufficient time: {int(remaining)} s left before the restore budget, plan needs {plan['estimate_s']} s")
+        ok, avail, budget = self.admission(plan)
+        rec["budget"] = budget
+        if not ok:
+            rec.update(reason=f"insufficient time: {avail:.0f} s left before the {self.reserve_s} s reserve, plan needs {budget['total_s']:.0f} s")
             return rec
         try:                                           # read-only: the child consumes it when the plan starts
             ledger.require_scoped_authorization(plan["authorization_step"], eid, plan["plan_sha256"], self.ledger_path)
@@ -327,41 +400,56 @@ class Controller:
         log = self.run_root / f"controller-{eid}.log"
         argv = [self.python, str(HERE / "campaign.py"), "exec-plan", "--manifest", str(self.manifest["_path"]), "--plan", eid, "--root", str(self.root),
                 "--ledger", str(self.ledger_path)]
-        t0 = self.rt.clock()
-        limit = min(plan["estimate_s"] + 60, self.deadline - self.budgets.restore_s - self.budgets.kill_grace_s - t0)
         host_kib = plan["memory"]["host_mib_max"] * 1024
         gpu_mib = plan["memory"]["gpu_mib_max"]
+        limit = budget["exec_limit_s"]
+        # what must still fit after a verdict: the whole tail minus the detection lag (one poll + one query), which the verdict itself used
+        tail = budget["kill_grace_s"] + budget["release_s"] + budget["monitor_s"] - (self.rt.poll_s + self.rt.query_timeout_s)
+        ok, avail, _ = self.admission(plan)            # recheck after the authorization lookup and preparation, immediately before the spawn
+        if not ok:
+            rec.update(reason=f"insufficient time at spawn: {avail:.0f} s left before the {self.reserve_s} s reserve, plan needs {budget['total_s']:.0f} s")
+            return rec
         with open(log, "wb") as lf:
+            t0 = self.rt.mono()
             child = subprocess.Popen(argv, cwd=str(self.root), env=env, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
-        rec.update(status="running", started_epoch=t0, child_pid=child.pid, log=str(log), time_limit_s=int(limit))
+        rec.update(status="running", started_epoch=self.rt.clock(), child_pid=child.pid, log=str(log), time_limit_s=limit, admitted_with_s=round(avail, 1))
         verdict, peak_rss, peak_gpu, sent_int = None, 0, 0.0, None
         while child.poll() is None:
             self.rt.sleep(self.rt.poll_s)
-            now = self.rt.clock()
-            rss = self.rt.rss_kib(child.pid)
-            peak_rss = max(peak_rss, rss)
-            g = self.rt.gpu_mib()
-            peak_gpu = max(peak_gpu, g or 0.0)
-            if self.stop_requested:
-                verdict = "interrupted"
-            elif now - t0 > limit:
-                verdict = "deadline" if t0 + plan["estimate_s"] + 60 > self.deadline - self.budgets.restore_s - self.budgets.kill_grace_s else "timeout"
-            elif rss > host_kib:
-                verdict = "memory_limit"
-                rec["memory_detail"] = f"host RSS {rss // 1024} MiB over {plan['memory']['host_mib_max']} MiB"
-            elif g is not None and g > gpu_mib:
-                verdict = "memory_limit"
-                rec["memory_detail"] = f"GPU {g:.0f} MiB over {gpu_mib} MiB"
-            if verdict and sent_int is None:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(child.pid, signal.SIGINT)         # the engine and server stop on SIGINT
-                sent_int = self.rt.clock()
-            if sent_int is not None and self.rt.clock() - sent_int > self.budgets.kill_grace_s:
+            if verdict is None:
+                rss = self.rt.rss_kib(child.pid)
+                peak_rss = max(peak_rss, rss)
+                g = self.rt.gpu_mib(self.rt.query_timeout_s)
+                peak_gpu = max(peak_gpu, g or 0.0)
+                elapsed = self.rt.mono() - t0
+                if self.stop_requested:
+                    verdict = "interrupted"
+                elif elapsed > limit:
+                    verdict = "timeout"
+                elif self.remaining() - self.reserve_s < tail:   # only after a clock discontinuity: admission reserved the full tail
+                    verdict = "deadline"
+                elif rss > host_kib:
+                    verdict = "memory_limit"
+                    rec["memory_detail"] = f"host RSS {rss // 1024} MiB over {plan['memory']['host_mib_max']} MiB"
+                elif g is None:
+                    verdict = "monitor_failed"
+                    rec["memory_detail"] = "GPU memory query failed or malformed: GPU memory is not monitored"
+                elif g > gpu_mib:
+                    verdict = "memory_limit"
+                    rec["memory_detail"] = f"GPU {g:.0f} MiB over {gpu_mib} MiB"
+                if verdict:
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(child.pid, signal.SIGINT)         # the engine and server stop on SIGINT
+                    sent_int = self.rt.mono()
+            elif self.rt.mono() - sent_int >= self.budgets.kill_grace_s:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(child.pid, signal.SIGKILL)
+                break                                              # the release allowance waits for the exit (bounded)
         rc = child.returncode
-        rec.update(child_rc=rc, ended_epoch=self.rt.clock(), duration_s=round(self.rt.clock() - t0, 2), peak_host_rss_mib=peak_rss // 1024, peak_gpu_mib=peak_gpu)
-        ok, why = self.release(plan, child.pid)
+        rec.update(child_rc=rc, ended_epoch=self.rt.clock(), duration_s=round(self.rt.mono() - t0, 2), peak_host_rss_mib=peak_rss // 1024, peak_gpu_mib=peak_gpu)
+        ok, why = self.release(plan, child)
+        rc = child.returncode if rc is None else rc
+        rec["child_rc"] = rc
         rec["release"] = {"ok": ok, "detail": why}
         if verdict:
             rec["status"] = verdict
@@ -409,7 +497,7 @@ class Controller:
         try:
             # production is stopped before the controller starts, so any GPU compute app now is unexpected ownership: end before any
             # plan starts or any authorization is consumed (a desktop client holding a context would otherwise fail the first release check)
-            pids = self.rt.gpu_pids()
+            pids = self.rt.gpu_pids(self.rt.query_timeout_s)
             if pids != []:
                 self.fatal = ("gpu_not_exclusive: GPU compute apps at start: " + (", ".join(map(str, pids)) if pids is not None
                                                                                    else "unknown (nvidia-smi query failed)"))
