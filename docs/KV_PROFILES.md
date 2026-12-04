@@ -41,6 +41,8 @@ pinned engine. The 144 B figure is the idealised row, 128 B codes + 16 B E4M3 sc
 Sparse indexer cache FP8 and GDN recurrent state FP32. `validate_kv_policy` rejects any other value for production use.
 KV-0 is rejected as a production target.
 
+> **Superseded in part (IGNITION, engine-derived).** The capacity figures below use idealised payload bytes and an FP8 pooled indexer. The pinned engine stores FP32 indexer keys (128 B per position and layer), keeps the MTP layer's K/V persistent, and allocates rope tables and per-session regions. Use `docs/KV_ALLOCATION_MODEL.md` for capacity; this file's [T] numbers are kept as the idealised bound only.
+
 ## Calculated capacity [T] (R4 weights 20.881 GiB, 32,607 MiB device, GDN state per slot 62.8 MiB, indexer FP8 pooled /4)
 Positions that fit after weights, reserve and GDN state (excludes page metadata, fragmentation, MTP state, rollback
 snapshots, prefill workspace; those are in the reserve):

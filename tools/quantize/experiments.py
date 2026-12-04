@@ -17,11 +17,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from foxfire_quantize import pins
+import pathlib as _pl
+_TOOLS = str(_pl.Path(__file__).resolve().parents[1])
+if _TOOLS not in sys.path:
+    sys.path.insert(0, _TOOLS)
+import foxfire_env  # noqa: E402,F401  (lets `python3 tools/quantize/experiments.py ...` run as a script)
+from foxfire_quantize import pins  # noqa: E402
 from foxfire_quantize.ledger import DEFAULT_LEDGER_PATH, REPO_ROOT, require_authorization
 from foxfire_quantize.recipe_runner import RECIPES
 
 EXPERIMENTS_DIR = REPO_ROOT / "recipes" / "foxfire" / "experiments"
+FIRSTLIGHT_DIR = REPO_ROOT / "recipes" / "foxfire" / "firstlight"
 RTX_5090_GIB = 32
 BUDGET_KEYS = ("gpu_memory_gib", "host_memory_gib", "nvme_gib", "wall_time_hours")
 RECOVERY_KEYS = ("mechanism", "checkpoint_dir", "resume_command")
@@ -195,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     fr.add_argument("--write", help="write plan.json here")
     args = ap.parse_args(argv)
     if args.cmd == "dry-run":
-        paths = [Path(s) for s in args.specs] or list_specs()
+        paths = [Path(s) for s in args.specs] or list_specs() + list_specs(FIRSTLIGHT_DIR)
         bad = 0
         for p in paths:
             rep = dry_run(p)
@@ -206,7 +212,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if bad else 0
     path = Path(args.spec)
     if not path.exists():
-        path = EXPERIMENTS_DIR / (args.spec if args.spec.endswith(".yaml") else args.spec + ".yaml")
+        fname = args.spec if args.spec.endswith(".yaml") else args.spec + ".yaml"
+        path = next((d / fname for d in (EXPERIMENTS_DIR, FIRSTLIGHT_DIR) if (d / fname).exists()), EXPERIMENTS_DIR / fname)
     if args.cmd == "freeze":
         from foxfire_quantize import executor  # noqa: PLC0415
         plan = executor.freeze(load_spec(path))
