@@ -140,13 +140,22 @@ class FakeClock:
 def clean_at_start(fn):
     """gpu_pids stub: no GPU app at the controller's start check (production is stopped), then fn() for the release checks."""
     calls = []
-    def f():
+    def f(*_a, **_k):
         calls.append(1)
         return [] if len(calls) == 1 else fn()
     return f
+def _q(fn):
+    """GPU query stubs take the controller's bounded timeout; the tests' lambdas ignore it."""
+    return lambda *_a, **_k: fn()
+
+
 def runtime(**kw):
     base = dict(gpu_pids=lambda: [], gpu_mib=lambda: 100.0, port_free=lambda p: True, poll_s=0.05)
     base.update(kw)
+    for k in ("gpu_pids", "gpu_mib"):
+        base[k] = _q(base[k])
+    if "clock" in kw and "mono" not in kw:                 # a fake clock drives both the absolute deadline and the intervals
+        base["mono"] = kw["clock"]
     return cp.Runtime(**base)
 
 
@@ -284,8 +293,8 @@ def test_authorization_for_another_plan_hash_does_not_match(rig):
 def test_deadline_exhaustion_stops_launching_and_leaves_the_authorization_unconsumed(rig):
     m = subset(rig, ["wf-06-cuda133-vs-135", "wf-07-fp4-dispatch-candidate"])
     authorize(rig, m)
-    b = cp.part.Budgets()
-    deadline = time.time() + b.restore_s + b.kill_grace_s + m["plans"][0]["estimate_s"] + 5
+    probe = controller(rig, m)
+    deadline = time.time() + probe.reserve_s + probe.plan_budget(m["plans"][0])["total_s"] + 5
     code = controller(rig, m, deadline=deadline).run()
     res = json.loads((rig["run_root"] / "campaign-result.json").read_text())
     st = {r["experiment_id"]: r for r in res["plans"]}
@@ -303,19 +312,20 @@ def test_not_enough_time_for_the_first_plan_starts_nothing(rig):
     assert consumed(rig) == [] and not list(rig["run_root"].glob("executor-*"))
 
 
-def test_deadline_reached_mid_plan_kills_the_plan_and_ends_the_window(rig):
+def test_wall_clock_jump_mid_plan_kills_the_plan_and_ends_the_window(rig):
+    """Admission reserves the whole tail, so a mid-plan `deadline` happens only when the wall clock jumps past the absolute deadline."""
     (rig["engines"]["control"].parent / "SLEEP").write_text("x")
     m = subset(rig, ["wf-06-cuda133-vs-135", "wf-07-fp4-dispatch-candidate"])
     authorize(rig, m)
-    b = cp.part.Budgets()
-    fc = FakeClock(step=100.0)
-    deadline = fc.t + b.restore_s + b.kill_grace_s + m["plans"][0]["estimate_s"] + 100
-    c = controller(rig, m, deadline=deadline, rt=runtime(clock=fc.clock, sleep=fc.sleep))
+    fc = FakeClock(step=1.0, real=0.05)
+    started = lambda: bool(list(rig["run_root"].glob("executor-wf-06*/run-greedy_A1.log")))
+    wall = lambda: fc.t + (10 ** 4 if started() else 0)
+    c = controller(rig, m, deadline=fc.t + 10 ** 4 - 1, rt=runtime(clock=wall, mono=fc.clock, sleep=fc.sleep))
     t0 = time.time()
     code = c.run()
     assert code == cp.EXIT_FATAL and time.time() - t0 < 60
     st = {r["experiment_id"]: r for r in c.records}
-    assert st["wf-06-cuda133-vs-135"]["status"] in ("deadline", "timeout")
+    assert st["wf-06-cuda133-vs-135"]["status"] == "deadline"
     assert st["wf-07-fp4-dispatch-candidate"]["status"] == "not_started" and consumed(rig) == ["wf-06-cuda133-vs-135"]
     with pytest.raises(ProcessLookupError):
         os.killpg(st["wf-06-cuda133-vs-135"]["child_pid"], 0)
@@ -357,7 +367,8 @@ def test_engine_release_failure_is_fatal(rig):
     assert c.records[1]["status"] == "not_started"
     c2 = controller(rig, subset(rig, ["wf-07-fp4-dispatch-candidate"]), rt=runtime(gpu_pids=clean_at_start(lambda: [4242])))
     fc2 = FakeClock(step=20.0, real=0.01)
-    c2.rt.clock, c2.rt.sleep = fc2.clock, fc2.sleep
+    c2.rt.clock, c2.rt.mono, c2.rt.sleep = fc2.clock, fc2.clock, fc2.sleep
+    c2.__post_init__()
     authorize(rig, c2.manifest)
     assert c2.run() == cp.EXIT_FATAL and c2.records[0]["status"] == "release_failed" and "4242" in c2.records[0]["release"]["detail"]
 
@@ -444,3 +455,183 @@ def test_host_manifest_must_be_frozen_on_the_host():
     m = json.loads((REPO / "results/wildfire/campaign/frozen-plans.json").read_text())
     assert m["host_frozen"] is False and all(p["plan_sha256"] is None for p in m["plans"])
     assert any("no host plan_sha256" in x for x in cp.validate(m, 1, root=REPO, ledger_path=REAL_LEDGER))
+
+
+# ------------------------------------------------------------------ COMBUSTION: admission accounting and GPU monitoring failures
+def _sleep_rig(rig, ids):
+    (rig["engines"]["control"].parent / "SLEEP").write_text("x")
+    m = subset(rig, ids)
+    authorize(rig, m)
+    return m
+
+
+def test_plan_budget_is_estimate_allowance_kill_release_and_monitoring(rig):
+    m = subset(rig, ["wf-06-cuda133-vs-135"])
+    c = controller(rig, m, rt=runtime(poll_s=1.0))
+    b, p = c.plan_budget(m["plans"][0]), m["plans"][0]
+    assert b["exec_limit_s"] == p["estimate_s"] + 60
+    assert b["kill_grace_s"] == c.budgets.kill_grace_s == 30 and b["release_s"] == c.budgets.gpu_free_s == 60
+    assert b["monitor_s"] == 2 * 1.0 + cp.GPU_QUERY_TIMEOUT_S + cp.SPAWN_SLACK_S + cp.PORT_TIMEOUT_S * len(p.get("ports", []))
+    assert b["total_s"] == b["exec_limit_s"] + 30 + 60 + b["monitor_s"]
+    assert c.reserve_s == c.budgets.restore_s + c.budgets.kill_grace_s == 210
+
+
+def _deadline_for(c, plan, extra):
+    return c.rt.clock() + c.reserve_s + c.plan_budget(plan)["total_s"] + extra
+
+
+def test_exactly_sufficient_time_is_admitted_with_the_full_limit(rig):
+    m = subset(rig, ["wf-06-cuda133-vs-135"])
+    authorize(rig, m)
+    fc = FakeClock(step=0.1, real=0.05)
+    c = controller(rig, m, rt=runtime(clock=fc.clock, sleep=fc.sleep))
+    c.deadline = _deadline_for(c, m["plans"][0], 0)
+    c.__post_init__()
+    r = c.run_plan(m["plans"][0])
+    assert r["status"] == "evidence_complete", r
+    assert r["time_limit_s"] == m["plans"][0]["estimate_s"] + 60, "the execution limit is never reduced to fit"
+    assert consumed(rig) == ["wf-06-cuda133-vs-135"]
+
+
+def test_one_second_short_is_not_started_and_keeps_the_authorization(rig):
+    m = subset(rig, ["wf-06-cuda133-vs-135"])
+    authorize(rig, m)
+    fc = FakeClock(step=1.0, real=0.0)
+    c = controller(rig, m, rt=runtime(clock=fc.clock, sleep=fc.sleep))
+    c.deadline = _deadline_for(c, m["plans"][0], -1)
+    c.__post_init__()
+    assert c.run() == cp.EXIT_NO_TIME
+    r = c.records[0]
+    assert r["status"] == "not_started" and "insufficient time" in r["reason"]
+    assert consumed(rig) == [] and not list(rig["run_root"].glob("executor-*"))
+    assert cp.validate(m, 1, root=rig["root"], ledger_path=rig["ledger"]) == [], "the deferred plan's authorization is still unconsumed"
+
+
+def test_authorization_lookup_consuming_budget_is_rechecked_before_spawn(rig, monkeypatch):
+    m = subset(rig, ["wf-06-cuda133-vs-135"])
+    authorize(rig, m)
+    fc = FakeClock(step=1.0, real=0.0)
+    c = controller(rig, m, rt=runtime(clock=fc.clock, sleep=fc.sleep))
+    c.deadline = _deadline_for(c, m["plans"][0], 2)
+    c.__post_init__()
+    real = ledger.require_scoped_authorization
+    def slow(*a, **k):
+        fc.t += 3                                           # the lookup takes 3 s of a 2 s margin
+        return real(*a, **k)
+    monkeypatch.setattr(ledger, "require_scoped_authorization", slow)
+    assert c.run() == cp.EXIT_NO_TIME
+    assert "at spawn" in c.records[0]["reason"] and consumed(rig) == []
+    assert not list(rig["run_root"].glob("executor-*")), "nothing was spawned"
+
+
+def test_full_allowance_kill_grace_and_release_stay_inside_the_reserve(rig):
+    """Admitted with exactly enough time: the plan uses its full 60 s allowance, ignores SIGINT for the full kill grace (the stub sleeps), the GPU
+    stays busy for the entire release allowance, and everything still ends before the restoration reserve begins."""
+    m = _sleep_rig(rig, ["wf-06-cuda133-vs-135"])
+    m["plans"][0]["estimate_s"] = 30
+    fc = FakeClock(step=1.0, real=0.0)
+    released = {"n": 0}
+    def pids():
+        released["n"] += 1
+        return [] if released["n"] == 1 else [4242]         # start check clean, then the GPU never frees
+    ignore = []
+    rt = runtime(clock=fc.clock, sleep=fc.sleep, gpu_pids=pids)
+    c = controller(rig, m, rt=rt)
+    c.deadline = _deadline_for(c, m["plans"][0], 0)
+    c.__post_init__()
+    real_killpg = os.killpg
+    def killpg(pg, sig):                                    # SIGINT is ignored by the plan (worst case); SIGKILL goes through
+        ignore.append(sig)
+        if sig != signal.SIGINT:
+            real_killpg(pg, sig)
+    cp.os.killpg = killpg
+    try:
+        code = c.run()
+    finally:
+        cp.os.killpg = real_killpg
+    r = c.records[0]
+    b = c.plan_budget(m["plans"][0])
+    assert code == cp.EXIT_FATAL and r["status"] == "timeout", r
+    assert signal.SIGINT in ignore and signal.SIGKILL in ignore
+    assert r["release"]["ok"] is False and "4242" in r["release"]["detail"]
+    assert r["duration_s"] >= b["exec_limit_s"] + b["kill_grace_s"], "full allowance and full kill grace were used"
+    assert c.remaining() >= c.reserve_s, f"restoration reserve intact: {c.remaining()} s left, reserve {c.reserve_s} s"
+    assert c.deadline - fc.t >= c.reserve_s
+
+
+def test_release_consuming_its_entire_allowance_never_overruns_it(rig):
+    m = subset(rig, ["wf-06-cuda133-vs-135"])
+    fc = FakeClock(step=7.0, real=0.0)
+    seen = []
+    def pids(timeout=None):
+        seen.append(timeout)
+        fc.t += timeout                                     # each query blocks for its whole timeout
+        return None
+    c = controller(rig, m, rt=cp.Runtime(clock=fc.clock, mono=fc.clock, sleep=fc.sleep, gpu_pids=pids, port_free=lambda p: True, poll_s=1.0))
+    t0 = fc.t
+    ok, why = c.release(m["plans"][0], None)
+    assert not ok and "unknown" in why
+    assert fc.t - t0 <= c.budgets.gpu_free_s + 1e-6, f"release took {fc.t - t0} s of a {c.budgets.gpu_free_s} s allowance"
+    assert seen and all(0 < t <= cp.GPU_QUERY_TIMEOUT_S for t in seen)
+
+
+def _fake_smi(tmp_path, monkeypatch, body):
+    smi = tmp_path / "fake-smi"
+    smi.write_text("#!/bin/sh\n" + body + "\n")
+    smi.chmod(0o755)
+    monkeypatch.setenv("FL_NVIDIA_SMI", str(smi))
+
+
+def test_failed_nvidia_smi_subprocess_is_not_zero_processes(tmp_path, monkeypatch):
+    _fake_smi(tmp_path, monkeypatch, "exit 9")
+    assert cp.gpu_compute_pids() is None and cp.gpu_used_mib() is None
+    monkeypatch.setenv("FL_NVIDIA_SMI", str(tmp_path / "does-not-exist"))
+    assert cp.gpu_compute_pids() is None and cp.gpu_used_mib() is None
+
+
+def test_empty_output_from_a_failed_query_is_not_zero_processes(tmp_path, monkeypatch):
+    _fake_smi(tmp_path, monkeypatch, "echo 'Failed to initialize NVML: Unknown Error' >&2; exit 255")
+    assert cp.gpu_compute_pids() is None
+    _fake_smi(tmp_path, monkeypatch, "echo 'No devices were found'; exit 0")
+    assert cp.gpu_compute_pids() is None and cp.gpu_used_mib() is None, "malformed output is a failed query"
+    _fake_smi(tmp_path, monkeypatch, "exit 0")
+    assert cp.gpu_compute_pids() == [], "empty output of a successful query is zero processes"
+    assert cp.gpu_used_mib() is None
+    _fake_smi(tmp_path, monkeypatch, "case \"$*\" in *compute-apps*) printf '123\\n456\\n';; *) echo 19372;; esac")
+    assert cp.gpu_compute_pids() == [123, 456] and cp.gpu_used_mib() == 19372.0
+    _fake_smi(tmp_path, monkeypatch, "sleep 5")
+    t = time.time()
+    assert cp.gpu_compute_pids(timeout=0.5) is None and time.time() - t < 3, "a hung query is bounded by its timeout"
+
+
+def test_failed_gpu_query_at_start_runs_nothing(rig):
+    m = subset(rig, ["wf-06-cuda133-vs-135"])
+    authorize(rig, m)
+    c = controller(rig, m, rt=runtime(gpu_pids=lambda: None))
+    assert c.run() == cp.EXIT_FATAL and c.fatal.startswith("gpu_not_exclusive") and consumed(rig) == []
+
+
+def test_missing_gpu_memory_measurement_stops_the_plan(rig):
+    m = _sleep_rig(rig, ["wf-06-cuda133-vs-135", "wf-07-fp4-dispatch-candidate"])
+    started = lambda: bool(list(rig["run_root"].glob("executor-wf-06*/run-greedy_A1.log")))
+    c = controller(rig, m, rt=runtime(gpu_mib=lambda: None if started() else 100.0))
+    t0 = time.time()
+    assert c.run() == cp.EXIT_FATAL and time.time() - t0 < 90
+    assert c.records[0]["status"] == "monitor_failed" and "not monitored" in c.records[0]["memory_detail"]
+    assert c.records[1]["status"] == "not_started" and consumed(rig) == ["wf-06-cuda133-vs-135"]
+    with pytest.raises(ProcessLookupError):
+        os.killpg(c.records[0]["child_pid"], 0)
+
+
+def test_deferred_plans_keep_their_authorizations(rig):
+    m = subset(rig, ["wf-06-cuda133-vs-135", "wf-07-fp4-dispatch-candidate", "wf-02-mtp-speculation"])
+    authorize(rig, m)
+    probe = controller(rig, m)
+    deadline = time.time() + probe.reserve_s + probe.plan_budget(m["plans"][0])["total_s"] + 5
+    c = controller(rig, m, deadline=deadline)
+    assert c.run() == cp.EXIT_NO_TIME
+    assert consumed(rig) == ["wf-06-cuda133-vs-135"]
+    later = {**m, "plans": m["plans"][1:]}
+    for p in later["plans"]:
+        ledger.require_scoped_authorization(p["authorization_step"], p["experiment_id"], p["plan_sha256"], rig["ledger"])
+    assert [r["status"] for r in c.records[1:]] == ["not_started", "not_started"]
