@@ -19,7 +19,9 @@
       seriesLines = lib.filter (l: l != "" && !(lib.hasPrefix "#" l))
         (map (l: builtins.head (lib.splitString " " l)) (lib.splitString "\n" (builtins.readFile ./patches/basalt/series)));
       patchFiles = map (n: ./patches/basalt + "/${n}") seriesLines;
-      mk = args: pkgs.callPackage ./nix/basalt.nix ({ inherit cuda; src = basalt; patches = patchFiles; } // args);
+      # cuda.backendStdenv = the host compiler nvcc supports (gcc 15 for CUDA 13.3). With the default gcc 16 stdenv, CMake adds the
+      # gcc 15 libstdc++ search path first and the C++20 atomic wait/notify symbols (kernels_cpu pool.cpp) fail to link.
+      mk = args: pkgs.callPackage ./nix/basalt.nix ({ inherit cuda; stdenv = cuda.backendStdenv; src = basalt; patches = patchFiles; } // args);
       engine = mk { };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
