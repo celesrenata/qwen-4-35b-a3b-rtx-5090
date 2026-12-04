@@ -1,6 +1,27 @@
 {
   "base_commit": "0afc51f",
-  "blockers": [],
+  "blockers": [
+    {
+      "detail": "No GPU run may start without the owner's scoped authorization per plan and approval per window (docs/WILDFIRE_OWNER_AUTHORIZATION_REQUEST.md). Nothing was recorded.",
+      "kind": "external authorization",
+      "workstream": "WS-G"
+    },
+    {
+      "detail": "Maximum outage cap: the default 1,580 s (largest FIRST LIGHT window) is shorter than every plan's worst case, so all 11 windows are flagged exceeds_cap; 7,200 s needs 9 windows. Changing the cap changes the run roots and plan hashes (gen_campaign_specs.py --cap N).",
+      "kind": "owner decision",
+      "workstream": "WS-G"
+    },
+    {
+      "detail": "Host-side prerequisites before `campaign.py freeze`: build and stage .#basalt-server (gr9d77gh..., not built), stage .#basalt-fp4-candidate, the CUDA 13.5 closure and .#nsight-closure on esnixi, write their closure manifests, place checkpoint encoding_qwen4.py at FOXFIRE_ENCODER_DIR (host path unknown here; /var/lib/foxfire/checkpoint/qwen4 assumed in the precomputed hashes).",
+      "kind": "host staging",
+      "workstream": "WS-G"
+    },
+    {
+      "detail": "Real plan_sha256 values hash the 44 GB pack and engine trees that exist only on the host; this repository holds plan_sha256_precomputed (drift check) only.",
+      "kind": "host reach",
+      "workstream": "WS-G"
+    }
+  ],
   "branch": "wildfire",
   "failed_attempts": [],
   "immutable": {
@@ -153,10 +174,30 @@
         "WS-D",
         "WS-E"
       ],
-      "evidence": [],
+      "evidence": [
+        "docs/WILDFIRE_CAMPAIGN_CONTROLLER.md",
+        "docs/WILDFIRE_OWNER_AUTHORIZATION_REQUEST.md",
+        "docs/WILDFIRE_OPTIMIZATION_RANKING_TEMPLATE.md",
+        "results/wildfire/campaign/frozen-plans.json",
+        "results/wildfire/campaign/server_rehearsal.json",
+        "recipes/foxfire/wildfire/campaign",
+        "tools/wildfire/partition.py",
+        "tools/wildfire/campaign.py",
+        "tools/wildfire/gen_campaign_specs.py",
+        "tools/wildfire/gen_owner_request.py",
+        "tools/wildfire/rank_optimizations.py",
+        "tools/wildfire/campaign_server_rehearsal.py",
+        "tools/deploy/qwen4-campaign.sh",
+        "tests/deploy/test_campaign.sh",
+        "tests/wildfire/test_partition.py",
+        "tests/wildfire/test_campaign_specs.py",
+        "tests/wildfire/test_campaign_rehearsal.py",
+        "tests/wildfire/test_owner_request.py",
+        "tests/wildfire/test_rank.py"
+      ],
       "feat": "FEAT-007",
-      "notes": "",
-      "status": "pending",
+      "notes": "Campaign controller (versioned wrappers; executor, ledger and qwen4-window.sh untouched), 7 frozen-plan families (11 plans after forced splits of wf-01 and wf-03) in 11 windows at the FIRST LIGHT cap, host plan hashes are computed on the host by `campaign.py freeze`, owner request generated from the manifest, ranking tool. Full pytest 641 passed, 9 skipped, 1 failed (test_f6_contract, needs gitignored third_party).",
+      "status": "completed",
       "title": "Rehearsal gate and consolidated campaign"
     }
   }
