@@ -31,6 +31,8 @@
       engineServer = mk { patches = seriesPatches ./patches/basalt/series.server; pname = "basalt-qwen4-server"; };
       # control series + 0002 + 0003 (opt-in BASALT_QWEN4_FP4_PREFILL_MIN_TOKENS); unset, the engine dispatches as the control does
       engineFp4 = mk { patches = seriesPatches ./patches/basalt/series.fp4; pname = "basalt-qwen4-fp4-candidate"; };
+      # control series + 0004 (an extra `spectre counters` report line in generate mode; existing lines and counter names unchanged)
+      engineSpectre = mk { patches = seriesPatches ./patches/basalt/series.spectre; pname = "basalt-qwen4-spectre-candidate"; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -51,6 +53,7 @@
         basalt-tests = engineTests;
         basalt-server = engineServer;
         basalt-fp4-candidate = engineFp4;
+        basalt-spectre-candidate = engineSpectre;
         # WILDFIRE X-RAY: Nsight tooling from the same pinned nixpkgs and CUDA 13.3 package set as the control (13.5 variants not used)
         nsight-systems = cuda.nsight_systems;
         nsight-compute = cuda.nsight_compute;
