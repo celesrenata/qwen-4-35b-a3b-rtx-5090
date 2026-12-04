@@ -41,7 +41,14 @@ in
   foxfire-tests = pkgs.runCommand "foxfire-tests" { nativeBuildInputs = [ foxfirePython ]; } ''
     cp -r ${self} src && chmod -R u+w src && cd src
     export HOME=$TMPDIR HYPOTHESIS_STORAGE_DIRECTORY=$TMPDIR/hyp
-    python -m pytest tests -p no:cacheprovider -q
+    # These modules read gitignored local caches (recon/raw/*, fetched checkpoint headers and sources) that a committed tree
+    # does not contain. They are run on the development machine, not here; this check does not claim to cover them.
+    python -m pytest tests -p no:cacheprovider -q \
+      --ignore=tests/quantize/test_policies.py \
+      --ignore=tests/quantize/test_quantizer_compat.py \
+      --ignore=tests/test_regen_docs.py \
+      --deselect tests/quantize/test_f6_contract.py::test_native_and_ratfire_readers_are_the_same_source_file \
+      --deselect tests/quantize/test_modelopt_adapter.py::test_r0_plan_changes_nothing
     echo ok > $out
   '';
 
