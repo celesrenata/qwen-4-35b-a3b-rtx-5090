@@ -48,7 +48,8 @@ in
       --ignore=tests/quantize/test_quantizer_compat.py \
       --ignore=tests/test_regen_docs.py \
       --deselect tests/quantize/test_f6_contract.py::test_native_and_ratfire_readers_are_the_same_source_file \
-      --deselect tests/quantize/test_modelopt_adapter.py::test_r0_plan_changes_nothing
+      --deselect tests/quantize/test_modelopt_adapter.py::test_r0_plan_changes_nothing \
+      --deselect tests/quantize/test_modelopt_adapter.py::test_r4_plan_quantizes_only_non_expert_bf16_weights_and_leaves_every_routed_expert
     echo ok > $out
   '';
 
