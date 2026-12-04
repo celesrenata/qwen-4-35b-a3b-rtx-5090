@@ -18,15 +18,26 @@ class PinMismatchError(Exception):
 
 
 def read_pinned_sha(name, pins_path=None):
-    """Return the first SHA in the PINS.md row whose Input column contains `name`, or None."""
+    """The SHA of the active pin called `name`. Only the Active baseline table (the first table) is read. An exact name match wins;
+    otherwise a substring match counts only when exactly one active row contains `name` (an ambiguous partial name returns None
+    rather than the first row that happens to contain it)."""
     path = pathlib.Path(pins_path) if pins_path else PINS_PATH
-    for line in path.read_text().splitlines():
+    lines = path.read_text().splitlines()
+    end = _first_table_end(lines)
+    if end is None:
+        return None
+    start = next(i for i, l in enumerate(lines) if l.startswith("|"))
+    rows = []
+    for line in lines[start + 2:end + 1]:
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
-        if line.startswith("|") and len(cells) >= 2 and name in cells[0]:
-            m = _SHA_RE.search(cells[1])
-            if m:
-                return m.group(1)
-    return None
+        m = _SHA_RE.search(cells[1]) if len(cells) >= 2 else None
+        if m:
+            rows.append((cells[0], m.group(1)))
+    exact = [sha for n, sha in rows if n == name]
+    if exact:
+        return exact[0]
+    partial = [sha for n, sha in rows if name in n]
+    return partial[0] if len(partial) == 1 else None
 
 
 def verify_pin(name, expected_sha, actual_sha=None, pins_path=None):

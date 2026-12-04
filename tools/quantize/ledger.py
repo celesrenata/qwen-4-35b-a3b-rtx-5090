@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -110,7 +111,7 @@ def record_authorization(
         "note": note,
     }
     if experiment_id is not None:
-        entry.update(experiment_id=experiment_id, plan_sha256=plan_sha256, single_use=True)
+        entry.update(experiment_id=experiment_id, plan_sha256=plan_sha256, single_use=True, auth_id=uuid.uuid4().hex)
     _append(Path(ledger_path), entry)
     return entry
 
@@ -142,7 +143,7 @@ def require_scoped_authorization(step: str, experiment_id: str, plan_sha256: str
     Authorizing experiment A never covers experiment B, a changed plan of A, or a second run of A.
     Step-wide (unscoped) authorizations do not satisfy this check."""
     entries = read_entries(ledger_path)
-    consumed = {(e.get("authorization_timestamp"), e.get("plan_sha256")) for e in entries if e.get("kind") == "consumption"}
+    consumed = {e.get("authorization_id") or (e.get("authorization_timestamp"), e.get("plan_sha256")) for e in entries if e.get("kind") == "consumption"}
     saw_other_plan = False
     for entry in reversed(entries):
         if entry.get("kind") != "authorization" or entry.get("step") != step or entry.get("experiment_id") != experiment_id:
@@ -150,7 +151,7 @@ def require_scoped_authorization(step: str, experiment_id: str, plan_sha256: str
         if entry.get("plan_sha256") != plan_sha256:
             saw_other_plan = True
             continue
-        if (entry["timestamp"], plan_sha256) in consumed:
+        if (entry.get("auth_id") or (entry["timestamp"], plan_sha256)) in consumed:
             continue
         return entry
     why = "the frozen plan differs from the one authorized" if saw_other_plan else "no unconsumed authorization for this experiment"
@@ -159,7 +160,7 @@ def require_scoped_authorization(step: str, experiment_id: str, plan_sha256: str
 
 def consume_authorization(entry: Mapping[str, Any], ledger_path: str | Path = DEFAULT_LEDGER_PATH) -> dict[str, Any]:
     """Mark a scoped authorization as used. Call after verification and before the first side effect."""
-    rec = {"kind": "consumption", "timestamp": _now(), "authorization_timestamp": entry["timestamp"], "step": entry["step"],
-           "experiment_id": entry["experiment_id"], "plan_sha256": entry["plan_sha256"]}
+    rec = {"kind": "consumption", "timestamp": _now(), "authorization_timestamp": entry["timestamp"], "authorization_id": entry.get("auth_id"),
+           "step": entry["step"], "experiment_id": entry["experiment_id"], "plan_sha256": entry["plan_sha256"]}
     _append(Path(ledger_path), rec)
     return rec
