@@ -1,0 +1,16 @@
+{
+  "captured_on": {"builder": "gremlin-1 (x86_64 NixOS, no NVIDIA device used)", "production_host_read_only": "esnixi via ssh, files under /proc only"},
+  "versions": {"nsys": "NVIDIA Nsight Systems version 2026.1.3.425-261338342291v0", "ncu": "Version 2026.2.1.0 (build 38283040) (public-release)"},
+  "runtime_dependencies": {"ldd_not_found_nsys": 0, "ldd_not_found_ncu": 0,
+                           "note": "nixpkgs autoPatchelf; `ldd` on bin/nsys and bin/ncu reports no missing libraries. Helper binaries and bundled .so files under target-linux-x64 resolve as well (two non-dynamic files only)."},
+  "ncu_metric_query": {"command": "ncu --query-metrics --chip gb202", "works_without_gpu": true, "file": "ncu-metrics-gb202.txt", "metrics_listed": 7946,
+                       "chips_known": "ad102 ad103 ad104 ad106 ad107 ga100 ga102 ga103 ga104 ga106 ga107 ga10b gb100 gb102 gb10b gb110 gb112 gb202 gb203 gb205 gb206 gb207 gb20b gb20c gh100 tu102 tu104 tu106 tu116 tu117",
+                       "note": "the list is the chip's metric catalogue. Whether a metric is collectable on the live device (and in one pass) is only known at GPU time: that remains a GPU-window check via `ncu --list-metrics` / the first stage-2 step."},
+  "profiling_permissions_esnixi_read_only": {"/proc/sys/kernel/perf_event_paranoid": "2", "/proc/driver/nvidia/params RmProfilingAdminOnly": "1",
+                                              "/proc/sys/kernel/kptr_restrict": "1", "uname -r": "7.3.5",
+                                              "consequence": "GPU performance counters (ncu, and nsys GPU metrics) are restricted to admin users (RmProfilingAdminOnly=1), so stage 2 must run as root inside the authorized window, as the FIRST LIGHT root step does. nsys CUDA tracing (CUPTI activity) does not need counter access. perf_event_paranoid=2 blocks unprivileged CPU sampling, which the spec disables (--sample=none --cpuctxsw=none). No setting was changed."},
+  "nsys_options_checked_in_help": {"cuda-graph-trace": "graph|node[:host-only|host-and-device]; node records kernels inside graphs (higher overhead)", "capture-range": "none|cudaProfilerApi|nvtx|hotkey",
+                                    "duration": "seconds", "export": "sqlite among others"},
+  "ncu_options_checked_in_help": {"replay-mode": "kernel|application|range|app-range", "launch-skip": "yes", "launch-count": "yes", "kernel-name": "regex: prefix", "clock-control": "yes"},
+  "engine_nvtx": "third_party basalt has core/trace.hpp: NVTX domain `basalt`, ranges decode_window, batch_window, prefill_chunk, emit. Built only when the CUDA toolkit provides nvtx3; whether the control binary has it is checked from the first stage-1 trace (parsers fall back to family-based phases when NVTX is absent)."
+}

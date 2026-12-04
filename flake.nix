@@ -51,6 +51,10 @@
         basalt-tests = engineTests;
         basalt-server = engineServer;
         basalt-fp4-candidate = engineFp4;
+        # WILDFIRE X-RAY: Nsight tooling from the same pinned nixpkgs and CUDA 13.3 package set as the control (13.5 variants not used)
+        nsight-systems = cuda.nsight_systems;
+        nsight-compute = cuda.nsight_compute;
+        nsight-closure = pkgs.symlinkJoin { name = "nsight-closure"; paths = [ cuda.nsight_systems cuda.nsight_compute ]; };
         # A transient unit (the deadman timer, the watcher, ExecStopPost) has a minimal PATH: pin what the script calls so the
         # restore and its verification never depend on the caller's environment. nvidia-smi comes from the host's driver.
         window = pkgs.writeShellScriptBin "qwen4-window" ''
