@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import signal
 import socket
@@ -38,7 +39,10 @@ from foxfire_quantize import executor as xe  # noqa: E402
 from foxfire_quantize import ledger  # noqa: E402
 
 ROLE_VARS = ("ENGINE_BIN", "ENGINE_ROOT", "CLOSURE_MANIFEST")
-FATAL = ("timeout", "memory_limit", "deadline", "release_failed", "interrupted")
+FATAL = ("timeout", "memory_limit", "deadline", "release_failed", "interrupted", "allocation_failure", "numerical_failure")
+# a failed step whose stderr shows one of these ends the window (COMBUSTION: abort on allocation failures and unrecoverable numerical errors)
+ABORT_PATTERNS = (("allocation_failure", re.compile(r"out of memory|cudaErrorMemoryAllocation|CUDA_ERROR_OUT_OF_MEMORY|failed to allocate|cannot allocate", re.I)),
+                  ("numerical_failure", re.compile(r"\bNaN\b|non-finite|not finite")))
 STATE_DIR_DEFAULT = "/run/qwen4-window"
 EXIT_OK, EXIT_NONFATAL, EXIT_FATAL, EXIT_NO_TIME = 0, 1, 2, 3
 
@@ -369,10 +373,34 @@ class Controller:
             rec.update(classify(result, plan["required_evidence"]))
             if rc not in (0, 1) and rec["status"] == "evidence_complete":
                 rec.update(status="failed", reason=f"controller child exit {rc}")
+            if rec["status"] == "failed" and rec.get("failed_commands"):
+                hit = self.abort_reason(plan, rec["failed_commands"])
+                if hit:
+                    rec.update(status=hit[0], reason=hit[1])
         if not ok and rec["status"] not in FATAL:
             rec["status"] = "release_failed"
         return rec
 
+    def abort_reason(self, plan: dict, failed: list[str]) -> tuple[str, str] | None:
+        """The first abort pattern in the stderr files of the plan's failed commands (paths from the frozen spec)."""
+        try:
+            cmds = {c["id"]: c for c in load_spec(self.root, plan).get("commands", [])}
+        except (OSError, yaml.YAMLError):
+            return None
+        for cid in failed:
+            for out in cmds.get(cid, {}).get("outputs", []):
+                if not out.endswith(".stderr"):
+                    continue
+                f = pathlib.Path(out.replace("${FOXFIRE_RUN_ROOT}", str(self.run_root)))
+                try:
+                    text = f.read_text(errors="replace")[-200_000:]
+                except OSError:
+                    continue
+                for status, rx in ABORT_PATTERNS:
+                    m = rx.search(text)
+                    if m:
+                        return status, f"{cid}: {f.name}: {text[max(0, m.start() - 120):m.end() + 120].strip()}"
+        return None
     # -- the campaign window
     def run(self) -> int:
         self.run_root.mkdir(parents=True, exist_ok=True)
