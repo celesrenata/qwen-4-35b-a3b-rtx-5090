@@ -21,8 +21,14 @@
       patchFiles = map (n: ./patches/basalt + "/${n}") seriesLines;
       # cuda.backendStdenv = the host compiler nvcc supports (gcc 15 for CUDA 13.3). With the default gcc 16 stdenv, CMake adds the
       # gcc 15 libstdc++ search path first and the C++20 atomic wait/notify symbols (kernels_cpu pool.cpp) fail to link.
+      # WILDFIRE candidates use their own series files (patches/basalt/series.* ), never the control `series` above.
+      seriesPatches = file: map (n: ./patches/basalt + "/${n}")
+        (map (l: builtins.head (lib.splitString " " l))
+          (lib.filter (l: l != "" && !(lib.hasPrefix "#" l)) (lib.splitString "\n" (builtins.readFile file))));
       mk = args: pkgs.callPackage ./nix/basalt.nix ({ inherit cuda; stdenv = cuda.backendStdenv; src = basalt; patches = patchFiles; } // args);
       engine = mk { };
+      # control series + patch 0002 (authoritative Qwen4 encoder in the server); Python-only change, not exposed to production
+      engineServer = mk { patches = seriesPatches ./patches/basalt/series.server; pname = "basalt-qwen4-server"; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -41,6 +47,7 @@
         serve-python = serveEnv;
         basalt = engine;
         basalt-tests = engineTests;
+        basalt-server = engineServer;
         # A transient unit (the deadman timer, the watcher, ExecStopPost) has a minimal PATH: pin what the script calls so the
         # restore and its verification never depend on the caller's environment. nvidia-smi comes from the host's driver.
         window = pkgs.writeShellScriptBin "qwen4-window" ''
