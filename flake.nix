@@ -54,6 +54,16 @@
         basalt-server = engineServer;
         basalt-fp4-candidate = engineFp4;
         basalt-spectre-candidate = engineSpectre;
+        # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
+        fp4-microbench = cuda.backendStdenv.mkDerivation {
+          pname = "fp4-microbench"; version = "1";
+          src = ./tools/wildfire/microbench;
+          nativeBuildInputs = [ cuda.cuda_nvcc cuda.cuda_cuobjdump cuda.cuda_nvdisasm ];
+          buildInputs = [ cuda.cuda_cudart (lib.getOutput "static" cuda.cuda_cudart) ];
+          dontConfigure = true;
+          buildPhase = "nvcc -O3 -std=c++17 -lineinfo -gencode arch=compute_120a,code=sm_120a -o fp4_microbench fp4_microbench.cu";
+          installPhase = "mkdir -p $out/bin && cp fp4_microbench $out/bin/ && cuobjdump -sass -res-usage $out/bin/fp4_microbench > $out/sass.txt";
+        };
         # WILDFIRE X-RAY: Nsight tooling from the same pinned nixpkgs and CUDA 13.3 package set as the control (13.5 variants not used)
         nsight-systems = cuda.nsight_systems;
         nsight-compute = cuda.nsight_compute;

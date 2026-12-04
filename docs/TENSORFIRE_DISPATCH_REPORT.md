@@ -75,5 +75,5 @@ Built on `gremlin-1` (x86_64-linux, nvcc only, no GPU): `.#basalt-fp4-candidate`
 
 ## Open items
 
-* A GPU kernel microbenchmark (dp4a vs BF16 window vs block-scaled MMA at M = 1 to 128) needs a timing harness that the pinned engine does not contain; `tools/wildfire/fp4_microbench_spec.json` defines it, nothing runs it.
+* GPU kernel microbenchmark (dp4a/q8_1 vs BF16 mma vs block-scaled E2M1 mma, M = 1 to 128, gate-up 1024x2048 and down 2048x512): harness `tools/wildfire/microbench/fp4_microbench.cu`, flake output `.#fp4-microbench`, compiled with nvcc 13.3.73 for sm_120a on `gremlin-1` without a GPU. `cuobjdump -sass` (`results/wildfire/fp4-microbench-sass.txt`) shows `IDP.4A.S8.S8` in the dp4a kernel, `HMMA.16816.F32.BF16` in the BF16 kernel and `OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X` in the block-scaled kernel, with no stack or local memory in any of them. It has not run: timings and the per-kernel error check (`rel_err_vs_own_format_fp64`) need a GPU window under its own authorization, and the fragment layouts are unverified on hardware. It measures instruction class and activation format, not the engine's own kernels. It is not a step of `wf-07` (adding one changes the frozen plan hash); the owner stages `.#fp4-microbench` and runs it in a later window.
 * `fmt.tail != 0` for the R0-Basalt pack is not verified by a runtime log in the committed evidence.

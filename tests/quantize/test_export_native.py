@@ -17,7 +17,10 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 PRISTINE = ROOT / "third_party" / "basalt"
 PATCHED = ROOT / "third_party" / "basalt-patched"
 BASE_REV = "53aa09a656f1d754ac9bdcc9ed01a174c100c1ac"
-PATCHES = sorted((ROOT / "patches" / "basalt").glob("*.patch"))
+# the control series (patches/basalt/series): third_party/basalt-patched is the pin plus these. The WILDFIRE candidate patches
+# (0002-0004, series.*) touch files outside tools/convert, and `patch` prompts on /dev/tty for a file it cannot find.
+PATCHES = [ROOT / "patches" / "basalt" / l.split()[0] for l in (ROOT / "patches" / "basalt" / "series").read_text().splitlines()
+           if l.strip() and not l.startswith("#")]
 have_basalt = (PRISTINE / "tools" / "convert" / "convert.py").exists() and (PATCHED / "tools" / "convert" / "convert.py").exists()
 needs_basalt = pytest.mark.skipif(not have_basalt, reason="pinned Basalt trees not present under third_party/")
 

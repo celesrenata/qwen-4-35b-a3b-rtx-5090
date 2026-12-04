@@ -1,14 +1,66 @@
 {
   "id": "wf-07-fp4-microbench",
-  "status": "spec only: no timing harness exists in the pinned engine (tests/kernels/window_gemm_parity.cpp checks values, not time); building one needs a CUDA program linked against window_gemm, prefill_fp4 and the dec_moe kernels, not in this series",
-  "shapes": {"gate_up": {"rows": 1024, "k": 2048, "note": "gate 512 + up 512"}, "down": {"rows": 2048, "k": 512}},
-  "m_sweep": [1, 2, 4, 8, 16, 32, 64, 128],
+  "status": "harness built, not run: tools/wildfire/microbench/fp4_microbench.cu, flake output .#fp4-microbench (nvcc 13.3.73, sm_120a, built on gremlin-1, no GPU); SASS in results/wildfire/fp4-microbench-sass.txt. Timings need a GPU window under its own authorization",
+  "shapes": {
+    "gate_up": {
+      "rows": 1024,
+      "k": 2048,
+      "note": "gate 512 + up 512"
+    },
+    "down": {
+      "rows": 2048,
+      "k": 512
+    }
+  },
+  "m_sweep": [
+    1,
+    2,
+    4,
+    8,
+    16,
+    32,
+    64,
+    128
+  ],
   "kernels": [
-    {"name": "dp4a", "source": "src/models/qwen4exp/kernels/dec_moe*.cu, native_moe.cu", "weights": "E2M1 unpacked in registers", "activations": "block_q8_1", "instruction": "IDP.4A"},
-    {"name": "bf16_window", "source": "src/kernels/cuda/window_gemm_nvfp4.cu", "weights": "E2M1 expanded to BF16", "activations": "BF16", "instruction": "HMMA.16816.F32.BF16"},
-    {"name": "block_scaled_fp4", "source": "src/prefill/moe_fp4.cu (prefill::fp4::gemm_kernel, gemm_kernel_256, batch_gemm_kernel)", "weights": "E2M1 + UE4M3 scales", "activations": "E2M1 + UE4M3 scales (per token FP32 global scale)", "instruction": "OMMA.SF.16864.F32.E2M1.E2M1.UE4M3"}
+    {
+      "name": "dp4a",
+      "source": "src/models/qwen4exp/kernels/dec_moe*.cu, native_moe.cu",
+      "weights": "E2M1 unpacked in registers",
+      "activations": "block_q8_1",
+      "instruction": "IDP.4A"
+    },
+    {
+      "name": "bf16_window",
+      "source": "src/kernels/cuda/window_gemm_nvfp4.cu",
+      "weights": "E2M1 expanded to BF16",
+      "activations": "BF16",
+      "instruction": "HMMA.16816.F32.BF16"
+    },
+    {
+      "name": "block_scaled_fp4",
+      "source": "src/prefill/moe_fp4.cu (prefill::fp4::gemm_kernel, gemm_kernel_256, batch_gemm_kernel)",
+      "weights": "E2M1 + UE4M3 scales",
+      "activations": "E2M1 + UE4M3 scales (per token FP32 global scale)",
+      "instruction": "OMMA.SF.16864.F32.E2M1.E2M1.UE4M3"
+    }
   ],
   "routing": "top-8 of 256 drawn from results/firstlight/expert-profile-qwen4exp-40x256.prof",
   "timing": "cudaEvent, 20 warm-up and 200 timed launches per cell, median and p10/p90, clocks and power recorded, no profiler attached",
-  "correctness": "each kernel's Y against tools/wildfire/fp4_act_error.py's float64 reference on the same weights and activations"
+  "correctness": "each kernel's Y against tools/wildfire/fp4_act_error.py's float64 reference on the same weights and activations",
+  "harness": {
+    "source": "tools/wildfire/microbench/fp4_microbench.cu",
+    "flake_output": ".#fp4-microbench",
+    "run": "fp4_microbench --shape all --iters 200 --warmup 20 --experts 256 > fp4_microbench.json",
+    "sass_check": {
+      "nvcc": "13.3.73",
+      "arch": "sm_120a",
+      "dp4a_kernel": "IDP.4A.S8.S8 x32, REG 80, STACK 0, LOCAL 0",
+      "bf16_kernel": "HMMA.16816.F32.BF16, REG 36, STACK 0, LOCAL 0",
+      "fp4_kernel": "OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X x7, REG 40, STACK 0, LOCAL 0"
+    },
+    "binary_sha256": "6550b221b7bdf0a663fd89b00d9f2c787c4fcf6871872e48bbcf49a32e481dc0",
+    "scope": "kernel-class comparison (one mma tile per warp, fragments from global memory), not the engine's dec_moe, window_gemm or prefill::fp4 kernels; routing is replaced by an M tokens-per-expert sweep with weights rotated across 256 copies so launches read cold weights",
+    "unverified_on_hardware": "fragment layouts follow moe_fp4.cu and the PTX mma layouts; the harness reports rel_err_vs_own_format_fp64 per kernel and cell, and a value near 1 for block_scaled_fp4 means the layout, not the format, is wrong"
+  }
 }
