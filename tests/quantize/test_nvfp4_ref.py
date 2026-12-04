@@ -5,7 +5,7 @@ and a literal NumPy transcription of ModelOpt v0.48.0 `NVFP4QTensor._cast_fp4` /
 """
 import numpy as np
 import pytest
-from hypothesis import given, settings, strategies as st
+from hypothesis import assume, given, settings, strategies as st
 from hypothesis.extra import numpy as hnp
 import ml_dtypes
 
@@ -206,11 +206,30 @@ def test_error_bounds_and_shapes(w):
 @settings(max_examples=100, deadline=None)
 @given(mats)
 def test_scale_equivariance_by_power_of_two(w):
+    """Exact for every tensor whose global scale stays a normal float32. Below that (amax < 2688 * 2**-126, about
+    3.2e-35) s2 = amax / 2688 is subnormal or flushes to zero, so scaling by 4 changes its rounding: the property is
+    invalid there, not the quantizer (see the two boundary tests below)."""
+    amax = float(np.abs(w).max())
+    assume(amax == 0.0 or amax >= 1e-30)
     t1 = nf.quantize(w)
     t2 = nf.quantize(w * np.float32(4.0))
     np.testing.assert_array_equal(t1.codes, t2.codes)
 
 
+@pytest.mark.parametrize("amax", [3.3e-35, 1e-30, 1e-10, 1.0, 1e4])
+def test_scale_equivariance_holds_across_the_normal_range(amax):
+    w = np.linspace(-amax, amax, 64, dtype=np.float32).reshape(2, 32)
+    t1, t2 = nf.quantize(w), nf.quantize(w * np.float32(4.0))
+    np.testing.assert_array_equal(t1.codes, t2.codes)
+    np.testing.assert_array_equal(t1.scales, t2.scales)
+def test_global_scale_underflow_regime_is_explicit():
+    """Documented edge, not a defect against the reference arithmetic: a nonzero tensor whose amax / 2688 rounds to
+    float32 zero gets s2 = 1 (the all-zero rule), so every value flushes to code 0. Real weights are far above it."""
+    tiny = np.full((1, 16), 6.42e-43, np.float32)
+    assert nf.global_scale(6.42e-43) == 0
+    t = nf.quantize(tiny)
+    assert t.scale2 == np.float32(1) and not t.codes.any()
+    assert nf.quantize(tiny * np.float32(4.0)).scale2 != np.float32(1)       # one step up, s2 is a subnormal, not pinned
 def test_error_metrics_known_values():
     r = np.array([1.0, 2.0, 3.0, 4.0])
     d = np.array([1.0, 2.0, 3.0, 5.0])
