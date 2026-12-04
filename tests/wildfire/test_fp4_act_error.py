@@ -45,4 +45,11 @@ def test_committed_result_matches_a_fresh_synthetic_run():
     p = ROOT / "results" / "wildfire" / "fp4_act_error.json"
     got = json.loads(p.read_text())
     fresh = fe.run(seed=got["seed"])
-    assert fresh["synthetic"] == got["synthetic"]
+    # float64 reductions differ in the last bits across CPUs/BLAS (x86_64 vs aarch64 differ by up to 3.5e-13 relative)
+    def leaves(d, path=()):
+        for k, v in sorted(d.items()):
+            yield from leaves(v, path + (k,)) if isinstance(v, dict) else [(path + (k,), v)]
+    a, b = dict(leaves(fresh["synthetic"])), dict(leaves(got["synthetic"]))
+    assert a.keys() == b.keys()
+    bad = [k for k in a if abs(a[k] - b[k]) > 1e-9 * abs(b[k])]
+    assert not bad, bad[:5]

@@ -73,10 +73,12 @@ def test_engine_roles_and_variables():
 
 
 def test_the_control_series_and_firstlight_specs_are_not_touched():
-    import subprocess
+    import shutil, subprocess, pytest
+    if not shutil.which("git") or subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", "0afc51f^{commit}"], capture_output=True).returncode:
+        pytest.skip("needs a git checkout containing baseline commit 0afc51f")
     out = subprocess.run(["git", "-C", str(REPO), "diff", "--stat", "0afc51f", "--", "patches/basalt/series", "recipes/foxfire/firstlight", "results/firstlight",
                           "tools/quantize/executor.py", "tools/quantize/ledger.py", "tools/deploy/qwen4-window.sh", "docs/QUANTIZATION_EXECUTION_LEDGER.md"],
-                         capture_output=True, text=True).stdout
+                         capture_output=True, text=True, check=True).stdout
     assert out.strip() == "", out
 
 
