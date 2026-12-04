@@ -39,6 +39,8 @@ All checks ran as `celes` over SSH without sudo. Nothing was stopped, started, w
 
 ## Timeouts inside a 30-minute window
 
+**Superseded** by `docs/FIRST_LIGHT_GATE.md` section 2 (one absolute deadline, budgeted phases, outage record). The table below is the earlier per-step arithmetic, kept for the record.
+
 | Phase | Bound | Expected |
 |---|---:|---|
 | `--precheck` (`check-gpu`: freeze, hash the 44 GB pack, ledger) | none, runs **before** production stops | 1 to 3 min, outside the outage |
@@ -55,6 +57,8 @@ Worst case is 1,590 s to kill the run plus production's start. The deadman is th
 **Repeated loading.** The plan loads the pack three times (one-token smoke, two 64-token runs). It is kept: the smoke is the cheapest abort point and the determinism check needs two separate processes. The cost is reduced by the page cache, not by changing the experiment, so the identity is unchanged.
 
 ## Write boundaries
+
+**Superseded** by `docs/FIRST_LIGHT_GATE.md` section 3: bookkeeping now goes to the declared `run_dir` inside the run root, and the unit is sandboxed.
 
 | Writer | Where | Declared |
 |---|---|---|
@@ -73,6 +77,6 @@ Worst case is 1,590 s to kill the run plus production's start. The deadman is th
 
 `qwen4-window` (`run`, `close`, `restore-prod`, `watch`, `status`, `record-prod`): 41 of 41 offline tests pass (`tests/deploy/test_window.sh`). Host-local: the deadman timer, watcher and `ExecStopPost` need no SSH session.
 
-## Blocker: Part A's root steps
+## Blocker: Part A root steps (still open; see docs/FL01_OWNER_AUTHORIZATION_REQUEST.md)
 
 The authorized account on esnixi (`celes`, group `wheel`) has no passwordless sudo and is not a Nix trusted user. Creating `/var/lib/foxfire`, importing the six store paths and running as `vllm` need root. Everything that did not need root has been staged in `~/foxfire-incoming` and verified. The remaining root step is one script: `tools/deploy/foxfire_root_stage.sh`.

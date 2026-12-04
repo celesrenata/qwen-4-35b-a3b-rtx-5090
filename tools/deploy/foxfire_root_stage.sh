@@ -140,7 +140,7 @@ q() { printf '%q' "$1"; }
   echo 'export PYTHONDONTWRITEBYTECODE=1'
   echo "export FL_RW_PATHS=$(q "$RUN_ROOT $LEDGER")"
   echo "cd $(q "$ROOT/repo")"
-  echo "exec $(q "$WINDOW/bin/qwen4-window") run $WINDOW_S --precheck runuser -u vllm $(q "$PY/bin/python3") tools/quantize/experiments.py check-gpu fl-01-load-greedy -- -- $(q "$PY/bin/python3") $(q "$ROOT/repo/tools/quantize/experiments.py") execute fl-01-load-greedy"
+  echo "exec $(q "$WINDOW/bin/qwen4-window") run $WINDOW_S --precheck runuser -p -u vllm $(q "$PY/bin/python3") tools/quantize/experiments.py check-gpu fl-01-load-greedy -- -- $(q "$PY/bin/python3") $(q "$ROOT/repo/tools/quantize/experiments.py") execute fl-01-load-greedy"
 } > "$ROOT/stage/fl-01-window.sh"
 chown root:root "$ROOT/stage/fl-01-authorize.sh" "$ROOT/stage/fl-01-window.sh"; chmod 0500 "$ROOT/stage/fl-01-authorize.sh" "$ROOT/stage/fl-01-window.sh"
 chmod 0640 "$ROOT/stage/fl-01.plan.json" "$ROOT/stage/verify.out"; chgrp vllm "$ROOT/stage/fl-01.plan.json" "$ROOT/stage/verify.out"
