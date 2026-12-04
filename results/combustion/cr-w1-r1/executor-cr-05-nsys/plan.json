@@ -1,0 +1,501 @@
+{
+  "acceptance": [
+    "every step exits 0 and leaves a .sqlite that tools/wildfire/nsight/report.py parses",
+    "native FP4 prompt-expert execution is claimed only if prefill::fp4 kernels appear in nsys_prefill_16K_c1024 and not in nsys_prefill_16K_c256",
+    "profiled throughput is labelled instrumented; busy-union time is reported next to summed kernel time"
+  ],
+  "authorization_step": "gpu:cr-05-nsys",
+  "backend": "gpu",
+  "boundaries": {
+    "ledger": "/var/lib/foxfire/repo/docs/QUANTIZATION_EXECUTION_LEDGER.md",
+    "run_dir": "/var/lib/foxfire/runs/cr-w1-r1/executor-cr-05-nsys",
+    "target": "local",
+    "write_prefixes": [
+      "/var/lib/foxfire/runs/cr-w1-r1"
+    ]
+  },
+  "commands": [
+    {
+      "argv": [
+        "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "--version"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/cr-w1-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/cr-w1-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/cr-w1-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "sha256": "2a4a5a79920ab250a1896b358d7673bc927714f86364044af5f1db070e2a8c7a"
+      },
+      "hermetic": true,
+      "id": "version",
+      "outputs": [],
+      "timeout_s": 30
+    },
+    {
+      "argv": [
+        "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+        "--version"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/cr-w1-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/cr-w1-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/cr-w1-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+        "sha256": "37c932a102e050419245196070818b6946394612b269ff61dc16bcde407f5631"
+      },
+      "hermetic": true,
+      "id": "nsys_version",
+      "outputs": [],
+      "timeout_s": 30
+    },
+    {
+      "argv": [
+        "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "tools/wildfire/baseline_harness.py",
+        "run",
+        "--step",
+        "nsys_prefill_16K_c256",
+        "--smi-interval",
+        "0.5",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/home",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/tmp",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys",
+        "--stdout-file",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c256.stdout",
+        "--stderr-file",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c256.stderr",
+        "--expect",
+        "experts live in VRAM",
+        "--expect",
+        "session is up",
+        "--expect",
+        "prompt experts",
+        "--expect",
+        "fused flat NVFP4",
+        "--expect",
+        "MMQ|mmq",
+        "--expect",
+        "NVFP4|nvfp4",
+        "--",
+        "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+        "profile",
+        "--trace=cuda,nvtx,osrt",
+        "--cuda-graph-trace=node",
+        "--sample=none",
+        "--cpuctxsw=none",
+        "--duration=150",
+        "--force-overwrite=true",
+        "--export=sqlite",
+        "-o",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c256",
+        "--",
+        "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "--model",
+        "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "--tokens-file",
+        "results/wildfire/ids/coding_16K.txt",
+        "--max-context",
+        "16384",
+        "--kv",
+        "fp16",
+        "--spec",
+        "2",
+        "--prefill",
+        "256",
+        "--greedy",
+        "--gpu",
+        "0",
+        "--vram-reserve-mib",
+        "1024",
+        "--expert-profile",
+        "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "--max-new",
+        "1"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/cr-w1-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/cr-w1-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/cr-w1-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "sha256": "1e8c303688e853fe6e3016ae4e8e765ae174d8b1c9845b43046f21a5e09a6d24"
+      },
+      "hermetic": true,
+      "id": "nsys_prefill_16K_c256",
+      "outputs": [
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c256.stdout",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c256.stderr",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c256.stdout.gpu.jsonl",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c256.nsys-rep",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c256.sqlite"
+      ],
+      "timeout_s": 230,
+      "wrapped_executable": {
+        "path": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+        "sha256": "37c932a102e050419245196070818b6946394612b269ff61dc16bcde407f5631"
+      }
+    },
+    {
+      "argv": [
+        "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "tools/wildfire/baseline_harness.py",
+        "run",
+        "--step",
+        "nsys_prefill_16K_c1024",
+        "--smi-interval",
+        "0.5",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/home",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/tmp",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys",
+        "--stdout-file",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c1024.stdout",
+        "--stderr-file",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c1024.stderr",
+        "--expect",
+        "experts live in VRAM",
+        "--expect",
+        "session is up",
+        "--expect",
+        "prompt experts",
+        "--expect",
+        "fused flat NVFP4",
+        "--expect",
+        "MMQ|mmq",
+        "--expect",
+        "NVFP4|nvfp4",
+        "--",
+        "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+        "profile",
+        "--trace=cuda,nvtx,osrt",
+        "--cuda-graph-trace=node",
+        "--sample=none",
+        "--cpuctxsw=none",
+        "--duration=150",
+        "--force-overwrite=true",
+        "--export=sqlite",
+        "-o",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c1024",
+        "--",
+        "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "--model",
+        "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "--tokens-file",
+        "results/wildfire/ids/coding_16K.txt",
+        "--max-context",
+        "16384",
+        "--kv",
+        "fp16",
+        "--spec",
+        "2",
+        "--prefill",
+        "1024",
+        "--greedy",
+        "--gpu",
+        "0",
+        "--vram-reserve-mib",
+        "1024",
+        "--expert-profile",
+        "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "--max-new",
+        "1"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/cr-w1-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/cr-w1-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/cr-w1-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "sha256": "1e8c303688e853fe6e3016ae4e8e765ae174d8b1c9845b43046f21a5e09a6d24"
+      },
+      "hermetic": true,
+      "id": "nsys_prefill_16K_c1024",
+      "outputs": [
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c1024.stdout",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c1024.stderr",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c1024.stdout.gpu.jsonl",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c1024.nsys-rep",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_prefill_16K_c1024.sqlite"
+      ],
+      "timeout_s": 230,
+      "wrapped_executable": {
+        "path": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+        "sha256": "37c932a102e050419245196070818b6946394612b269ff61dc16bcde407f5631"
+      }
+    },
+    {
+      "argv": [
+        "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "tools/wildfire/baseline_harness.py",
+        "run",
+        "--step",
+        "nsys_decode_8K_spec2",
+        "--smi-interval",
+        "0.5",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/home",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/tmp",
+        "--mkdir",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys",
+        "--stdout-file",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_decode_8K_spec2.stdout",
+        "--stderr-file",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_decode_8K_spec2.stderr",
+        "--expect",
+        "experts live in VRAM",
+        "--expect",
+        "session is up",
+        "--expect",
+        "prompt experts",
+        "--expect",
+        "fused flat NVFP4",
+        "--expect",
+        "MMQ|mmq",
+        "--expect",
+        "NVFP4|nvfp4",
+        "--",
+        "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+        "profile",
+        "--trace=cuda,nvtx,osrt",
+        "--cuda-graph-trace=node",
+        "--sample=none",
+        "--cpuctxsw=none",
+        "--duration=150",
+        "--force-overwrite=true",
+        "--export=sqlite",
+        "-o",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_decode_8K_spec2",
+        "--",
+        "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+        "--model",
+        "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "--tokens-file",
+        "results/wildfire/ids/coding_8K.txt",
+        "--max-context",
+        "8192",
+        "--kv",
+        "fp16",
+        "--spec",
+        "2",
+        "--prefill",
+        "256",
+        "--greedy",
+        "--gpu",
+        "0",
+        "--vram-reserve-mib",
+        "1024",
+        "--expert-profile",
+        "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "--max-new",
+        "64"
+      ],
+      "cwd": "/var/lib/foxfire/repo",
+      "env": {
+        "CUDA_MODULE_LOADING": "LAZY",
+        "CUDA_VISIBLE_DEVICES": "0",
+        "FL_NVIDIA_SMI": "/run/current-system/sw/bin/nvidia-smi",
+        "HOME": "/var/lib/foxfire/runs/cr-w1-r1/home",
+        "LANG": "C.UTF-8",
+        "PATH": "/run/current-system/sw/bin",
+        "TMPDIR": "/var/lib/foxfire/runs/cr-w1-r1/tmp",
+        "XDG_CACHE_HOME": "/var/lib/foxfire/runs/cr-w1-r1/home/.cache"
+      },
+      "executable": {
+        "path": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+        "sha256": "1e8c303688e853fe6e3016ae4e8e765ae174d8b1c9845b43046f21a5e09a6d24"
+      },
+      "hermetic": true,
+      "id": "nsys_decode_8K_spec2",
+      "outputs": [
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_decode_8K_spec2.stdout",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_decode_8K_spec2.stderr",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_decode_8K_spec2.stdout.gpu.jsonl",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_decode_8K_spec2.nsys-rep",
+        "/var/lib/foxfire/runs/cr-w1-r1/cr-05-nsys/nsys_decode_8K_spec2.sqlite"
+      ],
+      "timeout_s": 200,
+      "wrapped_executable": {
+        "path": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+        "sha256": "37c932a102e050419245196070818b6946394612b269ff61dc16bcde407f5631"
+      }
+    }
+  ],
+  "dependency_locks": {
+    "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+    "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+    "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+  },
+  "experiment_id": "cr-05-nsys",
+  "inputs": [
+    {
+      "bytes": 141159,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+      "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+    },
+    {
+      "bytes": 44442523556,
+      "kind": "file",
+      "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+      "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+    },
+    {
+      "bytes": 81940,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+      "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+    },
+    {
+      "bytes": 225965163,
+      "files": 343,
+      "kind": "tree",
+      "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+      "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+    },
+    {
+      "bytes": 2235,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+      "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+    },
+    {
+      "bytes": 8842,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+      "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+    },
+    {
+      "bytes": 6199,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+      "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+    },
+    {
+      "bytes": 11901,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+      "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+    },
+    {
+      "bytes": 19844,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+      "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+    },
+    {
+      "bytes": 12055,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+      "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+    },
+    {
+      "bytes": 8768,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+      "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+    },
+    {
+      "bytes": 1128,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+      "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+    },
+    {
+      "bytes": 67279,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/wildfire/ids/coding_16K.txt",
+      "sha256": "6274965070f6e4a149507c576fc63d01dadef463585d222c92fd4bf8bbfff39d"
+    },
+    {
+      "bytes": 32719,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/results/wildfire/ids/coding_8K.txt",
+      "sha256": "122be2195df3c4b3179a03dddc3102e8edd92d0d8e65541d1334bf0e79229eea"
+    },
+    {
+      "bytes": 13686,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+      "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+    },
+    {
+      "bytes": 10699,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+      "sha256": "c0bafaffffed1be5c690495ff95f49759b2a57d3c1d9f77069788dae6c5bc243"
+    },
+    {
+      "bytes": 12301,
+      "kind": "file",
+      "path": "/var/lib/foxfire/repo/tools/quantize/kv_alloc.py",
+      "sha256": "31e7324d9bdbe1be81ad8f612100fd78d01229de0584bad37791e548476cdd47"
+    },
+    {
+      "bytes": 1285482920,
+      "files": 3425,
+      "kind": "tree",
+      "path": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+      "sha256": "327953ca5715c42f25fbf725579c3fdf8a75e93e562d18d0291d84994b6bbb1e"
+    }
+  ],
+  "measurements": [
+    "FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py"
+  ],
+  "plan_sha256": "a8cd9e068c401b2e64232f4837543d267990bde2f488c2c9b32b0fb126d87ab6",
+  "python": "3.14.10",
+  "resources": {
+    "gpu_memory_gib": 31,
+    "host_memory_gib": 48,
+    "nvme_gib": 5,
+    "wall_time_hours": 0.2
+  },
+  "rollback_commands": [],
+  "spec_sha256": "50c50b9cea6778201461c7d86d42c230b25f94cdb140b3701a3684a73cfa994a",
+  "variables": {
+    "FOXFIRE_CLOSURE_MANIFEST": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+    "FOXFIRE_ENGINE_BIN": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2/bin/basalt",
+    "FOXFIRE_ENGINE_ROOT": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "FOXFIRE_NSYS_BIN": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+    "FOXFIRE_NSYS_ROOT": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+    "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+    "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+    "FOXFIRE_RUN_ROOT": "/var/lib/foxfire/runs/cr-w1-r1"
+  }
+}
