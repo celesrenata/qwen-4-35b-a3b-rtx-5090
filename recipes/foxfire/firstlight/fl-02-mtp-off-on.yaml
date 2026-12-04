@@ -11,6 +11,8 @@ variables:
 - FOXFIRE_PACK
 - FOXFIRE_PY
 - FOXFIRE_RUN_ROOT
+- FOXFIRE_SERVE_PY
+- FOXFIRE_REPO_ROOT
 dependency_locks:
 - pins/radixark-repro.lock
 - pins/foxfire-candidate.lock
@@ -40,6 +42,10 @@ inputs:
   path: tools/quantize/ledger.py
 - kind: file
   path: tools/foxfire_env.py
+- kind: tree
+  path: ${FOXFIRE_SERVE_PY}
+- kind: file
+  path: tools/firstlight/serve_probe_v2.py
 write_prefixes:
 - ${FOXFIRE_RUN_ROOT}
 budgets:
@@ -59,12 +65,16 @@ commands:
     CUDA_VISIBLE_DEVICES: '0'
     CUDA_MODULE_LOADING: LAZY
     FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+    PYTHONDONTWRITEBYTECODE: '1'
   hermetic_env: true
   timeout_s: 2400
-  outputs: []
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/fl-02/mtp_off.server.stdout
+  - ${FOXFIRE_RUN_ROOT}/fl-02/mtp_off.server.stderr
+  - ${FOXFIRE_RUN_ROOT}/fl-02/mtp_off.metrics.txt
   argv:
   - ${FOXFIRE_PY}
-  - tools/firstlight/serve_probe.py
+  - tools/firstlight/serve_probe_v2.py
   - --label
   - mtp_off
   - --prompts
@@ -72,13 +82,21 @@ commands:
   - --port
   - '18190'
   - --checks
-  - completion
+  - tokenize,completion
   - --max-tokens
   - '64'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --server-log-dir
+  - ${FOXFIRE_RUN_ROOT}/fl-02
   - --
   - ${FOXFIRE_ENGINE_BIN}
   - serve
   - ${FOXFIRE_PACK}
+  - --python
+  - ${FOXFIRE_SERVE_PY}/bin/python3
   - --port
   - '18190'
   - --max-context
@@ -92,7 +110,7 @@ commands:
   - --vram-reserve-mib
   - '1024'
   - --expert-profile
-  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - ${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof
 - id: mtp_on
   cwd: .
   env:
@@ -104,12 +122,16 @@ commands:
     CUDA_VISIBLE_DEVICES: '0'
     CUDA_MODULE_LOADING: LAZY
     FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+    PYTHONDONTWRITEBYTECODE: '1'
   hermetic_env: true
   timeout_s: 2400
-  outputs: []
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/fl-02/mtp_on.server.stdout
+  - ${FOXFIRE_RUN_ROOT}/fl-02/mtp_on.server.stderr
+  - ${FOXFIRE_RUN_ROOT}/fl-02/mtp_on.metrics.txt
   argv:
   - ${FOXFIRE_PY}
-  - tools/firstlight/serve_probe.py
+  - tools/firstlight/serve_probe_v2.py
   - --label
   - mtp_on
   - --prompts
@@ -117,13 +139,21 @@ commands:
   - --port
   - '18190'
   - --checks
-  - completion
+  - tokenize,completion
   - --max-tokens
   - '64'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --server-log-dir
+  - ${FOXFIRE_RUN_ROOT}/fl-02
   - --
   - ${FOXFIRE_ENGINE_BIN}
   - serve
   - ${FOXFIRE_PACK}
+  - --python
+  - ${FOXFIRE_SERVE_PY}/bin/python3
   - --port
   - '18190'
   - --max-context
@@ -137,7 +167,7 @@ commands:
   - --vram-reserve-mib
   - '1024'
   - --expert-profile
-  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - ${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof
 measurements:
 - FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py
 recovery:
