@@ -77,9 +77,12 @@ def test_the_control_series_and_firstlight_specs_are_not_touched():
     if not shutil.which("git") or subprocess.run(["git", "-C", str(REPO), "cat-file", "-e", "0afc51f^{commit}"], capture_output=True).returncode:
         pytest.skip("needs a git checkout containing baseline commit 0afc51f")
     out = subprocess.run(["git", "-C", str(REPO), "diff", "--stat", "0afc51f", "--", "patches/basalt/series", "recipes/foxfire/firstlight", "results/firstlight",
-                          "tools/quantize/executor.py", "tools/quantize/ledger.py", "tools/deploy/qwen4-window.sh", "docs/QUANTIZATION_EXECUTION_LEDGER.md"],
+                          "tools/quantize/executor.py", "tools/quantize/ledger.py", "tools/deploy/qwen4-window.sh"],
                          capture_output=True, text=True, check=True).stdout
     assert out.strip() == "", out
+    # the ledger is append-only: live window records are carried back, and the baseline's content must stay a byte-for-byte prefix
+    base = subprocess.run(["git", "-C", str(REPO), "show", "0afc51f:docs/QUANTIZATION_EXECUTION_LEDGER.md"], capture_output=True, check=True).stdout
+    assert (REPO / "docs/QUANTIZATION_EXECUTION_LEDGER.md").read_bytes().startswith(base), "the ledger was edited, not appended to"
 
 
 def test_windows_follow_the_partition_of_the_plan_estimates():
