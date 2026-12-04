@@ -120,9 +120,31 @@ def _freeze_commands(cmds, label, problems, root, hash_inputs):
     return out
 
 
+def _expand(obj, variables: Mapping[str, str]):
+    """Replace ${NAME} for declared variables only, recursively in strings, lists and dicts."""
+    if isinstance(obj, str):
+        for k, v in variables.items():
+            obj = obj.replace("${" + k + "}", v)
+        return obj
+    if isinstance(obj, list):
+        return [_expand(x, variables) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _expand(v, variables) for k, v in obj.items()}
+    return obj
+
+
 def freeze(spec: Mapping[str, Any], *, root: pathlib.Path = ROOT, hash_inputs: bool = True) -> FrozenPlan:
-    """Resolve and hash everything that execution would use. Pure: no execution, no writes."""
+    """Resolve and hash everything that execution would use. Pure: no execution, no writes.
+    `variables: [NAME, ...]` in the spec are read from the environment now and substituted for ${NAME}; their values are
+    part of the plan, so a different environment is a different plan."""
     problems = []
+    raw_spec = spec
+    names = list(spec.get("variables", []) or [])
+    variables = {n: os.environ[n] for n in names if n in os.environ}
+    problems += [f"variable {n} is declared but not set" for n in names if n not in os.environ]
+    if problems:
+        raise PlanError(problems)
+    spec = _expand(spec, variables)
     eid = spec.get("id")
     backend = spec.get("backend", "gpu")
     if not eid:
@@ -151,7 +173,8 @@ def freeze(spec: Mapping[str, Any], *, root: pathlib.Path = ROOT, hash_inputs: b
         if deps[lock] is None:
             problems.append(f"dependency lock {lock} missing")
     body = {
-        "spec_sha256": hashlib.sha256(_canonical(spec)).hexdigest(),
+        "spec_sha256": hashlib.sha256(_canonical(raw_spec)).hexdigest(),
+        "variables": variables,
         "commands": frozen_cmds,
         "rollback_commands": frozen_rb,
         "inputs": inputs,
