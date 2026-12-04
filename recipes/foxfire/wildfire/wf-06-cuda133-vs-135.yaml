@@ -1,0 +1,409 @@
+# WILDFIRE experiment (prepared only, never run by tests). Needs its own scoped authorization for its exact frozen plan.
+# A = CUDA 13.3 control (FOXFIRE_ENGINE_BIN, 2a4a5a79). B = CUDA 13.5 (FOXFIRE_ENGINE_BIN_135, 86a4db34, closure staged from the foxfire/cuda-13.5-candidate output).
+# Prerequisite: the 13.5 closure must be staged (docs/CUDA135_STATIC_AUDIT.md, section Runtime A/B) before the plan can be frozen.
+id: wf-06-cuda133-vs-135
+description: 'Toolchain A/B: the CUDA 13.3 control engine (A) against the CUDA 13.5 build of the same source (B), same pack, prompt, flags and profile as FL-01, order ABBA, fresh process per arm, greedy
+  token ids compared between arms'
+backend: gpu
+target: local
+authorization_step: gpu:wf-06-cuda133-vs-135
+variables:
+- FOXFIRE_ENGINE_BIN
+- FOXFIRE_ENGINE_ROOT
+- FOXFIRE_CLOSURE_MANIFEST
+- FOXFIRE_PACK
+- FOXFIRE_PY
+- FOXFIRE_RUN_ROOT
+- FOXFIRE_ENGINE_BIN_135
+- FOXFIRE_ENGINE_ROOT_135
+- FOXFIRE_CLOSURE_MANIFEST_135
+dependency_locks:
+- pins/radixark-repro.lock
+- pins/foxfire-candidate.lock
+- pins/basalt.lock
+inputs:
+- kind: file
+  path: results/firstlight/prompts.json
+- kind: file
+  path: ${FOXFIRE_PACK}
+- kind: file
+  path: results/firstlight/expert-profile-qwen4exp-40x256.prof
+- kind: tree
+  path: ${FOXFIRE_ENGINE_ROOT}
+- kind: file
+  path: ${FOXFIRE_CLOSURE_MANIFEST}
+- kind: file
+  path: tools/firstlight/fl_step.py
+- kind: file
+  path: tools/firstlight/serve_probe.py
+- kind: file
+  path: tools/firstlight/validate.py
+- kind: file
+  path: tools/quantize/executor.py
+- kind: file
+  path: tools/quantize/experiments.py
+- kind: file
+  path: tools/quantize/ledger.py
+- kind: file
+  path: tools/foxfire_env.py
+- kind: file
+  path: results/firstlight/ids/greedy_short.txt
+- kind: tree
+  path: ${FOXFIRE_ENGINE_ROOT_135}
+- kind: file
+  path: ${FOXFIRE_CLOSURE_MANIFEST_135}
+- kind: file
+  path: tools/wildfire/ab_compare.py
+write_prefixes:
+- ${FOXFIRE_RUN_ROOT}
+budgets:
+  gpu_memory_gib: 31
+  host_memory_gib: 48
+  nvme_gib: 5
+  wall_time_hours: 0.5
+commands:
+- id: version_A
+  argv:
+  - ${FOXFIRE_ENGINE_BIN}
+  - --version
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 60
+- id: version_B
+  argv:
+  - ${FOXFIRE_ENGINE_BIN_135}
+  - --version
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 60
+- id: greedy_A1
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - greedy_A1
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A1.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A1.stderr
+  - --expect
+  - nvfp4|NVFP4
+  - --expect
+  - ple|PLE
+  - --expect
+  - gdn|GDN
+  - --expect
+  - qsa|QSA
+  - --expect
+  - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/firstlight/ids/greedy_short.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '2'
+  - --prefill
+  - '256'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '64'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 300
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A1.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A1.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A1.stdout.gpu.jsonl
+- id: greedy_B1
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - greedy_B1
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B1.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B1.stderr
+  - --expect
+  - nvfp4|NVFP4
+  - --expect
+  - ple|PLE
+  - --expect
+  - gdn|GDN
+  - --expect
+  - qsa|QSA
+  - --expect
+  - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
+  - --
+  - ${FOXFIRE_ENGINE_BIN_135}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/firstlight/ids/greedy_short.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '2'
+  - --prefill
+  - '256'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '64'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 300
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B1.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B1.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B1.stdout.gpu.jsonl
+- id: greedy_B2
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - greedy_B2
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B2.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B2.stderr
+  - --expect
+  - nvfp4|NVFP4
+  - --expect
+  - ple|PLE
+  - --expect
+  - gdn|GDN
+  - --expect
+  - qsa|QSA
+  - --expect
+  - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
+  - --
+  - ${FOXFIRE_ENGINE_BIN_135}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/firstlight/ids/greedy_short.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '2'
+  - --prefill
+  - '256'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '64'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 300
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B2.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B2.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_B2.stdout.gpu.jsonl
+- id: greedy_A2
+  argv:
+  - ${FOXFIRE_PY}
+  - tools/firstlight/fl_step.py
+  - --step
+  - greedy_A2
+  - --smi-interval
+  - '0.5'
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/home
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/tmp
+  - --mkdir
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135
+  - --stdout-file
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A2.stdout
+  - --stderr-file
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A2.stderr
+  - --expect
+  - nvfp4|NVFP4
+  - --expect
+  - ple|PLE
+  - --expect
+  - gdn|GDN
+  - --expect
+  - qsa|QSA
+  - --expect
+  - hc8
+  - --expect
+  - experts live in VRAM
+  - --expect
+  - R4 hit path ON
+  - --expect
+  - token graph hit path
+  - --
+  - ${FOXFIRE_ENGINE_BIN}
+  - --model
+  - ${FOXFIRE_PACK}
+  - --tokens-file
+  - results/firstlight/ids/greedy_short.txt
+  - --max-context
+  - '8192'
+  - --kv
+  - fp16
+  - --spec
+  - '2'
+  - --prefill
+  - '256'
+  - --greedy
+  - --gpu
+  - '0'
+  - --vram-reserve-mib
+  - '1024'
+  - --expert-profile
+  - results/firstlight/expert-profile-qwen4exp-40x256.prof
+  - --eos-ids
+  - 248046,248044
+  - --max-new
+  - '64'
+  cwd: .
+  env:
+    PATH: /run/current-system/sw/bin
+    HOME: ${FOXFIRE_RUN_ROOT}/home
+    XDG_CACHE_HOME: ${FOXFIRE_RUN_ROOT}/home/.cache
+    TMPDIR: ${FOXFIRE_RUN_ROOT}/tmp
+    LANG: C.UTF-8
+    CUDA_VISIBLE_DEVICES: '0'
+    CUDA_MODULE_LOADING: LAZY
+    FL_NVIDIA_SMI: /run/current-system/sw/bin/nvidia-smi
+  hermetic_env: true
+  timeout_s: 300
+  outputs:
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A2.stdout
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A2.stderr
+  - ${FOXFIRE_RUN_ROOT}/wf-06-cuda133-vs-135/greedy_A2.stdout.gpu.jsonl
+measurements:
+- FOXFIRE_MEASURE lines from fl_step.py and serve_probe.py
+recovery:
+  mechanism: no persistent state; a failed or interrupted run leaves only logs under FOXFIRE_RUN_ROOT
+  checkpoint_dir: ${FOXFIRE_RUN_ROOT}
+  resume_command: re-freeze and re-authorize; there is no resume
+acceptance:
+- every step exits 0 and the 13.5 closure manifest records bin SHA-256 86a4db349a6b9a650c88dc98c7e1a240e949fc3688cb8b2ecd44eafdb9b74c75
+- the generated token ids of A1, B1, B2 and A2 are identical (tools/wildfire/ab_compare.py); a difference is a finding, not a pass
+- decode tok/s and time to first token are reported per arm run with the ABBA means; the A/B is a toolchain A/B (nvcc, cuBLAS, CCCL, cudart, nvrtc all differ)
+- the 13.3 arm is the control; nothing about its engine, pack or flags differs from FL-01
+run_dir: ${FOXFIRE_RUN_ROOT}/executor
+ledger: docs/QUANTIZATION_EXECUTION_LEDGER.md
