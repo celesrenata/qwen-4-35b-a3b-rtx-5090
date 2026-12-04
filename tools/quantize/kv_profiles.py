@@ -70,11 +70,12 @@ PROFILES: dict[str, KVProfile] = {
                       "implemented", _ROW["fp8_e4m3"],
                       "Fallback and control. No per-block scale, matching docs/VRAM_BUDGET.md; a scaled FP8 variant "
                       "would be a separate profile."),
-    "KV-2": KVProfile("KV-2", "Qwen4-native NVFP4", "nvfp4", "nvfp4", "legacy", "r0", "candidate", "designed",
+    "KV-2": KVProfile("KV-2", "Qwen4-native NVFP4", "nvfp4", "nvfp4", "legacy", "r256", "candidate", "designed",
                       _ROW["nvfp4"],
-                      "Legacy writer semantics are modeled here (amax/6 E4M3 scale per 16, no tensor scale). The real "
-                      "native layout (global scale, scale swizzle, padding) must be derived from the pinned engine before "
-                      "this is called implemented for the engine; byte count is the idealised 144 B/head-row."),
+                      "Derived from the pinned engine (kernels/kv_q4.cu, kv_fp4.cuh): amax/6 E4M3 scale per 16, E2M1 codes, "
+                      "no tensor scale, two groups per 18 B slot (144 B per head and array, no padding). The engine "
+                      "applies a 256-point Hadamard to K, V and Q after RoPE (kv_rot); `--kv nvfp4` has no r0 option. "
+                      "Layout is therefore derived; engine allocation is in kv_alloc.py. State stays `designed` until a GPU run."),
     "KV-3": KVProfile("KV-3", "RATFIRE NVFP4 f6 adapted to Qwen4", "nvfp4", "nvfp4", "f6", "r0", "preferred-candidate",
                       "implemented", _ROW["nvfp4"],
                       "Preferred production candidate IF it beats KV-2 without material quality regression; every such "
@@ -84,7 +85,7 @@ PROFILES: dict[str, KVProfile] = {
 }
 
 # Invariants that stay fixed while the KV profile varies (production validation enforces them).
-INDEXER_CACHE_FORMAT = "fp8"
+INDEXER_CACHE_FORMAT = "fp32_pooled"   # engine-native at pin 53aa09a6: FP32 keys, one 128-value row per 4 cells (kv_alloc.py). No FP8 option exists.
 GDN_STATE_FORMAT = "fp32"
 
 
@@ -167,14 +168,41 @@ def _encode_blocks(xb: np.ndarray, sc_code: np.ndarray):
     s = nf.E4M3[sc_code].astype(np.float32)
     t = np.clip(xb / s[:, None], -6.0, 6.0).astype(np.float32)
     mag = nf.e2m1_encode_magnitude(np.abs(t))
-    code = ((t < 0).astype(np.uint8) << 3) | mag
+    code = (np.signbit(t).astype(np.uint8) << 3) | mag   # sign bit as the GPU writes it: -0.0 and underflowed negatives keep it
     dq = (nf.E2M1[code].astype(np.float32) * s[:, None]).astype(np.float32)
     return code, dq
 
 
-def quantize_nvfp4_blocks(xb: np.ndarray, rule: str):
+SSE_MODES = ("f64", "f32fma", "f32sep")
+
+
+def block_sse(xb: np.ndarray, dq: np.ndarray, mode: str = "f64") -> np.ndarray:
+    """Per-block squared error of [N,16] blocks.
+    f64     exact mathematical contract: float64 sum of squares of the float32 differences.
+    f32fma  the GPU contract (RATFIRE patch 0011 kv4_scale_search): e = fl32(v - dq); each quad (4 consecutive channels)
+            p = fma(e, e, p) in channel order, then (p0 + p1) + (p2 + p3). The fma is emulated in float64 (the product of
+            two float32 values is exact there) and rounded once to float32; that rounds twice in rare cases, quantified
+            by `fma_double_rounding_rate`. This is also what RATFIRE's NumPy reference does.
+    f32sep  the same order with a separate multiply and add (what a compiler without contraction emits)."""
+    if mode == "f64":
+        return ((xb.astype(np.float64) - dq) ** 2).sum(axis=1)
+    if mode not in SSE_MODES:
+        raise ValueError(f"unknown SSE mode {mode!r}")
+    d = (xb.astype(np.float32) - dq.astype(np.float32)).astype(np.float32).reshape(-1, 4, 4)
+    p = np.zeros((d.shape[0], 4), np.float32)
+    for i in range(4):
+        e = d[:, :, i]
+        if mode == "f32fma":
+            p = (e.astype(np.float64) * e.astype(np.float64) + p.astype(np.float64)).astype(np.float32)
+        else:
+            p = (p + (e * e).astype(np.float32)).astype(np.float32)
+    return ((p[:, 0] + p[:, 1]) + (p[:, 2] + p[:, 3])).astype(np.float32)
+
+
+def quantize_nvfp4_blocks(xb: np.ndarray, rule: str, sse_mode: str = "f64"):
     """[N,16] float32 -> (codes [N,16] uint8, scale codes [N] uint8, dequantized [N,16]). rule: 'legacy' | 'f6'.
-    f6 evaluates the amax/6 candidate first and replaces it only on a STRICTLY smaller block SSE (ties keep legacy)."""
+    f6 evaluates the amax/6 candidate first and replaces it only on a STRICTLY smaller block SSE (ties keep legacy).
+    `sse_mode` selects the error arithmetic (see block_sse); 'f32fma' reproduces the GPU writer's decisions."""
     xb = np.asarray(xb, np.float32)
     if not np.isfinite(xb).all():
         raise nf.NonFiniteInputError("non-finite KV values")
@@ -185,13 +213,54 @@ def quantize_nvfp4_blocks(xb: np.ndarray, rule: str):
         return codes, c0.astype(np.uint8), dq
     if rule != "f6":
         raise ValueError(f"unknown scale rule {rule!r}")
-    sse0 = ((xb.astype(np.float64) - dq) ** 2).sum(axis=1)
+    sse0 = block_sse(xb, dq, sse_mode)
     c4 = _c4_scale_code(amax)
     codes4, dq4 = _encode_blocks(xb, c4)
-    sse4 = ((xb.astype(np.float64) - dq4) ** 2).sum(axis=1)
+    sse4 = block_sse(xb, dq4, sse_mode)
     take = (c4 != c0) & (sse4 < sse0)
     return (np.where(take[:, None], codes4, codes), np.where(take, c4, c0).astype(np.uint8),
             np.where(take[:, None], dq4, dq).astype(np.float32))
+
+
+# ----------------------------------------------------------------------------------------------- writer policies (IGNITION 5)
+# These select the SCALE RULE per tensor kind; the stored bytes and the reader are identical for all of them
+# (the pinned engine's kv_fp4.cuh is byte-identical to RATFIRE's, see docs/F6_NUMERICAL_CHARACTERIZATION.md).
+# F5 is an implementation of a selected policy (a fused SM120 kernel), not a policy: it must reproduce the F0..F4 bytes.
+WRITER_POLICIES: dict[str, tuple[str, str]] = {
+    "F0": ("legacy", "legacy"),   # native K, native V
+    "F1": ("f6", "legacy"),       # f6 K, native V
+    "F2": ("legacy", "f6"),       # native K, f6 V
+    "F3": ("f6", "f6"),           # f6 K, f6 V
+}
+
+
+def writer_rules(policy: str, layer: int | None = None, per_layer: Mapping[int, tuple[str, str]] | None = None) -> tuple[str, str]:
+    """(K rule, V rule) of a writer policy. F4 needs `per_layer` (layer -> (K rule, V rule)) covering every attention layer."""
+    if policy in WRITER_POLICIES:
+        return WRITER_POLICIES[policy]
+    if policy == "F4":
+        if per_layer is None or layer is None:
+            raise KVPolicyError("F4 needs a per-layer K/V assignment and a layer index")
+        if len(per_layer) != FULL_ATTENTION_LAYERS:
+            raise KVPolicyError(f"F4 must assign all {FULL_ATTENTION_LAYERS} attention layers, got {len(per_layer)}")
+        k, v = per_layer[layer]
+        if {k, v} - {"legacy", "f6"}:
+            raise KVPolicyError(f"layer {layer}: rules must be 'legacy' or 'f6', got {(k, v)}")
+        return k, v
+    raise KVPolicyError(f"unknown writer policy {policy!r}")
+
+
+def quantize_kv_rows(k: np.ndarray, v: np.ndarray, policy: str, *, layer: int | None = None, per_layer=None,
+                     rotation: str = "r0", sse_mode: str = "f64"):
+    """Quantize K and V rows [N,256] under a writer policy. Returns (k_dq, v_dq) in the stored (rotated) domain.
+    `rotation` is applied to both K and V, as the pinned engine's nvfp4 mode does (kv_rot)."""
+    kr, vr = writer_rules(policy, layer, per_layer)
+    out = []
+    for x, rule in ((k, kr), (v, vr)):
+        xr = rotate(np.asarray(x, np.float32), rotation)
+        _, _, dq = quantize_nvfp4_blocks(xr.reshape(-1, BLOCK), rule, sse_mode)
+        out.append(dq.reshape(xr.shape))
+    return out[0], out[1]
 
 
 def pack_row_bytes(codes: np.ndarray, scale_codes: np.ndarray) -> np.ndarray:
@@ -281,13 +350,13 @@ def block_sse_comparison(x: np.ndarray, rotation: str = "r0") -> dict:
 
 # ----------------------------------------------------------------------------------------------- capacity (calculated)
 CONTEXTS = (16_384, 32_768, 131_072, 262_144, 524_288, 1_048_576)
-INDEXER_BYTES_PER_CELL = 128 / 4          # fp8 pooled /4, scales ignored (docs/VRAM_BUDGET.md); calculated, not measured
+INDEXER_BYTES_PER_CELL = 128              # FP32 pooled keys, 512 B per 4 cells, from the engine source (kv_alloc.IDX_BYTES_PER_CELL); calculated, not measured
 LAYERS = FULL_ATTENTION_LAYERS
 
 
 def kv_bytes_for(profile_id: str, positions: int) -> dict:
-    """Calculated attention-KV plus indexer bytes for `positions` token positions. Basis: theoretical bound from the
-    idealised row layout; the engine's real allocation (page metadata, padding) is NOT included."""
+    """Calculated attention-KV plus indexer-key bytes for `positions` token positions. Basis: payload plus the engine's FP32
+    indexer keys. The other engine allocations (MTP, rope tables, per-session regions) are in kv_alloc.py."""
     p = PROFILES[profile_id]
     kv = p.bytes_per_cell() * LAYERS * positions
     idx = INDEXER_BYTES_PER_CELL * LAYERS * positions
