@@ -50,17 +50,42 @@ def append_pin(name, identifier, status, pins_path=None):
     path = pathlib.Path(pins_path) if pins_path else PINS_PATH
     text = path.read_text()
     row = f"| {name} | `{identifier}` | {status} |"
-    for line in text.splitlines():
-        if line.startswith(f"| {name} |") and f"`{identifier}`" in line:
-            return False
+    if active_pin_names(path).count(name):
+        return False  # one active row per input; a different identifier is an observation, not a new pin
     if not text.endswith("\n"):
         text += "\n"
-    # keep the row inside the table: insert after the last table line
     lines = text.rstrip("\n").split("\n")
-    last = max((i for i, l in enumerate(lines) if l.startswith("|")), default=None)
+    last = _first_table_end(lines)  # the Active baseline table (the first table in the file)
     if last is None:
         lines.append(row)
     else:
         lines.insert(last + 1, row)
     path.write_text("\n".join(lines) + "\n")
     return True
+
+
+def _first_table_end(lines):
+    start = next((i for i, l in enumerate(lines) if l.startswith("|")), None)
+    if start is None:
+        return None
+    end = start
+    while end + 1 < len(lines) and lines[end + 1].startswith("|"):
+        end += 1
+    return end
+
+
+def active_pin_names(pins_path=None):
+    """Input names in the Active baseline table (the first table), one entry per row, header and rule excluded."""
+    path = pathlib.Path(pins_path) if pins_path else PINS_PATH
+    lines = path.read_text().splitlines()
+    end = _first_table_end(lines)
+    if end is None:
+        return []
+    start = next(i for i, l in enumerate(lines) if l.startswith("|"))
+    return [[c.strip() for c in l.strip().strip("|").split("|")][0] for l in lines[start + 2:end + 1]]
+
+
+def duplicate_active_pins(pins_path=None):
+    """Names that appear more than once among the active pins (must be empty)."""
+    names = active_pin_names(pins_path)
+    return sorted({n for n in names if names.count(n) > 1})

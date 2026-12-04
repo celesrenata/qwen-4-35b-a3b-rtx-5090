@@ -1,0 +1,111 @@
+# FOXFIRE dependency profile: foxfire-candidate
+# The combination FOXFIRE intends to run next, plus newer upstream state recorded for evaluation. Nothing is adopted automatically.
+# Every component is named by an immutable identifier. Nothing here tracks a branch. Captured 2026-12-04.
+# Profiles are independent: none extends another, and each can be resolved alone.
+[profile]
+name=foxfire-candidate
+purpose=The combination FOXFIRE intends to run next, plus newer upstream state recorded for evaluation. Nothing is adopted automatically.
+captured=2026-12-04
+
+[component.radixark_nvfp4]
+kind=hf-model
+repo=RadixArk/Qwen4-35B-A3B-NVFP4
+rev=7d83fac3c8f038eebf69d6373e332853fb5001a7
+manifest=pins/manifests/radixark.manifest
+manifest_sha256=ea7d2c919093ed6cd386d7727f5d3309c5b1ec38d274347f278851c7281d6ee5
+status=pinned
+
+[component.basalt]
+kind=git
+repo=https://github.com/jesdga95/basalt.git
+rev=53aa09a656f1d754ac9bdcc9ed01a174c100c1ac
+local_path=third_party/basalt
+status=pinned
+note=Engine and converter used for FIRST LIGHT. Newer main is recorded below and is not adopted.
+
+[component.basalt_patch_0001]
+kind=patch
+file=patches/basalt/0001-convert-read-an-F32-PLE-scale-PR1257.patch
+sha256=182a23ceefcaada7ae43b391090f6df0aa0f53dfeace02cd3748d4a8a6fbd6f1
+applies_to=basalt@53aa09a656f1d754ac9bdcc9ed01a174c100c1ac
+status=pinned
+
+[component.modelopt]
+kind=git
+repo=https://github.com/NVIDIA/Model-Optimizer.git
+rev=56e8d564db99ef02b7a8caf672c13e026a59ee4b
+status=candidate-not-adopted
+note=Adapter target for non-expert FP8/MXFP8 quantization (R2-R4). Same commit RadixArk used, so expert scale conventions match.
+
+[component.python]
+kind=python
+interpreter=3.13.18
+packages=numpy==2.5.3 ml_dtypes==0.7.0 safetensors==0.8.0 hypothesis==6.170.28 pytest==9.2.0 PyYAML==6.0.3
+status=pinned
+
+[component.basalt_main_observed]
+kind=observation
+repo=https://github.com/jesdga95/basalt.git
+rev=59183ab50d5614fcc93497a2f79a9947c10e573e
+reason=main at 2026-12-04, 1 commit ahead of the pin. Not adopted.
+status=observation-only
+
+[component.basalt_pr1257_observed]
+kind=observation
+repo=https://github.com/jesdga95/basalt.git
+rev=8e6e9af396a3efe89d7f062203096bfa565d6542
+reason=PR 1257 head observed 2026-12-04; earlier heads 378b60aa (patch 0001 source) and 4e83ad12. The head moved twice. Patch 0001 is a fixed file and does not follow it.
+status=observation-only
+
+[component.basalt_pr1258_observed]
+kind=observation
+repo=https://github.com/jesdga95/basalt.git
+rev=5772b8e84038064f86d54643faea5e9a91197cc3
+reason=qwen4exp GGUF path only; not on the safetensors path FOXFIRE uses.
+status=observation-only
+
+[component.modelopt_main_observed]
+kind=observation
+repo=https://github.com/NVIDIA/Model-Optimizer.git
+rev=8667e5dff0629dc0e7546e4ef73d416c2ffe4d46
+reason=main at 2026-12-04. Earlier registry pin 3ef84ec (also not adopted).
+status=observation-only
+
+[component.qwen4_bf16_849378c]
+kind=hf-model
+repo=Qwen/Qwen4-35B-A3B
+rev=849378c8db0d4537b7c6731738147378729d8920
+manifest=pins/manifests/qwen4_849378c.manifest
+manifest_sha256=f4619180e2d6cd47b6599d3ab8b5746448775a4c8760ff212bdd57b6389e0268
+status=candidate-not-adopted
+note=Current upstream head. All 54 non-README files have identical git blob ids and LFS SHA-256 to c06f0c1.
+
+[component.local_inference_lab_nvfp4]
+kind=hf-model
+repo=local-inference-lab/Qwen4-35B-A3B-NVFP4
+rev=42496ec4a707b56858943534cf3cd5b5aab93f15
+manifest=pins/manifests/lil.manifest
+manifest_sha256=d4fa11320c49818b1d315adcb96d4f5eff84fd67e1e8f4daebe27bd8cc2107a8
+status=candidate-not-adopted
+note=Third-party NVFP4 comparison point (7 shards).
+
+[component.gptqmodel_observed]
+kind=observation
+repo=https://github.com/ModelCloud/GPTQModel.git
+rev=1c34e2fbbf75739a19fb7921544370897431c0ff
+reason=Quantizer survey only (stub adapter).
+status=observation-only
+
+[component.llm_compressor_observed]
+kind=observation
+repo=https://github.com/vllm-project/llm-compressor.git
+rev=258560ba1a598d9e2bb6f6dcaedd46adea8b6d4c
+reason=Quantizer survey only (stub adapter).
+status=observation-only
+
+[component.nixpkgs]
+kind=file
+file=flake.lock
+sha256=d15ff893e2b0398fc08f0c0bd6ea10889f6e085d0e4860a96ae18aa141f46b5e
+status=pinned
+note=flake.lock pins nixpkgs 2786a2a72088ecf32aea5b3ec52099e6a7cff78f (the production host's revision) and the Basalt flake input
