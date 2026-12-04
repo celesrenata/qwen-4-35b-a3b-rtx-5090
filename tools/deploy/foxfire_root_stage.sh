@@ -21,18 +21,18 @@ INCOMING=/home/celes/foxfire-incoming
 ROOT=/var/lib/foxfire
 PACK=qwen4-radixark-nvfp4-text.basalt
 PACK_BYTES=44442523556
-EXPORT_SHA=d59c96f979d742b7a7528b492ec9f1ee67ddca1e645c1997758c299503365b94
+EXPORT_SHA=2ee6aab650f57a35f625eab4808b0e288a68c495e77ee8f1f8dfae48e253487f
 ENGINE=/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2
 PY=/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env
-WINDOW=/nix/store/00rr38zi3xyin8nhz2ran6pii8rq4f77-qwen4-window
+WINDOW=/nix/store/wgjhrs59vrmba78mp0xd56j7m64qq2v2-qwen4-window
 SERVEPY=/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env
 NARS="$ENGINE=sha256:1s0dwr61spzcs3w6k1hb3wzlk56k6ji6aqc6ggrsj7bqsrf3fjkc
 $PY=sha256:11cdwmp1bgia7hhqar7wgw1f9hbdb3090b0g6ipwjx23z1wavamm
-$WINDOW=sha256:0nhwq7qmjyij4kwdkix62xkh39322bnw6s3d8lg7sjzixw7h8vqc
+$WINDOW=sha256:1wlf67bdnrrx14arn23yih9m2wv55fvjj7b1ykh9rj5jfbxvgvsa
 $SERVEPY=sha256:1swq55a07scmvdf90wplwp6vyrnbpavdjdg56sa8chlf317gsn0g
 /nix/store/8q9mhwzlmv51h1wv3lry614lipkc7jm6-python3.14-ml-dtypes-0.7.0=sha256:090xy2w8z7ay37ks3nzaacbdp7lj2xcdx2g0g9362fbhydlyspzc
 /nix/store/kz2lmqk5gdw553dibi2gs9x8vda93jcb-python3.14-safetensors-0.8.0=sha256:189g8vsqi02qlnhwlwg3j32kksgaqg43iwgbw1y7qmcg8dr5a9xj"
-RUN_ROOT=$ROOT/runs/fl-01-r1
+RUN_ROOT=$ROOT/runs/fl-01-r2
 LEDGER=$ROOT/repo/docs/QUANTIZATION_EXECUTION_LEDGER.md
 WINDOW_S=1800
 die() { echo "foxfire_root_stage: $*" >&2; exit 1; }
@@ -92,13 +92,27 @@ chown root:vllm "$dst"; chmod 0440 "$dst"
 # the SHA-256 is checked in step 8 (verifier), after the owner change; FL-01 re-hashes it again when it runs
 
 say "6. repository"
-if [ -n "$(ls -A "$ROOT/repo")" ]; then
-  [ "$(cat "$ROOT/repo/.foxfire-archive-sha256" 2>/dev/null)" = "$TAR_SHA" ] || die "$ROOT/repo is not empty and is not this archive; nothing is overwritten"
+if [ -n "$(ls -A "$ROOT/repo")" ] && [ "$(cat "$ROOT/repo/.foxfire-archive-sha256" 2>/dev/null)" = "$TAR_SHA" ]; then
   echo "already extracted from this archive"
 else
+  if [ -n "$(ls -A "$ROOT/repo")" ]; then   # an earlier archive: kept aside intact, never overwritten; its ledger is carried forward
+    old=$(cat "$ROOT/repo/.foxfire-archive-sha256" 2>/dev/null || echo unknown)
+    prev=$ROOT/repo.prev-${old:0:12}-$(date +%Y%m%dT%H%M%S)
+    [ ! -e "$prev" ] || die "$prev exists"
+    mv "$ROOT/repo" "$prev"; install -d -o root -g vllm -m 0750 "$ROOT/repo"
+    echo "previous repository kept at $prev"
+  fi
   tar -xf "$TAR" -C "$ROOT/repo" --no-same-owner --no-same-permissions
   echo "$TAR_SHA" > "$ROOT/repo/.foxfire-archive-sha256"
   chown -R root:vllm "$ROOT/repo"; chmod -R u=rwX,g=rX,o= "$ROOT/repo"
+  if [ -n "${prev:-}" ] && [ -f "$prev/docs/QUANTIZATION_EXECUTION_LEDGER.md" ]; then
+    # append-only: the live ledger must extend the committed one byte for byte; then it replaces it (authorizations and
+    # consumptions of earlier attempts stay on record, so a consumed authorization can never be reused)
+    n=$(stat -c %s "$LEDGER")
+    cmp -s -n "$n" "$LEDGER" "$prev/docs/QUANTIZATION_EXECUTION_LEDGER.md" || die "the live ledger in $prev does not extend the committed one; stopping"
+    cp --no-preserve=all "$prev/docs/QUANTIZATION_EXECUTION_LEDGER.md" "$LEDGER"
+    echo "ledger carried forward from $prev ($(stat -c %s "$LEDGER") bytes, committed prefix $n bytes)"
+  fi
   chown vllm:vllm "$LEDGER"; chmod 0640 "$LEDGER"           # the only repository file the run appends to
 fi
 

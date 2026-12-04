@@ -49,7 +49,7 @@ def gen_ids():
 
 def step(name, run, engine_args, ids_file, timeout_s=1800):
     argv = ["${FOXFIRE_PY}", "tools/firstlight/fl_step.py", "--step", name, "--smi-interval", "0.5",
-            "--mkdir", f"{RUN}/home", "--mkdir", f"{RUN}/tmp", "--stdout-file", f"{RUN}/{run}/{name}.stdout",
+            "--mkdir", f"{RUN}/home", "--mkdir", f"{RUN}/tmp", "--mkdir", f"{RUN}/{run}", "--stdout-file", f"{RUN}/{run}/{name}.stdout",
             "--stderr-file", f"{RUN}/{run}/{name}.stderr"]
     for e in EXP:
         argv += ["--expect", e]

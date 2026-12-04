@@ -110,6 +110,10 @@ def main(argv=None) -> int:
     out_path = a.stdout_file or f"{a.step}.stdout"
     err_path = a.stderr_file or f"{a.step}.stderr"
     gpu_path = out_path + ".gpu.jsonl"
+    # every file this wrapper writes has its directory created first, before the command starts: a pump that cannot open its
+    # file would otherwise die and leave the engine writing into an undrained pipe (FL-01 attempt 2)
+    for f in (out_path, err_path, gpu_path):
+        os.makedirs(os.path.dirname(os.path.abspath(f)), exist_ok=True)
     before = smi_sample(smi)
     procs_before = smi_processes(smi)
     t0 = time.time()
