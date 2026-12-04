@@ -8,7 +8,7 @@ import tempfile
 
 import numpy as np
 import pytest
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import HealthCheck, assume, given, settings, strategies as st
 
 from foxfire_quantize import export as ex
 from foxfire_quantize import ledger, lockfiles, pins
@@ -140,6 +140,8 @@ def test_ledger_is_append_only_and_round_trips(ops):
 @given(st.text(alphabet="abc/._-", min_size=1, max_size=15))
 def test_ledger_refuses_any_path_inside_the_inkling_repository(rel):
     rel = rel.lstrip("/") or "x"
+    # a relative path that climbs out of the repository ("..") no longer names a path inside it: the guard is right to allow it
+    assume(not any(part == ".." for part in rel.split("/")) and (pathlib.PurePosixPath(rel).parts or ("x",))[0] != "..")
     root = ledger.INKLING_REPO_PATH
     with pytest.raises(ledger.ForbiddenPathError):
         ledger.guard_write_path(root / rel)

@@ -31,9 +31,16 @@
       packages.${system} = {
         default = qwen4;
         inherit qwen4 wrappers;
+        # the interpreter FL-01 freezes and runs with (executor, fl_step.py); staged by `nix copy` like the engine
+        foxfire-python = foxfirePython;
         basalt = engine;
         basalt-tests = engineTests;
-        window = pkgs.writeShellScriptBin "qwen4-window" (builtins.readFile ./tools/deploy/qwen4-window.sh);
+        # A transient unit (the deadman timer, the watcher, ExecStopPost) has a minimal PATH: pin what the script calls so the
+        # restore and its verification never depend on the caller's environment. nvidia-smi comes from the host's driver.
+        window = pkgs.writeShellScriptBin "qwen4-window" ''
+          export PATH=${lib.makeBinPath (with pkgs; [ coreutils util-linux curl iproute2 gnugrep gawk gnused systemd ])}:/run/current-system/sw/bin''${PATH:+:$PATH}
+          ${builtins.readFile ./tools/deploy/qwen4-window.sh}
+        '';
       };
       nixosModules = rec {
         default = import ./nix/module.nix { inherit self; };

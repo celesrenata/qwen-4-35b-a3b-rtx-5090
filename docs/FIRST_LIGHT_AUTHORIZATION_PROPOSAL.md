@@ -1,4 +1,6 @@
 # FOXFIRE FIRST LIGHT: authorization proposal (NOT AUTHORIZED, NOT EXECUTED)
+> **Superseded in part (see `docs/FIRST_LIGHT_READINESS.md` and `docs/FL01_OWNER_AUTHORIZATION_REQUEST.md`).** The FL-01 command line in this proposal was wrong: `basalt generate` is not a subcommand, `--spec` needs an `--expert-profile` for this pack, stdout bytes cannot be identical across runs, and the 15 GiB delta is not proof of residency. The corrected plan, its identity, the staging procedure and the maintenance procedure are in those two documents. D1 to D4 are answered there as proposals only.
+
 First light is the first real Qwen4 inference on the verified R0 pack. It optimises for correctness and compatibility: one sequence, 8K to 32K context, no aggressive quantization, no 1M context, no concurrency. No GPU workload is authorized by anything in this repository. Each of the four experiments below is a separate plan with its own authorization; authorizing one authorizes nothing else, and an authorization is used up by the run it covers.
 
 ## What exists, and what it proves

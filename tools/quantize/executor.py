@@ -35,6 +35,9 @@ MEASURE_PREFIX = "FOXFIRE_MEASURE "
 FORBIDDEN_TOKENS = ("esnixi", "omniroute", "inkling-2-mini-rtx-5090", "huggingface-cli upload", "git push", "hf upload")
 REMOTE_LAUNCHERS = ("ssh", "scp", "rsync", "sshpass", "mosh")
 PROD_PATH_PREFIXES = ("/etc/", "/var/lib/", "/nix/store/", "/run/")
+# The one system location a plan may write to: the isolated FOXFIRE artifact hierarchy (decision D3). An output there is accepted
+# only when it is also inside one of the plan's declared write_prefixes; nothing else under /var/lib is.
+ALLOWED_SYSTEM_WRITE_ROOTS = ("/var/lib/foxfire/",)
 
 
 class PlanError(ValueError):
@@ -113,10 +116,17 @@ def _freeze_commands(cmds, label, problems, root, hash_inputs):
         cwd = pathlib.Path(c.get("cwd", "."))
         cwd = cwd if cwd.is_absolute() else (root / cwd)
         exe = _resolve_exe(argv[0], cwd)
-        out.append({"id": cid, "argv": argv, "cwd": str(cwd), "env": dict(sorted((c.get("env") or {}).items())),
-                    "timeout_s": int(c.get("timeout_s", 3600)), "outputs": list(c.get("outputs", [])),
-                    "executable": {"path": str(exe) if exe else None,
-                                   "sha256": _sha256_file(exe) if exe and exe.is_file() and hash_inputs else None}})
+        rec = {"id": cid, "argv": argv, "cwd": str(cwd), "env": dict(sorted((c.get("env") or {}).items())),
+               "hermetic": bool(c.get("hermetic_env", False)),
+               "timeout_s": int(c.get("timeout_s", 3600)), "outputs": list(c.get("outputs", [])),
+               "executable": {"path": str(exe) if exe else None,
+                              "sha256": _sha256_file(exe) if exe and exe.is_file() and hash_inputs else None}}
+        # a wrapper (`fl_step.py ... -- ENGINE ...`) runs the program after `--`: it is part of the plan too
+        if "--" in argv[:-1]:
+            wrapped = _resolve_exe(argv[argv.index("--") + 1], cwd)
+            rec["wrapped_executable"] = {"path": str(wrapped) if wrapped else None,
+                                         "sha256": _sha256_file(wrapped) if wrapped and wrapped.is_file() and hash_inputs else None}
+        out.append(rec)
     return out
 
 
@@ -206,14 +216,19 @@ def preflight(plan: FrozenPlan, *, root: pathlib.Path = ROOT) -> dict[str, Any]:
             problems.append(f"{c['id']}: remote launcher {c['argv'][0]!r} is not allowed")
         if c["executable"]["path"] is None:
             problems.append(f"{c['id']}: executable {c['argv'][0]!r} not found")
+        if "wrapped_executable" in c and c["wrapped_executable"]["path"] is None:
+            problems.append(f"{c['id']}: wrapped executable not found")
+        if c.get("hermetic") and plan.backend == "gpu" and "PATH" not in c["env"]:
+            problems.append(f"{c['id']}: a hermetic command must declare PATH")
         if plan.backend == "cpu" and c["env"].get("CUDA_VISIBLE_DEVICES", "") not in ("", "-1"):
             problems.append(f"{c['id']}: a CPU plan may not expose a GPU")
         for out in c["outputs"]:
             op = pathlib.Path(out)
             op = op if op.is_absolute() else (root / op)
-            if str(op).startswith(PROD_PATH_PREFIXES):
-                problems.append(f"{c['id']}: output {out} is in a system path")
             pref = [str(root / p) if not os.path.isabs(p) else p for p in b["boundaries"]["write_prefixes"]]
+            in_allowed_root = str(op).startswith(ALLOWED_SYSTEM_WRITE_ROOTS) and any(str(op).startswith(p.rstrip("/") + "/") for p in pref)
+            if str(op).startswith(PROD_PATH_PREFIXES) and not in_allowed_root:
+                problems.append(f"{c['id']}: output {out} is in a system path")
             if pref and not any(str(op.resolve()).startswith(str(pathlib.Path(p).resolve())) for p in pref):
                 problems.append(f"{c['id']}: output {out} is outside the declared write_prefixes")
             if op.exists():
@@ -247,8 +262,11 @@ def _parse_measurements(text: str) -> list[dict]:
 def _run_commands(cmds, run_dir: pathlib.Path, *, gpu: bool, tag: str) -> tuple[list[dict], bool]:
     results, ok = [], True
     for c in cmds:
-        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NIX_PATH")}
-        env.update(c.get("env", {}))
+        if c.get("hermetic"):   # exactly the frozen environment: nothing is inherited from the invoking shell or unit
+            env = dict(c.get("env", {}))
+        else:
+            env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "NIX_PATH")}
+            env.update(c.get("env", {}))
         if not gpu:
             env["CUDA_VISIBLE_DEVICES"] = ""
             env["NVIDIA_VISIBLE_DEVICES"] = "void"

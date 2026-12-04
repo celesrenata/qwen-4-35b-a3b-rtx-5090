@@ -5,6 +5,11 @@
 #   preflight            read-only checks; changes nothing                       (safe any time)
 #   open <max_seconds>   stop production, start qwen4-rtx-exp, wait until healthy   (PRODUCTION-IMPACTING: needs owner approval)
 #   close [--reason R]   stop qwen4-rtx-exp, start production, verify identity       (idempotent, also called by the safety nets)
+#   run <max_seconds> [--precheck CMD ARG... --] -- CMD...   FIRST LIGHT: stop production, run CMD as the transient unit foxfire-fl.service under the 5090 lease,
+#                        restore production when it ends for any reason, verify (PRODUCTION-IMPACTING: needs owner approval).
+#                        Returns as soon as CMD is launched; a host-local watcher unit and the deadman timer do the rest
+#   watch                internal: waits for foxfire-fl.service to end, then closes the window (started by `run`)
+#   record-prod          read-only: write production's unit, binary and artifact identities to the log directory
 #   restore-prod         only start production again if a window is armed; non-blocking (called from ExecStopPost)
 #   status               print the window state
 #
@@ -34,6 +39,17 @@ SYSTEMD_RUN=${SYSTEMD_RUN:-systemd-run}
 NVIDIA_SMI=${NVIDIA_SMI:-nvidia-smi}
 CURL=${CURL:-curl}
 SELF=${SELF:-$(readlink -f "$0" 2>/dev/null || echo "$0")}
+LOCK_FILE=${LOCK_FILE:-/run/arcane-gpu/5090.lock}   # the host's 5090 lease (flock, held by production for its lifetime)
+FL_UNIT=${FL_UNIT:-foxfire-fl.service}
+FL_WATCH=${FL_WATCH:-foxfire-fl-watch}
+FL_USER=${FL_USER:-vllm}                            # the user that owns the lease file (0660 root:vllm)
+FL_GRACE_STOP=${FL_GRACE_STOP:-90}                  # SIGINT first, SIGKILL after this many seconds
+ACTIVE_CONN_MAX=${ACTIVE_CONN_MAX:-0}               # established connections to production allowed when the window opens
+PROC_ROOT=${PROC_ROOT:-/proc}
+SS=${SS:-ss}
+FLOCK=${FLOCK:-flock}
+PROD_PROBE_URL=${PROD_PROBE_URL:-}                  # optional: POST PROD_PROBE_BODY here after the restore (a one-token request)
+PROD_PROBE_BODY=${PROD_PROBE_BODY:-}
 POLL=${POLL:-3}
 
 die() { echo "qwen4-window: $*" >&2; exit 1; }
@@ -137,15 +153,129 @@ close_window() {
     if active "$UNIT_PROD" && healthy "$PORT_PROD"; then
       got=$(prod_identity)
       if [ -n "$want" ] && [ "$want" != "$got" ]; then log "RESTORE MISMATCH: identity $got, recorded $want"; return 1; fi
-      rm -f "$STATE_DIR/armed"
+      rm -f "$STATE_DIR/armed" "$STATE_DIR/fl-started"
       "$SYSTEMCTL" stop "$DEADMAN.timer" >/dev/null 2>&1 || true
       log "restored: production healthy, identity ${got}, reason=$reason"
+      verify_prod || { log "RESTORED BUT NOT VERIFIED: see the verify lines above"; return 1; }
       return 0
     fi
     sleep "$POLL"
   done
   log "RESTORE NOT READY after ${PROD_READY_TIMEOUT}s"
   return 1
+}
+
+gpu_pids() { "$NVIDIA_SMI" --query-compute-apps=pid --format=csv,noheader 2>/dev/null | tr -d ' ' | grep -E '^[0-9]+$'; }
+pid_in_unit() { grep -q "$2" "$PROC_ROOT/$1/cgroup" 2>/dev/null; }
+verify_prod() { # after a restore: GPU ownership and the production endpoint itself, not just /health
+  local ok=0 owners=0 pid
+  for pid in $(gpu_pids); do pid_in_unit "$pid" "$UNIT_PROD" && owners=$((owners+1)) || { log "verify: GPU process $pid is not in $UNIT_PROD"; ok=1; }; done
+  [ "$owners" -ge 1 ] && log "verify: $owners GPU process(es) belong to $UNIT_PROD" || { log "verify: no GPU process belongs to $UNIT_PROD"; ok=1; }
+  if "$CURL" -sf -m 10 "http://127.0.0.1:$PORT_PROD/v1/models" >/dev/null; then log "verify: GET /v1/models answers"; else log "verify: GET /v1/models failed"; ok=1; fi
+  if [ -n "$PROD_PROBE_URL" ]; then
+    if "$CURL" -sf -m 120 -X POST -H 'Content-Type: application/json' -d "$PROD_PROBE_BODY" "$PROD_PROBE_URL" >/dev/null; then log "verify: probe request answered"
+    else log "verify: probe request failed"; ok=1; fi
+  fi
+  return $ok
+}
+active_conns() { "$SS" -Htn state established "( sport = :$PORT_PROD )" 2>/dev/null | wc -l | tr -d ' '; }
+record_prod() { # production's configuration and artifact identities, written before anything is stopped
+  local f="$LOG_DIR/prod-record-$(date +%Y%m%dT%H%M%S).txt" exe
+  mkdir -p "$LOG_DIR"
+  {
+    echo "recorded=$(date -Is)"
+    echo "unit=$UNIT_PROD active=$("$SYSTEMCTL" is-active "$UNIT_PROD" 2>&1) main_pid=$("$SYSTEMCTL" show "$UNIT_PROD" -p MainPID --value 2>/dev/null)"
+    echo "exec_identity=$(prod_identity)"
+    echo "--- systemctl cat"; "$SYSTEMCTL" cat "$UNIT_PROD" 2>&1
+    echo "--- systemctl show"; "$SYSTEMCTL" show "$UNIT_PROD" -p ExecStart -p FragmentPath -p DropInPaths -p Environment -p User 2>&1
+    echo "--- artifacts (binary sha256; model files by size and mtime: set HASH_ARTIFACTS=1 to hash them, slow)"
+    for exe in $("$SYSTEMCTL" show "$UNIT_PROD" -p ExecStart --value 2>/dev/null | grep -oE 'path=[^ ;]+' | cut -d= -f2 | sort -u); do
+      [ -f "$exe" ] && echo "binary $exe $(sha256sum "$exe" | cut -d' ' -f1)"
+    done
+    for exe in $("$SYSTEMCTL" show "$UNIT_PROD" -p ExecStart --value 2>/dev/null | grep -oE '[^ ]+\.(basalt|gguf)' | sort -u); do
+      [ -f "$exe" ] && echo "model $exe $(stat -c '%s %Y' "$exe" 2>/dev/null)${HASH_ARTIFACTS:+ sha256=$(sha256sum "$exe" | cut -d' ' -f1)}"
+    done
+    echo "--- gpu"; "$NVIDIA_SMI" --query-gpu=name,memory.used,memory.total --format=csv,noheader 2>&1
+    echo "gpu_pids: $(gpu_pids | tr '\n' ' ')"
+    echo "established_connections_to_$PORT_PROD: $(active_conns)"
+  } > "$f"
+  echo "$f"
+}
+run_fl() { # run <max_seconds> [--precheck CMD ARG... --] -- CMD...
+  local max=${1:-}; shift || true
+  local pre=()
+  if [ "${1:-}" = "--precheck" ]; then   # runs BEFORE anything is stopped or armed; a non-zero exit changes nothing
+    shift
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do pre+=("$1"); shift; done
+    [ "${1:-}" = "--" ] && shift   # the terminator of the precheck; the separator before the command follows
+  fi
+  [ "${1:-}" = "--" ] && shift
+  [ $# -gt 0 ] || die "usage: run <max_seconds> [--precheck CMD ARG... --] -- CMD..."
+  case $max in ''|*[!0-9]*) die "max_seconds must be an integer";; esac
+  [ "$max" -ge 300 ] && [ "$max" -le "$MAX_WINDOW" ] || die "max_seconds must be 300..$MAX_WINDOW"
+  if [ "${#pre[@]}" -gt 0 ]; then
+    "${pre[@]}" || die "precheck failed (${pre[*]}); nothing was changed"
+    log "precheck passed: ${pre[*]}"
+  fi
+  lock
+  # preflight: production healthy, nothing else armed, the FOXFIRE unit name free, the lease actually held by production
+  active "$UNIT_PROD" || die "production unit $UNIT_PROD is not active; refusing to touch an unhealthy base"
+  healthy "$PORT_PROD" || die "production /health on $PORT_PROD does not answer"
+  [ -e "$STATE_DIR/armed" ] && die "a window is already armed ($STATE_DIR/armed)"
+  "$SYSTEMCTL" is-active -q "$FL_UNIT" 2>/dev/null && die "$FL_UNIT is already active"
+  "$SYSTEMCTL" is-active -q "$DEADMAN.timer" 2>/dev/null && die "deadman timer already pending"
+  local conns; conns=$(active_conns)
+  [ "${conns:-0}" -le "$ACTIVE_CONN_MAX" ] || die "$conns established connection(s) to production on $PORT_PROD (ACTIVE_CONN_MAX=$ACTIVE_CONN_MAX); nothing was changed"
+  # the lease must be held (by production) now: a free lease would mean the convention is not in force
+  if "$FLOCK" -n "$LOCK_FILE" true 2>/dev/null; then die "the 5090 lease $LOCK_FILE is free while production is active: the lease convention is not in force; nothing was changed"; fi
+  log "lease $LOCK_FILE is held by production, as expected"
+  local rec; rec=$(record_prod); log "production recorded in $rec"
+  mkdir -p "$STATE_DIR" "$LOG_DIR"
+  { echo "opened=$(date -Is)"; echo "max_seconds=$max"; echo "mode=run"; echo "prod_identity=$(prod_identity)"
+    echo "prod_main_pid=$("$SYSTEMCTL" show "$UNIT_PROD" -p MainPID --value)"; echo "record=$rec"; echo "cmd=$*"; } > "$STATE_DIR/armed"
+  UNIT_EXP=$FL_UNIT                                   # close and restore-prod now treat the FOXFIRE unit as the experiment
+  local t=$(( max + GRACE ))
+  "$SYSTEMD_RUN" --unit="$DEADMAN" --on-active="${t}s" --collect --description="foxfire-fl deadman: restore production" --setenv=UNIT_EXP="$FL_UNIT" --setenv=STATE_DIR="$STATE_DIR" --setenv=LOG_DIR="$LOG_DIR" "$SELF" close --reason deadman >/dev/null \
+    || { rm -f "$STATE_DIR/armed"; die "could not arm the deadman timer; nothing was stopped"; }
+  log "armed: max ${max}s, deadman at +${t}s"
+  "$SYSTEMD_RUN" --unit="$FL_WATCH" --collect --description="foxfire-fl watcher: close the window when the run ends" \
+    --setenv=UNIT_EXP="$FL_UNIT" --setenv=STATE_DIR="$STATE_DIR" --setenv=LOG_DIR="$LOG_DIR" "$SELF" watch "$max" >/dev/null \
+    || { "$SYSTEMCTL" stop "$DEADMAN.timer" >/dev/null 2>&1; rm -f "$STATE_DIR/armed"; die "could not start the watcher; nothing was stopped"; }
+  log "stopping $UNIT_PROD"
+  "$SYSTEMCTL" stop "$UNIT_PROD" || { log "production stop failed"; close_window --reason run-failed-stop; die "production stop failed"; }
+  for i in $(seq 1 30); do active "$UNIT_PROD" || break; sleep 1; done
+  active "$UNIT_PROD" && { close_window --reason run-still-active; die "production still active after stop"; }
+  wait_gpu_free || { log "GPU memory not released"; close_window --reason gpu-not-free; die "GPU memory not released"; }
+  # FOXFIRE takes the lease without waiting (flock -n): if anything holds it the unit exits non-zero at once and production comes back.
+  # SIGINT first so the engine shuts down in order; SIGKILL after FL_GRACE_STOP. ExecStopPost restores production on every exit path.
+  log "starting $FL_UNIT: $*"
+  # a transient unit inherits nothing: the plan's variables (FOXFIRE_*) are passed explicitly, and nothing else of this shell
+  local envargs=() v
+  for v in $(compgen -e | grep '^FOXFIRE_' || true); do envargs+=("--setenv=$v=${!v}"); done
+  envargs+=("--setenv=PYTHONDONTWRITEBYTECODE=1")
+  "$SYSTEMD_RUN" "${envargs[@]}" --unit="$FL_UNIT" --collect --description="FOXFIRE FIRST LIGHT run" --property=Type=exec --property=User="$FL_USER" \
+    --property=RuntimeMaxSec="$max" --property=KillSignal=SIGINT --property=TimeoutStopSec="$FL_GRACE_STOP" --property=LimitMEMLOCK=infinity \
+    --property=ExecStopPost="+$SELF restore-prod" --property=Restart=no --property=StandardOutput=journal --property=StandardError=journal \
+    -- "$FLOCK" -n "$LOCK_FILE" "$@" >/dev/null \
+    || { log "could not start $FL_UNIT"; close_window --reason run-not-started; die "could not start $FL_UNIT"; }
+  touch "$STATE_DIR/fl-started"
+  echo "LAUNCHED $FL_UNIT (max ${max}s); production is restored by the watcher, by ExecStopPost, or by the deadman at +${t}s"
+}
+watch_fl() { # internal: runs as a transient unit started by `run`
+  local max=${1:-7200} i
+  UNIT_EXP=$FL_UNIT
+  # the watcher is started BEFORE production is stopped, so first wait until `run` has launched the unit (or abandoned the window)
+  for i in $(seq 1 $(( 900 / POLL ))); do
+    [ -e "$STATE_DIR/fl-started" ] && break
+    [ -e "$STATE_DIR/armed" ] || { log "watch: window gone before the run started"; return 0; }
+    sleep "$POLL"
+  done
+  [ -e "$STATE_DIR/fl-started" ] || { log "watch: the run never started"; close_window --reason fl-never-started; return $?; }
+  for i in $(seq 1 $(( (max + GRACE) / POLL + 60 ))); do
+    active "$FL_UNIT" || break
+    sleep "$POLL"
+  done
+  close_window --reason fl-ended
 }
 
 status() {
@@ -161,6 +291,9 @@ case $cmd in
   open) open_window "$@";;
   close) close_window "$@";;
   restore-prod) try_lock || { log "restore-prod: a close is running and will restore production"; exit 0; }; restore_prod_nonblocking;;
+  run) run_fl "$@";;
+  watch) watch_fl "$@";;
+  record-prod) record_prod;;
   status) status;;
   *) sed -n '2,12p' "$0"; exit 2;;
 esac

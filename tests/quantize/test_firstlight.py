@@ -95,14 +95,33 @@ def test_missing_evidence_is_unevaluable_never_passed():
         assert status(rows, n) == V.NA
 
 
-def test_determinism_compares_stdout_hashes():
-    same = V.evaluate(result(greedy_run_1={"stdout_sha256": "a", "stdout_bytes": 5}, greedy_run_2={"stdout_sha256": "a", "stdout_bytes": 5}))
-    diff = V.evaluate(result(greedy_run_1={"stdout_sha256": "a", "stdout_bytes": 5}, greedy_run_2={"stdout_sha256": "b", "stdout_bytes": 5}))
-    empty = V.evaluate(result(greedy_run_1={"stdout_sha256": "a", "stdout_bytes": 0}, greedy_run_2={"stdout_sha256": "a", "stdout_bytes": 0}))
-    assert status(same, "deterministic_completion") == V.PASS and status(diff, "deterministic_completion") == V.FAIL
-    assert status(empty, "deterministic_completion") == V.FAIL
-
-
+def gen_out(ids, ms=12.5, prompt=(1, 2, 3)):
+    """What `basalt` prints in generate mode, with a timing line that differs per run."""
+    return ("prompt  : " + " ".join(map(str, prompt)) + "\noutput  : " + " ".join(map(str, ids)) +
+            f"\ndecode                   {len(ids)} tokens in {ms} ms  ->  80.00 tok/s\n")
+def test_determinism_compares_token_ids_not_stdout_bytes():
+    ids = list(range(100, 164))
+    t = lambda a, b: V.evaluate(result(greedy_run_1={"stdout_sha256": "a"}, greedy_run_2={"stdout_sha256": "b"}),
+                                stdout_text={"greedy_run_1": gen_out(a, 12.5), "greedy_run_2": gen_out(b, 99.9)})
+    assert status(t(ids, ids), "deterministic_completion") == V.PASS          # timing lines differ, ids equal
+    assert status(t(ids, ids[:-1] + [7]), "deterministic_completion") == V.FAIL
+    assert status(V.evaluate(result(greedy_run_1={}, greedy_run_2={})), "deterministic_completion") == V.NA
+    assert status(t([], []), "deterministic_completion") == V.NA              # an empty completion is no evidence
+def test_parse_generate_stdout_and_eos_behaviour():
+    p = V.parse_generate_stdout(gen_out([5, 6, 248046]) + "stray log line\n")
+    assert p["prompt"] == [1, 2, 3] and p["output"] == [5, 6, 248046] and p["other_lines"] == 1
+    assert V._eos_report([5, 6, 248046], 64)["ended_by"] == "eos"
+    assert V._eos_report(list(range(64)), 64)["ended_by"] == "max_new"
+    assert V._eos_report([5, 248046, 7], 64)["tokens_after_eos"] == 1
+    rows = V.evaluate(result(greedy_run_1={"stdout_sha256": "a", "stderr_sha256": "b", "stderr_bytes": 3}, greedy_run_2={}),
+                      stdout_text={"greedy_run_1": gen_out([5, 248046, 7])})
+    assert status(rows, "generation_captured_greedy_run_1") == V.FAIL        # the engine kept generating after EOS
+def test_stdout_and_stderr_must_be_separate_and_clean():
+    m = {"stdout_sha256": "a", "stderr_sha256": "b", "stderr_bytes": 10, "stdout_bytes": 5}
+    ok = V.evaluate(result(load=m), stdout_text={"load": gen_out([5])})
+    dirty = V.evaluate(result(load=m), stdout_text={"load": gen_out([5]) + "basalt: warn something\n"})
+    assert status(ok, "streams_separate_load") == V.PASS and status(dirty, "streams_separate_load") == V.FAIL
+    assert status(ok, "one_token_smoke") == V.PASS
 def test_tool_call_grammar_matches_the_checkpoint_detector():
     text = "ok\n<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"
     assert V.parse_tool_calls(text) == [{"name": "get_weather", "arguments": {"city": "Paris"}}]
@@ -116,13 +135,21 @@ def test_structured_json_check():
     assert status(V.evaluate(result(structured_json={"answer_text": "Sure! {"})), "structured_json") == V.FAIL
 
 
-def test_weight_residency_requires_a_large_memory_delta():
+def test_memory_delta_is_a_threshold_and_residency_is_never_auto_passed():
     ok = {"gpu_before": {"used_mib": 400, "total_mib": 32607}, "gpu_peak_used_mib": 27000, "expect_counts": {}}
     bad = {"gpu_before": {"used_mib": 400, "total_mib": 32607}, "gpu_peak_used_mib": 3000, "expect_counts": {}}
-    assert status(V.evaluate(result(load=ok)), "actual_gpu_weight_residency") == V.PASS
+    rows = V.evaluate(result(load=ok))
+    assert status(rows, "gpu_memory_delta_threshold") == V.PASS
+    assert status(rows, "actual_gpu_weight_residency") == V.NA                 # a large delta is not proof of residency
+    assert status(V.evaluate(result(load=bad)), "gpu_memory_delta_threshold") == V.FAIL
     assert status(V.evaluate(result(load=bad)), "actual_gpu_weight_residency") == V.FAIL
-
-
+def test_unexpected_allocation_is_recorded_as_findings():
+    m = {"gpu_before": {"used_mib": 400, "total_mib": 32607}, "gpu_peak_used_mib": 32400, "expect_counts": {},
+         "gpu_after_load": {"used_mib": 9000}, "gpu_samples": 5, "expect_lines": {}}
+    row = next(r for r in V.evaluate(result(load=m)) if r["check"] == "actual_gpu_weight_residency")
+    text = " | ".join(row["allocation_findings"])
+    assert "under 512 MiB" in text and "only 8600 MiB allocated after loading" in text and "placement line" in text
+    assert status(V.evaluate(result(load=m)), "memory_phases_recorded") == V.PASS
 # ------------------------------------------------------------------ prompts and specs
 PROMPTS = ROOT / "results" / "firstlight" / "prompts.json"
 
