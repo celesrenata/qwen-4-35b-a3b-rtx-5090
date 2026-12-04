@@ -117,6 +117,10 @@ def main():
               [step("kv_load", "fl-04", kv + ["--max-new", "1"], ramp), step("rollback_clean", "fl-04", kv + ["--max-new", "64"], ramp),
                step("rollback_forced", "fl-04", kv + ["--max-new", "64", "--spec-corrupt", "3"], ramp)], [idf("ramp_4096")],
               ["kv_load gives a KV allocation figure to set against the derived model", "forced-rejection generated ids equal the clean run's (rollback exact), or the divergence is reported"])
+    # FL-01 declares its whole write boundary: command outputs, the executor's own run records (inside the run root) and the
+    # ledger it consumes the authorization in. The executor refuses any other run_dir or ledger; the unit's ReadWritePaths are these.
+    s1["run_dir"] = f"{RUN}/executor"
+    s1["ledger"] = "docs/QUANTIZATION_EXECUTION_LEDGER.md"
     for s in (s1, s2, s3, s4):
         head = "# FIRST LIGHT experiment (prepared only). Needs its own scoped authorization for its exact frozen plan; see docs/FIRST_LIGHT_AUTHORIZATION_PROPOSAL.md.\n"
         (ROOT / "recipes" / "foxfire" / "firstlight" / f"{s['id']}.yaml").write_text(head + yaml.safe_dump(s, sort_keys=False, width=200))

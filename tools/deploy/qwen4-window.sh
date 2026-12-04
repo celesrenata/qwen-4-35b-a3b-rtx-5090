@@ -5,9 +5,11 @@
 #   preflight            read-only checks; changes nothing                       (safe any time)
 #   open <max_seconds>   stop production, start qwen4-rtx-exp, wait until healthy   (PRODUCTION-IMPACTING: needs owner approval)
 #   close [--reason R]   stop qwen4-rtx-exp, start production, verify identity       (idempotent, also called by the safety nets)
-#   run <max_seconds> [--precheck CMD ARG... --] -- CMD...   FIRST LIGHT: stop production, run CMD as the transient unit foxfire-fl.service under the 5090 lease,
-#                        restore production when it ends for any reason, verify (PRODUCTION-IMPACTING: needs owner approval).
-#                        Returns as soon as CMD is launched; a host-local watcher unit and the deadman timer do the rest
+#   run <window_seconds> [--precheck CMD ARG... --] -- CMD...   FIRST LIGHT: one absolute deadline (T0 + window, T0 before anything is
+#                        stopped); stop production within STOP_BUDGET, run CMD as the sandboxed transient unit foxfire-fl.service under
+#                        the 5090 lease until the deadline minus kill and restore budgets, restore and verify production, write an
+#                        outage record that says whether the deadline was met (PRODUCTION-IMPACTING: needs owner approval).
+#                        Returns as soon as CMD is launched; a host-local watcher unit and an absolute deadman timer do the rest
 #   watch                internal: waits for foxfire-fl.service to end, then closes the window (started by `run`)
 #   record-prod          read-only: write production's unit, binary and artifact identities to the log directory
 #   restore-prod         only start production again if a window is armed; non-blocking (called from ExecStopPost)
@@ -43,7 +45,8 @@ LOCK_FILE=${LOCK_FILE:-/run/arcane-gpu/5090.lock}   # the host's 5090 lease (flo
 FL_UNIT=${FL_UNIT:-foxfire-fl.service}
 FL_WATCH=${FL_WATCH:-foxfire-fl-watch}
 FL_USER=${FL_USER:-vllm}                            # the user that owns the lease file (0660 root:vllm)
-FL_GRACE_STOP=${FL_GRACE_STOP:-90}                  # SIGINT first, SIGKILL after this many seconds
+FL_GROUP=${FL_GROUP:-vllm}
+FL_GRACE_STOP=${FL_GRACE_STOP:-30}                  # SIGINT first, SIGKILL after this many seconds
 ACTIVE_CONN_MAX=${ACTIVE_CONN_MAX:-0}               # established connections to production allowed when the window opens
 PROC_ROOT=${PROC_ROOT:-/proc}
 SS=${SS:-ss}
@@ -51,6 +54,18 @@ FLOCK=${FLOCK:-flock}
 PROD_PROBE_URL=${PROD_PROBE_URL:-}                  # optional: POST PROD_PROBE_BODY here after the restore (a one-token request)
 PROD_PROBE_BODY=${PROD_PROBE_BODY:-}
 POLL=${POLL:-3}
+# run mode: one absolute deadline D = T0 + window, T0 taken before anything is armed or stopped. Every phase has a budget inside D:
+#   production stop <= STOP_BUDGET, GPU release <= GPU_FREE_BUDGET, the run ends by D - RESTORE_BUDGET - FL_GRACE_STOP (RuntimeMaxSec),
+#   SIGKILL by D - RESTORE_BUDGET, deadman at D - RESTORE_BUDGET, production healthy and verified by D. A phase that overruns its budget
+#   abandons the run and restores production; a restore that ends after D is reported as DEADLINE MISSED, never hidden.
+STOP_BUDGET=${STOP_BUDGET:-60}
+GPU_FREE_BUDGET=${GPU_FREE_BUDGET:-60}
+RESTORE_BUDGET=${RESTORE_BUDGET:-180}
+MIN_RUN=${MIN_RUN:-300}
+LOCK_WAIT=${LOCK_WAIT:-900}                         # a closer waits this long for the lock; `run` holds it only for its bounded stop phase
+FL_RW_PATHS=${FL_RW_PATHS:-}                        # run mode: the only paths the unprivileged unit may write (besides the lease directory)
+FL_SANDBOX=${FL_SANDBOX:-1}
+DATE=${DATE:-date}
 
 die() { echo "qwen4-window: $*" >&2; exit 1; }
 log() { mkdir -p "$LOG_DIR" 2>/dev/null; printf '%s %s\n' "$(date -Is)" "$*" | tee -a "$LOG_DIR/window.log" >&2; }
@@ -64,7 +79,48 @@ mem_avail_gib() { awk '/MemAvailable/ {printf "%d", $2/1048576}' "${MEMINFO:-/pr
 LOCKED=0
 lock() { # one command at a time; a command that already holds the lock (open calling close) keeps it
   [ "$LOCKED" = 1 ] && return 0
-  mkdir -p "$STATE_DIR"; exec 9>"$STATE_DIR/lock"; flock -w 120 9 || die "another qwen4-window command holds the lock"; LOCKED=1
+  mkdir -p "$STATE_DIR"; exec 9>"$STATE_DIR/lock"; flock -w "$LOCK_WAIT" 9 || die "another qwen4-window command held the lock for ${LOCK_WAIT}s"; LOCKED=1
+}
+lock_is_free() { # probe without taking it: true when no command holds the lock (a subshell's fd closes at once)
+  mkdir -p "$STATE_DIR"; ( exec 8>"$STATE_DIR/lock"; flock -n 8 ) 2>/dev/null
+}
+now() { "$DATE" +%s; }
+armed_get() { grep "^$1=" "$STATE_DIR/armed" 2>/dev/null | head -1 | cut -d= -f2-; }
+tl() { mkdir -p "$STATE_DIR"; echo "$1=$(now)" >> "$STATE_DIR/timeline"; }
+prod_state() { "$SYSTEMCTL" show "$UNIT_PROD" -p ActiveState --value 2>/dev/null; }
+wait_prod_down() { # stop was issued without blocking; true once the unit is inactive or failed, within $1 seconds
+  local budget=$1 end i s
+  end=$(( $(now) + budget ))
+  for i in $(seq 1 $(( budget / POLL + 1 ))); do
+    s=$(prod_state)
+    case $s in inactive|failed) return 0;; esac
+    [ "$(now)" -ge "$end" ] && break
+    sleep "$POLL"
+  done
+  s=$(prod_state); case $s in inactive|failed) return 0;; esac
+  return 1
+}
+outage_report() { # the timeline of an armed run window and whether production was back, healthy and verified, by the deadline
+  local result=$1 f d t0 stop healthy
+  [ -e "$STATE_DIR/armed" ] || return 0
+  d=$(armed_get deadline); t0=$(armed_get t0)
+  [ -n "$d" ] || return 0
+  tl "end_$result"
+  stop=$(grep '^stop_issued=' "$STATE_DIR/timeline" 2>/dev/null | head -1 | cut -d= -f2)
+  healthy=$(grep '^prod_healthy=' "$STATE_DIR/timeline" 2>/dev/null | tail -1 | cut -d= -f2)
+  f="$LOG_DIR/outage-$t0.txt"; mkdir -p "$LOG_DIR"
+  {
+    echo "t0=$t0 deadline=$d window_s=$(( d - t0 )) result=$result"
+    cat "$STATE_DIR/timeline" 2>/dev/null
+    if [ -n "$stop" ] && [ -n "$healthy" ]; then
+      echo "outage_s=$(( healthy - stop ))"
+      if [ "$healthy" -le "$d" ] && [ "$result" = verified ]; then echo "deadline: MET (production healthy $(( d - healthy ))s before the deadline)"
+      elif [ "$healthy" -le "$d" ]; then echo "deadline: production healthy in time, but $result"
+      else echo "deadline: MISSED by $(( healthy - d ))s"; fi
+    elif [ -n "$stop" ]; then echo "outage_s=unknown: production not healthy at report time ($result)"; echo "deadline: NOT MET ($result)"
+    else echo "outage_s=0: production was never stopped"; fi
+  } > "$f"
+  log "outage record $f: $(grep -E '^(outage_s|deadline)' "$f" | tr '\n' ' ')"
 }
 try_lock() { # for ExecStopPost: if a close is running it restores production itself, and waiting here would deadlock its `systemctl stop`
   [ "$LOCKED" = 1 ] && return 0
@@ -73,7 +129,7 @@ try_lock() { # for ExecStopPost: if a close is running it restores production it
 
 wait_gpu_free() { # production's process has exited; wait for the driver to release its memory
   local i used
-  for i in $(seq 1 60); do
+  for i in $(seq 1 $(( GPU_FREE_BUDGET / POLL + 1 ))); do
     used=$(gpu_used_mib); used=${used:-0}
     [ "$used" -lt "$GPU_FREE_MIB" ] && return 0
     sleep "$POLL"
@@ -135,7 +191,7 @@ open_window() {
 }
 
 close_window() {
-  local reason=unspecified want got i
+  local reason=unspecified want got i rc
   [ "${1:-}" = "--reason" ] && reason=${2:-unspecified}
   lock
   log "close: reason=$reason"
@@ -146,22 +202,31 @@ close_window() {
     log "close: no armed window (already closed, or the host rebooted); production is left exactly as it is"
     return 0
   fi
-  want=$(grep '^prod_identity=' "$STATE_DIR/armed" 2>/dev/null | cut -d= -f2-)
+  want=$(armed_get prod_identity)
+  tl "close_$reason"
+  local rr; rr=$(armed_get run_root)
+  [ -n "$rr" ] && [ -d "$rr" ] && rmdir "$rr" 2>/dev/null && log "close: removed the unused empty run root $rr"
+  tl restore_issued
   restore_prod_nonblocking
   for i in $(seq 1 $(( PROD_READY_TIMEOUT / POLL ))); do
-    if "$SYSTEMCTL" is-failed -q "$UNIT_PROD"; then log "RESTORE FAILED: $UNIT_PROD is failed; inspect: journalctl -u $UNIT_PROD -n 50"; return 1; fi
+    if "$SYSTEMCTL" is-failed -q "$UNIT_PROD"; then
+      log "RESTORE FAILED: $UNIT_PROD is failed; inspect: journalctl -u $UNIT_PROD -n 50"; outage_report restore-failed; return 1
+    fi
     if active "$UNIT_PROD" && healthy "$PORT_PROD"; then
+      tl prod_healthy
       got=$(prod_identity)
-      if [ -n "$want" ] && [ "$want" != "$got" ]; then log "RESTORE MISMATCH: identity $got, recorded $want"; return 1; fi
-      rm -f "$STATE_DIR/armed" "$STATE_DIR/fl-started"
+      if [ -n "$want" ] && [ "$want" != "$got" ]; then log "RESTORE MISMATCH: identity $got, recorded $want"; outage_report identity-mismatch; return 1; fi
       "$SYSTEMCTL" stop "$DEADMAN.timer" >/dev/null 2>&1 || true
       log "restored: production healthy, identity ${got}, reason=$reason"
-      verify_prod || { log "RESTORED BUT NOT VERIFIED: see the verify lines above"; return 1; }
-      return 0
+      if verify_prod; then tl verified; outage_report verified; rc=0
+      else log "RESTORED BUT NOT VERIFIED: see the verify lines above"; outage_report not-verified; rc=1; fi
+      rm -f "$STATE_DIR/armed" "$STATE_DIR/fl-started" "$STATE_DIR/timeline"
+      return $rc
     fi
     sleep "$POLL"
   done
   log "RESTORE NOT READY after ${PROD_READY_TIMEOUT}s"
+  outage_report restore-not-ready
   return 1
 }
 
@@ -201,8 +266,8 @@ record_prod() { # production's configuration and artifact identities, written be
   } > "$f"
   echo "$f"
 }
-run_fl() { # run <max_seconds> [--precheck CMD ARG... --] -- CMD...
-  local max=${1:-}; shift || true
+run_fl() { # run <window_seconds> [--precheck CMD ARG... --] -- CMD...
+  local W=${1:-}; shift || true
   local pre=()
   if [ "${1:-}" = "--precheck" ]; then   # runs BEFORE anything is stopped or armed; a non-zero exit changes nothing
     shift
@@ -210,15 +275,18 @@ run_fl() { # run <max_seconds> [--precheck CMD ARG... --] -- CMD...
     [ "${1:-}" = "--" ] && shift   # the terminator of the precheck; the separator before the command follows
   fi
   [ "${1:-}" = "--" ] && shift
-  [ $# -gt 0 ] || die "usage: run <max_seconds> [--precheck CMD ARG... --] -- CMD..."
-  case $max in ''|*[!0-9]*) die "max_seconds must be an integer";; esac
-  [ "$max" -ge 300 ] && [ "$max" -le "$MAX_WINDOW" ] || die "max_seconds must be 300..$MAX_WINDOW"
+  [ $# -gt 0 ] || die "usage: run <window_seconds> [--precheck CMD ARG... --] -- CMD..."
+  case $W in ''|*[!0-9]*) die "window_seconds must be an integer";; esac
+  [ "$W" -ge 300 ] && [ "$W" -le "$MAX_WINDOW" ] || die "window_seconds must be 300..$MAX_WINDOW"
+  local need=$(( STOP_BUDGET + GPU_FREE_BUDGET + MIN_RUN + FL_GRACE_STOP + RESTORE_BUDGET ))
+  [ "$W" -ge "$need" ] || die "window ${W}s is shorter than its budgets (${need}s: stop $STOP_BUDGET, gpu $GPU_FREE_BUDGET, run >= $MIN_RUN, kill $FL_GRACE_STOP, restore $RESTORE_BUDGET); nothing was changed"
+  [ -n "$FL_RW_PATHS" ] || die "FL_RW_PATHS must list the paths the run may write; nothing was changed"
   if [ "${#pre[@]}" -gt 0 ]; then
     "${pre[@]}" || die "precheck failed (${pre[*]}); nothing was changed"
     log "precheck passed: ${pre[*]}"
   fi
   lock
-  # preflight: production healthy, nothing else armed, the FOXFIRE unit name free, the lease actually held by production
+  # preflight: production healthy and idle, nothing else armed, the FOXFIRE unit name free, the lease actually held by production
   active "$UNIT_PROD" || die "production unit $UNIT_PROD is not active; refusing to touch an unhealthy base"
   healthy "$PORT_PROD" || die "production /health on $PORT_PROD does not answer"
   [ -e "$STATE_DIR/armed" ] && die "a window is already armed ($STATE_DIR/armed)"
@@ -226,58 +294,85 @@ run_fl() { # run <max_seconds> [--precheck CMD ARG... --] -- CMD...
   "$SYSTEMCTL" is-active -q "$DEADMAN.timer" 2>/dev/null && die "deadman timer already pending"
   local conns; conns=$(active_conns)
   [ "${conns:-0}" -le "$ACTIVE_CONN_MAX" ] || die "$conns established connection(s) to production on $PORT_PROD (ACTIVE_CONN_MAX=$ACTIVE_CONN_MAX); nothing was changed"
-  # the lease must be held (by production) now: a free lease would mean the convention is not in force
   if "$FLOCK" -n "$LOCK_FILE" true 2>/dev/null; then die "the 5090 lease $LOCK_FILE is free while production is active: the lease convention is not in force; nothing was changed"; fi
   log "lease $LOCK_FILE is held by production, as expected"
+  local rr=${FOXFIRE_RUN_ROOT:-}
+  [ -n "$rr" ] && [ -e "$rr" ] && die "run root $rr already exists: a run root is used once; nothing was changed"
   local rec; rec=$(record_prod); log "production recorded in $rec"
-  mkdir -p "$STATE_DIR" "$LOG_DIR"
-  { echo "opened=$(date -Is)"; echo "max_seconds=$max"; echo "mode=run"; echo "prod_identity=$(prod_identity)"
-    echo "prod_main_pid=$("$SYSTEMCTL" show "$UNIT_PROD" -p MainPID --value)"; echo "record=$rec"; echo "cmd=$*"; } > "$STATE_DIR/armed"
+  # the one deadline, measured before anything is armed or stopped
+  local T0 D FL_END DM; T0=$(now); D=$(( T0 + W )); DM=$(( D - RESTORE_BUDGET )); FL_END=$(( DM - FL_GRACE_STOP ))
+  mkdir -p "$STATE_DIR" "$LOG_DIR"; : > "$STATE_DIR/timeline"
+  { echo "opened=$("$DATE" -Is)"; echo "mode=run"; echo "t0=$T0"; echo "window_s=$W"; echo "deadline=$D"; echo "deadman_at=$DM"; echo "fl_end=$FL_END"
+    echo "budgets=stop:$STOP_BUDGET gpu:$GPU_FREE_BUDGET kill:$FL_GRACE_STOP restore:$RESTORE_BUDGET min_run:$MIN_RUN"
+    echo "prod_identity=$(prod_identity)"; echo "prod_main_pid=$("$SYSTEMCTL" show "$UNIT_PROD" -p MainPID --value)"; echo "record=$rec"
+    echo "run_root=$rr"; echo "cmd=$*"; } > "$STATE_DIR/armed"
+  tl t0
   UNIT_EXP=$FL_UNIT                                   # close and restore-prod now treat the FOXFIRE unit as the experiment
-  local t=$(( max + GRACE ))
-  "$SYSTEMD_RUN" --unit="$DEADMAN" --on-active="${t}s" --collect --description="foxfire-fl deadman: restore production" --setenv=UNIT_EXP="$FL_UNIT" --setenv=STATE_DIR="$STATE_DIR" --setenv=LOG_DIR="$LOG_DIR" "$SELF" close --reason deadman >/dev/null \
-    || { rm -f "$STATE_DIR/armed"; die "could not arm the deadman timer; nothing was stopped"; }
-  log "armed: max ${max}s, deadman at +${t}s"
-  "$SYSTEMD_RUN" --unit="$FL_WATCH" --collect --description="foxfire-fl watcher: close the window when the run ends" \
-    --setenv=UNIT_EXP="$FL_UNIT" --setenv=STATE_DIR="$STATE_DIR" --setenv=LOG_DIR="$LOG_DIR" "$SELF" watch "$max" >/dev/null \
-    || { "$SYSTEMCTL" stop "$DEADMAN.timer" >/dev/null 2>&1; rm -f "$STATE_DIR/armed"; die "could not start the watcher; nothing was stopped"; }
-  log "stopping $UNIT_PROD"
-  "$SYSTEMCTL" stop "$UNIT_PROD" || { log "production stop failed"; close_window --reason run-failed-stop; die "production stop failed"; }
-  for i in $(seq 1 30); do active "$UNIT_PROD" || break; sleep 1; done
-  active "$UNIT_PROD" && { close_window --reason run-still-active; die "production still active after stop"; }
-  wait_gpu_free || { log "GPU memory not released"; close_window --reason gpu-not-free; die "GPU memory not released"; }
-  # FOXFIRE takes the lease without waiting (flock -n): if anything holds it the unit exits non-zero at once and production comes back.
-  # SIGINT first so the engine shuts down in order; SIGKILL after FL_GRACE_STOP. ExecStopPost restores production on every exit path.
-  log "starting $FL_UNIT: $*"
+  local envs=(--setenv=UNIT_EXP="$FL_UNIT" --setenv=STATE_DIR="$STATE_DIR" --setenv=LOG_DIR="$LOG_DIR")
+  "$SYSTEMD_RUN" --unit="$DEADMAN" --on-calendar="$("$DATE" -d "@$DM" '+%Y-%m-%d %H:%M:%S')" --timer-property=AccuracySec=1s --collect \
+    --description="foxfire-fl deadman: restore production" "${envs[@]}" "$SELF" close --reason deadman >/dev/null \
+    || { rm -f "$STATE_DIR/armed" "$STATE_DIR/timeline"; die "could not arm the deadman timer; nothing was stopped"; }
+  log "armed: window ${W}s, deadline $("$DATE" -d "@$D" -Is), run ends by +$(( FL_END - T0 ))s, deadman at +$(( DM - T0 ))s"
+  "$SYSTEMD_RUN" --unit="$FL_WATCH" --collect --description="foxfire-fl watcher: close the window when the run ends" "${envs[@]}" "$SELF" watch >/dev/null \
+    || { "$SYSTEMCTL" stop "$DEADMAN.timer" >/dev/null 2>&1; rm -f "$STATE_DIR/armed" "$STATE_DIR/timeline"; die "could not start the watcher; nothing was stopped"; }
+  if [ -n "$rr" ]; then   # created empty by root so the sandboxed unit's ReadWritePaths can name it; owned by the run's user
+    install -d -o "$FL_USER" -g "$FL_GROUP" -m 0750 "$rr" \
+      || { "$SYSTEMCTL" stop "$DEADMAN.timer" "$FL_WATCH" >/dev/null 2>&1; rm -f "$STATE_DIR/armed" "$STATE_DIR/timeline"; die "could not create $rr; nothing was stopped"; }
+  fi
+  tl stop_issued; log "stopping $UNIT_PROD (budget ${STOP_BUDGET}s)"
+  "$SYSTEMCTL" stop --no-block "$UNIT_PROD" || { log "production stop could not be queued"; close_window --reason stop-not-queued; die "production stop failed"; }
+  if ! wait_prod_down "$STOP_BUDGET"; then
+    log "STOP OVERRAN: $UNIT_PROD is still $(prod_state) after ${STOP_BUDGET}s; the run is abandoned and production is restored when its stop completes"
+    close_window --reason stop-overran; die "production stop overran its budget"
+  fi
+  tl prod_down
+  wait_gpu_free || { log "GPU memory not released within ${GPU_FREE_BUDGET}s"; close_window --reason gpu-not-free; die "GPU memory not released"; }
+  tl gpu_free
+  local left=$(( FL_END - $(now) ))
+  [ "$left" -ge "$MIN_RUN" ] || { log "only ${left}s left before the run must end (< ${MIN_RUN}s)"; close_window --reason no-time-left; die "no time left for the run"; }
+  log "starting $FL_UNIT for at most ${left}s: $*"
   # a transient unit inherits nothing: the plan's variables (FOXFIRE_*) are passed explicitly, and nothing else of this shell
-  local envargs=() v
+  local envargs=() v sandbox=()
   for v in $(compgen -e | grep '^FOXFIRE_' || true); do envargs+=("--setenv=$v=${!v}"); done
   envargs+=("--setenv=PYTHONDONTWRITEBYTECODE=1")
+  if [ "$FL_SANDBOX" = 1 ]; then   # the unprivileged run writes only FL_RW_PATHS and the lease directory; ExecStopPost (+) is outside it
+    sandbox=(--property=ProtectSystem=strict --property=ProtectHome=yes --property=PrivateTmp=yes --property=NoNewPrivileges=yes
+             --property=ProtectKernelTunables=yes --property=ProtectKernelModules=yes --property=ProtectControlGroups=yes
+             --property=RestrictSUIDSGID=yes --property=UMask=0027 "--property=ReadWritePaths=$FL_RW_PATHS $(dirname "$LOCK_FILE")")
+  fi
   "$SYSTEMD_RUN" "${envargs[@]}" --unit="$FL_UNIT" --collect --description="FOXFIRE FIRST LIGHT run" --property=Type=exec --property=User="$FL_USER" \
-    --property=RuntimeMaxSec="$max" --property=KillSignal=SIGINT --property=TimeoutStopSec="$FL_GRACE_STOP" --property=LimitMEMLOCK=infinity \
-    --property=ExecStopPost="+$SELF restore-prod" --property=Restart=no --property=StandardOutput=journal --property=StandardError=journal \
+    --property=RuntimeMaxSec="$left" --property=KillSignal=SIGINT --property=TimeoutStopSec="$FL_GRACE_STOP" --property=LimitMEMLOCK=infinity \
+    "${sandbox[@]}" --property=ExecStopPost="+$SELF restore-prod" --property=Restart=no --property=StandardOutput=journal --property=StandardError=journal \
     -- "$FLOCK" -n "$LOCK_FILE" "$@" >/dev/null \
     || { log "could not start $FL_UNIT"; close_window --reason run-not-started; die "could not start $FL_UNIT"; }
-  touch "$STATE_DIR/fl-started"
-  echo "LAUNCHED $FL_UNIT (max ${max}s); production is restored by the watcher, by ExecStopPost, or by the deadman at +${t}s"
+  tl fl_started; touch "$STATE_DIR/fl-started"
+  echo "LAUNCHED $FL_UNIT (at most ${left}s); production is restored by the watcher, by ExecStopPost, or by the deadman at $("$DATE" -d "@$DM" -Is); deadline $("$DATE" -d "@$D" -Is)"
 }
-watch_fl() { # internal: runs as a transient unit started by `run`
-  local max=${1:-7200} i
+watch_fl() { # internal: runs as a transient unit started by `run`, which holds the lock until the FOXFIRE unit is launched
+  local i D DM
   UNIT_EXP=$FL_UNIT
-  # the watcher is started BEFORE production is stopped, so first wait until `run` has launched the unit (or abandoned the window)
-  for i in $(seq 1 $(( 900 / POLL ))); do
+  D=$(armed_get deadline); DM=$(armed_get deadman_at)
+  [ -n "$D" ] || { log "watch: no armed run window"; return 0; }
+  # 1. until the run is launched: if `run` released the lock without launching (it died), close at once; never past the deadman time
+  for i in $(seq 1 $(( (DM - $(now)) / POLL + 2 ))); do
     [ -e "$STATE_DIR/fl-started" ] && break
-    [ -e "$STATE_DIR/armed" ] || { log "watch: window gone before the run started"; return 0; }
+    [ -e "$STATE_DIR/armed" ] || { log "watch: window closed before the run started"; return 0; }
+    if lock_is_free && [ ! -e "$STATE_DIR/fl-started" ] && [ -e "$STATE_DIR/armed" ]; then
+      log "watch: the run controller is gone and nothing was launched"; close_window --reason run-aborted; return $?
+    fi
+    [ "$(now)" -ge "$DM" ] && break
     sleep "$POLL"
   done
-  [ -e "$STATE_DIR/fl-started" ] || { log "watch: the run never started"; close_window --reason fl-never-started; return $?; }
-  for i in $(seq 1 $(( (max + GRACE) / POLL + 60 ))); do
+  [ -e "$STATE_DIR/fl-started" ] || { [ -e "$STATE_DIR/armed" ] || return 0; log "watch: the run never started"; close_window --reason fl-never-started; return $?; }
+  # 2. until the unit ends (RuntimeMaxSec ends it before the deadman time); the deadman covers a watcher that dies
+  for i in $(seq 1 $(( (DM - $(now)) / POLL + 2 ))); do
     active "$FL_UNIT" || break
+    [ "$(now)" -ge "$DM" ] && break
     sleep "$POLL"
   done
+  tl fl_ended
   close_window --reason fl-ended
 }
-
 status() {
   echo "armed:  $([ -e "$STATE_DIR/armed" ] && tr '\n' ' ' < "$STATE_DIR/armed" || echo no)"
   echo "prod:   $("$SYSTEMCTL" is-active "$UNIT_PROD" 2>&1) health=$(healthy "$PORT_PROD" && echo ok || echo no)"
