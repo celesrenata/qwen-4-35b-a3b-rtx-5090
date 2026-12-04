@@ -28,3 +28,14 @@ Stop conditions: any NaN in a block scale, any unexpected process on the device,
 Pending until measured: every throughput, latency and quality figure.
 
 KV-0 (BF16) live runs are limited to <= 256K at R4 weights; KV-1 (FP8) <= 512K; 1M is NVFP4 only (docs/KV_PROFILES.md).
+
+## IGNITION addendum: writer-policy and fused-writer experiments (PREPARED, NOT AUTHORIZED, NOT EXECUTED)
+The engine's NVFP4 KV path is documented in `docs/KV_ALLOCATION_MODEL.md` and `docs/F6_NUMERICAL_CHARACTERIZATION.md`. Facts that change the entries above: the pinned engine has only the legacy writer; it rotates K, V and Q with a 256-point Hadamard after RoPE; the indexer keys are FP32 (so KVX-05's "FP8 indexer" is not a mode this engine has). Each entry needs its own scoped authorization of its exact frozen plan (`tools/quantize/executor.py`).
+
+| ID | Purpose | Needs | Acceptance |
+|---|---|---|---|
+| KVX-09 | F5: the fused f6 writer (patch 0011's `kv4_scale_search` adapted to `kv_q4.cu`, head_dim 256, contract-order error sum) against the CPU contract on dumped blocks | patch against pinned Basalt, CUDA SM120, synthetic and captured K/V blocks | scale codes, E2M1 codes and bytes **identical** to `kv_profiles.quantize_nvfp4_blocks(..., "f32fma")` on at least 10^7 blocks including the tie, zero, tiny and saturating families; any mismatch is reported with its block |
+| KVX-10 | Writer cost: F0 vs F3 for 1 to 64 rows decode and 4K to 256K prefill; kernel time and achieved bandwidth | as KVX-09 | per-row ns for both; extra global-memory bytes read or written by F3 over F0 equal zero (counter-verified), or the difference is reported |
+| KVX-11 | Capture of K, V (pre-quantization) and Q for the 10 attention layers on R0, to decide F4 per layer and to rank rotations | R0 pack, `--dump` hooks of the verifier | files with SHA-256; CPU can replay attention in float64 |
+| KVX-12 | Reader check: decode of F0 and F3 bytes by the engine's reader equals the CPU `unpack_row_bytes` | KVX-09 outputs | exact for finite inputs |
+Unchanged by this addendum: no CUDA code was compiled for, or run on, a GPU in IGNITION. KVX-09 requires writing the kernel; its design is in `docs/F6_NUMERICAL_CHARACTERIZATION.md` (section F5).
