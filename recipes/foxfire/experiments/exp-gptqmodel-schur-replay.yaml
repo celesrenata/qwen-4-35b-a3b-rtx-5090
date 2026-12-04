@@ -1,0 +1,31 @@
+# GPU_Experiment spec (prepared only). Never run without an Authorized_Action in the Execution_Ledger.
+id: exp-gptqmodel-schur-replay
+description: GPTQModel Schur-Replay on non-expert tensors
+recipe: gptqmodel_schur_replay
+authorization_step: gpu:gptqmodel_schur_replay
+inputs:
+  - {kind: pin, name: Qwen/Qwen4-35B-A3B, sha: c06f0c19d9411aba77f8d5948f69ae825c7161cb}
+  - {kind: pin, name: ModelCloud/GPTQModel, sha: 1c34e2fbbf75739a19fb7921544370897431c0ff}
+  - {kind: file, path: docs/QUANTIZER_COMPATIBILITY.md}
+  - {kind: file, path: docs/CALIBRATION_PLAN.md}
+steps:
+  - {name: preflight, action: check_resources}
+  - {name: load_source, action: load_bf16_source}
+  - {name: calibrate, action: calibrate}
+  - {name: quantize, action: quantize, recipe: gptqmodel_schur_replay}
+  - {name: export, action: export_bundle}
+  - {name: validate, action: validate_reload}
+budgets:
+  gpu_memory_gib: 30
+  host_memory_gib: 160
+  nvme_gib: 350
+  wall_time_hours: 16
+recovery:
+  mechanism: layerwise checkpoint with resume
+  checkpoint_dir: work/experiments/exp-gptqmodel-schur-replay/layers
+  resume_command: python -m foxfire_quantize.experiments execute exp-gptqmodel-schur-replay
+  integrity: per-layer sha256 recorded in state.json
+acceptance:
+  - export/reload validation passes with zero tensor-name or shape mismatches
+  - numerical qualification report is generated and shows no regression against the RTN control
+  - peak GPU memory stays at or below the gpu_memory_gib budget

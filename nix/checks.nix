@@ -1,0 +1,53 @@
+# Evaluates a NixOS configuration with the experimental module and asserts its safety properties. Pure evaluation, no build.
+{ self, nixpkgs, pkgs, system, foxfirePython }:
+let
+  sys = nixpkgs.lib.nixosSystem {
+    inherit system;
+    modules = [
+      self.nixosModules.default
+      ({ ... }: {
+        nixpkgs.config = { allowUnfree = true; };
+        boot.loader.grub.enable = false;
+        fileSystems."/" = { device = "none"; fsType = "tmpfs"; };
+        system.stateVersion = "26.11";
+        users.users.vllm = { isSystemUser = true; group = "vllm"; };
+        users.groups.vllm = { };
+        services.qwen4-rtx-exp = { enable = true; modelPath = "/var/lib/vllm/models/q4.basalt"; expertProfile = "/var/lib/vllm/models/q4.prof"; };
+      })
+    ];
+  };
+  u = sys.config.systemd.services.qwen4-rtx-exp;
+  sc = u.serviceConfig;
+  checks = [
+    { ok = u.wantedBy == [ ]; msg = "unit must not be wantedBy anything"; }
+    { ok = !(u ? conflicts) || u.conflicts == [ ]; msg = "unit must not declare Conflicts"; }
+    { ok = !(u ? partOf) || u.partOf == [ ]; msg = "unit must not be PartOf the production unit"; }
+    { ok = sc.Restart == "no"; msg = "experiment must not restart on failure"; }
+    { ok = builtins.match ".*restore-prod.*" sc.ExecStopPost != null; msg = "ExecStopPost must restore production"; }
+    { ok = sc.RuntimeMaxSec <= 14400; msg = "RuntimeMaxSec must bound the experiment"; }
+    { ok = builtins.match ".*--port 18082.*" sc.ExecStart != null; msg = "must listen on 18082"; }
+    { ok = builtins.match ".*18081.*" sc.ExecStart == null; msg = "must never mention the production port"; }
+    { ok = builtins.match ".*--host 127.0.0.1.*" sc.ExecStart != null; msg = "must bind loopback"; }
+  ];
+  failed = builtins.filter (c: !c.ok) checks;
+in
+{
+  module-eval = pkgs.runCommand "qwen4-module-eval" { } (
+  if failed == [ ] then "echo ok > $out"
+  else throw ("module safety checks failed: " + builtins.concatStringsSep "; " (map (c: c.msg) failed))
+);
+
+  # FOXFIRE CPU-only tools: pytest + Hypothesis over tests/, with tools/recon reused (no network, no GPU).
+  foxfire-tests = pkgs.runCommand "foxfire-tests" { nativeBuildInputs = [ foxfirePython ]; } ''
+    cp -r ${self} src && chmod -R u+w src && cd src
+    export HOME=$TMPDIR HYPOTHESIS_STORAGE_DIRECTORY=$TMPDIR/hyp
+    python -m pytest tests -p no:cacheprovider -q
+    echo ok > $out
+  '';
+
+  # tools/recon scripts must at least byte-compile; keeps the reused helpers healthy.
+  recon-syntax = pkgs.runCommand "recon-syntax" { nativeBuildInputs = [ foxfirePython ]; } ''
+    python -m py_compile ${self}/tools/recon/*.py
+    echo ok > $out
+  '';
+}

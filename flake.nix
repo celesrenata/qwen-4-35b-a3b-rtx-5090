@@ -1,0 +1,48 @@
+{
+  description = "Qwen4-35B-A3B on one RTX 5090: pinned Basalt (qwen4exp) build, converter, wrappers, experimental service module";
+  inputs = {
+    # Same nixpkgs revision the production host runs (esnixi nixos-version 26.11.20261121.2786a2a): shared CUDA store paths.
+    nixpkgs.url = "github:NixOS/nixpkgs/2786a2a72088ecf32aea5b3ec52099e6a7cff78f";
+    # Pinned upstream: jesdga95/basalt @ 53aa09a6 (main after PR #1242, MIT). pins/PINS.md records why.
+    basalt = {
+      url = "github:jesdga95/basalt/53aa09a656f1d754ac9bdcc9ed01a174c100c1ac";
+      flake = false;
+    };
+  };
+  outputs = inputs@{ self, nixpkgs, basalt, ... }:
+    let
+      lib = nixpkgs.lib;
+      system = "x86_64-linux";
+      pkgs = import nixpkgs { inherit system; config = { allowUnfree = true; nvidia.acceptLicense = true; }; };
+      cuda = pkgs.cudaPackages_13_3;
+      # patches/basalt/series: one patch file name per line, in order; text after whitespace is a comment
+      seriesLines = lib.filter (l: l != "" && !(lib.hasPrefix "#" l))
+        (map (l: builtins.head (lib.splitString " " l)) (lib.splitString "\n" (builtins.readFile ./patches/basalt/series)));
+      patchFiles = map (n: ./patches/basalt + "/${n}") seriesLines;
+      mk = args: pkgs.callPackage ./nix/basalt.nix ({ inherit cuda; src = basalt; patches = patchFiles; } // args);
+      engine = mk { };
+      engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
+      wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
+      # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
+      foxfirePython = pkgs.python3.withPackages (ps: with ps; [ pytest hypothesis pyyaml numpy safetensors requests ]);
+      qwen4 = pkgs.symlinkJoin { name = "qwen4-rtx"; paths = [ wrappers engine ]; };
+    in
+    {
+      packages.${system} = {
+        default = qwen4;
+        inherit qwen4 wrappers;
+        basalt = engine;
+        basalt-tests = engineTests;
+        window = pkgs.writeShellScriptBin "qwen4-window" (builtins.readFile ./tools/deploy/qwen4-window.sh);
+      };
+      nixosModules = rec {
+        default = import ./nix/module.nix { inherit self; };
+        qwen4-rtx-exp = default;
+      };
+      checks.${system} = {
+        # builds BUILD_TESTING=ON and runs only `ctest -L cpu` in the sandbox (no GPU device)
+        basalt-cpu-tests = engineTests;
+      } // (import ./nix/checks.nix { inherit self nixpkgs pkgs system foxfirePython; });
+      devShells.${system}.foxfire = pkgs.mkShell { packages = [ foxfirePython ]; };
+    };
+}

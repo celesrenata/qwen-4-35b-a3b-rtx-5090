@@ -1,0 +1,127 @@
+"""Append-only Execution_Ledger writer and safety guards (Requirements 14, 16.1).
+
+CPU-only, stdlib-only. The ledger is `docs/QUANTIZATION_EXECUTION_LEDGER.md`.
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_LEDGER_PATH = REPO_ROOT / "docs" / "QUANTIZATION_EXECUTION_LEDGER.md"
+INKLING_REPO_NAME = "inkling-2-mini-rtx-5090"
+INKLING_REPO_PATH = REPO_ROOT.parent / INKLING_REPO_NAME
+
+ENTRY_HEADING = "## Entry"
+_JSON_BLOCK = re.compile(r"```json\n(.*?)\n```", re.DOTALL)
+_RUN_FIELDS = ("command", "inputs", "revisions", "outputs", "duration_s", "outcome")
+
+
+class AuthorizationRequiredError(RuntimeError):
+    """Raised when a step lacks a recorded Authorized_Action."""
+
+
+class ForbiddenPathError(PermissionError):
+    """Raised on an attempt to write into the sibling Inkling repository."""
+
+
+def _is_inkling(path: Path, inkling_root: Path) -> bool:
+    resolved = path.expanduser().resolve()
+    root = inkling_root.resolve()
+    return resolved == root or root in resolved.parents or INKLING_REPO_NAME in resolved.parts
+
+
+def guard_write_path(path: str | Path, inkling_root: Path = INKLING_REPO_PATH) -> Path:
+    """Return the resolved path, or raise ForbiddenPathError if inside the Inkling repo (14.6)."""
+    p = Path(path)
+    if _is_inkling(p, inkling_root):
+        raise ForbiddenPathError(f"write to sibling Inkling repository refused: {p}")
+    return p.expanduser().resolve()
+
+
+def open_for_write(path: str | Path, mode: str = "w", inkling_root: Path = INKLING_REPO_PATH, **kw: Any):
+    """open() wrapper that rejects Inkling paths for any writing mode."""
+    if any(c in mode for c in "wax+"):
+        guard_write_path(path, inkling_root)
+    return open(path, mode, **kw)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _append(ledger_path: Path, entry: Mapping[str, Any]) -> None:
+    guard_write_path(ledger_path)
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps(entry, indent=2, sort_keys=True, ensure_ascii=False)
+    text = f"\n{ENTRY_HEADING} {entry['timestamp']} ({entry['kind']})\n\n```json\n{body}\n```\n"
+    with open(ledger_path, "a", encoding="utf-8") as fh:  # append mode only: never rewrites
+        fh.write(text)
+
+
+def append_run(
+    command: str,
+    inputs: Sequence[Any] | Mapping[str, Any],
+    revisions: Mapping[str, str],
+    outputs: Sequence[Any] | Mapping[str, Any],
+    duration_s: float,
+    outcome: str,
+    ledger_path: str | Path = DEFAULT_LEDGER_PATH,
+) -> dict[str, Any]:
+    """Append one run record (16.1) and return it."""
+    entry = {
+        "kind": "run",
+        "timestamp": _now(),
+        "command": command,
+        "inputs": inputs,
+        "revisions": dict(revisions),
+        "outputs": outputs,
+        "duration_s": duration_s,
+        "outcome": outcome,
+    }
+    _append(Path(ledger_path), entry)
+    return entry
+
+
+def record_authorization(
+    step: str,
+    approved_by: str,
+    note: str = "",
+    ledger_path: str | Path = DEFAULT_LEDGER_PATH,
+) -> dict[str, Any]:
+    """Append an Authorized_Action for `step`. Only call on explicit user approval."""
+    if not step or not approved_by:
+        raise ValueError("step and approved_by are required")
+    entry = {
+        "kind": "authorization",
+        "timestamp": _now(),
+        "step": step,
+        "approved_by": approved_by,
+        "note": note,
+    }
+    _append(Path(ledger_path), entry)
+    return entry
+
+
+def read_entries(ledger_path: str | Path = DEFAULT_LEDGER_PATH) -> list[dict[str, Any]]:
+    path = Path(ledger_path)
+    if not path.exists():
+        return []
+    return [json.loads(m) for m in _JSON_BLOCK.findall(path.read_text(encoding="utf-8"))]
+
+
+def require_authorization(step: str, ledger_path: str | Path = DEFAULT_LEDGER_PATH) -> dict[str, Any]:
+    """Raise AuthorizationRequiredError unless an Authorized_Action for `step` is recorded.
+
+    Call this first in any GPU/cloud/publish entry point, before allocating resources
+    (14.3, 14.5). Returns the matching authorization entry.
+    """
+    for entry in reversed(read_entries(ledger_path)):
+        if entry.get("kind") == "authorization" and entry.get("step") == step:
+            return entry
+    raise AuthorizationRequiredError(
+        f"no Authorized_Action recorded in the Execution_Ledger for step {step!r}"
+    )

@@ -1,0 +1,40 @@
+# Policy R4. MXFP8 GDN and QSA projections (source BF16). GDN recurrent state stays fp32 (gdn_state_format).
+policy: R4
+parent: R3
+gdn_state_format: fp32
+groups:
+  vision:
+    format: omit
+  mtp.routed_experts:
+    format: fp8_e4m3
+  mtp.other:
+    format: passthrough
+  ple.ngram_table:
+    format: fp8_e4m3
+    residency: host
+  ple.projections_conv_norm:
+    format: passthrough
+  routed_experts:
+    format: passthrough
+  shared_experts:
+    format: passthrough
+  router:
+    format: bf16
+  hyper_connections:
+    format: bf16
+  qsa_indexer:
+    format: bf16
+  qsa_attention:
+    # changed vs parent
+    format: mxfp8
+    block_size: 32
+    scale_layout: e8m0
+  gdn:
+    # changed vs parent
+    format: mxfp8
+    block_size: 32
+    scale_layout: e8m0
+  output_head:
+    format: fp8_e4m3
+  token_embedding:
+    format: fp8_e4m3
