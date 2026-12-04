@@ -16,10 +16,10 @@ Builder:
 ```
 git checkout <revision>; nix build .#basalt .#foxfire-python .#window --print-out-paths
 nix build .#checks.x86_64-linux.basalt-cpu-tests .#checks.x86_64-linux.foxfire-tests     # engine CPU tests and this repository's tests on the pinned Python 3.14
-python3 tools/deploy/foxfire_stage.py record-build results/firstlight/stage-manifest.json /nix/store/z9z0dyqy8gp98afrrdbkm2rrrqfpgf1k-basalt-qwen4-0.6.2
-python3 tools/deploy/foxfire_stage.py closure /nix/store/z9z0dyqy8gp98afrrdbkm2rrrqfpgf1k-basalt-qwen4-0.6.2 --out results/firstlight/closure-manifest.txt
+python3 tools/deploy/foxfire_stage.py record-build results/firstlight/stage-manifest.json /nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2
+python3 tools/deploy/foxfire_stage.py closure /nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2 --out results/firstlight/closure-manifest.txt
 ```
-Expected store paths: engine `z9z0dyqy8gp98afrrdbkm2rrrqfpgf1k-basalt-qwen4-0.6.2`; Python `2dfkiqhnxlnrz0r91bk0lfrbv6ybf1b5-python3-3.14.10-env`; window `qwen4-window` (derivation `269fqwiiggm37xjnr9mzi48yr1jpc0fl`). A different engine path means the pins differ: stop.
+Expected store paths: engine `fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2`; Python `2dfkiqhnxlnrz0r91bk0lfrbv6ybf1b5-python3-3.14.10-env`; window `qwen4-window` (derivation `269fqwiiggm37xjnr9mzi48yr1jpc0fl`). A different engine path means the pins differ: stop.
 Host (as a user who may write `/var/lib/foxfire`; nothing here needs the GPU):
 ```
 df -h /var/lib /nix/store                         # 60 GiB free needed
@@ -34,7 +34,7 @@ Part A is complete when `verify` prints `STAGING OK`: pack SHA-256 `6dd4272abd94
 ## Part B: freeze and authorize (still no GPU)
 ```
 cd /var/lib/foxfire/repo
-export FOXFIRE_ENGINE_ROOT=/nix/store/z9z0dyqy8gp98afrrdbkm2rrrqfpgf1k-basalt-qwen4-0.6.2
+export FOXFIRE_ENGINE_ROOT=/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2
 export FOXFIRE_ENGINE_BIN=$FOXFIRE_ENGINE_ROOT/bin/basalt
 export FOXFIRE_PY=/nix/store/2dfkiqhnxlnrz0r91bk0lfrbv6ybf1b5-python3-3.14.10-env/bin/python3
 export FOXFIRE_PACK=/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt

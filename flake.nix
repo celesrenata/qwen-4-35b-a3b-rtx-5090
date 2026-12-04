@@ -26,7 +26,7 @@
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
-      foxfirePython = pkgs.python3.withPackages (ps: with ps; [ pytest hypothesis pyyaml numpy safetensors requests ]);
+      foxfirePython = pkgs.python3.withPackages (ps: with ps; [ pytest hypothesis pyyaml numpy safetensors requests ml-dtypes ]);
       qwen4 = pkgs.symlinkJoin { name = "qwen4-rtx"; paths = [ wrappers engine ]; };
     in
     {

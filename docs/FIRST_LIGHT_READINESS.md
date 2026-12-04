@@ -41,18 +41,18 @@ One GPU, one sequence, 8,192 tokens, the R0-Basalt pack, the 33-token authoritat
 - nixpkgs `2786a2a72088ecf32aea5b3ec52099e6a7cff78f` (the revision esnixi runs, so CUDA store paths are shared), `cudaPackages_13_3`: nvcc 13.3.73, cudart 13.3.29, libcublas 13.6.3.23. Compiler: gcc 15.3 (nixpkgs default for this revision).
 - flags: `-GNinja -DBASALT_MODELS=qwen4exp -DCMAKE_CUDA_ARCHITECTURES=120 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF`, `-j8`.
 **Identities, computed locally without building [V].**
-- derivation `/nix/store/8ldccmc2458l8cg3412vd3k2cpmams2q-basalt-qwen4-0.6.2.drv`
-- output `/nix/store/z9z0dyqy8gp98afrrdbkm2rrrqfpgf1k-basalt-qwen4-0.6.2` (input-addressed: any host that builds this derivation produces this path; the output bytes are checked by `bin_sha256`, recorded after the build)
+- derivation `/nix/store/r1kzd12bhvlvcdzlv27dlqgv954851g1-basalt-qwen4-0.6.2.drv`
+- output `/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2` (input-addressed: any host that builds this derivation produces this path; the output bytes are checked by `bin_sha256`, recorded after the build)
 - `nix build --dry-run`: 26 derivations to build (the CUDA 13.3 nvcc, cudart, cublas, cccl, nvrtc, crt and nvvm packages are repackaged NVIDIA redistributables, plus the engine) and 194 paths to fetch from cache.nixos.org (698 MiB download, 2.7 GiB unpacked, mostly the stdenv bootstrap).
-- the window tool: `.#packages.x86_64-linux.window` = `/nix/store/269fqwiiggm37xjnr9mzi48yr1jpc0fl-qwen4-window.drv` (PATH pinned for transient units).
+- the window tool: `.#packages.x86_64-linux.window` = `/nix/store/73x5bi2hlr8k9hcaa9zpqyhb2vf353vj-qwen4-window (output)` (PATH pinned for transient units).
 **Why not build here.** This machine is `aarch64-darwin` with no remote builder (`nix config show` lists none), so an x86_64-linux build cannot start here. **Remaining:** the artifact has not been produced; `bin_sha256` and `closure_sha256` in `results/firstlight/stage-manifest.json` are `null` until it is.
 **Commands (on the chosen builder, after the owner names it).**
 ```
 git clone <repo> foxfire && cd foxfire && git checkout <the committed revision>
-nix build .#basalt --print-out-paths --no-link          # must print /nix/store/z9z0dyqy8gp98afrrdbkm2rrrqfpgf1k-basalt-qwen4-0.6.2
+nix build .#basalt --print-out-paths --no-link          # must print /nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2
 nix build .#basalt-tests --no-link                       # runs ctest -L cpu in the sandbox (no GPU)
-python3 tools/deploy/foxfire_stage.py record-build results/firstlight/stage-manifest.json /nix/store/z9z0dyqy8gp98afrrdbkm2rrrqfpgf1k-basalt-qwen4-0.6.2
-python3 tools/deploy/foxfire_stage.py closure /nix/store/z9z0dyqy8gp98afrrdbkm2rrrqfpgf1k-basalt-qwen4-0.6.2 --out results/firstlight/closure-manifest.txt
+python3 tools/deploy/foxfire_stage.py record-build results/firstlight/stage-manifest.json /nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2
+python3 tools/deploy/foxfire_stage.py closure /nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2 --out results/firstlight/closure-manifest.txt
 nix build .#window --no-link
 ```
 **Runtime closure.** `nix path-info -r` of the output, one `narHash size path` line each, sorted, hashed (`foxfire_stage.py closure`). Libraries come from RUNPATH entries into the store plus `/run/opengl-driver/lib` (libcuda from the host driver, via the `autoAddDriverRunpath` hook); the plan carries no `LD_LIBRARY_PATH`. [U] until the binary exists: `readelf -d bin/basalt` should show `libcudart`, `libcublas`, `libstdc++` and the driver runpath only.
