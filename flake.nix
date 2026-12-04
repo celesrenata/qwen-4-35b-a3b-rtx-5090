@@ -27,6 +27,9 @@
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
       foxfirePython = pkgs.python3.withPackages (ps: with ps; [ pytest hypothesis pyyaml numpy safetensors requests ml-dtypes ]);
+      # `basalt serve` runs `python -m serve.server` (third_party basalt requirements.txt): jinja2, regex, psutil, pillow, pypdf, tqdm,
+      # pyyaml, numpy. foxfire-python lacks them, so FL-02 to FL-04 pass this interpreter with `--python`. Not used by FL-01.
+      serveEnv = pkgs.python3.withPackages (ps: with ps; [ numpy jinja2 markupsafe regex pyyaml tqdm pillow pypdf psutil ]);
       qwen4 = pkgs.symlinkJoin { name = "qwen4-rtx"; paths = [ wrappers engine ]; };
     in
     {
@@ -35,6 +38,7 @@
         inherit qwen4 wrappers;
         # the interpreter FL-01 freezes and runs with (executor, fl_step.py); staged by `nix copy` like the engine
         foxfire-python = foxfirePython;
+        serve-python = serveEnv;
         basalt = engine;
         basalt-tests = engineTests;
         # A transient unit (the deadman timer, the watcher, ExecStopPost) has a minimal PATH: pin what the script calls so the
