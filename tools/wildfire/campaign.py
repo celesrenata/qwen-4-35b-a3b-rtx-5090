@@ -189,7 +189,23 @@ def exec_plan(manifest: dict, eid: str, *, root: pathlib.Path, ledger_path, envi
 
 
 # ---------------------------------------------------------------- runtime probes (injectable)
+def _proc_rows() -> list[tuple[int, int, int, int]]:
+    # Linux: read /proc directly. The window's systemd-run unit has no procps on PATH on NixOS (checked on esnixi).
+    page_kib = os.sysconf("SC_PAGE_SIZE") // 1024
+    rows = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            stat = open(f"/proc/{d}/stat").read()
+        except OSError:                                   # the process exited between listdir and open
+            continue
+        f = stat[stat.rindex(")") + 2:].split()           # fields after comm: state ppid pgrp ... rss is field 24
+        rows.append((int(d), int(f[1]), int(f[2]), int(f[21]) * page_kib))
+    return rows
 def _ps_rows() -> list[tuple[int, int, int, int]]:
+    if os.path.isdir("/proc/self"):
+        return _proc_rows()
     out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid=,rss="], capture_output=True, text=True).stdout
     rows = []
     for line in out.splitlines():

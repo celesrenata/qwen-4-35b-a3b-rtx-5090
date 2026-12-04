@@ -390,6 +390,8 @@ def test_probe_v3_adds_injection_and_v2_is_unchanged():
     v2 = (ROOT / "tools" / "firstlight" / "serve_probe_v2.py").read_text()
     v3 = (ROOT / "tools" / "firstlight" / "serve_probe_v3.py").read_text()
     assert "check_injection" in v3 and "check_injection" not in v2
-    import subprocess
+    import shutil, subprocess, pytest
+    if not shutil.which("git") or subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", "0afc51f^{commit}"], capture_output=True).returncode:
+        pytest.skip("needs a git checkout containing baseline commit 0afc51f")
     r = subprocess.run(["git", "-C", str(ROOT), "diff", "--quiet", "0afc51f", "--", "tools/firstlight/serve_probe_v2.py"])
     assert r.returncode == 0

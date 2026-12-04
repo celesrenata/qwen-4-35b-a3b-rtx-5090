@@ -55,7 +55,7 @@ in
 
   # tools/recon scripts must at least byte-compile; keeps the reused helpers healthy.
   recon-syntax = pkgs.runCommand "recon-syntax" { nativeBuildInputs = [ foxfirePython ]; } ''
-    python -m py_compile ${self}/tools/recon/*.py
+    PYTHONPYCACHEPREFIX=$TMPDIR/pyc python -m py_compile ${self}/tools/recon/*.py
     echo ok > $out
   '';
 }
