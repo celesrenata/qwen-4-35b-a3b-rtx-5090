@@ -62,7 +62,7 @@ def nvfp4_row_bytes(n):
     return n // 64 * 36
 
 
-def decode_pack_expert(blob: np.ndarray, h=2048, ff=512):
+def decode_pack_expert(blob: np.ndarray, h, ff):
     """Documented layout (checkpoint.py nvfp4_rows docstring): a 64-value block is 4 scale bytes then 32 code bytes; in
     sub-block s value j sits in the low nibble of byte 8s+j and value j+8 in the high nibble. Returns, per role,
     (codes[rows, cols/2] in Model Optimizer byte order, scales[rows, cols/16]); then the FP32 tail."""
@@ -172,7 +172,8 @@ def main():
     pool, native = {}, {}
     for r in dense_rows:
         (native if r[9] == "8" else pool)[r[0]] = r
-    mt_rows = [l.split() for l in m.read("mtp/dense.index").decode().splitlines() if l.strip() and not l.startswith("#")]
+    has_mtp = "mtp/dense.index" in m.sections
+    mt_rows = [l.split() for l in m.read("mtp/dense.index").decode().splitlines() if l.strip() and not l.startswith("#")] if has_mtp else []
     cat = collections.defaultdict(lambda: collections.defaultdict(lambda: [0, 0]))
 
     def category(n):
@@ -216,11 +217,16 @@ def main():
           names_listed_as_pool_and_native=dup, overlapping_gguf_tensors=ovl, dense_pool_bytes_declared=pool_sz, dense_pool_bytes_computed=pbytes,
           intentional_derived_copies={"dense_vs_gguf": "BF16/F32/F16 tensors exist twice, byte-identical: in `gguf` (meta.tensors) and in the `dense` pool (engine layout)",
                                       "hc8": "INT8 copies of the BF16 hyper-connection matrices; decode reads hc8"})
+    # ---- geometry from the source config (production: h 2048, ff 512, 256 experts)
+    H_, FF_, NE = 2048, 512, 256
+    if a.source:
+        tc = json.loads((pathlib.Path(a.source) / "config.json").read_text())["text_config"]
+        H_, FF_, NE = tc["hidden_size"], tc["moe_intermediate_size"], tc["num_experts"]
     # ---- experts layout
     lay = [tuple(map(int, l.split())) for l in m.read("experts.layout").decode().splitlines()[1:] if l.strip()]
     rep["experts"] = {"layers": len(lay), "gu_type": sorted({x[1] for x in lay}), "d_type": sorted({x[2] for x in lay}),
                       "blob_bytes": sorted({x[4] for x in lay}), "format": "NVFP4_PLANES (type 40): 64-value blocks = 4 UE4M3 scale bytes + 32 code bytes; per expert gate,up,down then FP32 {s_gate,s_up,s_down,0}",
-                      "routed_expert_total_bytes": m.sections["experts"][1], "n_expert": 256,
+                      "routed_expert_total_bytes": m.sections["experts"][1], "n_expert": NE,
                       "shared_expert": sorted({(v["type"]) for n, v in tens.items() if "shexp" in n}),
                       "router": sorted({(v["type"]) for n, v in tens.items() if "ffn_gate_inp" in n and "shexp" not in n})}
     # ---- hc8
@@ -231,7 +237,7 @@ def main():
     mdpool = None
     mrows = {r[0]: r for r in mt_rows}
     mism, checked, missing = [], 0, []
-    mdense = np.memmap(pack, dtype=np.uint8, mode="r", offset=m.sections["mtp/dense"][0], shape=(m.sections["mtp/dense"][1],))
+    mdense = np.memmap(pack, dtype=np.uint8, mode="r", offset=m.sections["mtp/dense"][0], shape=(m.sections["mtp/dense"][1],)) if has_mtp else None
     for name, (rows, cols, srow, copy) in t8.items():
         r, buf = pool.get(name), dpool
         if r is not None:
@@ -259,78 +265,83 @@ def main():
         norm = lambda k: k.removeprefix("mtp.").removeprefix("layers.0.")
         pack_names = {r[0] for r in mt_rows}
         miss = [k for k in mtp_src if k not in fused and norm(k) not in pack_names]
-        rep["mtp"] = {"source_tensors": len(mtp_src), "pack_dense_rows": len(mt_rows), "pack_expert_bytes": m.sections["mtp/experts"][1],
-                      "source_dtypes": sorted({T[k][1] for k in mtp_src}), "expert_format_recorded": meta["mtp"].get("expert_format"),
-                      "expert_bits_per_weight": m.sections["mtp/experts"][1] * 8 / (256 * 3 * 2048 * 512),
+        rep["mtp"] = {"source_tensors": len(mtp_src), "pack_dense_rows": len(mt_rows), "pack_expert_bytes": m.sections["mtp/experts"][1] if has_mtp else 0,
+                      "source_dtypes": sorted({T[k][1] for k in mtp_src}), "expert_format_recorded": (meta.get("mtp") or {}).get("expert_format"),
+                      "expert_bits_per_weight": m.sections["mtp/experts"][1] * 8 / (NE * 3 * H_ * FF_) if has_mtp else None,
                       "pack_dense_formats": sorted({r[1] for r in mt_rows}), "unmatched_source_tensors": miss}
-        C.add("mtp_complete", "failed" if miss or len(mt_rows) + len(fused) != len(mtp_src) else "passed",
+        C.add("mtp_complete", "skipped" if not mtp_src and not has_mtp else "failed" if miss or len(mt_rows) + len(fused) != len(mtp_src) else "passed",
               source=len(mtp_src), dense_rows=len(mt_rows), fused_expert_tensors=len(fused), unmatched=miss,
               note="MTP routed experts are re-quantized from BF16 to the engine's 2-bit Q2_0 (lossy; drafter only, the target model verifies)")
         # PLE mapping
         ple = [k for k in T if "ngram_embedding.shard_" in k]
         sc = [k for k in T if k.endswith("ngram_embedding.weight_scale")]
-        rows_per = {T[k][2][0] for k in ple}
-        hv = meta["gguf_kv"]["qwen4exp.ple.head_vocab_sizes"]
-        ho = meta["gguf_kv"]["qwen4exp.ple.head_offsets"]
-        cfg = json.loads((pathlib.Path(a.source) / "config.json").read_text())["text_config"]
-        pt = tens["per_layer_token_embd.weight"]
-        evid = {"shards": len(ple), "rows_per_shard": sorted(rows_per), "rows_total": len(ple) * next(iter(rows_per)),
-                "sum_head_vocab_sizes": sum(hv), "head_offsets_cumulative": ho == [sum(hv[:i]) for i in range(len(hv))],
-                "pack_shape": pt["shape"], "config_ple_layer_ids_1_based": cfg["ple_layer_ids"],
-                "pack_ple_layers_0_based": meta["gguf_kv"]["qwen4exp.ple.layers"],
-                "source_tensor_layer_index": sorted({re.search(r"layers\.(\d+)\.ple", k).group(1) for k in ple}),
-                "scale_dtype": T[sc[0]][1], "scale_value": float(np.frombuffer(read_st(T[sc[0]])[0].tobytes(), "<f4")[0]),
-                "scale_recorded_in_pack": meta["conversions"]["tensors"][0]["scale"],
-                "source_head_arrays_match_gguf_kv": None}
-        evid["pad_rows_beyond_last_head"] = evid["rows_total"] - sum(hv)
-        ok = (evid["rows_total"] == pt["shape"][1] and 0 <= evid["pad_rows_beyond_last_head"] < cfg["make_ngram_vocab_size_divisible_by"]
-              and evid["head_offsets_cumulative"]
-              and [x - 1 for x in cfg["ple_layer_ids"]] == evid["pack_ple_layers_0_based"]
-              and [int(x) for x in evid["source_tensor_layer_index"]] == evid["pack_ple_layers_0_based"]
-              and evid["scale_value"] == evid["scale_recorded_in_pack"])
-        hk = [k for k in T if k.endswith("ngram_heads_offsets") or k.endswith("ngram_heads_vocab_sizes")]
-        for k in hk:
-            arr = np.frombuffer(read_st(T[k])[0].tobytes(), "<i8").tolist()
-            evid.setdefault("source_head_arrays", {})[k.rsplit(".", 1)[-1]] = arr == (ho if "offsets" in k else hv)
-        ok = ok and all(evid.get("source_head_arrays", {}).values())
-        C.add("ple_mapping", "passed" if ok else "failed", **evid)
-        if a.ple_rows:
-            import ml_dtypes
-            rng = np.random.default_rng(20261204)
-            nrow = sum(hv)
-            idx = np.sort(rng.choice(nrow, size=a.ple_rows, replace=False))
-            idx[:2] = [0, nrow - 1]
-            shard_rows = next(iter(rows_per))
-            gsec_off = m.sections["gguf"][0]
-            base = gsec_off + pt["offset"]
-            scale = np.float32(evid["scale_value"])
-            row_b = 128 // 32 * 34
-            f = open(pack, "rb")
-            bad = []
-            for r in idx:
-                s, rr = divmod(int(r), shard_rows)
-                t = T[[k for k in ple if k.endswith(f"shard_{s}.weight")][0]]
-                raw = read_st(t)[0]
-                x = np.asarray(raw[rr * 128:(rr + 1) * 128]).view(ml_dtypes.float8_e4m3fn).astype(np.float32) * scale
-                f.seek(base + int(r) * row_b)
-                if f.read(row_b) != q8_0_row(x):
-                    bad.append(int(r))
-            C.add("ple_rows_independent_recompute", "failed" if bad else "passed", sampled=len(idx), mismatching_rows=bad[:20],
-                  row_order="rows are shard_0..shard_127 concatenated; head h starts at head_offsets[h]")
+        fp8_ple = bool(ple and sc and all(T[k][1] == "F8_E4M3" for k in ple))
+        rows_per = {T[k][2][0] for k in ple} or {0}
+        if not fp8_ple:
+            C.add("ple_mapping", "skipped", reason="source has no FP8 PLE shards with a scale")
+            C.add("ple_rows_independent_recompute", "skipped", reason="source has no FP8 PLE shards")
         else:
-            C.add("ple_rows_independent_recompute", "skipped", reason="--ple-rows not given")
+            hv = meta["gguf_kv"]["qwen4exp.ple.head_vocab_sizes"]
+            ho = meta["gguf_kv"]["qwen4exp.ple.head_offsets"]
+            cfg = json.loads((pathlib.Path(a.source) / "config.json").read_text())["text_config"]
+            pt = tens["per_layer_token_embd.weight"]
+            evid = {"shards": len(ple), "rows_per_shard": sorted(rows_per), "rows_total": len(ple) * next(iter(rows_per)),
+                    "sum_head_vocab_sizes": sum(hv), "head_offsets_cumulative": ho == [sum(hv[:i]) for i in range(len(hv))],
+                    "pack_shape": pt["shape"], "config_ple_layer_ids_1_based": cfg["ple_layer_ids"],
+                    "pack_ple_layers_0_based": meta["gguf_kv"]["qwen4exp.ple.layers"],
+                    "source_tensor_layer_index": sorted({re.search(r"layers\.(\d+)\.ple", k).group(1) for k in ple}),
+                    "scale_dtype": T[sc[0]][1], "scale_value": float(np.frombuffer(read_st(T[sc[0]])[0].tobytes(), "<f4")[0]),
+                    "scale_recorded_in_pack": meta["conversions"]["tensors"][0]["scale"],
+                    "source_head_arrays_match_gguf_kv": None}
+            evid["pad_rows_beyond_last_head"] = evid["rows_total"] - sum(hv)
+            ok = (evid["rows_total"] == pt["shape"][1] and 0 <= evid["pad_rows_beyond_last_head"] < cfg["make_ngram_vocab_size_divisible_by"]
+                  and evid["head_offsets_cumulative"]
+                  and [x - 1 for x in cfg["ple_layer_ids"]] == evid["pack_ple_layers_0_based"]
+                  and [int(x) for x in evid["source_tensor_layer_index"]] == evid["pack_ple_layers_0_based"]
+                  and evid["scale_value"] == evid["scale_recorded_in_pack"])
+            hk = [k for k in T if k.endswith("ngram_heads_offsets") or k.endswith("ngram_heads_vocab_sizes")]
+            for k in hk:
+                arr = np.frombuffer(read_st(T[k])[0].tobytes(), "<i8").tolist()
+                evid.setdefault("source_head_arrays", {})[k.rsplit(".", 1)[-1]] = arr == (ho if "offsets" in k else hv)
+            ok = ok and all(evid.get("source_head_arrays", {}).values())
+            C.add("ple_mapping", "passed" if ok else "failed", **evid)
+            if a.ple_rows:
+                import ml_dtypes
+                rng = np.random.default_rng(20261204)
+                nrow = sum(hv)
+                idx = np.sort(rng.choice(nrow, size=a.ple_rows, replace=False))
+                idx[:2] = [0, nrow - 1]
+                shard_rows = next(iter(rows_per))
+                gsec_off = m.sections["gguf"][0]
+                base = gsec_off + pt["offset"]
+                scale = np.float32(evid["scale_value"])
+                row_b = pt["shape"][0] // 32 * 34
+                f = open(pack, "rb")
+                bad = []
+                for r in idx:
+                    s, rr = divmod(int(r), shard_rows)
+                    t = T[[k for k in ple if k.endswith(f"shard_{s}.weight")][0]]
+                    raw = read_st(t)[0]
+                    x = np.asarray(raw[rr * pt["shape"][0]:(rr + 1) * pt["shape"][0]]).view(ml_dtypes.float8_e4m3fn).astype(np.float32) * scale
+                    f.seek(base + int(r) * row_b)
+                    if f.read(row_b) != q8_0_row(x):
+                        bad.append(int(r))
+                C.add("ple_rows_independent_recompute", "failed" if bad else "passed", sampled=len(idx), mismatching_rows=bad[:20],
+                      row_order="rows are shard_0..shard_127 concatenated; head h starts at head_offsets[h]")
+            else:
+                C.add("ple_rows_independent_recompute", "skipped", reason="--ple-rows not given")
         # experts preservation
         if a.experts:
             ebase = m.sections["experts"][0]
             em = np.memmap(pack, dtype=np.uint8, mode="r", offset=ebase, shape=(m.sections["experts"][1],))
-            nl, ne = len(lay), 256
+            nl, ne = len(lay), NE
             blob_b = lay[0][4]
             n_bad, n_ok = [], 0
             roles = ("gate_proj", "up_proj", "down_proj")
             for l, _, _, off, bb in lay:
                 for e in range(ne):
                     blob = em[off + e * bb: off + (e + 1) * bb]
-                    rl, tail = decode_pack_expert(blob)
+                    rl, tail = decode_pack_expert(blob, H_, FF_)
                     p = f"model.language_model.layers.{l}.mlp.experts.{e}."
                     for ri, role in enumerate(roles):
                         wc, _, wshape = read_st(T[p + role + ".weight"])
