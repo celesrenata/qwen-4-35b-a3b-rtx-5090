@@ -41,6 +41,25 @@ def vendored_path(commit: str, rel: str) -> pathlib.Path:
     return VENDOR / commit / rel
 
 
+def fetch_vendored() -> list[str]:
+    """Download the vendored files from raw.githubusercontent.com at the pinned commits and verify each against
+    pins/manifests/modelopt_vendored.sha256. recon/raw is git-ignored, so a fresh clone runs this first."""
+    import urllib.request  # noqa: PLC0415
+    got = []
+    for line in VENDORED_MANIFEST.read_text().splitlines():
+        h, rel = line.split("  ", 1)
+        commit, path = rel.split("/", 1)
+        dest = VENDOR / rel
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            data = urllib.request.urlopen(f"https://raw.githubusercontent.com/NVIDIA/Model-Optimizer/{commit}/{path}", timeout=60).read()
+            if hashlib.sha256(data).hexdigest() != h:
+                raise AdapterError(f"{rel}: downloaded content does not match the recorded SHA-256")
+            dest.write_bytes(data)
+            got.append(rel)
+    return got
+
+
 def verify_vendored_sources() -> dict:
     """Check the vendored sources exist, that both pinned commits carry the same MXFP8 and FP8 tensor code, and that the
     transcribed constants and expressions are present in them."""
@@ -54,7 +73,7 @@ def verify_vendored_sources() -> dict:
         for label, c in COMMITS.items():
             p = vendored_path(c, rel)
             if not p.exists():
-                raise AdapterError(f"vendored source missing: {p}")
+                raise AdapterError(f"vendored source missing: {p} (run `python3 tools/quantize/modelopt_adapter.py fetch`)")
             texts[c] = p.read_bytes()
             out["files"][f"{c[:8]}:{rel.rsplit('/', 1)[-1]}"] = hashlib.sha256(texts[c]).hexdigest()
         out["identical_between_commits"][rel] = len(set(texts.values())) == 1
@@ -173,3 +192,10 @@ def apply(plan_items: Iterable[PlannedTensor], read, ) -> Iterable[tuple[Planned
             out = {it.name: codes, it.name + "_scale": np.array(sc, np.float32)}
             err = rel_l2(w, fp8_dequantize(codes, sc))
         yield it, out, err
+
+
+if __name__ == "__main__":
+    import sys
+    if sys.argv[1:] == ["fetch"]:
+        print("fetched:", fetch_vendored())
+    print(json.dumps(verify_vendored_sources(), indent=1)[:1500])
