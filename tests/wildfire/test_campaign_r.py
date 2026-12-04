@@ -114,3 +114,40 @@ def test_smi_falls_back_to_the_system_profile_when_not_on_path(monkeypatch):
     monkeypatch.delenv("NVIDIA_SMI", raising=False)
     monkeypatch.setenv("PATH", "/nonexistent")
     assert cp.smi() == "/run/current-system/sw/bin/nvidia-smi"
+
+
+def _frozen_r(rig):
+    m = gr.make(out_dir=rig["root"] / "recipes/foxfire/wildfire/campaign-r")
+    m["host_frozen"] = True
+    for p in m["plans"]:
+        p["plan_sha256"] = cp.freeze_plan(p, cp.load_spec(rig["root"], p), rig["root"], os.environ).plan_sha256
+    return m
+
+
+def test_allocation_and_numerical_failures_are_read_from_the_failed_step_stderr(rig):
+    m = _frozen_r(rig)
+    c = controller(rig, m)
+    plan = next(p for p in m["plans"] if p["experiment_id"] == "cr-06-prefill-c8192")
+    err = rig["run_root"] / "cr-06-prefill-c8192" / "pf_32K_c8192.stderr"
+    err.parent.mkdir(parents=True)
+    assert c.abort_reason(plan, ["pf_32K_c8192"]) is None                       # no stderr file: not an abort
+    err.write_text("prefill workspace 9.1 GiB\nCUDA error: out of memory (cudaErrorMemoryAllocation)\n")
+    status, why = c.abort_reason(plan, ["pf_32K_c8192"])
+    assert status == "allocation_failure" and "out of memory" in why and status in cp.FATAL
+    err.write_text("layer 12 logits non-finite at position 4031\n")
+    assert c.abort_reason(plan, ["pf_32K_c8192"])[0] == "numerical_failure"
+    err.write_text("decode 2.1 nanoseconds per finite element\n")
+    assert c.abort_reason(plan, ["pf_32K_c8192"]) is None
+
+
+def test_an_allocation_failure_ends_the_window(rig, monkeypatch):
+    m = _frozen_r(rig)
+    m["plans"] = m["plans"][:2]
+    m["_path"] = str(rig["m_path"])
+    rig["m_path"].write_text(json.dumps(m))
+    authorize(rig, m)
+    c = controller(rig, m)
+    monkeypatch.setattr(c, "abort_reason", lambda plan, failed: ("allocation_failure", "stub"))
+    (rig["engines"]["control"].parent / "GENFAIL").write_text("x")
+    assert c.run() == cp.EXIT_FATAL and c.records[0]["status"] == "allocation_failure"
+    assert c.records[1]["status"] == "not_started" and consumed(rig) == [m["plans"][0]["experiment_id"]]

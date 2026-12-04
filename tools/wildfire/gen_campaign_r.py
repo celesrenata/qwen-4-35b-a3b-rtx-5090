@@ -48,7 +48,7 @@ HOST = {"hostname": "esnixi", "booted_nixos_generation": 487, "booted_system": "
         "nvidia_driver": "620.85.02", "kernel": "7.3.7", "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
         "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline: driver 620.85.02), then into 487 at 13:40 "
                     "(same driver and kernel); plan hashes do not depend on the generation, the window records production identity at T0"}
-MEASURED = {"stop_s": [4, 3, 4], "restore_verify_s": [3, 3, 6], "outage_s": [12, 54, 67], "freeze_s_approx": 27, "warm_load_step_s": 17.8,
+MEASURED = {"stop_s": [6, 3, 4], "restore_verify_s": [3, 3, 6], "outage_s": [12, 54, 67], "freeze_s_approx": 27, "warm_load_step_s": 17.8,
             "first_use_prefill_ms": 11780, "decode_tok_s": [258, 251], "source": "results/firstlight/fl-01-r2/window/outage-*.txt, docs/FL01_RESULTS.md"}
 
 
