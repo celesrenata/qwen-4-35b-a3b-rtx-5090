@@ -1,4 +1,5 @@
-# COMBUSTION Campaign R: owner authorization request (NOT AUTHORIZED, NOT RECORDED)
+# COMBUSTION Campaign R: owner authorization request, re-staged with the controller fix (NOT AUTHORIZED, NOT RECORDED)
+**Re-staged 2026-12-04 14:47.** The first approval was not recorded: preflight found that admission did not count the plan's 60 s allowance or the release wait, and clipped the limit to fit. The controller was corrected (commit `84dd84b`), the repository restaged and every plan re-frozen. The ten plan hashes and the host manifest are byte-identical. The controller, repository archive and stage scripts are new, and the scripts refuse unless all of them match (section *Corrected controller*).
 
 One maintenance window on esnixi. It stops `inkling2-rtx.service` once and runs the frozen plans below in order on GPU 0 under the campaign controller. Production is restored and verified on any end. Nothing is authorized until the owner approves these exact identities. Approving this request covers recording the 10 single-use authorizations (`cr-authorize.sh`) and running one window (`cr-window.sh`).
 
@@ -7,13 +8,16 @@ One maintenance window on esnixi. It stops `inkling2-rtx.service` once and runs 
 | | |
 |---|---|
 | Host manifest | `/var/lib/foxfire/stage/cr-host-frozen-plans.json`, SHA-256 `d66f34d674115eeb1d6e6d6dce95b475a5d4410bd27f6826c630cbfb15186e6a` (written by `campaign.py freeze` on esnixi; `validate` re-froze every plan with no drift) |
-| Host repository | `/var/lib/foxfire/repo` = commit `819622b`, archive SHA-256 `32e6704b9026ff7262b9e5781607ed5046bb1496ffa4e3a00fa43594234c0192` |
+| Host repository | `/var/lib/foxfire/repo` = commit `84dd84b`, archive SHA-256 `ebc4368f428192f4508257383e55d16faf8a84ba11316dfd76d17364a3ed8252`, tree digest `e23a903665b3cb5c1cea05d9a7ec84f45be971974b1f6e051d0a508e670b370e` (= archive; ledger excluded). Previous tree kept at `repo.prev-32e6704b9026-20261204T144741` |
+| Controller | `tools/wildfire/campaign.py` SHA-256 `d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5`; wrapper `tools/deploy/qwen4-campaign.sh` `df6313e7...` (unchanged) |
+| Stage scripts | `cr-authorize.sh` `7e125516f17d23bbf7edc346ee6ac1c88c7ca8858b551e32ca6a7d5d63348cc9`, `cr-window.sh` `299e4b204773a4ef30f083f299158b917a5daac0db0e924578efa3cd67b508cd` (copies in `results/wildfire/campaign-r/stage/`); the superseded pair is in `stage/superseded-32e6704b9026/`, not executable |
+| nvidia-smi | `/nix/store/iwdk4445cxvbvdjpdj8chlvqf7pb7r5q-nvidia-x11-620.85.02-bin/bin/nvidia-smi` `256b7508...`, the target of both `/run/booted-system` and `/run/current-system` |
 | Engine (all plans) | control, CUDA 13.3, `/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2`, `bin/basalt` `2a4a5a79...`, closure = FIRST LIGHT's (`2aefbff0...`, 18 paths) |
 | Pack | R0-Basalt `/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt`, SHA-256 `6dd4272a...` (unchanged) |
 | Nsight Systems | `/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425` (closure `212bb586...`, 304 paths, NAR-verified on esnixi) |
 | Interpreter | `/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env` (FL-01's) |
 | Window script | `/nix/store/wgjhrs59vrmba78mp0xd56j7m64qq2v2-qwen4-window` (FL-01's) |
-| Host | esnixi, booted generation 487, driver 620.85.02, kernel 7.3.7, RTX 5090 `GPU-e01f787f` (only NVIDIA GPU) |
+| Host | esnixi, booted generation 487, current 488, driver 620.85.02, kernel 7.3.7, RTX 5090 `GPU-e01f787f` (only NVIDIA GPU). 488 differs from 487 only by libjpeg-turbo in the nix-ld library set; kernel, modules, systemd, the production unit, `/run/opengl-driver` and every recovery-path binary are the same store paths |
 | Ledger | `/var/lib/foxfire/repo/docs/QUANTIZATION_EXECUTION_LEDGER.md` SHA-256 `e759d1d0...` (= main; FIRST LIGHT history intact) |
 
 ## Plans, in execution order
@@ -33,7 +37,7 @@ The run root is `/var/lib/foxfire/runs/cr-w1-r1`. The memory ceilings for every 
 | 9 | `cr-04-prefill-c512` | `02b092695c24ea10ec8dac184496055e0cd7e5b9c220e6aa8584af4973d6b990` | 8K/16K/32K, chunk 512 | 520 s | 136 s |
 | 10 | `cr-06-prefill-c8192` | `935c2a11497f9a45194e204c9ee7d64518e6e0a51150d044370cd5a293b896d5` | 32K, chunk 8192 (conditional, last) | 280 s | 74 s |
 
-**Absolute maximum outage: 1,800 s** (deadline fixed at T0, before anything is stopped). Expected outage: about 1,150 s, with plans 1 to 8 completing and plans 9 and 10 deferred.
+**Absolute maximum outage: 1,800 s** (deadline fixed at T0, before anything is stopped). Expected outage with the corrected admission: about 1,040 s, with plans 1 to 7 completing and plans 8 to 10 deferred (unconsumed). `cr-05-nsys` is admitted with about 35 s of slack, so it is deferred if plans 1 to 5 together run more than about 35 s over their expected times.
 
 Cost model: worst case per step = 90 s + prompt/500 tok/s + new/20 tok/s, and per plan = steps + 60 s freeze + 30 s release. Expected per step = 25 s + prompt/2,000 tok/s + new/200 tok/s, and per plan + 27 s freeze + 5 s release. The measured FIRST LIGHT inputs are: stop 3 to 6 s, restore and verify 3 to 6 s, freeze 27 s per plan (measured again on esnixi: 273 s for 10 plans), warm load step 17.8 s, decode 251 to 258 tok/s. No long-prompt prefill rate has been measured, so 2,000 tok/s is an assumption, and Campaign R replaces it with a measured rate.
 
@@ -41,7 +45,8 @@ Cost model: worst case per step = 90 s + prompt/500 tok/s + new/20 tok/s, and pe
 
 * Before each plan, the controller launches only if the plan's worst case fits before the 180 s restore budget. Otherwise it stops launching. Later authorizations stay unconsumed and the completed evidence is kept.
 * The window ends at once on any of these:
-  * a plan over its limit (`timeout`, `deadline`);
+  * a plan over its limit (`timeout`), or the absolute deadline closer than the plan's remaining tail after a clock discontinuity (`deadline`);
+  * a failed GPU memory query during a plan (`monitor_failed`);
   * host RSS or GPU memory over its ceiling (`memory_limit`);
   * a failed step whose stderr shows an allocation failure (`allocation_failure`) or non-finite values (`numerical_failure`);
   * the engine not released between plans: port busy, or a GPU compute process or failed `nvidia-smi` query (`release_failed`);
@@ -54,7 +59,7 @@ Cost model: worst case per step = 90 s + prompt/500 tok/s + new/20 tok/s, and pe
 
 **Close Discord, or any other desktop application using the RTX 5090, before the window.** On 2026-12-04, Discord's GPU process held a 135 MiB context on the 5090 after each reboot. With that process present, the controller refuses to start (`gpu_not_exclusive`), so nothing runs and no authorization is consumed.
 
-## Commands (root on esnixi; both scripts check the host manifest hash first)
+## Commands (root on esnixi; both scripts check the manifest, the repository archive and tree, the controller, the wrapper and nvidia-smi first; every authorization note records manifest, archive and controller)
 
 ```
 sudo /var/lib/foxfire/stage/cr-authorize.sh "<owner name>" "COMBUSTION Campaign R"   # 10 ledger entries, one per plan; touches only the ledger
