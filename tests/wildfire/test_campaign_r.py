@@ -30,7 +30,7 @@ def test_one_window_with_the_owner_cap_and_priority_order():
     assert ids[:6] == ["cr-01-kv-nvfp4-smoke", "cr-02-rollback-smoke", "cr-03-baseline", "cr-04-prefill-c256", "cr-04-prefill-c1024", "cr-05-nsys"]
     assert ids[-1] == "cr-06-prefill-c8192"                       # conditional cell last: nothing is scheduled after an allocation failure
     assert all(p["engine_role"] == "control" and p["plan_sha256"] is None for p in M["plans"])
-    assert M["host"]["nvidia_driver"] == "620.85.02" and M["host"]["booted_nixos_generation"] == 485
+    assert M["host"]["nvidia_driver"] == "620.85.02" and M["host"]["booted_nixos_generation"] == 487
 
 
 def test_worst_cases_follow_the_stated_model_and_fit_the_window_individually():
