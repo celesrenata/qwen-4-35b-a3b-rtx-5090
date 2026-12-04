@@ -1,82 +1,151 @@
 #!/usr/bin/env bash
-# FOXFIRE Part A, the root-only steps on esnixi. Run once by the owner:  sudo bash foxfire_root_stage.sh REVISION PLAN_SHA256
-# Everything else (pack copy and hash, repo checkout, closure export) is already staged by the agent under INCOMING as the
-# unprivileged user. This script only does what needs root, and changes nothing outside the list below:
-#   1. imports six store paths from the closure export (adds /nix/store paths; no profile, generation or configuration change)
-#   2. creates /var/lib/foxfire/{repo,packs,engine,runs,stage} owned by vllm:vllm 0750
-#   3. moves the pack from INCOMING into /var/lib/foxfire/packs (a rename on the same filesystem, else a low-priority copy)
-#   4. copies the committed repository tree into /var/lib/foxfire/repo
-#   5. registers GC roots for the engine, Python and window paths as symlinks inside /var/lib/foxfire/engine
-#   6. runs the staging verifier as vllm (must print STAGING OK) and freezes FL-01 as vllm, printing plan_sha256
-# It never stops or starts a service, touches the GPU, edits /etc, runs nixos-rebuild, or reads Inkling's or OmniRoute's files.
+# FOXFIRE Part A, the root-only steps on esnixi. The owner runs it once, from a root-owned copy extracted from the verified
+# repository archive (docs/FL01_OWNER_AUTHORIZATION_REQUEST.md, Part A):
+#     bash /root/foxfire/foxfire_root_stage.sh /root/foxfire/foxfire-repo.tar <archive sha256> <expected plan_sha256>
+#
+# Provenance: the archive's SHA-256 is the one value the owner checks by hand; this script came out of that archive. Everything
+# else is checked here against identities embedded below: the closure export (SHA-256), each imported store path (NAR hash,
+# recomputed by `nix-store --verify-path` and compared with the builder's), the pack (size, then SHA-256 by the verifier), the
+# archive's entries (no absolute paths, no `..`, regular files and directories only).
+# Ownership: everything under /var/lib/foxfire is root:vllm and read-only for vllm, except runs/ and the ledger file (vllm:vllm),
+# the only things the unprivileged run writes. Files staged by `celes` are copied or renamed only after checks; nothing is
+# overwritten: an existing destination must already be exactly what is expected, or the script stops.
+# It never stops or starts a service, touches the GPU, edits /etc, changes Nix trust settings, runs nixos-rebuild, or reads
+# Inkling's or OmniRoute's files. It checks that production's main PID is the same at the end as at the start.
 set -euo pipefail
-INCOMING=${INCOMING:-/home/celes/foxfire-incoming}
+umask 027
+TAR=${1:?usage: foxfire_root_stage.sh ARCHIVE ARCHIVE_SHA256 PLAN_SHA256}
+TAR_SHA=${2:?archive sha256}
+PLAN_EXPECTED=${3:?expected plan_sha256}
+INCOMING=/home/celes/foxfire-incoming
 ROOT=/var/lib/foxfire
-REV=${1:?usage: foxfire_root_stage.sh <committed revision> [expected plan_sha256]}
-EXPORT_SHA=cea4bde4005e19fb56f4b83f5a1e6104a0eecce8dc872c4ab6f61aaf7e7b49ad
 PACK=qwen4-radixark-nvfp4-text.basalt
 PACK_BYTES=44442523556
+EXPORT_SHA=d59c96f979d742b7a7528b492ec9f1ee67ddca1e645c1997758c299503365b94
 ENGINE=/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2
 PY=/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env
-WINDOW=/nix/store/73x5bi2hlr8k9hcaa9zpqyhb2vf353vj-qwen4-window
+WINDOW=/nix/store/00rr38zi3xyin8nhz2ran6pii8rq4f77-qwen4-window
 SERVEPY=/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env
+NARS="$ENGINE=sha256:1s0dwr61spzcs3w6k1hb3wzlk56k6ji6aqc6ggrsj7bqsrf3fjkc
+$PY=sha256:11cdwmp1bgia7hhqar7wgw1f9hbdb3090b0g6ipwjx23z1wavamm
+$WINDOW=sha256:0nhwq7qmjyij4kwdkix62xkh39322bnw6s3d8lg7sjzixw7h8vqc
+$SERVEPY=sha256:1swq55a07scmvdf90wplwp6vyrnbpavdjdg56sa8chlf317gsn0g
+/nix/store/8q9mhwzlmv51h1wv3lry614lipkc7jm6-python3.14-ml-dtypes-0.7.0=sha256:090xy2w8z7ay37ks3nzaacbdp7lj2xcdx2g0g9362fbhydlyspzc
+/nix/store/kz2lmqk5gdw553dibi2gs9x8vda93jcb-python3.14-safetensors-0.8.0=sha256:189g8vsqi02qlnhwlwg3j32kksgaqg43iwgbw1y7qmcg8dr5a9xj"
 RUN_ROOT=$ROOT/runs/fl-01-r1
-EXPECTED_PLAN_SHA=${2:-}
+LEDGER=$ROOT/repo/docs/QUANTIZATION_EXECUTION_LEDGER.md
+WINDOW_S=1800
 die() { echo "foxfire_root_stage: $*" >&2; exit 1; }
+regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
+say() { echo "== $*"; }
+
 [ "$(id -u)" = 0 ] || die "run as root"
-[ "$(hostname)" = esnixi ] || die "this script is for esnixi"
-id vllm >/dev/null || die "no vllm user"
-[ "$(cat "$INCOMING/repo/.foxfire-revision")" = "$REV" ] || die "staged repo is not revision $REV"
-
-echo "== storage"; df -B1 --output=avail,target /var/lib /nix/store | cat
-avail=$(df -B1 --output=avail /var/lib | tail -1 | tr -d ' ')
-same_fs=0; [ "$(stat -c %d "$INCOMING/packs/$PACK")" = "$(stat -c %d /var/lib)" ] && same_fs=1
-need=$((4 * 1024 * 1024 * 1024)); [ "$same_fs" = 1 ] || need=$((need + PACK_BYTES))
-[ "$avail" -gt "$need" ] || die "not enough free space on /var/lib: $avail < $need"
-
-echo "== 1. closure import"
-echo "$EXPORT_SHA  $INCOMING/foxfire-closure.nixexport" | sha256sum -c - || die "closure export hash mismatch"
-nice -n 19 ionice -c3 nix-store --import < "$INCOMING/foxfire-closure.nixexport" >/dev/null
-for p in "$ENGINE" "$PY" "$WINDOW" "$SERVEPY"; do nix-store --verify-path "$p" || die "store path $p does not verify"; done
-
-echo "== 2. directories"
-install -d -o vllm -g vllm -m 0750 "$ROOT" "$ROOT/repo" "$ROOT/packs" "$ROOT/engine" "$ROOT/runs" "$ROOT/stage"
+[ "$(uname -n)" = esnixi ] || die "this script is for esnixi"
+id vllm >/dev/null && getent group vllm >/dev/null || die "no vllm user or group"
+PROD_PID0=$(systemctl show inkling2-rtx.service -p MainPID --value)
+for p in "$ROOT" "$ROOT"/repo "$ROOT"/packs "$ROOT"/engine "$ROOT"/runs "$ROOT"/stage; do [ -L "$p" ] && die "$p is a symlink"; done
 [ ! -e "$RUN_ROOT" ] || die "$RUN_ROOT exists: a run already used it"
 
-echo "== 3. pack"
-if [ ! -e "$ROOT/packs/$PACK" ]; then
-  if [ "$same_fs" = 1 ]; then mv "$INCOMING/packs/$PACK" "$ROOT/packs/$PACK"
-  else nice -n 19 ionice -c3 cp --sparse=never "$INCOMING/packs/$PACK" "$ROOT/packs/$PACK.part" && mv "$ROOT/packs/$PACK.part" "$ROOT/packs/$PACK"; fi
-fi
-chown vllm:vllm "$ROOT/packs/$PACK"; chmod 0440 "$ROOT/packs/$PACK"
-[ "$(stat -c %s "$ROOT/packs/$PACK")" = "$PACK_BYTES" ] || die "pack size mismatch"
+say "1. archive"
+regular "$TAR" && [ "$(stat -c %u "$TAR")" = 0 ] || die "$TAR must be a root-owned regular file (copy it first)"
+echo "$TAR_SHA  $TAR" | sha256sum -c --quiet - || die "archive SHA-256 mismatch"
+bad=$(tar -tvf "$TAR" | awk '{t=substr($1,1,1); p=$NF} t!="-" && t!="d" {print "type " t ": " p} p ~ /^\// || p ~ /(^|\/)\.\.(\/|$)/ {print "path: " p}')
+[ -z "$bad" ] || die "archive has entries that are not plain files or directories, or escape the tree: $bad"
 
-echo "== 4. repository $REV"
-if [ -z "$(ls -A "$ROOT/repo")" ]; then
-  tar -C "$INCOMING/repo" -cf - . | runuser -u vllm -- tar -C "$ROOT/repo" -xf -
-fi
-[ "$(cat "$ROOT/repo/.foxfire-revision")" = "$REV" ] || die "repo in $ROOT/repo is not $REV"
+say "2. storage"
+df -B1 --output=avail,target /var/lib /nix/store | cat
+avail=$(df -B1 --output=avail /var/lib | tail -1 | tr -d ' ')
+same_fs=0; [ -e "$INCOMING/packs/$PACK" ] && [ "$(stat -c %d "$INCOMING/packs/$PACK")" = "$(stat -c %d /var/lib)" ] && same_fs=1
+need=$((4 << 30)); [ "$same_fs" = 1 ] || [ -e "$ROOT/packs/$PACK" ] || need=$((need + PACK_BYTES))
+[ "$avail" -gt "$need" ] || die "not enough free space on /var/lib: $avail < $need"
 
-echo "== 5. GC roots"
-for pair in "basalt:$ENGINE" "foxfire-python:$PY" "window:$WINDOW" "serve-python:$SERVEPY"; do
-  nix-store --add-root "$ROOT/engine/${pair%%:*}" -r "${pair#*:}" >/dev/null
+say "3. closure import"
+WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
+regular "$INCOMING/foxfire-closure.nixexport" || die "closure export missing or not a regular file"
+cp --no-preserve=all "$INCOMING/foxfire-closure.nixexport" "$WORK/closure.nixexport"
+echo "$EXPORT_SHA  $WORK/closure.nixexport" | sha256sum -c --quiet - || die "closure export SHA-256 mismatch"
+nice -n 19 ionice -c3 nix-store --import < "$WORK/closure.nixexport" >/dev/null
+while IFS='=' read -r path nar; do
+  nix-store --verify-path "$path" || die "$path does not verify"
+  got=$(nix-store -q --hash "$path"); [ "$got" = "$nar" ] || die "$path NAR hash $got, builder recorded $nar"
+done <<< "$NARS"
+echo "6 store paths imported and verified against the builder's NAR hashes"
+
+say "4. directories (root:vllm, read-only for vllm; runs/ writable by vllm)"
+install -d -o root -g vllm -m 0750 "$ROOT" "$ROOT/repo" "$ROOT/packs" "$ROOT/engine" "$ROOT/stage"
+install -d -o vllm -g vllm -m 0750 "$ROOT/runs"
+
+say "5. pack"
+dst=$ROOT/packs/$PACK
+if [ -e "$dst" ]; then
+  regular "$dst" && [ "$(stat -c %s "$dst")" = "$PACK_BYTES" ] || die "$dst exists and is not the expected pack"
+else
+  src=$INCOMING/packs/$PACK
+  regular "$src" || die "$src missing or not a regular file"
+  [ "$(stat -c %h "$src")" = 1 ] || die "$src has other hard links"
+  [ "$(stat -c %s "$src")" = "$PACK_BYTES" ] || die "$src size mismatch"
+  if [ "$same_fs" = 1 ]; then mv -n "$src" "$dst"
+  else nice -n 19 ionice -c3 cp --no-preserve=all "$src" "$dst.part" && mv -n "$dst.part" "$dst"; fi
+  [ -e "$dst" ] || die "pack move failed"
+fi
+chown root:vllm "$dst"; chmod 0440 "$dst"
+# the SHA-256 is checked in step 8 (verifier), after the owner change; FL-01 re-hashes it again when it runs
+
+say "6. repository"
+if [ -n "$(ls -A "$ROOT/repo")" ]; then
+  [ "$(cat "$ROOT/repo/.foxfire-archive-sha256" 2>/dev/null)" = "$TAR_SHA" ] || die "$ROOT/repo is not empty and is not this archive; nothing is overwritten"
+  echo "already extracted from this archive"
+else
+  tar -xf "$TAR" -C "$ROOT/repo" --no-same-owner --no-same-permissions
+  echo "$TAR_SHA" > "$ROOT/repo/.foxfire-archive-sha256"
+  chown -R root:vllm "$ROOT/repo"; chmod -R u=rwX,g=rX,o= "$ROOT/repo"
+  chown vllm:vllm "$LEDGER"; chmod 0640 "$LEDGER"           # the only repository file the run appends to
+fi
+
+say "7. GC roots"
+for pair in "basalt=$ENGINE" "foxfire-python=$PY" "window=$WINDOW" "serve-python=$SERVEPY"; do
+  r=$ROOT/engine/${pair%%=*}
+  { [ ! -e "$r" ] && [ ! -L "$r" ]; } || { [ -L "$r" ] && [ "$(readlink "$r")" = "${pair#*=}" ]; } || die "$r exists and is not the expected root"
+  nix-store --add-root "$r" -r "${pair#*=}" >/dev/null
 done
 
-echo "== 6. verify (as vllm; hashes the 44 GB pack)"
+say "8. verify (as vllm; hashes the 44 GB pack)"
 cd "$ROOT/repo"
-runuser -u vllm -- env PYTHONDONTWRITEBYTECODE=1 nice -n 19 ionice -c3 "$PY/bin/python3" tools/deploy/foxfire_stage.py verify results/firstlight/stage-manifest.json --root "$ROOT" --require-build
-# the variables FL-01 is frozen with. Part C passes this file through sudo (`sudo env $(cat ...)`) because sudo drops FOXFIRE_*.
-printf '%s\n' "FOXFIRE_ENGINE_ROOT=$ENGINE" "FOXFIRE_ENGINE_BIN=$ENGINE/bin/basalt" "FOXFIRE_PY=$PY/bin/python3" \
-  "FOXFIRE_PACK=$ROOT/packs/$PACK" "FOXFIRE_CLOSURE_MANIFEST=$ROOT/repo/results/firstlight/closure-manifest.txt" \
-  "FOXFIRE_RUN_ROOT=$RUN_ROOT" "PYTHONDONTWRITEBYTECODE=1" > "$ROOT/stage/fl-01.env"
-chmod 0644 "$ROOT/stage/fl-01.env"
-runuser -u vllm -- env -i PATH=/run/current-system/sw/bin HOME="$ROOT/stage" PYTHONDONTWRITEBYTECODE=1 \
-  FOXFIRE_ENGINE_ROOT="$ENGINE" FOXFIRE_ENGINE_BIN="$ENGINE/bin/basalt" FOXFIRE_PY="$PY/bin/python3" \
-  FOXFIRE_PACK="$ROOT/packs/$PACK" FOXFIRE_CLOSURE_MANIFEST="$ROOT/repo/results/firstlight/closure-manifest.txt" FOXFIRE_RUN_ROOT="$RUN_ROOT" \
-  nice -n 19 ionice -c3 "$PY/bin/python3" tools/quantize/experiments.py freeze fl-01-load-greedy --write "$ROOT/stage/fl-01.plan.json" > "$ROOT/stage/fl-01.freeze.out"
+runuser -u vllm -- env -i PATH=/run/current-system/sw/bin PYTHONDONTWRITEBYTECODE=1 nice -n 19 ionice -c3 \
+  "$PY/bin/python3" tools/deploy/foxfire_stage.py verify results/firstlight/stage-manifest.json --root "$ROOT" --require-build | tee "$ROOT/stage/verify.out"
+grep -qx "STAGING OK" "$ROOT/stage/verify.out" || die "staging verifier did not print STAGING OK"
+
+say "9. FL-01 freeze (as vllm)"
+FX=(FOXFIRE_ENGINE_ROOT="$ENGINE" FOXFIRE_ENGINE_BIN="$ENGINE/bin/basalt" FOXFIRE_PY="$PY/bin/python3" FOXFIRE_PACK="$ROOT/packs/$PACK"
+    FOXFIRE_CLOSURE_MANIFEST="$ROOT/repo/results/firstlight/closure-manifest.txt" FOXFIRE_RUN_ROOT="$RUN_ROOT")
+runuser -u vllm -- env -i PATH=/run/current-system/sw/bin HOME="$ROOT/stage" PYTHONDONTWRITEBYTECODE=1 "${FX[@]}" \
+  nice -n 19 ionice -c3 "$PY/bin/python3" tools/quantize/experiments.py freeze fl-01-load-greedy > "$ROOT/stage/fl-01.plan.json"
 plan=$("$PY/bin/python3" -c 'import json,sys; print(json.load(open(sys.argv[1]))["plan_sha256"])' "$ROOT/stage/fl-01.plan.json")
 echo "plan_sha256=$plan"
-if [ -n "$EXPECTED_PLAN_SHA" ]; then
-  [ "$plan" = "$EXPECTED_PLAN_SHA" ] && echo "plan matches the precomputed value" || die "plan_sha256 differs from the precomputed $EXPECTED_PLAN_SHA: do not authorize, report"
-fi
+[ "$plan" = "$PLAN_EXPECTED" ] || die "plan_sha256 $plan differs from the expected $PLAN_EXPECTED: do not authorize, report"
+
+say "10. owner commands (root-owned; nothing here runs them)"
+q() { printf '%q' "$1"; }
+{ echo '#!/usr/bin/env bash'
+  echo '# FL-01 Part B: records the single-use authorization for exactly this plan. The owner runs it; it is never run by an agent.'
+  echo 'set -euo pipefail'
+  echo 'name=${1:?usage: fl-01-authorize.sh "<owner name>" "<window note>"}; note=${2:?window note}'
+  echo "cd $(q "$ROOT/repo")"
+  echo "exec runuser -u vllm -- env -i PATH=/run/current-system/sw/bin PYTHONDONTWRITEBYTECODE=1 $(q "$PY/bin/python3") -c 'import sys; sys.path.insert(0, \"tools\"); import foxfire_env; from foxfire_quantize import ledger; e = ledger.record_authorization(\"gpu:fl-01-load-greedy\", sys.argv[1], note=sys.argv[2], experiment_id=\"fl-01-load-greedy\", plan_sha256=\"$plan\"); print(\"recorded\", e[\"auth_id\"], e[\"plan_sha256\"])' \"\$name\" \"\$note\""
+} > "$ROOT/stage/fl-01-authorize.sh"
+{ echo '#!/usr/bin/env bash'
+  echo '# FL-01 Part C: the maintenance window. Stops Inkling once, runs the frozen plan once, restores and verifies production.'
+  echo 'set -euo pipefail'
+  for kv in "${FX[@]}"; do echo "export $(q "$kv")"; done
+  echo 'export PYTHONDONTWRITEBYTECODE=1'
+  echo "export FL_RW_PATHS=$(q "$RUN_ROOT $LEDGER")"
+  echo "cd $(q "$ROOT/repo")"
+  echo "exec $(q "$WINDOW/bin/qwen4-window") run $WINDOW_S --precheck runuser -u vllm $(q "$PY/bin/python3") tools/quantize/experiments.py check-gpu fl-01-load-greedy -- -- $(q "$PY/bin/python3") $(q "$ROOT/repo/tools/quantize/experiments.py") execute fl-01-load-greedy"
+} > "$ROOT/stage/fl-01-window.sh"
+chown root:root "$ROOT/stage/fl-01-authorize.sh" "$ROOT/stage/fl-01-window.sh"; chmod 0500 "$ROOT/stage/fl-01-authorize.sh" "$ROOT/stage/fl-01-window.sh"
+chmod 0640 "$ROOT/stage/fl-01.plan.json" "$ROOT/stage/verify.out"; chgrp vllm "$ROOT/stage/fl-01.plan.json" "$ROOT/stage/verify.out"
+sha256sum "$ROOT/stage/fl-01-authorize.sh" "$ROOT/stage/fl-01-window.sh" "$ROOT/stage/fl-01.plan.json"
+
+[ "$(systemctl show inkling2-rtx.service -p MainPID --value)" = "$PROD_PID0" ] || die "production main PID changed during staging"
+echo "production untouched: inkling2-rtx.service main PID $PROD_PID0, $(systemctl is-active inkling2-rtx.service)"
 echo "FOXFIRE PART A COMPLETE"
