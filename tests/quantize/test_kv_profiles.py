@@ -38,7 +38,7 @@ def test_bytes_match_vram_budget_table():
 def test_production_validation_pins_indexer_and_gdn():
     kv.validate_kv_policy("KV-3")
     with pytest.raises(kv.KVPolicyError):
-        kv.validate_kv_policy("KV-3", indexer_cache="nvfp4")
+        kv.validate_kv_policy("KV-3", indexer_cache="fp8")
     with pytest.raises(kv.KVPolicyError):
         kv.validate_kv_policy("KV-3", gdn_state="omit")
     with pytest.raises(kv.KVPolicyError):
@@ -141,7 +141,7 @@ def test_capacity_matrix_is_labelled_theoretical():
     assert len(m) == 4 * len(kv.CONTEXTS) and all(r["basis"] == "theoretical bound" for r in m)
     one_m = {r["profile"]: r["total_gib"] for r in m if r["positions"] == 1_048_576}
     assert one_m["KV-2"] == one_m["KV-3"] < one_m["KV-1"] < one_m["KV-0"]
-    assert one_m["KV-3"] == pytest.approx((576 + 32) * 10 * 1_048_576 / 2 ** 30)
+    assert one_m["KV-3"] == pytest.approx((576 + 128) * 10 * 1_048_576 / 2 ** 30)
 
 
 # ------------------------------------------------------------------ cross-check with RATFIRE (read-only)
@@ -160,9 +160,9 @@ def test_block_writer_matches_ratfire_reference(mode):
         sys.dont_write_bytecode = old
     rng = np.random.default_rng(11)
     xb = (rng.standard_normal((4000, 16)) * rng.lognormal(0, 1.0, (4000, 1))).astype(np.float32)
-    ref_dq, _, ref_sc = ne.quantize_blocks(mode, xb)
-    _, sc, dq = kv.quantize_nvfp4_blocks(xb, mode)
-    # exact ties between the two candidates' SSE are decided by fp32-fma ordering on the GPU; allow a tiny fraction
-    assert np.mean(sc != ref_sc) < 0.001
-    same = sc == ref_sc
-    np.testing.assert_array_equal(dq[same], ref_dq[same])
+    ref_dq, ref_codes, ref_sc = ne.quantize_blocks(mode, xb)
+    codes, sc, dq = kv.quantize_nvfp4_blocks(xb, mode, "f32fma")
+    # the mathematical and rounding contracts are identical, so agreement is exact: scale codes, E2M1 codes and values
+    np.testing.assert_array_equal(sc, ref_sc)
+    np.testing.assert_array_equal(codes, ref_codes)
+    np.testing.assert_array_equal(dq, ref_dq)
