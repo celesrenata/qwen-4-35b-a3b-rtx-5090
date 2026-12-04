@@ -11,6 +11,7 @@ checks its step authorization and then refuses, because it carries nothing execu
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import time
 from dataclasses import dataclass, field
@@ -183,6 +184,12 @@ def execute(spec: Mapping[str, Any] | str | Path, ledger_path: str | Path = DEFA
     if not isinstance(spec, Mapping):
         spec = load_spec(spec)
     if spec.get("commands"):
+        # a spec that declares its bookkeeping (run_dir, ledger) runs with exactly those; the executor refuses any other
+        declared = {n: os.environ[n] for n in spec.get("variables", []) or [] if n in os.environ}
+        if run_dir is None and spec.get("run_dir"):
+            run_dir = executor._expand(spec["run_dir"], declared)
+        if spec.get("ledger") and Path(ledger_path) == DEFAULT_LEDGER_PATH:
+            ledger_path = REPO_ROOT / spec["ledger"]
         rd = Path(run_dir) if run_dir else REPO_ROOT / "results" / "experiments" / str(spec.get("id")) / time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         runner = executor.execute_cpu if spec.get("backend", "gpu") == "cpu" else executor.execute_gpu
         return runner(spec, run_dir=rd, ledger_path=ledger_path)

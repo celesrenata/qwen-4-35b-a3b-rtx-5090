@@ -143,6 +143,12 @@ def _expand(obj, variables: Mapping[str, str]):
     return obj
 
 
+def _abs(p, root: pathlib.Path):
+    if not p:
+        return p
+    return str(pathlib.Path(p) if os.path.isabs(p) else root / p)
+
+
 def freeze(spec: Mapping[str, Any], *, root: pathlib.Path = ROOT, hash_inputs: bool = True) -> FrozenPlan:
     """Resolve and hash everything that execution would use. Pure: no execution, no writes.
     `variables: [NAME, ...]` in the spec are read from the environment now and substituted for ${NAME}; their values are
@@ -190,8 +196,8 @@ def freeze(spec: Mapping[str, Any], *, root: pathlib.Path = ROOT, hash_inputs: b
         "inputs": inputs,
         "dependency_locks": deps,
         "resources": dict(spec.get("budgets", {})),
-        "boundaries": {"write_prefixes": list(spec.get("write_prefixes", [])), "run_dir": spec.get("run_dir"),
-                       "target": spec.get("target", "local")},
+        "boundaries": {"write_prefixes": list(spec.get("write_prefixes", [])), "run_dir": _abs(spec.get("run_dir"), root),
+                       "target": spec.get("target", "local"), **({"ledger": _abs(spec["ledger"], root)} if spec.get("ledger") else {})},
         "acceptance": list(spec.get("acceptance", [])),
         "measurements": list(spec.get("measurements", [])),
         "python": sys.version.split()[0],
@@ -233,6 +239,11 @@ def preflight(plan: FrozenPlan, *, root: pathlib.Path = ROOT) -> dict[str, Any]:
                 problems.append(f"{c['id']}: output {out} is outside the declared write_prefixes")
             if op.exists():
                 problems.append(f"{c['id']}: output {out} already exists; outputs are never overwritten")
+    rd = b["boundaries"].get("run_dir")
+    if rd:
+        pref = [str(root / p) if not os.path.isabs(p) else p for p in b["boundaries"]["write_prefixes"]]
+        if not any(str(pathlib.Path(rd).resolve()).startswith(str(pathlib.Path(p).resolve()).rstrip("/") + "/") for p in pref):
+            problems.append(f"run_dir {rd} is outside the declared write_prefixes")
     for i in b["inputs"]:
         if i.get("missing"):
             problems.append(f"input {i.get('path')} does not exist")
@@ -308,6 +319,21 @@ def _finish(plan: FrozenPlan, run_dir: pathlib.Path, ledger_path, started: float
     return rec
 
 
+def _check_bookkeeping(plan: FrozenPlan, run_dir, ledger_path) -> None:
+    """A plan that declares its bookkeeping paths runs only with exactly those: the executor's run directory and the ledger
+    are part of the frozen write boundary, not defaults chosen at run time."""
+    b = plan.body["boundaries"]
+    problems = []
+    if b.get("run_dir") and pathlib.Path(run_dir).resolve() != pathlib.Path(b["run_dir"]).resolve():
+        problems.append(f"run_dir {run_dir} is not the declared {b['run_dir']}")
+    if b.get("ledger") and pathlib.Path(ledger_path).resolve() != pathlib.Path(b["ledger"]).resolve():
+        problems.append(f"ledger {ledger_path} is not the declared {b['ledger']}")
+    if b.get("run_dir") and pathlib.Path(b["run_dir"]).exists():
+        problems.append(f"run_dir {b['run_dir']} already exists; a run directory is never reused")
+    if problems:
+        raise PlanError(problems)
+
+
 def _begin(plan: FrozenPlan, run_dir) -> pathlib.Path:
     d = ledger.guard_write_path(run_dir)
     d.mkdir(parents=True, exist_ok=True)
@@ -333,16 +359,22 @@ def execute_cpu(spec: Mapping[str, Any], *, run_dir, ledger_path=ledger.DEFAULT_
 def execute_gpu(spec: Mapping[str, Any], *, run_dir, ledger_path=ledger.DEFAULT_LEDGER_PATH, root: pathlib.Path = ROOT) -> dict:
     """Run a GPU plan. The first thing that can have an effect is the authorization check; a missing, consumed, or
     mismatched authorization raises before any subprocess starts or any file is written."""
-    plan = freeze(spec, root=root)
-    if plan.backend != "gpu":
+    # One freeze, at execution time: every input is hashed now, so the hash compared with the authorization is the state that
+    # runs. (A second freeze would only re-hash the 44 GB pack inside the outage window.)
+    again = freeze(spec, root=root)
+    if again.backend != "gpu":
         raise PlanError(["execute_gpu runs only specs with backend: gpu"])
-    auth = ledger.require_scoped_authorization(plan.authorization_step, plan.experiment_id, plan.plan_sha256, ledger_path)
-    preflight(plan, root=root)
-    again = freeze(spec, root=root)                   # inputs may have changed between approval and now
-    if again.plan_sha256 != auth["plan_sha256"]:
-        raise PlanDriftError(f"{plan.experiment_id}: inputs changed after the plan was frozen; re-freeze and re-authorize")
+    _check_bookkeeping(again, run_dir, ledger_path)   # the declared run directory and ledger, before anything is read or written
+    try:
+        ledger.require_scoped_authorization(again.authorization_step, again.experiment_id, again.plan_sha256, ledger_path)
+    except ledger.AuthorizationRequiredError as e:
+        if "differs" in str(e):
+            raise PlanDriftError(f"{again.experiment_id}: the plan at execution differs from the one authorized; re-freeze and re-authorize") from e
+        raise
+    preflight(again, root=root)
     d = _begin(again, run_dir)
-    ledger.consume_authorization(auth, ledger_path)
+    # atomic: locked re-read, check and append; a concurrent executor for the same authorization fails here
+    ledger.consume_scoped_authorization(again.authorization_step, again.experiment_id, again.plan_sha256, ledger_path)
     t0 = time.time()
     results, ok = _run_commands(again.body["commands"], d, gpu=True, tag="run")
     rb = []
