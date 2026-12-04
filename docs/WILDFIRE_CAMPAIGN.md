@@ -5,6 +5,9 @@ The FIRST LIGHT engine (`2a4a5a79...`, CUDA 13.3) and R0-Basalt stay immutable. 
 ## Gate 0: a profile window (prerequisite for W1 to W5)
 After FL-01, one separately authorized window runs the FL-01 configuration under `nsys profile --trace=cuda,nvtx` (kernel list, launch counts, time per kernel for prefill and decode) and `ncu` on the top kernels (`launch__registers_per_thread`, `sm__warps_active`, `l1tex__t_bytes_pipe_lsu_mem_local_op_ld/st`, `dram__bytes`, `sm__inst_executed_pipe_tensor`). Needs `cudaPackages_13_3.nsight_systems` and `nsight_compute` in a staged closure. The output is the **dispatched-kernel table**: name, share of decode step time, share of prefill time, local-memory bytes. This table ranks everything below.
 
+## Measured by FL-01 (docs/FL01_RESULTS.md)
+Single sequence, 8K: decode 251 to 258 tok/s with MTP at 1.93 tokens per verify round (27 of 29 drafts accepted, drafting 0.57 ms per round). All 10,240 routed experts are resident in VRAM (16.9 GiB), so the expert tier and PCIe paths are idle at this size. The engine log says prefill experts run on **MMQ** (int8), so the native FP4 `OMMA` prefill kernels are not chosen for this pack. The 32-token prompt is too short to rank prefill. This changes W1: its first question is why `prefill MMQ` is chosen over `prefill_fp4`, which is a dispatch rule to read, before any new kernel. No kernel time shares exist yet; Gate 0 is still the prerequisite for ranks 2 to 6.
+
 ## Order
 | Rank rule | Workstream | Admitted when | First measurement |
 |---|---|---|---|
