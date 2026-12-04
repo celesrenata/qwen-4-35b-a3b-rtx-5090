@@ -1,0 +1,51 @@
+diff --git a/src/models/qwen4exp/load/decode.cpp b/src/models/qwen4exp/load/decode.cpp
+index dcc020bd..18f2e0f8 100644
+--- a/src/models/qwen4exp/load/decode.cpp
++++ b/src/models/qwen4exp/load/decode.cpp
+@@ -1,5 +1,6 @@
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "context.hpp"
++#include <cstdio>
+ 
+ namespace basalt::models::qwen4exp::generate {
+ 
+@@ -233,6 +234,9 @@ int decode(Context& context) {
+         basalt::spec::DraftPolicy policy(o.spec, 0.03, false);   // MTP or lookup window (see draft_policy.hpp)
+         std::vector<int32_t> sbuf((size_t) o.spec, 0);
+         int64_t sfx_windows = 0, sfx_drafts = 0, sfx_ok = 0;
++        // WILDFIRE SPECTRE (opt-in line `spectre counters` below, existing lines unchanged): the drafter's own windows, and the tokens of
++        // a committed window that were not delivered because the run ended inside it (an EOS, or the --max-new limit)
++        int64_t mtp_windows = 0, mtp_drafts = 0, mtp_ok = 0, eos_windows = 0, eos_cut = 0, len_cut = 0;
+         if (o.suffix_draft > 0) {
+             for (int64_t t : o.tokens) sfx.append((int32_t) t);
+             for (int64_t t : produced) sfx.append((int32_t) t);
+@@ -307,12 +311,18 @@ int decode(Context& context) {
+             drafts_ok += a;
+             ++accepted_hist[(size_t) a];
+             if (from_sfx) { ++sfx_windows; sfx_drafts += T - 1; sfx_ok += a; }
++            else if (T > 1) { ++mtp_windows; mtp_drafts += T - 1; mtp_ok += a; }
++            const size_t produced_before = produced.size();
+             bool eos = false;
+             for (int i = 0; i <= a && (int64_t) produced.size() < o.max_new && !eos; ++i) {
+                 produced.push_back(outv[(size_t) i]);
+                 if (o.suffix_draft > 0) sfx.append(outv[(size_t) i]);
+                 eos = o.stop_eos && std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) outv[(size_t) i]) != o.eos_ids.end();
+             }
++            if (const int64_t cut = (int64_t) (a + 1) - (int64_t) (produced.size() - produced_before); cut > 0) {
++                if (eos) { ++eos_windows; eos_cut += cut; }
++                else len_cut += cut;
++            }
+             if (eos) {
+                 if (adapt_thr.joinable()) adapt_thr.join();
+                 total_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+@@ -351,6 +361,10 @@ int decode(Context& context) {
+             .pcie0 = pcie0, .fall0 = fall0, .pool_ms0 = pool_ms0,
+             .ms_adapt = ms_adapt, .use_mtp = use_mtp
+         });
++        std::printf("%-24s non-lookup windows %lld (T>1), drafts accepted %lld of %lld; lookup windows %lld, drafts accepted %lld of %lld; "
++                    "windows cut short by EOS %lld (%lld tokens not delivered), tokens cut by --max-new %lld\n", "spectre counters",
++                    (long long) mtp_windows, (long long) mtp_ok, (long long) mtp_drafts, (long long) sfx_windows, (long long) sfx_ok,
++                    (long long) sfx_drafts, (long long) eos_windows, (long long) eos_cut, (long long) len_cut);
+     }
+ 
+     if (routing != nullptr) {
