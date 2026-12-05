@@ -480,12 +480,12 @@ def make(out_dir: pathlib.Path = OUT_DIR) -> dict:
                         "run_root": run_root(wi), "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fit are not started (deferred, authorization unconsumed)",
                         "core_plans": [r["experiment_id"] for r in ps], "core_worst_case_admission_s": round(adm, 1), "core_slack_s": round(CAP_S - adm, 1),
                         "expected_s": round(sum(r["expected_s"] for r in ps) + 15, 1)})
-    used = sorted({e for r in records for e in r["also_uses_engines"]})
+    used = sorted({e for r in records for e in r["also_uses_engines"]} | {"A"})      # A: every plan's base variables bind the control engine tree
     identity = {"pack_sha256": IDENT["pack"]["r0"]["sha256"], "pack_bytes": IDENT["pack"]["r0"]["bytes"], "pack_dflash2_sha256": IDENT["pack"]["r0_dflash2"]["sha256"],
                 "pack_dflash2_bytes": IDENT["pack"]["r0_dflash2"]["bytes"], "pack_dflash2_host_path": PACK_R0D, "new_pack": None,
                 "engines": {k: {"variable_suffix": SUFFIX[k], "out": engine_out(k), "bin_sha256": IDENT["engines"][k]["bin_sha256"], "what": LABEL[k], "closure_manifest": CLOSURE[k],
                                 "requested": k in used, "nar_hash": IDENT["engines"][k].get("nar_hash") or "filled at staging (nix path-info on esnixi vs the closure manifest)"}
-                            for k in sorted(SUFFIX) if k != "A" and k in used}}
+                            for k in sorted(SUFFIX) if k in used}}
     return {"schema": 1, "campaign_id": CAMPAIGN_ID, "base_commit": "25d361b", "precomputed": True, "host_frozen": False, "host": gcr.HOST, "measured_basis": gcr.MEASURED,
             "cli_conformance": {"gate": "tools/wildfire/cli_conformance.py: every engine and server argv of every plan validated against the option tables of results/wildfire/cli-options; the freeze "
                                         "fails on any unknown or invalid flag (CPU only, no binary executed)", **conformance},
@@ -540,7 +540,7 @@ for g in current booted; do [ "$(readlink -f /run/$g-system/sw/bin/nvidia-smi)" 
 grep -q " 620.85.02 " /proc/driver/nvidia/version || fail "loaded driver is not 620.85.02"
 ID="manifest=$MANIFEST_SHA archive=$ARCHIVE_SHA controller=$CONTROLLER_SHA packs=$PACK_R0_SHA_PREFIX/$PACK_R0D_SHA_PREFIX engines={short}"
 """
-    need = " ".join(sorted(f"FOXFIRE_ENGINE_BIN{SUFFIX[k]}" for k in keys)) + " FOXFIRE_PACK_DFLASH2"
+    need = " ".join(sorted(f"FOXFIRE_ENGINE_BIN{SUFFIX[k]}" for k in keys if k != "A")) + " FOXFIRE_PACK_DFLASH2"
     nwin = len(m["windows"])
     auth = ("#!/usr/bin/env bash\n# FIREBREAK Campaign F: records one single-use authorization per frozen plan of ONE window (`cf-authorize.sh <window> \"<owner name>\" \"<note>\"`), each scoped to\n"
             "# (gpu:<id>, <id>, host plan_sha256) from the host manifest. Windows are independently authorizable: a window's plans only. Refuses unless the manifest, repository archive and tree,\n"
