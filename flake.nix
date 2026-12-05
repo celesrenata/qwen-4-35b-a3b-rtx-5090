@@ -84,6 +84,12 @@
       });
       # OVERDRIVE phase 2 FEAT-008 step 1: UP + patch 0007 (opt-in BASALT_QWEN4_ROUTE_OCC=1|2: per-layer, per-chunk expert row counts on stderr; unset: dispatches as UP)
       engineUpstreamOccupancy = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-occupancy; pname = "basalt-qwen4-upstream-occupancy"; jobs = fastJobs; };
+      # FIREBREAK UPDF: UP + 0012 (the loaded DFlash 2 weight representation logged and checked; generate mode refuses --drafter dflash2, whose decode loop never drafts with it)
+      # + 0013 (BASALT_QWEN4_PROPOSAL_LOG: one JSON line per verified window, source-attributed) + 0014 (BASALT_QWEN4_DFLASH2_DUMP: taps and drafter stages for offline replay).
+      # Everything new is log-only or env-gated, so with the variables unset a --serve run dispatches as UP. Compiled on gremlin-1, never run on a GPU here.
+      engineUpstreamDflash2 = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-dflash2; pname = "basalt-qwen4-upstream-dflash2"; jobs = fastJobs; };
+      # the same source with its tests: `ctest -L cpu` runs in the check phase (UP's 102 plus qwen4exp_dflash2_report_test), no GPU
+      engineUpstreamDflash2CpuTests = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-dflash2; withTests = true; pname = "basalt-qwen4-upstream-dflash2-cpu-tests"; jobs = fastJobs; };
       # OVERDRIVE phase 2 FEAT-008 step 4: the end-to-end expert benchmark (patch 0008, Option A: it links the engine's own kernel translation units). UP source with tests and no
       # check phase; bin/qwen4exp_expert_e2e_bench is the harness (compiled only, never run by the build: it needs a GPU and the pack). bin/basalt is UP's source, not a candidate.
       engineExpertE2e = (mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-e2e; withTests = true; pname = "basalt-qwen4-expert-e2e"; jobs = fastJobs; }).overrideAttrs (old: {
@@ -126,6 +132,8 @@
         basalt-upstream-kv = engineUpstreamKv;
         basalt-ncu-replay = engineNcuReplay;
         basalt-upstream-occupancy = engineUpstreamOccupancy;
+        basalt-upstream-dflash2 = engineUpstreamDflash2;
+        basalt-upstream-dflash2-cpu-tests = engineUpstreamDflash2CpuTests;
         basalt-expert-e2e = engineExpertE2e;
         basalt-ghostwire-candidate = engineGhostwire;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window

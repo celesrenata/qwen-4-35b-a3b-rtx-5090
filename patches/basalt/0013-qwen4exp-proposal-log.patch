@@ -1,0 +1,223 @@
+diff --git a/include/basalt/models/qwen4exp/decode/proposal_log.hpp b/include/basalt/models/qwen4exp/decode/proposal_log.hpp
+new file mode 100644
+index 00000000..a4895c74
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/decode/proposal_log.hpp
+@@ -0,0 +1,82 @@
++// include/basalt/models/qwen4exp/decode/proposal_log.hpp - one JSON line per verified window: who proposed, what was proposed, what the
++// verifier's rows were, where the window was cut and what it committed (BASALT_QWEN4_PROPOSAL_LOG=<file>; host only).
++//
++// {"window":N,"session":S,"pos":P,"T":T,"source":"mtp|dflash2|lookup|forced_oracle|placeholder","corrupted":false,"anchor":A,
++//  "proposals":[T-1 ids],"target_rows":[T ids],"sampled":[T ids],"accepted":a,"reject_row":a|null,"committed":[a+1 ids],"verify_rows":[0..T-1]}
++// target_rows[j] is the verifier's pick at row j (its prediction for window offset j+1) and `sampled` the token the verifier's sampler
++// drew there; in this engine both are the window's `outv` row, so they agree, and under greedy decoding they are the target argmax.
++// `placeholder` marks a window slot that no drafter filled (the generate loop fills token 0), `forced_oracle` a teacher-forced or
++// --spec-oracle window: neither is a natural proposal, and tools/wildfire/spec_counters.py never counts them as natural acceptance.
++// Unset: nothing is opened and nothing is written, so the engine dispatches as before.
++#pragma once
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++#include <vector>
++namespace basalt::core {
++struct ProposalRecord {
++    int64_t window = 0, session = 0, pos = 0;
++    int T = 1;
++    std::string source;
++    bool corrupted = false;
++    int32_t anchor = 0;
++    std::vector<int32_t> proposals, target_rows, sampled, committed;
++    int accepted = 0;
++};
++inline std::string proposal_source(bool from_lookup, bool forced, bool drafted_by_mtp, bool drafted_by_dflash2) {
++    if (from_lookup) return "lookup";
++    if (forced) return "forced_oracle";
++    if (drafted_by_dflash2) return "dflash2";
++    if (drafted_by_mtp) return "mtp";
++    return "placeholder";
++}
++inline std::string format_ids(const std::vector<int32_t>& v) {
++    std::string s = "[";
++    for (size_t i = 0; i < v.size(); ++i) s += (i ? "," : "") + std::to_string(v[i]);
++    return s + "]";
++}
++/// One line, no trailing newline, key order fixed (the Python parser does not depend on it, the golden test does).
++inline std::string format_proposal_record(const ProposalRecord& r) {
++    std::string verify;
++    for (int i = 0; i < r.T; ++i) verify += (i ? "," : "") + std::to_string(i);
++    const bool cut = r.accepted < r.T - 1;
++    return "{\"window\":" + std::to_string((long long) r.window) + ",\"session\":" + std::to_string((long long) r.session) +
++           ",\"pos\":" + std::to_string((long long) r.pos) + ",\"T\":" + std::to_string(r.T) + ",\"source\":\"" + r.source +
++           "\",\"corrupted\":" + (r.corrupted ? "true" : "false") + ",\"anchor\":" + std::to_string(r.anchor) +
++           ",\"proposals\":" + format_ids(r.proposals) + ",\"target_rows\":" + format_ids(r.target_rows) +
++           ",\"sampled\":" + format_ids(r.sampled) + ",\"accepted\":" + std::to_string(r.accepted) +
++           ",\"reject_row\":" + (cut ? std::to_string(r.accepted) : std::string("null")) + ",\"committed\":" + format_ids(r.committed) +
++           ",\"verify_rows\":[" + verify + "]}";
++}
++class ProposalLog {
++public:
++    static ProposalLog& instance() {
++        static ProposalLog log;
++        return log;
++    }
++    bool on() const { return f_ != nullptr; }
++    /// The drafter the run loaded ("mtp", "dflash2" or ""), set once at start by the loader: the serve loop is model-generic and does not know.
++    void set_drafter(const std::string& d) { drafter_ = d; }
++    const std::string& drafter() const { return drafter_; }
++    void write(const ProposalRecord& r) {
++        if (f_ == nullptr) return;
++        const std::string line = format_proposal_record(r);
++        std::lock_guard<std::mutex> g(m_);
++        std::fputs(line.c_str(), f_);
++        std::fputc('\n', f_);
++        std::fflush(f_);
++    }
++private:
++    ProposalLog() {
++        if (const char* path = std::getenv("BASALT_QWEN4_PROPOSAL_LOG"); path != nullptr && *path != 0) f_ = std::fopen(path, "a");
++    }
++    ~ProposalLog() {
++        if (f_ != nullptr) std::fclose(f_);
++    }
++    std::FILE* f_ = nullptr;
++    std::mutex m_;
++    std::string drafter_;
++};
++}  // namespace basalt::core
+diff --git a/src/models/qwen4exp/load/decode.cpp b/src/models/qwen4exp/load/decode.cpp
+index 18f2e0f8..17909d71 100644
+--- a/src/models/qwen4exp/load/decode.cpp
++++ b/src/models/qwen4exp/load/decode.cpp
+@@ -1,4 +1,5 @@
+ #include "basalt/models/qwen4exp/shared_names.hpp"
++#include "basalt/models/qwen4exp/decode/proposal_log.hpp"
+ #include "context.hpp"
+ #include <cstdio>
+ 
+@@ -268,11 +269,16 @@ int decode(Context& context) {
+                 return 2;
+             }
+             window[0] = x;
++            bool corrupted_window = false, forced_window = false;   // FIREBREAK proposal log: --spec-corrupt hit, --spec-oracle tokens
+             for (int i = 1; i < T; ++i) {
+                 const size_t at = produced.size() - 1 + (size_t) i;
+                 int32_t d = from_sfx ? sbuf[(size_t) i - 1] : use_mtp ? drafts[(size_t) i - 1]
+                                                     : at < oracle.size() ? (int32_t) oracle[at] : 0;
+-                if (o.spec_corrupt > 0 && (++corrupt_counter % o.spec_corrupt) == 0) d = (d + 1) % (int32_t) n_vocab;
++                if (!from_sfx && !use_mtp && at < oracle.size()) forced_window = true;
++                if (o.spec_corrupt > 0 && (++corrupt_counter % o.spec_corrupt) == 0) {
++                    d = (d + 1) % (int32_t) n_vocab;
++                    corrupted_window = true;
++                }
+                 window[(size_t) i] = d;
+             }
+             drive.d.layers = 0;
+@@ -292,6 +298,16 @@ int decode(Context& context) {
+             }
+             int a = 0;
+             while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
++            if (basalt::core::ProposalLog& plog = basalt::core::ProposalLog::instance(); plog.on()) {
++                basalt::core::ProposalRecord rec;
++                rec.window = rounds, rec.session = 0, rec.pos = p, rec.T = T, rec.anchor = x, rec.accepted = a, rec.corrupted = corrupted_window;
++                rec.proposals.assign(window.begin() + 1, window.begin() + T);
++                rec.target_rows.assign(outv.begin(), outv.begin() + T);
++                rec.sampled = rec.target_rows;
++                rec.committed.assign(outv.begin(), outv.begin() + a + 1);
++                rec.source = basalt::core::proposal_source(from_sfx, forced_window, use_mtp, false);   // this loop never calls the block drafter
++                plog.write(rec);
++            }
+             if (first_window) {
+                 first_window = false;
+                 ttft_ms = std::chrono::duration<double, std::milli>(Clock::now() - t_start).count();
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 307705d6..de918907 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -8,6 +8,7 @@
+ #include "basalt/core/shipped_profiles.hpp"
+ #include "basalt/kernels/cpu/exl3_cpu.hpp"
+ #include "basalt/kernels/exl3_kernels.hpp"
++#include "basalt/models/qwen4exp/decode/proposal_log.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "basalt/platform/compiler.hpp"
+ #include "basalt/platform/file.hpp"
+@@ -77,6 +78,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+                                      "verify windows of token-0 drafts (use --drafter mtp, or --spec 0 for no speculation)");
+         if (block) o.dflash2 = o.model;
+         else if (has_mtp) o.mtp = o.model;
++        basalt::core::ProposalLog::instance().set_drafter(block ? "dflash2" : has_mtp ? "mtp" : "");
+         // the expert profile: the one --expert-profile names, else the engine's for this model when it has one
+         uint64_t prof_bytes = 0;
+         if (dense_pack) {
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index f4945372..347a02b1 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -13,6 +13,7 @@
+ #include "basalt/core/progress.hpp"
+ #include "basalt/core/trace.hpp"
+ #include "basalt/model/batch_driver.hpp"
++#include "basalt/models/qwen4exp/decode/proposal_log.hpp"
+ #include "basalt/program/community_row.hpp"
+ #include "basalt/program/conv_cache.hpp"
+ #include "basalt/program/probe_rates.hpp"
+@@ -1033,7 +1034,22 @@ public:
+         return true;
+     }
+     bool draft_fatal() const { return false; }
++    // FIREBREAK (BASALT_QWEN4_PROPOSAL_LOG): the window's proposals against the verifier's rows, whoever proposed them
++    void proposal_record(int T, int a, bool from_sfx) {
++        basalt::core::ProposalLog& log = basalt::core::ProposalLog::instance();
++        if (!log.on()) return;
++        basalt::core::ProposalRecord r;
++        static int64_t n_windows = 0;
++        r.window = n_windows++, r.session = slot_b < 0 ? 0 : slot_b, r.pos = p, r.T = T, r.anchor = window[0], r.accepted = a;
++        r.proposals.assign(window.begin() + 1, window.begin() + T);
++        r.target_rows.assign(outv.begin(), outv.begin() + T);
++        r.sampled = r.target_rows;
++        r.committed.assign(outv.begin(), outv.begin() + a + 1);
++        r.source = basalt::core::proposal_source(from_sfx, ppl != nullptr, log.drafter() == "mtp", log.drafter() == "dflash2");
++        log.write(r);
++    }
+     void window_timing(int T, int a, bool from_sfx, Clock::time_point round0, Clock::time_point tw0, Clock::time_point tw1, Clock::time_point) {
++        proposal_record(T, a, from_sfx);
+         if (draft_log_ == nullptr) return;
+         const auto msd = [](Clock::time_point x, Clock::time_point y) { return std::chrono::duration<double, std::milli>(y - x).count(); };
+         std::fprintf(draft_log_, "W %d %d %d %.3f %.3f %.3f", T, a, from_sfx ? 1 : 0, msd(round0, tw0), msd(tw0, tw1), msd(tw1, Clock::now()));
+diff --git a/tests/models/qwen4exp/dflash2_report_test.cpp b/tests/models/qwen4exp/dflash2_report_test.cpp
+index a70cd82b..72855a8c 100644
+--- a/tests/models/qwen4exp/dflash2_report_test.cpp
++++ b/tests/models/qwen4exp/dflash2_report_test.cpp
+@@ -1,6 +1,7 @@
+ // tests/models/qwen4exp/dflash2_report_test.cpp - the DFlash 2 loader's representation lines and the check that what was loaded is
+ // what --dflash2-weights asked for (host only). The line texts are golden: tools/wildfire/dflash2_repr_check.py parses them.
+ #include "basalt/models/qwen4exp/decode/dflash2_report.hpp"
++#include "basalt/models/qwen4exp/decode/proposal_log.hpp"
+ #include <cstdio>
+ #include <string>
+ using namespace basalt::core;
+@@ -50,6 +51,22 @@ int main() {
+     a = bf16();
+     a.requested = "fp8";
+     check(!dflash2_report_problem(a).empty(), "an unknown request: refused");
++    // the proposal log line, golden (tests/wildfire/test_proposal_analysis.py parses the same text)
++    ProposalRecord pr;
++    pr.window = 7, pr.session = 0, pr.pos = 4096, pr.T = 4, pr.source = "dflash2", pr.anchor = 11;
++    pr.proposals = {5, 6, 9}, pr.target_rows = {5, 6, 7, 8}, pr.sampled = {5, 6, 7, 8}, pr.accepted = 2, pr.committed = {5, 6, 7};
++    check(format_proposal_record(pr) == "{\"window\":7,\"session\":0,\"pos\":4096,\"T\":4,\"source\":\"dflash2\",\"corrupted\":false,\"anchor\":11,"
++                                        "\"proposals\":[5,6,9],\"target_rows\":[5,6,7,8],\"sampled\":[5,6,7,8],\"accepted\":2,\"reject_row\":2,"
++                                        "\"committed\":[5,6,7],\"verify_rows\":[0,1,2,3]}",
++          "a window cut at row 2, golden");
++    pr.proposals = {5, 6, 7}, pr.accepted = 3, pr.committed = {5, 6, 7, 8}, pr.corrupted = true, pr.source = "forced_oracle";
++    check(format_proposal_record(pr).find("\"reject_row\":null") != std::string::npos &&
++              format_proposal_record(pr).find("\"corrupted\":true") != std::string::npos,
++          "a fully accepted corrupted forced window: reject_row null, corrupted true");
++    check(proposal_source(true, true, true, true) == "lookup" && proposal_source(false, true, true, false) == "forced_oracle" &&
++              proposal_source(false, false, false, true) == "dflash2" && proposal_source(false, false, true, false) == "mtp" &&
++              proposal_source(false, false, false, false) == "placeholder",
++          "the source of a window, lookup first and a slot nobody filled last");
+     if (failures != 0) std::printf("%d FAILED\n", failures);
+     return failures == 0 ? 0 : 1;
+ }

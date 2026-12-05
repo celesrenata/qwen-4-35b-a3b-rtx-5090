@@ -139,3 +139,23 @@ def test_no_windows_and_cli(tmp_path):
     rec["accepted"] = 0
     bad.write_text(json.dumps(rec) + "\n")
     assert subprocess.run([sys.executable, str(ROOT / "tools" / "wildfire" / "proposal_analysis.py"), str(bad)], capture_output=True).returncode == 1
+
+
+def test_the_engine_golden_line_of_patch_0013_parses_and_is_consistent():
+    # the same text tests/models/qwen4exp/dflash2_report_test.cpp (patch 0012/0013) asserts the engine writes
+    line = ('{"window":7,"session":0,"pos":4096,"T":4,"source":"dflash2","corrupted":false,"anchor":11,"proposals":[5,6,9],'
+            '"target_rows":[5,6,7,8],"sampled":[5,6,7,8],"accepted":2,"reject_row":2,"committed":[5,6,7],"verify_rows":[0,1,2,3]}')
+    (rec,) = sc.parse_proposal_log(line + "\n")
+    assert sc.check_proposal_record(rec) == []
+    assert rec["reject_row"] == 2 and rec["source"] == "dflash2"
+    placeholder = dict(rec, source="placeholder")
+    n = sc.source_counters([rec, placeholder])
+    assert n["natural"]["windows"] == 1 and n["per_source"]["placeholder"]["offered"] == 3
+
+
+def test_placeholder_windows_are_never_natural_and_the_generate_loop_signature_is_visible():
+    # what a generate-mode DFlash2 run records: every non-lookup window full width, proposals all token 0, source placeholder
+    recs = [mk(w, "placeholder", [0] * 7, target_row(w)) for w in range(20)] + [mk(100, "lookup", [4, 5], [4, 5, 6])]
+    c = sc.source_counters(recs)
+    assert c["natural"]["windows"] == 1 and c["per_source"]["placeholder"]["windows"] == 20 and c["natural"]["accepted"] == 2
+    assert pa.classify(pa.natural(recs, "dflash2"))[0] == "no_windows"
