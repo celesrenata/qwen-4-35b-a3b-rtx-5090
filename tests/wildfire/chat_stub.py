@@ -7,8 +7,9 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class ChatStub:
-    def __init__(self, token_delay=0.002, prefill_delay=0.0, reply=None, usage=True, slots=64, per_token=None):
+    def __init__(self, token_delay=0.002, prefill_delay=0.0, reply=None, usage=True, slots=64, per_token=None, port=0):
         self.token_delay, self.prefill_delay, self.usage, self.reply = token_delay, prefill_delay, usage, reply
+        self.port = port
         self.per_token = per_token                   # optional function(messages) -> token delay of that request
         self.sem = threading.Semaphore(slots)
         self.requests: list[dict] = []
@@ -64,7 +65,7 @@ class ChatStub:
                         pass
         class Server(ThreadingHTTPServer):
             daemon_threads = True
-        self.httpd = Server(("127.0.0.1", 0), H)
+        self.httpd = Server(("127.0.0.1", self.port), H)
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
         return f"http://127.0.0.1:{self.httpd.server_address[1]}"
     def stop(self):
