@@ -1,0 +1,137 @@
+{
+ "schema": 1,
+ "run": "never run by this tool; each cell is an independently authorized GPU experiment, correctness before concurrency",
+ "pin": "bd2629131020bb88677af5a065a3d0046126d9ba",
+ "order": [
+  "seq-long-then-short",
+  "seq-short-then-long",
+  "spec-rejection",
+  "eos",
+  "cache-reuse",
+  "cancel-slot-reuse",
+  "long-retrieval",
+  "six-sessions",
+  "verify-rows-gt8"
+ ],
+ "cells": [
+  {
+   "id": "seq-long-then-short",
+   "desc": "sequential requests, long context then short, same slot, greedy; compare each to a fresh-process run",
+   "metric": "token-exact vs fresh-process reference"
+  },
+  {
+   "id": "seq-short-then-long",
+   "desc": "short then long, both orders of the same prompt pair, differing lengths",
+   "metric": "token-exact vs fresh-process reference"
+  },
+  {
+   "id": "six-sessions",
+   "desc": "six simultaneous agent sessions with distinct prompts; each output compared to its solo run (greedy_identity --slots style)",
+   "metric": "token-exact per session"
+  },
+  {
+   "id": "verify-rows-gt8",
+   "desc": "concurrent windows whose total verify rows exceed 8 (e.g. 4 sessions x width 4)",
+   "metric": "no allocation/sanitizer failure; token-exact vs solo"
+  },
+  {
+   "id": "spec-rejection",
+   "desc": "speculative rejection forced (--spec-corrupt) and natural; state rollback",
+   "metric": "output equals non-speculative greedy"
+  },
+  {
+   "id": "cache-reuse",
+   "desc": "prefix and conversation cache restore: same system prompt in a new chat, then a continuation turn",
+   "metric": "token-exact vs uncached run; cached token count reported"
+  },
+  {
+   "id": "cancel-slot-reuse",
+   "desc": "cancel a long request mid-prefill/decode, then reuse the slot with a short request",
+   "metric": "token-exact vs fresh-process reference"
+  },
+  {
+   "id": "long-retrieval",
+   "desc": "needle retrieval at 8K/32K context after other sessions ran",
+   "metric": "needle recovered; token-exact vs solo"
+  },
+  {
+   "id": "eos",
+   "desc": "EOS inside a speculative window, and --max-new cut; committed vs delivered counters",
+   "metric": "spec_counters reconciliation passes"
+  }
+ ],
+ "defects": [
+  {
+   "id": "D1-checkpoint-restore",
+   "status": "verified-fixed",
+   "commits": [
+    "51303567"
+   ],
+   "cells": []
+  },
+  {
+   "id": "D2-shared-prefix-reuse",
+   "status": "verified-fixed",
+   "commits": [
+    "c97d9d66"
+   ],
+   "cells": []
+  },
+  {
+   "id": "D4-kv-differing-lengths",
+   "status": "gpu-cell",
+   "commits": [
+    "5fddcd97",
+    "b2381867",
+    "ecbc548c",
+    "1c15c2ce"
+   ],
+   "cells": [
+    "seq-long-then-short",
+    "seq-short-then-long",
+    "six-sessions",
+    "cancel-slot-reuse"
+   ]
+  },
+  {
+   "id": "D5-windowed-causal-mask",
+   "status": "not-reproducible-cpu",
+   "commits": [],
+   "cells": [
+    "long-retrieval",
+    "seq-long-then-short"
+   ]
+  },
+  {
+   "id": "D6-verify-rows-over-8",
+   "status": "gpu-cell",
+   "commits": [
+    "8f2bb38d",
+    "6fac3ccd",
+    "82e932df",
+    "fafc1e01",
+    "9c51e137"
+   ],
+   "cells": [
+    "verify-rows-gt8",
+    "spec-rejection",
+    "six-sessions"
+   ]
+  },
+  {
+   "id": "D7-indexer-contamination",
+   "status": "gpu-cell",
+   "commits": [
+    "f16feaf7",
+    "9c970028",
+    "22d2323f",
+    "9c51e137"
+   ],
+   "cells": [
+    "six-sessions",
+    "verify-rows-gt8",
+    "long-retrieval"
+   ]
+  }
+ ]
+}
