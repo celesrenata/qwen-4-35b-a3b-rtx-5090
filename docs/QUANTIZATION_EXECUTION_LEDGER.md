@@ -9144,3 +9144,51 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-05T22:52:47Z"
 }
 ```
+
+## Entry 2026-12-05T23:13:56Z (run)
+
+```json
+{
+  "command": "FOXFIRE Phase 2 (CPU only, no GPU, no ssh, no engine): upstream audit, designs, Campaign G plans frozen and certified, owner authorization request generated (not authorized, not recorded)",
+  "duration_s": 0.0,
+  "inputs": {
+    "base_commit": "f3d3a3d",
+    "generator": {
+      "path": "tools/wildfire/gen_campaign_g.py",
+      "sha256": "7a58077af37b29f435206e19e2328fdb5c714e1870598cb2a964c5de14085758"
+    },
+    "identities": {
+      "path": "results/wildfire/gridlock/frozen-identities.json",
+      "sha256": "80fe2b9c07a8a8686b7d8de14715ce5ba0a8a39f3070559b7ca74df4e199f649"
+    },
+    "manifest": {
+      "path": "results/wildfire/gridlock/frozen-plans.json",
+      "sha256": "4e9b202fef1cc3faf2ac31227820f200a54e7369a6e0c2cfed6c4f6aee7e7604"
+    }
+  },
+  "kind": "run",
+  "outcome": "prepared, not authorized",
+  "outputs": {
+    "authorizations_recorded": 0,
+    "dflash2_performance_window": "HELD (Campaign F window 2)",
+    "docs": [
+      "docs/FOXFIRE_UPSTREAM_BATCHING_AUDIT.md",
+      "docs/FOXFIRE_INKLING_MATCHED_DESIGN.md",
+      "docs/FOXFIRE_SCHEDULING_CANDIDATES.md",
+      "docs/FOXFIRE_FINDINGS_PRESERVED.md",
+      "docs/FOXFIRE_OWNER_AUTHORIZATION_REQUEST.md",
+      "docs/FOXFIRE_GRIDLOCK_PREP_RESULTS.md"
+    ],
+    "gpu_or_ssh_actions": 0,
+    "plans": 12,
+    "verification": "bash tools/wildfire/run_checks.sh exit 0 before this entry (pytest 1339 passed, 2 skipped; deploy 18/18); preflight.py exit 0; gen_campaign_g.py --check 0",
+    "windows": 6,
+    "worst_case_window_s": "2078 to 2614 of 2700 (includes the 210 s reserve and 30 s start margin)"
+  },
+  "revisions": {
+    "ledger_base_commit": "f3d3a3d",
+    "python": "3.14 (.venv)"
+  },
+  "timestamp": "2026-12-05T23:13:56Z"
+}
+```

@@ -1,0 +1,18 @@
+# FOXFIRE scheduling experiment candidates (documented, independent, not implemented)
+
+Status: **candidates only.** None is implemented, combined or scheduled. Each is gated on the GRIDLOCK report (plans `GL-A`, `GL-B`, `GL-C`, `GL-T` in `docs/FOXFIRE_OWNER_AUTHORIZATION_REQUEST.md`) naming the cause of the
+six-agent result (65 / 110 / 114 tok/s aggregate, 72 ms median inter-token time, against 292 to 457 tok/s for one stream). A candidate is built only if its gate condition holds, one at a time, on its own engine
+identity and its own authorization. No candidate changes target weights, the R0/R0D packs or an existing engine identity. Source locations are from `docs/FOXFIRE_UPSTREAM_BATCHING_AUDIT.md`.
+
+| # | Candidate | What it changes | Gate condition from GRIDLOCK | Primary metric | Main risk |
+|---|---|---|---|---|---|
+| 1 | Decode-priority scheduling | Run pending decode windows before the next prefill chunk when slots are decoding (today a chunk is read "at once and the windows run after it", `session_engine.cpp:1515-1530`) | `GL-B` shows decode stalls proportional to arriving prefill chunks; the trace shows decode idle during `prefill_chunk` spans | Inter-token p50/p95 under `GL-B` and `GL-C` | Longer TTFT for new requests; starvation of prefill |
+| 2 | Bounded prefill per scheduler iteration | Cap prefill rows per round so a decode round follows every N rows | As 1, and a single long prompt (about 7,600 tokens, 30 % of the F-06 mix) blocks decode for more than one round | Longest decode stall per arriving request | Total prefill throughput falls |
+| 3 | Adaptive FP4 prefill chunk size | Choose `--prefill` by load (large chunks when idle, small under decode) using the native FP4 prefill path (patch 0003) | `GL-B` shows chunk size changes the stall; prefill rate at chunk 256 is far below 1024 (Campaign R: 16K prefill 4,620 ms at 256, 1,896 ms at 1024) | Prefill tok/s and decode stall | Numerical drift of FP4 prefill vs the control; needs its own fidelity cell |
+| 4 | Dynamic speculation depth | Lower the depth when six slots are active so the packed round stays within the rows the fast path holds (16 for the device-planned tail, 64 for a batch window) | The trace shows rounds cut into groups or over the row cap at depth 4 (`GL-A` mtp vs s0 at 6) | Aggregate tok/s at 6 agents, depth 2 vs 4 | Lower single-stream rate if applied wrongly; interacts with `GroupPolicy` |
+| 5 | Packed cross-sequence verification | Verify all slots' draft windows in one target invocation per round | The trace proves six separate target invocations per round (the audit's unproven row 8) | Target invocations per round; aggregate tok/s | Only needed if upstream's batch path is not taken; otherwise already present |
+| 6 | Reduced recurrent-state movement | Avoid copying GDN/conv state per slot per round (snapshot and commit copies, `commit.cpp:138, 241`) | The trace shows device-to-device copies or PCIe traffic dominating the iteration | Bytes copied per round | Correctness of state rollback on rejected drafts |
+| 7 | GPU-resident scheduling | Plan round composition on the device to avoid host sync between rounds | The trace shows CPU scheduling and sync spans dominating GPU idle time | GPU idle fraction | Largest change; last resort |
+
+Rules: candidates are independent (no combined arm); each needs a frozen plan, `preflight.py` certification and a fresh authorization; none is justified by a hypothesis alone. If GRIDLOCK finds the cause is outside
+this list (lost graph reuse, expert scheduling, a batched-kernel fallback), a new candidate is added with its gate, not forced into one of these.
