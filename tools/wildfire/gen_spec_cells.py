@@ -154,7 +154,7 @@ def gen_cells_for(wl_key, wl, engine="UP", arms=None, kind="spec-depth", natural
             a.append("the short-answer prompt must end by itself: end=stop declared, a run that reaches --max-new is invalid_workload (the construction failed), not a speculation result")
         acc = ["committed tokens per round, accepted per round histogram, window width histogram, delivered and truncated tokens (spectre_reconcile.py) recorded; decode ms for committed tokens per GPU ms",
                f"output ids recorded and compared with the same engine's d2 output for the same prompt: equal ids, or the first differing index (a speculation arm must reproduce the non-speculative greedy sequence; "
-               "UP vs the control differ from token 20 by numerics and are never compared across engines)"]
+               "UP vs the control differ from token 20, cause undetermined (docs/UPSTREAM_DIVERGENCE.md), and are never compared across engines)"]
         if natural or end_override == "stop":
             acc.append("EOS accounting: truncated tokens with the cause (EOS-cut vs --max-new cut) from the `spectre counters` line; EOS as bonus, as an accepted draft, or in a lookup window is read from the draft log's last W line")
         if kind == "spec-depth" and spec >= 2 and mt is None:
