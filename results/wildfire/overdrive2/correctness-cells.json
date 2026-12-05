@@ -1,0 +1,2663 @@
+{
+ "schema": 1,
+ "run": "never run by this tool; each cell is data for a later authorized window (FEAT-009 stages them). No GPU use on this host.",
+ "question": "first divergence of UP from the control at generated token index 20 of 128 (corr_up_8K_c256 vs corr_ctrl_8K_c256, acceptance 0.766 vs 0.871)",
+ "not_defined": {
+  "layer_dump": "no engine switch dumps layer outputs (BASALT_QSA_DUMP is QSA-only); a BASALT_QWEN4_DUMP_LAYERS patch needs device-to-host copies recorded inside the captured verify graphs and cannot be exercised on this host, so it is not written",
+  "single_layer_float64_oracle": "needs the layer dump above; the CPU side exists (tools/wildfire/hc_contracts.py) and its synthetic bounds are in hc-contracts.json"
+ },
+ "cells": [
+  {
+   "id": "gen-a-c256-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 0: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-a-c256",
+   "spec": "off",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "gen-a-c256-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 2: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-a-c256",
+   "spec": "on",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "gen-a-c1024-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "32"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30.32,
+   "worst_s": 92,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 32 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 0: the 32 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-a-c1024",
+   "spec": "off",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "gen-a-c1024-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "32"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30.32,
+   "worst_s": 92,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 32 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 2: the 32 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-a-c1024",
+   "spec": "on",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "tf-a-c256-t1",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-a-c256",
+   "spec": "off",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=1 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "tf-a-c256-t4",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-a-c256",
+   "spec": "on",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=4 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "pf-a-c256-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv",
+    "--spec",
+    "0"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30,
+   "worst_s": 80,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "one TSV row at position 7662 with 20 id:logprob pairs",
+    "stderr: prefill 7662 tokens in 30 (c256) or 8 (c1024) chunks"
+   ],
+   "acceptance": [
+    "the row is compared across engines A and UP and across spec 0 and 2 (the prefill does not depend on the drafter): top-1 equal, top-20 overlap >= 19, max |dlogprob| below the bound",
+    "a difference here puts the divergence in the prefill (chunking, MMQ, PLE), not in the decode windows"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "pf-a-c256",
+   "spec": "off",
+   "metric": "distribution after the identical prompt (first generated token)",
+   "thresholds": {
+    "top1": "same token",
+    "top20_overlap_min": 19,
+    "max_abs_dlogprob_nats": 0.05,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 1,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE",
+    "slice": "first 7664 ids"
+   },
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=20 ppl_t=1 <first 7664 ids of forced_ctrl_8K_c256_128.txt>"
+  },
+  {
+   "id": "pf-a-c256-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv",
+    "--spec",
+    "2"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30,
+   "worst_s": 80,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "one TSV row at position 7662 with 20 id:logprob pairs",
+    "stderr: prefill 7662 tokens in 30 (c256) or 8 (c1024) chunks"
+   ],
+   "acceptance": [
+    "the row is compared across engines A and UP and across spec 0 and 2 (the prefill does not depend on the drafter): top-1 equal, top-20 overlap >= 19, max |dlogprob| below the bound",
+    "a difference here puts the divergence in the prefill (chunking, MMQ, PLE), not in the decode windows"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "pf-a-c256",
+   "spec": "on",
+   "metric": "distribution after the identical prompt (first generated token)",
+   "thresholds": {
+    "top1": "same token",
+    "top20_overlap_min": 19,
+    "max_abs_dlogprob_nats": 0.05,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 1,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE",
+    "slice": "first 7664 ids"
+   },
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=20 ppl_t=1 <first 7664 ids of forced_ctrl_8K_c256_128.txt>"
+  },
+  {
+   "id": "tf-a-c1024-t1",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-a-c1024",
+   "spec": "off",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=1 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "tf-a-c1024-t4",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-a-c1024",
+   "spec": "on",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=4 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "pf-a-c1024-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv",
+    "--spec",
+    "0"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30,
+   "worst_s": 80,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "one TSV row at position 7662 with 20 id:logprob pairs",
+    "stderr: prefill 7662 tokens in 30 (c256) or 8 (c1024) chunks"
+   ],
+   "acceptance": [
+    "the row is compared across engines A and UP and across spec 0 and 2 (the prefill does not depend on the drafter): top-1 equal, top-20 overlap >= 19, max |dlogprob| below the bound",
+    "a difference here puts the divergence in the prefill (chunking, MMQ, PLE), not in the decode windows"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "pf-a-c1024",
+   "spec": "off",
+   "metric": "distribution after the identical prompt (first generated token)",
+   "thresholds": {
+    "top1": "same token",
+    "top20_overlap_min": 19,
+    "max_abs_dlogprob_nats": 0.05,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 1,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE",
+    "slice": "first 7664 ids"
+   },
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=20 ppl_t=1 <first 7664 ids of forced_ctrl_8K_c256_128.txt>"
+  },
+  {
+   "id": "pf-a-c1024-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv",
+    "--spec",
+    "2"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30,
+   "worst_s": 80,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "one TSV row at position 7662 with 20 id:logprob pairs",
+    "stderr: prefill 7662 tokens in 30 (c256) or 8 (c1024) chunks"
+   ],
+   "acceptance": [
+    "the row is compared across engines A and UP and across spec 0 and 2 (the prefill does not depend on the drafter): top-1 equal, top-20 overlap >= 19, max |dlogprob| below the bound",
+    "a difference here puts the divergence in the prefill (chunking, MMQ, PLE), not in the decode windows"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "pf-a-c1024",
+   "spec": "on",
+   "metric": "distribution after the identical prompt (first generated token)",
+   "thresholds": {
+    "top1": "same token",
+    "top20_overlap_min": 19,
+    "max_abs_dlogprob_nats": 0.05,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 1,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE",
+    "slice": "first 7664 ids"
+   },
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=20 ppl_t=1 <first 7664 ids of forced_ctrl_8K_c256_128.txt>"
+  },
+  {
+   "id": "gen-up-c256-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 0: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-up-c256",
+   "spec": "off",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "gen-up-c256-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 2: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-up-c256",
+   "spec": "on",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "gen-up-c1024-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "32"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30.32,
+   "worst_s": 92,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 32 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 0: the 32 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-up-c1024",
+   "spec": "off",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "gen-up-c1024-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "32"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30.32,
+   "worst_s": 92,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 32 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 2: the 32 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-up-c1024",
+   "spec": "on",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "tf-up-c256-t1",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-up-c256",
+   "spec": "off",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=1 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "tf-up-c256-t4",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-up-c256",
+   "spec": "on",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=4 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "pf-up-c256-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv",
+    "--spec",
+    "0"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30,
+   "worst_s": 80,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "one TSV row at position 7662 with 20 id:logprob pairs",
+    "stderr: prefill 7662 tokens in 30 (c256) or 8 (c1024) chunks"
+   ],
+   "acceptance": [
+    "the row is compared across engines A and UP and across spec 0 and 2 (the prefill does not depend on the drafter): top-1 equal, top-20 overlap >= 19, max |dlogprob| below the bound",
+    "a difference here puts the divergence in the prefill (chunking, MMQ, PLE), not in the decode windows"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "pf-up-c256",
+   "spec": "off",
+   "metric": "distribution after the identical prompt (first generated token)",
+   "thresholds": {
+    "top1": "same token",
+    "top20_overlap_min": 19,
+    "max_abs_dlogprob_nats": 0.05,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 1,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE",
+    "slice": "first 7664 ids"
+   },
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=20 ppl_t=1 <first 7664 ids of forced_ctrl_8K_c256_128.txt>"
+  },
+  {
+   "id": "pf-up-c256-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv",
+    "--spec",
+    "2"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30,
+   "worst_s": 80,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "one TSV row at position 7662 with 20 id:logprob pairs",
+    "stderr: prefill 7662 tokens in 30 (c256) or 8 (c1024) chunks"
+   ],
+   "acceptance": [
+    "the row is compared across engines A and UP and across spec 0 and 2 (the prefill does not depend on the drafter): top-1 equal, top-20 overlap >= 19, max |dlogprob| below the bound",
+    "a difference here puts the divergence in the prefill (chunking, MMQ, PLE), not in the decode windows"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "pf-up-c256",
+   "spec": "on",
+   "metric": "distribution after the identical prompt (first generated token)",
+   "thresholds": {
+    "top1": "same token",
+    "top20_overlap_min": 19,
+    "max_abs_dlogprob_nats": 0.05,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 1,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE",
+    "slice": "first 7664 ids"
+   },
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=20 ppl_t=1 <first 7664 ids of forced_ctrl_8K_c256_128.txt>"
+  },
+  {
+   "id": "tf-up-c1024-t1",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-up-c1024",
+   "spec": "off",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=1 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "tf-up-c1024-t4",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-up-c1024",
+   "spec": "on",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=4 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "pf-up-c1024-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv",
+    "--spec",
+    "0"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30,
+   "worst_s": 80,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "one TSV row at position 7662 with 20 id:logprob pairs",
+    "stderr: prefill 7662 tokens in 30 (c256) or 8 (c1024) chunks"
+   ],
+   "acceptance": [
+    "the row is compared across engines A and UP and across spec 0 and 2 (the prefill does not depend on the drafter): top-1 equal, top-20 overlap >= 19, max |dlogprob| below the bound",
+    "a difference here puts the divergence in the prefill (chunking, MMQ, PLE), not in the decode windows"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "pf-up-c1024",
+   "spec": "off",
+   "metric": "distribution after the identical prompt (first generated token)",
+   "thresholds": {
+    "top1": "same token",
+    "top20_overlap_min": 19,
+    "max_abs_dlogprob_nats": 0.05,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 1,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE",
+    "slice": "first 7664 ids"
+   },
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=20 ppl_t=1 <first 7664 ids of forced_ctrl_8K_c256_128.txt>"
+  },
+  {
+   "id": "pf-up-c1024-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "1024",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv",
+    "--spec",
+    "2"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 30,
+   "worst_s": 80,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "one TSV row at position 7662 with 20 id:logprob pairs",
+    "stderr: prefill 7662 tokens in 30 (c256) or 8 (c1024) chunks"
+   ],
+   "acceptance": [
+    "the row is compared across engines A and UP and across spec 0 and 2 (the prefill does not depend on the drafter): top-1 equal, top-20 overlap >= 19, max |dlogprob| below the bound",
+    "a difference here puts the divergence in the prefill (chunking, MMQ, PLE), not in the decode windows"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "pf-up-c1024",
+   "spec": "on",
+   "metric": "distribution after the identical prompt (first generated token)",
+   "thresholds": {
+    "top1": "same token",
+    "top20_overlap_min": 19,
+    "max_abs_dlogprob_nats": 0.05,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 1,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE",
+    "slice": "first 7664 ids"
+   },
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=20 ppl_t=1 <first 7664 ids of forced_ctrl_8K_c256_128.txt>"
+  },
+  {
+   "id": "gen-updiag-nohc-c256-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 0: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-updiag-nohc-c256",
+   "spec": "off",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "hc"
+   }
+  },
+  {
+   "id": "gen-updiag-nohc-c256-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 2: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-updiag-nohc-c256",
+   "spec": "on",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "hc"
+   }
+  },
+  {
+   "id": "tf-updiag-nohc-c256-t1",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-updiag-nohc-c256",
+   "spec": "off",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "hc"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=1 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "tf-updiag-nohc-c256-t4",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-updiag-nohc-c256",
+   "spec": "on",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "hc"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=4 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "gen-updiag-nomid-c256-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 0: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-updiag-nomid-c256",
+   "spec": "off",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "mid"
+   }
+  },
+  {
+   "id": "gen-updiag-nomid-c256-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 2: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-updiag-nomid-c256",
+   "spec": "on",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "mid"
+   }
+  },
+  {
+   "id": "tf-updiag-nomid-c256-t1",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-updiag-nomid-c256",
+   "spec": "off",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "mid"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=1 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "tf-updiag-nomid-c256-t4",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-updiag-nomid-c256",
+   "spec": "on",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "mid"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=4 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "gen-updiag-nohcmid-c256-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 0: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-updiag-nohcmid-c256",
+   "spec": "off",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "hc,mid"
+   }
+  },
+  {
+   "id": "gen-updiag-nohcmid-c256-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 2: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-updiag-nohcmid-c256",
+   "spec": "on",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "hc,mid"
+   }
+  },
+  {
+   "id": "tf-updiag-nohcmid-c256-t1",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-updiag-nohcmid-c256",
+   "spec": "off",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "hc,mid"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=1 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "tf-updiag-nohcmid-c256-t4",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "serve",
+   "argv": [
+    "--serve",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--ppl-out",
+    "${RUN}/${CELL}.ppl.tsv"
+   ],
+   "inputs": [
+    "forced_ctrl_8K_c256_128.txt",
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 40,
+   "worst_s": 90,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0 after QUIT",
+    "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+    "stderr: all experts resident, prefill chunks equal for both engines"
+   ],
+   "acceptance": [
+    "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+    "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+    "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "tf-updiag-nohcmid-c256",
+   "spec": "on",
+   "metric": "max |dNLL| and top-1 flips per row against the control's forced-score TSV",
+   "thresholds": {
+    "noise_max_dnll_nats": 0.05,
+    "suspect_up_to_dnll_nats": 1.0,
+    "corruption_from_dnll_nats": 1.0,
+    "state_corruption_growth": "max |dNLL| over rows 96..127 > 2 x max |dNLL| over rows 0..31 + 0.01 nats, or any row >= 1 nat",
+    "top1_flips_allowed": 0,
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+    "sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+    "score_from": 7662,
+    "rows": 128,
+    "source": "prompt ids of results/wildfire/ids/coding_8K.txt + the 128 generated ids of corr_ctrl_8K_c256 (Campaign O o-07)",
+    "regenerate": "tools/wildfire/divergence.py EVIDENCE_DIR --write-forced FILE"
+   },
+   "env": {
+    "BASALT_QWEN4_DIAG_DISABLE": "hc,mid"
+   },
+   "spec_note": "spec off = windows of 1 token, spec on = windows of 4 (the speculation verify width)",
+   "stdin": "GEN 1 temperature=0 score=7662 score_top=256 ppl_t=4 <forced_ctrl_8K_c256_128.txt ids>"
+  },
+  {
+   "id": "gen-updiag-unset-c256-s0",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 0: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-updiag-unset-c256",
+   "spec": "off",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  },
+  {
+   "id": "gen-updiag-unset-c256-s2",
+   "feat": "FEAT-001",
+   "kind": "correctness",
+   "comparison": true,
+   "engine_key": "UPDIAG",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt"
+   ],
+   "est_s": 31.28,
+   "worst_s": 188,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "output line carries 128 generated ids",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+   ],
+   "acceptance": [
+    "spec 2: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+    "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+    "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+   ],
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+    "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value",
+    "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request"
+   },
+   "group": "gen-updiag-unset-c256",
+   "spec": "on",
+   "metric": "first differing index of the greedy ids",
+   "thresholds": {
+    "within_engine_spec0_vs_spec2": "token-identical (any difference = speculative sampling error)",
+    "across_engines": "report the first differing index; no pass/fail",
+    "set_before_running": true
+   },
+   "teacher_forced_input": {
+    "file": "results/wildfire/ids/coding_8K.txt",
+    "note": "free-running generation from the prompt ids alone: the engine's own greedy ids are the datum"
+   }
+  }
+ ]
+}

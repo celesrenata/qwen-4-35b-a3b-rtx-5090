@@ -1,0 +1,154 @@
+{
+ "pin": "bd2629131020bb88677af5a065a3d0046126d9ba",
+ "evidence": "git merge-base --is-ancestor in the upstream clone; statuses defined at PHASE2",
+ "defects": [
+  {
+   "id": "D1-checkpoint-restore",
+   "phase1_status": "fix-located-api-differs",
+   "commits": [
+    "51303567"
+   ],
+   "in_bd262913": {
+    "51303567": true
+   },
+   "status": "resolved-cpu",
+   "evidence_class": "compiled + CPU-tested",
+   "cells": [
+    "cache-reuse",
+    "seq-long-then-short"
+   ],
+   "note": "fixing commit 51303567 is an ancestor of bd262913; prompt_parts_test (fixed API) passes on bd262913 (phase 1 matrix) and runs in basalt-upstream-cpu-tests; the GPU restore path is covered by cache-reuse"
+  },
+  {
+   "id": "D2-shared-prefix-reuse",
+   "phase1_status": "fix-located-api-differs",
+   "commits": [
+    "c97d9d66"
+   ],
+   "in_bd262913": {
+    "c97d9d66": true
+   },
+   "status": "resolved-cpu",
+   "evidence_class": "compiled + CPU-tested",
+   "cells": [
+    "cache-reuse"
+   ],
+   "note": "fixing commit c97d9d66 is an ancestor of bd262913; same CPU test; a reuse/latency defect, not corruption"
+  },
+  {
+   "id": "D4-kv-differing-lengths",
+   "phase1_status": "gpu-cell",
+   "commits": [
+    "5fddcd97",
+    "b2381867",
+    "ecbc548c",
+    "1c15c2ce"
+   ],
+   "in_bd262913": {
+    "5fddcd97": true,
+    "b2381867": true,
+    "ecbc548c": true,
+    "1c15c2ce": true
+   },
+   "status": "gpu-cell",
+   "evidence_class": "source-derived",
+   "cells": [
+    "seq-long-then-short",
+    "seq-short-then-long",
+    "six-sessions",
+    "cancel-slot-reuse",
+    "reused-slot-ple-1349"
+   ],
+   "note": "all four candidate commits are ancestors of bd262913; 5fddcd97 is PR 1349 (PLE window cleared in zero_slot before solo_leave), whose scenario (solo decode then batched prefill on a reused slot, PLE state token-exact against a fresh slot) is added as cell reused-slot-ple-1349 for FEAT-002"
+  },
+  {
+   "id": "D5-windowed-causal-mask",
+   "phase1_status": "not-reproducible-cpu",
+   "commits": [],
+   "in_bd262913": {},
+   "status": "fix-located",
+   "evidence_class": "source-derived",
+   "cells": [
+    "long-retrieval",
+    "seq-long-then-short"
+   ],
+   "note": "phase 1 found nothing by message. Reading gqa_attn.cu: the kernels' row_lo/row_hi are unchanged since 53aa09a6 and implement [max(min_pos, pos0+t-window+1), pos0+t+1) for causal rows; the host gqa_window_attn_segs changed from causal = 0 to causal = g.causal (and block = g.block && !g.causal) in b2c8e9e5/b26f3a34, which only the DFlash 2 drafter sets (src/models/qwen4exp/decode/dflash2.cpp). A numpy reference (mask_reference.py) shows what causal = 0 does to a window of T>1 rows. The MTP path used in every FOXFIRE cell does not call it"
+  },
+  {
+   "id": "D6-verify-rows-over-8",
+   "phase1_status": "gpu-cell",
+   "commits": [
+    "8f2bb38d",
+    "6fac3ccd",
+    "82e932df",
+    "fafc1e01",
+    "9c51e137"
+   ],
+   "in_bd262913": {
+    "8f2bb38d": true,
+    "6fac3ccd": true,
+    "82e932df": true,
+    "fafc1e01": true,
+    "9c51e137": true
+   },
+   "status": "gpu-cell",
+   "evidence_class": "source-derived",
+   "cells": [
+    "verify-rows-gt8",
+    "spec-rejection",
+    "six-sessions"
+   ],
+   "note": "fixing/related commits all in bd262913; PR 1293 raises the device-planned batch window to 16 rows (dm_rows), but the device-planned tail is off when all experts are resident (engine log), so it needs a not-all-resident cell too"
+  },
+  {
+   "id": "D7-indexer-contamination",
+   "phase1_status": "gpu-cell",
+   "commits": [
+    "f16feaf7",
+    "9c970028",
+    "22d2323f",
+    "9c51e137"
+   ],
+   "in_bd262913": {
+    "f16feaf7": true,
+    "9c970028": true,
+    "22d2323f": true,
+    "9c51e137": true
+   },
+   "status": "gpu-cell",
+   "evidence_class": "source-derived",
+   "cells": [
+    "six-sessions",
+    "verify-rows-gt8",
+    "long-retrieval"
+   ],
+   "note": "f16feaf7, 9c970028, 22d2323f, 9c51e137 all in bd262913; qsa_seg_parity and dec_commit_parity are GPU tests (basalt-upstream-cpu-tests only builds them)"
+  }
+ ],
+ "d5_source": {
+  "control_53aa09a6": {
+   "row_hi": "r.causal ? row_pos0(r) + t + 1 : (r.pos_dev ? row_pos0(r) + r.hi : r.hi)",
+   "row_lo": "r.window > 0 ? max(r.min_pos, row_pos0(r) + (r.block ? 0 : t) - r.window + 1) : 0",
+   "host_causal": [
+    "0",
+    "0"
+   ],
+   "host_block": [
+    "block ? 1 : 0",
+    "g.block ? 1 : 0"
+   ]
+  },
+  "pin_bd262913": {
+   "row_hi": "r.causal ? row_pos0(r) + t + 1 : (r.pos_dev ? row_pos0(r) + r.hi : r.hi)",
+   "row_lo": "r.window > 0 ? max(r.min_pos, row_pos0(r) + (r.block ? 0 : t) - r.window + 1) : 0",
+   "host_causal": [
+    "0",
+    "g.causal ? 1 : 0"
+   ],
+   "host_block": [
+    "block ? 1 : 0",
+    "g.block && !g.causal ? 1 : 0"
+   ]
+  }
+ }
+}

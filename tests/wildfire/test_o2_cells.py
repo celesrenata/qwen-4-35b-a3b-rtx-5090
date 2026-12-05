@@ -119,7 +119,7 @@ def test_load_all_unknown_engine_key_rejected(tmp_path):
 def test_identities_seed_matches_known_prefixes():
     ident = json.loads((oc.OVERDRIVE2 / "identities.json").read_text())
     eng = ident["engines"]
-    assert {k: v["bin_sha256"][:8] for k, v in eng.items()} == {"A": "2a4a5a79", "B": "86a4db34", "GW": "717facad", "UP": "91d60ed1"}
+    assert {k: v["bin_sha256"][:8] for k, v in eng.items()} == {"A": "2a4a5a79", "B": "86a4db34", "GW": "717facad", "UP": "91d60ed1", "UPDIAG": "3c730a72", "UPCPU": "05c08c48"}
     assert all(v["store_path"].startswith("/nix/store/") for v in eng.values())
     assert ident["pack"]["r0"]["sha256"].startswith("6dd4272a")
     assert ident["dflash2"]["revision"] == "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
@@ -132,3 +132,41 @@ def test_committed_cell_files_validate():
     for c in cells:
         if c.get("kind") == "correctness":
             assert c["comparison"] and c["controls"]
+
+
+def test_correctness_cells_are_current_and_complete():
+    import gen_correctness_cells as g
+    assert g.main(["--check"]) == 0, "results/wildfire/overdrive2/correctness-cells.json drifted: run tools/wildfire/gen_correctness_cells.py"
+    cells = [c for c in oc.load_all() if c["_file"] == "correctness-cells.json"]
+    assert len(cells) == len(g.cells())
+    assert {c["engine_key"] for c in cells} == {"A", "UP", "UPDIAG"}
+    for c in cells:
+        assert c["kind"] == "correctness" and c["comparison"] is True
+        assert c["teacher_forced_input"] and c["metric"] and c["thresholds"].get("set_before_running") is True
+        assert set(c["controls"]) == set(oc.CONTROL_KEYS)
+        assert c["evidence_class"] == "measured numerical correctness"
+    for engine in ("A", "UP"):
+        for chunk in (256, 1024):
+            specs = {c["spec"] for c in cells if c["engine_key"] == engine and c["group"] == f"gen-{engine.lower()}-c{chunk}"}
+            assert specs == {"off", "on"}
+    assert {c["env"]["BASALT_QWEN4_DIAG_DISABLE"] for c in cells if "env" in c} == {"hc", "mid", "hc,mid"}
+    assert all("BASALT_QWEN4_DIAG_DISABLE" not in c.get("env", {}) for c in cells if c["engine_key"] != "UPDIAG")
+    forced = {c["teacher_forced_input"].get("sha256") for c in cells if "sha256" in c["teacher_forced_input"]}
+    assert forced == {g.FORCED_SHA256}
+
+
+def test_a_comparison_cell_without_controls_is_rejected_by_the_committed_validator():
+    import gen_correctness_cells as g
+    c = dict(g.cells()[0])
+    del c["controls"]
+    assert any("controls" in e for e in oc.validate_cell(c))
+
+
+def test_forced_ids_file_matches_recorded_hash_and_shape():
+    import hashlib
+    import gen_correctness_cells as g
+    path = oc.ROOT / "results" / "wildfire" / "overdrive2" / g.FORCED
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == g.FORCED_SHA256
+    ids = [int(x) for x in path.read_text().strip().split(",")]
+    prompt = [int(x) for x in (oc.ROOT / g.PROMPT_IDS).read_text().strip().replace("\n", ",").split(",")]
+    assert ids[: len(prompt)] == prompt and len(ids) == len(prompt) + g.N_FORCED and g.SCORE_FROM == len(prompt) - 1

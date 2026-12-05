@@ -50,6 +50,13 @@ def test_parse_up_stdout_and_dispatch():
     assert up["cut_by_max_new"] == 1 and up["non_lookup_windows"] == 56
     assert err["decode_path"] == "device-planned tail + grouped kernels"
     assert err["resident_experts"] == 10240 and err["expert_cache_slots"] == 10240
+    assert err["device_planned_tail_off"] == "every expert is resident"
+    assert err["window_launches"] == {1: 229, 2: 229, 3: 229, 4: 229}
+
+
+def test_control_graph_launches_differ_from_up():
+    _, err, _ = run("corr_ctrl_8K_c256")
+    assert err["window_launches"] == {1: 360, 2: 410, 3: 410, 4: 410} and err["device_planned_tail_off"] == "every expert is resident"
 
 
 def test_token_20_divergence_ctrl_vs_up():
