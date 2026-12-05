@@ -68,6 +68,83 @@ def parse_report(text: str) -> dict:
     return r
 
 
+SOURCES = ("mtp", "dflash2", "lookup", "forced_oracle", "placeholder")   # placeholder: a window slot no drafter filled (token 0), never a proposal
+NATURAL = ("mtp", "dflash2", "lookup")
+def parse_proposal_log(text: str) -> list[dict]:
+    """`BASALT_QWEN4_PROPOSAL_LOG` (patch 0013): one JSON object per verified window,
+    {window, session, pos, T, source, corrupted, anchor, proposals[T-1], target_rows[T], sampled[T], accepted, reject_row, committed[accepted+1], verify_rows[T]}.
+    target_rows[j] is the verifier's argmax at row j (its prediction for window offset j+1), sampled[j] the token the verifier's sampler drew there;
+    proposal i (window offset i+1) is checked against row i. Blank lines are skipped; a line that is not an object is an error, never ignored."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        rec = json.loads(line)
+        if not isinstance(rec, dict):
+            raise ValueError(f"proposal log line {n}: not an object")
+        out.append(rec)
+    return out
+def check_proposal_record(r: dict) -> list[str]:
+    """Internal consistency of one window record; returns the violations (empty = consistent)."""
+    v = []
+    P, T = r["proposals"], r["T"]
+    if r["source"] not in SOURCES:
+        v.append(f"window {r.get('window')}: unknown source {r['source']!r}")
+    if len(P) != T - 1:
+        v.append(f"window {r['window']}: {len(P)} proposals for T={T}")
+    for k in ("target_rows", "sampled", "verify_rows"):
+        if len(r[k]) != T:
+            v.append(f"window {r['window']}: {k} has {len(r[k])} entries for T={T}")
+    if v:
+        return v
+    a = 0
+    while a < len(P) and P[a] == r["sampled"][a]:
+        a += 1
+    if r["accepted"] != a:
+        v.append(f"window {r['window']}: accepted {r['accepted']} but the proposals match the sampled ids for {a} rows")
+    if r["reject_row"] != (a if a < len(P) else None):
+        v.append(f"window {r['window']}: reject_row {r['reject_row']} != {a if a < len(P) else None}")
+    if r["committed"] != P[:r["accepted"]] + [r["sampled"][r["accepted"]]]:
+        v.append(f"window {r['window']}: committed tokens are not the accepted proposals plus the verifier's token")
+    return v
+def source_counters(records: list[dict]) -> dict:
+    """Proposals, accepted and windows kept apart per source (mtp, dflash2, lookup, forced_oracle). A window with corrupted=true (--spec-corrupt)
+    or source forced_oracle (--spec-oracle) is counted under its own key and is never part of `natural`, so a forced teacher token is not
+    natural acceptance. `false_rejections`: a proposal equal to the verifier's argmax that the verifier did not accept (sampled differs);
+    under greedy decoding that is a verification defect, under sampling it is the sampler. Position and rejection histograms are for natural windows."""
+    per = {s: {"windows": 0, "offered": 0, "accepted": 0} for s in SOURCES}
+    forced_corrupt = {"windows": 0, "offered": 0, "accepted": 0}
+    nat = {"windows": 0, "offered": 0, "accepted": 0, "false_rejections": 0, "first_proposal_windows": 0, "first_proposal_accepted": 0,
+           "accepted_by_position": {}, "offered_by_position": {}, "reject_row_hist": {}, "committed_tokens": 0}
+    for r in records:
+        s = r["source"]
+        per[s]["windows"] += 1
+        per[s]["offered"] += len(r["proposals"])
+        per[s]["accepted"] += r["accepted"]
+        if r.get("corrupted"):
+            for k, x in (("windows", 1), ("offered", len(r["proposals"])), ("accepted", r["accepted"])):
+                forced_corrupt[k] += x
+        if s not in NATURAL or r.get("corrupted"):
+            continue
+        nat["windows"] += 1
+        nat["offered"] += len(r["proposals"])
+        nat["accepted"] += r["accepted"]
+        nat["committed_tokens"] += len(r["committed"])
+        for i in range(len(r["proposals"])):
+            nat["offered_by_position"][i] = nat["offered_by_position"].get(i, 0) + 1
+            if i < r["accepted"]:
+                nat["accepted_by_position"][i] = nat["accepted_by_position"].get(i, 0) + 1
+        if r["proposals"]:
+            nat["first_proposal_windows"] += 1
+            nat["first_proposal_accepted"] += int(r["accepted"] > 0)
+        if r["reject_row"] is not None:
+            k = r["reject_row"]
+            nat["reject_row_hist"][k] = nat["reject_row_hist"].get(k, 0) + 1
+            if r["proposals"][k] == r["target_rows"][k] and r["proposals"][k] != r["sampled"][k]:
+                nat["false_rejections"] += 1
+    nat["accept_rate"] = nat["accepted"] / nat["offered"] if nat["offered"] else None
+    return {"per_source": per, "corrupted": forced_corrupt, "natural": nat,
+            "violations": [x for r in records for x in check_proposal_record(r)]}
 def parse_metrics(text: str) -> dict:
     """The speculation counters of a Prometheus text exposition (one model label); the other series are ignored."""
     want = {"basalt_draft_tokens_total": "drafts_offered", "basalt_draft_tokens_accepted_total": "drafts_accepted",
@@ -220,6 +297,7 @@ def main(argv=None) -> int:
     ap.add_argument("stdout")
     ap.add_argument("--metrics")
     ap.add_argument("--draft-log")
+    ap.add_argument("--proposal-log", help="BASALT_QWEN4_PROPOSAL_LOG file (patch 0013): per-source counters")
     ap.add_argument("--done-log", help="server stdout with `DONE` lines (request accounting with the windows column)")
     a = ap.parse_args(argv)
     res = {"report": derive(parse_report(open(a.stdout).read()))}
@@ -227,6 +305,8 @@ def main(argv=None) -> int:
         res["metrics"] = derive_metrics(parse_metrics(open(a.metrics).read()))
     if a.draft_log:
         res["draft_log"] = parse_draft_log(open(a.draft_log).read())
+    if a.proposal_log:
+        res["proposals"] = source_counters(parse_proposal_log(open(a.proposal_log).read()))
     if a.done_log:
         res["done"] = derive_done(parse_done_lines(open(a.done_log).read()))
     print(json.dumps(res, indent=1, sort_keys=True))
