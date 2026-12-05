@@ -228,3 +228,23 @@ def test_upstream_generate_loop_has_no_block_drafter():
     assert not re.search(r"dflash2|df_on", dec, re.I), "the generate loop does not mention the block drafter"
     assert ": at < oracle.size() ? (int32_t) oracle[at] : 0;" in dec, "a slot nobody fills is token 0"
     assert "if (df_on) return solo_draft_block(anchor, pos);" in solo, "the serve engine is where the block drafter is driven"
+
+
+def test_with_precision_makes_exactly_one_explicit_flag():
+    assert rc.with_precision(["--drafter", "dflash2"], "bf16") == ["--drafter", "dflash2", "--dflash2-weights", "bf16"]
+    assert rc.with_precision(["--dflash2-weights", "nvfp4", "--spec", "8"], "bf16") == ["--spec", "8", "--dflash2-weights", "bf16"]
+    assert rc.with_precision(["--dflash2-weights=nvfp4", "--x"], "nvfp4") == ["--x", "--dflash2-weights", "nvfp4"]
+    for w in ("bf16", "nvfp4"):
+        a = rc.with_precision(["--drafter", "dflash2", "--serve"], w)
+        assert rc.requested_in_argv(a) == w and rc.check_cells({"cells": [{"id": "x", "mode": "serve", "argv": a}]}) == []
+    with pytest.raises(ValueError):
+        rc.with_precision([], "fp8")
+
+
+def test_cell_assertions_name_the_lines_the_check_demands():
+    for w, small in (("bf16", "bf16"), ("nvfp4", "q8")):
+        text = " ".join(rc.cell_assertions(w))
+        assert f"requested={w} loaded={w}" in text and f"small={small}" in text and "exits 0" in text and "--serve" in text
+        # the lines the assertion quotes are exactly what the check accepts
+        log = f"dflash2: weights requested={w} loaded={w} big={w} small={small} tensors bf16={81 if w == 'bf16' else 35} q8={0 if w == 'bf16' else 11} nvfp4={0 if w == 'bf16' else 35} section_bytes=790326352 device_weight_bytes=790326352\ndflash2: dispatch big={w} small={small} selector=bf16\n"
+        assert rc.check(log, w)[0] == "pass"

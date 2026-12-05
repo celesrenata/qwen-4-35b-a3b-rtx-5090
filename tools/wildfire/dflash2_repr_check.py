@@ -107,6 +107,33 @@ GENERATE_NEVER_DRAFTS = ("load/decode.cpp (bd262913) drives the speculative gene
                          "calls Dflash2Drafter::commit or draft. Only the serve engine (qfn_solo.cpp solo_draft_block, qfn_session.cpp) drives it.")
 
 
+def with_precision(argv, want):
+    """argv with exactly one `--dflash2-weights WANT` (any earlier occurrence, either spelling, is removed): a generator calls this so no cell
+    can rely on the engine's default."""
+    if want not in WANT:
+        raise ValueError(f"want must be bf16 or nvfp4, not {want!r}")
+    out, skip = [], False
+    for a in argv:
+        if skip:
+            skip = False
+        elif a == "--dflash2-weights":
+            skip = True
+        elif not a.startswith("--dflash2-weights="):
+            out.append(a)
+    return out + ["--dflash2-weights", want]
+
+
+def cell_assertions(want, stderr_name="stderr"):
+    """The assertion strings a DFlash 2 cell of precision `want` carries (the o2_cells `assertions` field): the harness runs
+    `dflash2_repr_check.py check` on the cell's stderr and the cell is invalid unless it exits 0."""
+    if want not in WANT:
+        raise ValueError(f"want must be bf16 or nvfp4, not {want!r}")
+    w = WANT[want]
+    return [f"{stderr_name}: `dflash2_repr_check.py check --engine updf --want {want}` exits 0: 'dflash2: weights requested={want} loaded={want} big={w['big']} small={w['small']}' "
+            f"and 'dflash2: dispatch big={w['big']} small={w['small']} selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+            f"argv names --dflash2-weights {want} explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"]
+
+
 def check_cells(doc, serve_only=True):
     """Findings for a cells document: every `--drafter dflash2` cell must name --dflash2-weights bf16|nvfp4 and, because the generate
     decode loop never drafts with the block drafter, must run in serve mode (`mode` of the cell, or `--serve` in its argv)."""

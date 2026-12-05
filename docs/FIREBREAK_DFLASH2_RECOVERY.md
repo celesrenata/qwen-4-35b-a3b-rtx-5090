@@ -33,7 +33,7 @@ Our `gen_dflash2_cells.py` arm `d8` passes no `--dflash2-weights` (only `d8w4` d
 
 **R0D's drafter section is not Q8_0.** It is the checkpoint's BF16 bytes (section 3). Nothing is converted at packing time. The only low-precision step is the load-time rounding above, in device memory (double rounding BF16 -> Q8_0 -> NVFP4), measured in section 3.
 
-**Harness assertion.** `tools/wildfire/dflash2_repr_check.py`: `check --stderr FILE --want bf16|nvfp4 --engine updf` demands the new `weights requested=... loaded=...` and `dispatch ...` lines and rejects any difference, including tensor counts and device bytes; `--engine legacy` can only reject the NVFP4 line when BF16 was wanted and treats silence as `unproven`, never as BF16; `argv --cells FILE` rejects any `--drafter dflash2` cell without an explicit `--dflash2-weights` or run in generate mode. Exit 0 pass, 5 mismatch, 2 usage. Regression tests: `tests/wildfire/test_dflash2_precision.py` (the real q-02 stderr and stdout, the committed cell kept as history, the upstream source lines).
+**Harness assertion.** `tools/wildfire/dflash2_repr_check.py`: `check --stderr FILE --want bf16|nvfp4 --engine updf` demands the new `weights requested=... loaded=...` and `dispatch ...` lines and rejects any difference, including tensor counts and device bytes; `--engine legacy` can only reject the NVFP4 line when BF16 was wanted and treats silence as `unproven`, never as BF16; `argv --cells FILE` rejects any `--drafter dflash2` cell without an explicit `--dflash2-weights` or run in generate mode. Exit 0 pass, 5 mismatch, 2 usage. Regression tests: `tests/wildfire/test_dflash2_precision.py` (the real q-02 stderr and stdout, the committed cell kept as history, the upstream source lines). Generators use `with_precision(argv, want)` (exactly one explicit flag) and `cell_assertions(want)` (the assertion strings a cell carries); `campaign.py` and the wrapper scripts are unchanged.
 
 ## 2. The generate loop never calls the block drafter
 
@@ -112,7 +112,7 @@ Identity (`results/wildfire/firebreak/identities.json`, `drv-identities.json`; c
 | CLI table | `results/wildfire/cli-options/engine-UPDF.json`: equal to UP's engine and server flags (142 and the same server table); the patches add no flag |
 | esnixi | not staged here. Staging, `nix-store --verify-path` and the NAR comparison against the closure manifest belong to the Campaign F staging pass; no copy to esnixi and no execution anywhere was done in this workstream |
 
-CPUTEST_PLACEHOLDER
+CPU tests of the candidate (compile host, no GPU): `nix build .#basalt-upstream-dflash2-cpu-tests` exit 0, `ctest -L cpu` **100% tests passed out of 103**, including `qwen4exp_dflash2_report_test` (golden lines of the representation, dispatch and proposal-log records, the representation check and the `.npy` header); store path `/nix/store/qb08y75ws3g2vlka71lknh9ij3bf7c52-basalt-qwen4-upstream-dflash2-cpu-tests-0.6.2`, results in `results/wildfire/firebreak/updf-cpu-tests.txt`. These tests do not exercise the drafter on a device; what the new log lines say at runtime is unproven until F-01.
 
 
 ## 8. Required return 10 (input to the next GPU request)
