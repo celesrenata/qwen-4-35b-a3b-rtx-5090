@@ -119,7 +119,7 @@ def test_load_all_unknown_engine_key_rejected(tmp_path):
 def test_identities_seed_matches_known_prefixes():
     ident = json.loads((oc.OVERDRIVE2 / "identities.json").read_text())
     eng = ident["engines"]
-    assert {k: v["bin_sha256"][:8] for k, v in eng.items()} == {"A": "2a4a5a79", "B": "86a4db34", "GW": "717facad", "UP": "91d60ed1", "UP135": "e631ccfc", "UPDIAG": "3c730a72", "UPCPU": "05c08c48"}
+    assert {k: v["bin_sha256"][:8] for k, v in eng.items()} == {"A": "2a4a5a79", "B": "86a4db34", "GW": "717facad", "UP": "91d60ed1", "UP135": "e631ccfc", "UPDIAG": "3c730a72", "UPCPU": "05c08c48", "NCUREPLAY": "b2cbeebd"}
     assert all(v["store_path"].startswith("/nix/store/") for v in eng.values())
     assert ident["pack"]["r0"]["sha256"].startswith("6dd4272a")
     assert ident["pack"]["r0_dflash2"]["sha256"].startswith("7782d445") and ident["pack"]["r0_dflash2"]["derived_from"] == "r0"

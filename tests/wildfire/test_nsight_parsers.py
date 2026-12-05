@@ -151,3 +151,14 @@ def test_metrics_supported_on_gb202():
     assert metrics.validate(metrics.QUERY_FILE.read_text()) == []
     assert metrics.validate("dram__throughput  Ratio  %  x\n") != []
     assert "--metrics" in metrics.ncu_args()
+def test_ncu_graph_granularity_rows_parse_like_kernels():
+    """Synthetic graph-granularity export (the layout is ASSUMED from `--graph-profiling graph`: one row per graph workload, named by the graph; no capture exists
+    yet, FEAT-006 cell o2-ncu-graph-probe produces the first). The parser needs no change: a graph row is a launch whose name is the graph's."""
+    text = ('==PROF== Connected to process 1\n"ID","Process ID","Process Name","Kernel Name","Context","Stream","Device","gpu__time_duration.sum"\n'
+            '"","","","","","","","nsecond"\n"0","1","basalt","graph_0x1f","1","7","0","3719645"\n"1","1","basalt","graph_0x1f","1","7","0","3720101"\n')
+    p = parse_ncu.parse_raw_csv(text)
+    assert [l["kernel"] for l in p["launches"]] == ["graph_0x1f", "graph_0x1f"]
+    agg = parse_ncu.aggregate(p, ["gpu__time_duration.sum"])["graph_0x1f"]
+    assert agg["launches"] == 2 and agg["metrics"]["gpu__time_duration.sum"]["min"] == 3719645.0
+    assert parse_ncu.classify(p, ["gpu__time_duration.sum", "dram__bytes_op_read.sum"])["graph_0x1f"] == {
+        "gpu__time_duration.sum": "present", "dram__bytes_op_read.sum": "not_collected"}
