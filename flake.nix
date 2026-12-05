@@ -50,6 +50,21 @@
       engineUpstreamDiag = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-diag; pname = "basalt-qwen4-upstream-diag"; };
       # OVERDRIVE phase 2 FEAT-001 step 6: the upstream tree with its tests (builds the parity programs, runs `ctest -L cpu` in the check phase; no GPU)
       engineUpstreamCpuTests = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; withTests = true; pname = "basalt-qwen4-upstream-cpu-tests"; };
+      # OVERDRIVE phase 2 FEAT-006 (step 3): the isolated real-shape kernel replay programs for Nsight Compute (docs/NCU_REDESIGN.md). The upstream tree with
+      # its tests (UP source, series.upstream), no check phase (nothing runs, no GPU), and the GPU parity programs that launch hc_fused_read, mid_chain,
+      # the grouped native expert kernels, dense_tc and the 8-bit hc matrices once each outside any graph with plain device buffers are shipped in bin/.
+      # Compiled only; never run by the build. The engine in bin/basalt is UP's source, not a new candidate.
+      engineNcuReplay = engineUpstreamCpuTests.overrideAttrs (old: {
+        pname = "basalt-qwen4-ncu-replay";
+        doCheck = false;
+        installPhase = old.installPhase + ''
+          for t in hc_fused_parity mid_chain_parity native_grouped_parity dense_tc_parity hc8_parity dec_commit_parity q80_vhead_parity q6k_head_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "ncu-replay: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/ncu_replay_$t
+          done
+        '';
+      });
       # OVERDRIVE FEAT-003 GHOSTWIRE: control series + 0005 (prefill cpu_download after cpu_select, only when n_cpu > 0); no flag or env, a source change
       engineGhostwire = mk { patches = seriesPatches ./patches/basalt/series.ghostwire; pname = "basalt-qwen4-ghostwire-candidate"; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
@@ -77,6 +92,7 @@
         basalt-upstream-cuda135 = engineUpstream135;
         basalt-upstream-diag = engineUpstreamDiag;
         basalt-upstream-cpu-tests = engineUpstreamCpuTests;
+        basalt-ncu-replay = engineNcuReplay;
         basalt-ghostwire-candidate = engineGhostwire;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
