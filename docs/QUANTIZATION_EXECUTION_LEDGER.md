@@ -6701,3 +6701,2419 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-05T17:11:48Z"
 }
 ```
+
+## Entry 2026-12-05T20:24:53Z (authorization)
+
+```json
+{
+  "approved_by": "celes (owner)",
+  "auth_id": "7965827e018243d48e22f9f006a53e94",
+  "experiment_id": "f-01-loader-verification-v1",
+  "kind": "authorization",
+  "note": "FIREBREAK Campaign F window 1; entered by the agent on the owner's explicit instruction (2026-12-05); window 1; manifest=7f6d5086dce140361048b83f0e07af5c5d9ad4f0a31d605e3c78b161a25ba896 archive=c9c991c57526a6d56fd5c9014848b31f161840c99fbaaf8dfa64044e7df1e5e7 controller=d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5 packs=6dd4272a/7782d445 engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72",
+  "plan_sha256": "8a51fd3fc0b71b5cd64747cc1650010b2758a884242be8bf42d7bf1f271f6abc",
+  "single_use": true,
+  "step": "gpu:f-01-loader-verification-v1",
+  "timestamp": "2026-12-05T20:24:53Z"
+}
+```
+
+## Entry 2026-12-05T20:24:53Z (authorization)
+
+```json
+{
+  "approved_by": "celes (owner)",
+  "auth_id": "31d3b834704749dc8dd7cb9f7951c447",
+  "experiment_id": "f-02-first-draft-capture-v1",
+  "kind": "authorization",
+  "note": "FIREBREAK Campaign F window 1; entered by the agent on the owner's explicit instruction (2026-12-05); window 1; manifest=7f6d5086dce140361048b83f0e07af5c5d9ad4f0a31d605e3c78b161a25ba896 archive=c9c991c57526a6d56fd5c9014848b31f161840c99fbaaf8dfa64044e7df1e5e7 controller=d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5 packs=6dd4272a/7782d445 engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72",
+  "plan_sha256": "13a7c1110540df16f8468fffb7f582bbf7b311e605ffa0fcb295d5bc08d7a413",
+  "single_use": true,
+  "step": "gpu:f-02-first-draft-capture-v1",
+  "timestamp": "2026-12-05T20:24:53Z"
+}
+```
+
+## Entry 2026-12-05T20:27:41Z (consumption)
+
+```json
+{
+  "authorization_id": "7965827e018243d48e22f9f006a53e94",
+  "authorization_timestamp": "2026-12-05T20:24:53Z",
+  "experiment_id": "f-01-loader-verification-v1",
+  "kind": "consumption",
+  "plan_sha256": "8a51fd3fc0b71b5cd64747cc1650010b2758a884242be8bf42d7bf1f271f6abc",
+  "step": "gpu:f-01-loader-verification-v1",
+  "timestamp": "2026-12-05T20:27:41Z"
+}
+```
+
+## Entry 2026-12-05T20:28:05Z (run)
+
+```json
+{
+  "command": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt --version && /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --version && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f01-bf16-updf --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/task_eval.py run --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf --tasks co-fizz -- /nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 8 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter dflash2 --dflash2-weights bf16 --draft-log /var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf/f01-bf16-updf.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f01-bf16-updf-repr --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf-repr --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf-repr.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf-repr.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/dflash2_repr_check.py check --stderr /var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf/server.stderr --also /var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf/server.stdout --want bf16 --engine updf --json /var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf-repr/repr.json && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f01-nvfp4-updf --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/task_eval.py run --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf --tasks co-fizz -- /nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 8 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter dflash2 --dflash2-weights nvfp4 --draft-log /var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf/f01-nvfp4-updf.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f01-nvfp4-updf-repr --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf-repr --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf-repr.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf-repr.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/dflash2_repr_check.py check --stderr /var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf/server.stderr --also /var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf/server.stdout --want nvfp4 --engine updf --json /var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf-repr/repr.json && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f01-eq-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f01-eq-up --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/task_eval.py run --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w1-r1/f01-eq-up --tasks co-fizz -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 2 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w1-r1/f01-eq-up/f01-eq-up.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f01-eq-updf --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f01-eq-updf --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-updf.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-updf.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/task_eval.py run --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w1-r1/f01-eq-updf --tasks co-fizz -- /nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 2 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w1-r1/f01-eq-updf/f01-eq-updf.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f01-eq-compare --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f01-eq-compare --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-compare.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-compare.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/f_gates.py same-outputs --a /var/lib/foxfire/runs/cf-w1-r1/f01-eq-up/outputs.json --b /var/lib/foxfire/runs/cf-w1-r1/f01-eq-updf/outputs.json",
+  "duration_s": 23.44,
+  "inputs": {
+    "inputs": [
+      {
+        "bytes": 141159,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+        "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+      },
+      {
+        "bytes": 44442523556,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 225965163,
+        "files": 343,
+        "kind": "tree",
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+        "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+      },
+      {
+        "bytes": 2235,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+        "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+      },
+      {
+        "bytes": 8842,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+        "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+      },
+      {
+        "bytes": 6199,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+        "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+      },
+      {
+        "bytes": 11901,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+        "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+      },
+      {
+        "bytes": 19844,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+        "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+      },
+      {
+        "bytes": 12055,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+        "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+      },
+      {
+        "bytes": 8768,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+        "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+      },
+      {
+        "bytes": 1128,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+        "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+      },
+      {
+        "bytes": 25117,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/task_eval.py",
+        "sha256": "f4db9172b54a92a775414553ab2e0cd3a74f80c005eada69bd4238227fb1341a"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 12983,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/dflash2_repr_check.py",
+        "sha256": "4a6be5ce46b1ccdb79e2caef55d72a1eafb7e5d3ef8e2413c72ba6539a6af3d9"
+      },
+      {
+        "bytes": 6382,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/f_gates.py",
+        "sha256": "86974bf91a4519ace069a4b4f3129d3a9f30e7e24e5bfa9cf862ac09a1489f3b"
+      },
+      {
+        "bytes": 13686,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+        "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+      },
+      {
+        "bytes": 19636,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+        "sha256": "384442b1b9aee3c9f42cec9bc955a96e40136fe464932af0bb96252bc8f80065"
+      },
+      {
+        "bytes": 7511,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/serve_stdin.py",
+        "sha256": "90ae1788012909ba5935e95f7b890b448b4e0bde1560fb62bf46e4ae06dbebb7"
+      },
+      {
+        "bytes": 5208,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agreement_parse.py",
+        "sha256": "e111c74c4a94b0a967f6e675ffcdcbff63464986e91e32133eb54b90f9a467c9"
+      },
+      {
+        "bytes": 10826,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/divergence.py",
+        "sha256": "f2eea1d19d551f7c928d4b85dfbfb7c60e75f9b32a79f2a822ae1417bdce5605"
+      },
+      {
+        "bytes": 247378956,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2",
+        "sha256": "8ed2b6cd27d881bf1fd64cfb7b5c106f8d6c1225943836f01a18affc0b2cc1f8"
+      },
+      {
+        "bytes": 2252,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-dflash2-closure-manifest.txt",
+        "sha256": "b0abbc610c15d28c472aba8eb6da47c27a484da66799fcfa843b0a66c4994771"
+      },
+      {
+        "bytes": 247334860,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+        "sha256": "ea49a3af44862129b9afab5594a4eaad4d1d15642985d3ea00ee19222080582a"
+      },
+      {
+        "bytes": 2257,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+        "sha256": "054e07d3067076c1ec2391a530a594892e3366803c46849f45fef6e183ff9109"
+      },
+      {
+        "bytes": 45241546237,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+        "sha256": "7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141"
+      },
+      {
+        "bytes": 20983015,
+        "files": 189,
+        "kind": "tree",
+        "path": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env",
+        "sha256": "8cf58cc27b02676a8b0a18c819cb7b972c6bc352843a3292d53c20a99bf8b5d8"
+      }
+    ],
+    "plan_sha256": "8a51fd3fc0b71b5cd64747cc1650010b2758a884242be8bf42d7bf1f271f6abc"
+  },
+  "kind": "run",
+  "outcome": "failed",
+  "outputs": {
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf-repr.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf-repr.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf-repr.stdout": {
+      "bytes": 282,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf-repr.stdout",
+      "sha256": "fed0a5c10968b67579372342ed0512a88ccef8940082c71fcf5a4ad53a74e30b"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf-repr.stdout.gpu.jsonl": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf-repr.stdout.gpu.jsonl",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf.stdout": {
+      "bytes": 47,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf.stdout",
+      "sha256": "bddc77001854718ca5e49ad3677c6ff72ff98aae816477da1afe89f3e44af0fa"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf.stdout.gpu.jsonl": {
+      "bytes": 6880,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-bf16-updf.stdout.gpu.jsonl",
+      "sha256": "87891acf090a273bf26dd7a976f35c77d05f36aa01843556f438aee003162248"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-compare.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-compare.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-compare.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-compare.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-compare.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-compare.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-up.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-up.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-up.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-up.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-up.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-up.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-updf.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-updf.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-updf.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-updf.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-updf.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-eq-updf.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf-repr.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf-repr.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf-repr.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf-repr.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf-repr.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf-repr.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-01-loader-verification-v1/f01-nvfp4-updf.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf-repr/repr.json": {
+      "bytes": 356,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f01-bf16-updf-repr/repr.json",
+      "sha256": "baa48e01ddbd64cc13e4c45dec878da56bfc3f0785614ea5c2728a4a8c3f1179"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf-repr/repr.json": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f01-nvfp4-updf-repr/repr.json"
+    }
+  },
+  "revisions": {
+    "locks": {
+      "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+      "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+      "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+    },
+    "python": "3.14.10"
+  },
+  "timestamp": "2026-12-05T20:28:05Z"
+}
+```
+
+## Entry 2026-12-05T20:29:01Z (consumption)
+
+```json
+{
+  "authorization_id": "31d3b834704749dc8dd7cb9f7951c447",
+  "authorization_timestamp": "2026-12-05T20:24:53Z",
+  "experiment_id": "f-02-first-draft-capture-v1",
+  "kind": "consumption",
+  "plan_sha256": "13a7c1110540df16f8468fffb7f582bbf7b311e605ffa0fcb295d5bc08d7a413",
+  "step": "gpu:f-02-first-draft-capture-v1",
+  "timestamp": "2026-12-05T20:29:01Z"
+}
+```
+
+## Entry 2026-12-05T20:29:07Z (run)
+
+```json
+{
+  "command": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt --version && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f02-dump-short-updf --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1 --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf/dump --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/task_eval.py run --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf --tasks co-fizz -- /nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 8 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter dflash2 --suffix-draft 0 --no-capture --dflash2-weights bf16 --draft-log /var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf/f02-dump-short-updf.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f02-dump-short-updf-repr --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf-repr --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf-repr.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf-repr.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/dflash2_repr_check.py check --stderr /var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf/server.stderr --also /var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf/server.stdout --want bf16 --engine updf --json /var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf-repr/repr.json && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f02-dump-8k-updf --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1 --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf/dump --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm dflash2-bf16-diag --label 8K --items novel_code-8K-0 --out /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf/bench.json --draft-log /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf/f02-dump-8k-updf.draft.log -- /nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 8 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter dflash2 --suffix-draft 0 --no-capture --dflash2-weights bf16 --draft-log /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf/f02-dump-8k-updf.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f02-dump-8k-updf-repr --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf-repr --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf-repr.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf-repr.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/dflash2_repr_check.py check --stderr /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf/bench.server.stderr --also /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf/bench.server.stdout --want bf16 --engine updf --json /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf-repr/repr.json && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f02-dump-8k-chunk1024-updf --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1 --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf/dump --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm dflash2-bf16-diag --label 8K --items novel_code-8K-0 --out /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf/bench.json --draft-log /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf/f02-dump-8k-chunk1024-updf.draft.log -- /nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 8 --prefill 1024 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter dflash2 --suffix-draft 0 --no-capture --dflash2-weights bf16 --draft-log /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf/f02-dump-8k-chunk1024-updf.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f02-dump-8k-chunk1024-updf-repr --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w1-r1/home --mkdir /var/lib/foxfire/runs/cf-w1-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf-repr --mkdir /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1 --stdout-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr.stdout --stderr-file /var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/dflash2_repr_check.py check --stderr /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf/bench.server.stderr --also /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf/bench.server.stdout --want bf16 --engine updf --json /var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf-repr/repr.json",
+  "duration_s": 5.95,
+  "inputs": {
+    "inputs": [
+      {
+        "bytes": 141159,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+        "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+      },
+      {
+        "bytes": 44442523556,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 225965163,
+        "files": 343,
+        "kind": "tree",
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+        "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+      },
+      {
+        "bytes": 2235,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+        "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+      },
+      {
+        "bytes": 8842,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+        "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+      },
+      {
+        "bytes": 6199,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+        "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+      },
+      {
+        "bytes": 11901,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+        "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+      },
+      {
+        "bytes": 19844,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+        "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+      },
+      {
+        "bytes": 12055,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+        "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+      },
+      {
+        "bytes": 8768,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+        "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+      },
+      {
+        "bytes": 1128,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+        "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+      },
+      {
+        "bytes": 25117,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/task_eval.py",
+        "sha256": "f4db9172b54a92a775414553ab2e0cd3a74f80c005eada69bd4238227fb1341a"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 12983,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/dflash2_repr_check.py",
+        "sha256": "4a6be5ce46b1ccdb79e2caef55d72a1eafb7e5d3ef8e2413c72ba6539a6af3d9"
+      },
+      {
+        "bytes": 9440,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_bench_client.py",
+        "sha256": "c2e1a27f2f0409acd9e267c82c02e1ca80691eea2e39fb7155685b48cd8de73f"
+      },
+      {
+        "bytes": 37498,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/gen_spec_workloads.py",
+        "sha256": "9cf7bce1f5def72fe9ee1641d0ba0e30bcc39cbe33d84be9b83cf369c04e6900"
+      },
+      {
+        "bytes": 27690,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/workloads.json",
+        "sha256": "af008d31909467fb460ef0c030a7978f2726ab3c3558d8cf7e78ebd8ed84ebb4"
+      },
+      {
+        "bytes": 1859,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/novel_code-8K-0.json",
+        "sha256": "9a565223347b5be284023089087ee863140edaa3dba18658f6bbf7e12a83d600"
+      },
+      {
+        "bytes": 13686,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+        "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+      },
+      {
+        "bytes": 19636,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+        "sha256": "384442b1b9aee3c9f42cec9bc955a96e40136fe464932af0bb96252bc8f80065"
+      },
+      {
+        "bytes": 7511,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/serve_stdin.py",
+        "sha256": "90ae1788012909ba5935e95f7b890b448b4e0bde1560fb62bf46e4ae06dbebb7"
+      },
+      {
+        "bytes": 5208,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agreement_parse.py",
+        "sha256": "e111c74c4a94b0a967f6e675ffcdcbff63464986e91e32133eb54b90f9a467c9"
+      },
+      {
+        "bytes": 10826,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/divergence.py",
+        "sha256": "f2eea1d19d551f7c928d4b85dfbfb7c60e75f9b32a79f2a822ae1417bdce5605"
+      },
+      {
+        "bytes": 6382,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/f_gates.py",
+        "sha256": "86974bf91a4519ace069a4b4f3129d3a9f30e7e24e5bfa9cf862ac09a1489f3b"
+      },
+      {
+        "bytes": 247378956,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2",
+        "sha256": "8ed2b6cd27d881bf1fd64cfb7b5c106f8d6c1225943836f01a18affc0b2cc1f8"
+      },
+      {
+        "bytes": 2252,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-dflash2-closure-manifest.txt",
+        "sha256": "b0abbc610c15d28c472aba8eb6da47c27a484da66799fcfa843b0a66c4994771"
+      },
+      {
+        "bytes": 45241546237,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+        "sha256": "7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141"
+      },
+      {
+        "bytes": 20983015,
+        "files": 189,
+        "kind": "tree",
+        "path": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env",
+        "sha256": "8cf58cc27b02676a8b0a18c819cb7b972c6bc352843a3292d53c20a99bf8b5d8"
+      }
+    ],
+    "plan_sha256": "13a7c1110540df16f8468fffb7f582bbf7b311e605ffa0fcb295d5bc08d7a413"
+  },
+  "kind": "run",
+  "outcome": "failed",
+  "outputs": {
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf-repr.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf-repr.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf-repr.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf-repr.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf-repr.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf-repr.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-8k-updf.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf-repr.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf-repr.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf-repr.stdout": {
+      "bytes": 282,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf-repr.stdout",
+      "sha256": "fed0a5c10968b67579372342ed0512a88ccef8940082c71fcf5a4ad53a74e30b"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf-repr.stdout.gpu.jsonl": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf-repr.stdout.gpu.jsonl",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf.stdout": {
+      "bytes": 47,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf.stdout",
+      "sha256": "47e1ed21b47faebb996675c75f82d63fc15777e39e9b369f1527f0c0f20e5dc2"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf.stdout.gpu.jsonl": {
+      "bytes": 1573,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f-02-first-draft-capture-v1/f02-dump-short-updf.stdout.gpu.jsonl",
+      "sha256": "c10591d223374d9a1373c8373b36c0539067798ede2cd56171e8b013d9c01d26"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf-repr/repr.json": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-chunk1024-updf-repr/repr.json"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf-repr/repr.json": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f02-dump-8k-updf-repr/repr.json"
+    },
+    "/var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf-repr/repr.json": {
+      "bytes": 356,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w1-r1/f02-dump-short-updf-repr/repr.json",
+      "sha256": "baa48e01ddbd64cc13e4c45dec878da56bfc3f0785614ea5c2728a4a8c3f1179"
+    }
+  },
+  "revisions": {
+    "locks": {
+      "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+      "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+      "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+    },
+    "python": "3.14.10"
+  },
+  "timestamp": "2026-12-05T20:29:07Z"
+}
+```
+
+## Entry 2026-12-05T20:42:06Z (authorization)
+
+```json
+{
+  "approved_by": "celes (owner)",
+  "auth_id": "fa416ee6094841d0ae3e52f0dc8e3a15",
+  "experiment_id": "f-05a-mtp-novel-8k-v1",
+  "kind": "authorization",
+  "note": "FIREBREAK Campaign F window 3; entered by the agent on the owner's explicit instruction (2026-12-05); window 3; manifest=7f6d5086dce140361048b83f0e07af5c5d9ad4f0a31d605e3c78b161a25ba896 archive=c9c991c57526a6d56fd5c9014848b31f161840c99fbaaf8dfa64044e7df1e5e7 controller=d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5 packs=6dd4272a/7782d445 engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72",
+  "plan_sha256": "d1d075dbec135561876517a8572f289a0b66c2ab23b9c80d31c743eb0131a4f4",
+  "single_use": true,
+  "step": "gpu:f-05a-mtp-novel-8k-v1",
+  "timestamp": "2026-12-05T20:42:06Z"
+}
+```
+
+## Entry 2026-12-05T20:43:04Z (consumption)
+
+```json
+{
+  "authorization_id": "fa416ee6094841d0ae3e52f0dc8e3a15",
+  "authorization_timestamp": "2026-12-05T20:42:06Z",
+  "experiment_id": "f-05a-mtp-novel-8k-v1",
+  "kind": "consumption",
+  "plan_sha256": "d1d075dbec135561876517a8572f289a0b66c2ab23b9c80d31c743eb0131a4f4",
+  "step": "gpu:f-05a-mtp-novel-8k-v1",
+  "timestamp": "2026-12-05T20:43:04Z"
+}
+```
+
+## Entry 2026-12-05T20:43:45Z (run)
+
+```json
+{
+  "command": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --version && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-8k-s0-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w3-r1/home --mkdir /var/lib/foxfire/runs/cf-w3-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w3-r1/f05-8k-s0-up --mkdir /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1 --stdout-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-s0-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-s0-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm s0 --label 8K --out /var/lib/foxfire/runs/cf-w3-r1/f05-8k-s0-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-s0-up/f05-8k-s0-up.draft.log --items debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 0 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-8k-mtp2-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w3-r1/home --mkdir /var/lib/foxfire/runs/cf-w3-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp2-up --mkdir /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1 --stdout-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp2-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp2-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm mtp2 --label 8K --out /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp2-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp2-up/f05-8k-mtp2-up.draft.log --items debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 2 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp2-up/f05-8k-mtp2-up.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-8k-mtp4-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w3-r1/home --mkdir /var/lib/foxfire/runs/cf-w3-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp4-up --mkdir /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1 --stdout-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp4-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp4-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm mtp4 --label 8K --out /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp4-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp4-up/f05-8k-mtp4-up.draft.log --items debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 4 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp4-up/f05-8k-mtp4-up.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-8k-mtp8-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w3-r1/home --mkdir /var/lib/foxfire/runs/cf-w3-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp8-up --mkdir /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1 --stdout-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm mtp8 --label 8K --out /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp8-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp8-up/f05-8k-mtp8-up.draft.log --items debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 8 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp8-up/f05-8k-mtp8-up.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-8k-mtp8nl-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w3-r1/home --mkdir /var/lib/foxfire/runs/cf-w3-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp8nl-up --mkdir /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1 --stdout-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8nl-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8nl-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm mtp8-nolookup --label 8K --out /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp8nl-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp8nl-up/f05-8k-mtp8nl-up.draft.log --items debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 8192 --spec 8 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --suffix-draft 0 --draft-log /var/lib/foxfire/runs/cf-w3-r1/f05-8k-mtp8nl-up/f05-8k-mtp8nl-up.draft.log",
+  "duration_s": 41.59,
+  "inputs": {
+    "inputs": [
+      {
+        "bytes": 141159,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+        "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+      },
+      {
+        "bytes": 44442523556,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 225965163,
+        "files": 343,
+        "kind": "tree",
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+        "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+      },
+      {
+        "bytes": 2235,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+        "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+      },
+      {
+        "bytes": 8842,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+        "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+      },
+      {
+        "bytes": 6199,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+        "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+      },
+      {
+        "bytes": 11901,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+        "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+      },
+      {
+        "bytes": 19844,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+        "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+      },
+      {
+        "bytes": 12055,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+        "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+      },
+      {
+        "bytes": 8768,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+        "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+      },
+      {
+        "bytes": 1128,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+        "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+      },
+      {
+        "bytes": 9440,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_bench_client.py",
+        "sha256": "c2e1a27f2f0409acd9e267c82c02e1ca80691eea2e39fb7155685b48cd8de73f"
+      },
+      {
+        "bytes": 37498,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/gen_spec_workloads.py",
+        "sha256": "9cf7bce1f5def72fe9ee1641d0ba0e30bcc39cbe33d84be9b83cf369c04e6900"
+      },
+      {
+        "bytes": 27690,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/workloads.json",
+        "sha256": "af008d31909467fb460ef0c030a7978f2726ab3c3558d8cf7e78ebd8ed84ebb4"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 1162,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/debugging-8K-0.json",
+        "sha256": "e69a6e132059a90ffbf9cc618ee9538bcbecb89d497498095b357f52ca1dd78e"
+      },
+      {
+        "bytes": 1650,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
+        "sha256": "70984505ebf7019580c1b73210864d735518ec16c8aefab073b65f00f0f52d6b"
+      },
+      {
+        "bytes": 1859,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/novel_code-8K-0.json",
+        "sha256": "9a565223347b5be284023089087ee863140edaa3dba18658f6bbf7e12a83d600"
+      },
+      {
+        "bytes": 1135,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/reasoning-8K-0.json",
+        "sha256": "8e03b88ef37be0b2b72b88f7d592cc6710ea5ee708423a8f9713d7579cdae2e9"
+      },
+      {
+        "bytes": 1843,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
+        "sha256": "f046fa7f694424de13de9a5a0edeeff6ea2e7af5f5bc7bfb5c655cec3c1df452"
+      },
+      {
+        "bytes": 1280,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/structured_json-8K-0.json",
+        "sha256": "89c254e3ce1ab4e30983d9a252b0f494f564f76092973946a7289d073183186e"
+      },
+      {
+        "bytes": 660,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/tool_selection-8K-0.json",
+        "sha256": "6fb8a6ed533f7a8f911bf5e7acee7c561e33341cc36844730640ee8808e9af85"
+      },
+      {
+        "bytes": 13686,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+        "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+      },
+      {
+        "bytes": 19636,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+        "sha256": "384442b1b9aee3c9f42cec9bc955a96e40136fe464932af0bb96252bc8f80065"
+      },
+      {
+        "bytes": 7511,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/serve_stdin.py",
+        "sha256": "90ae1788012909ba5935e95f7b890b448b4e0bde1560fb62bf46e4ae06dbebb7"
+      },
+      {
+        "bytes": 5208,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agreement_parse.py",
+        "sha256": "e111c74c4a94b0a967f6e675ffcdcbff63464986e91e32133eb54b90f9a467c9"
+      },
+      {
+        "bytes": 10826,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/divergence.py",
+        "sha256": "f2eea1d19d551f7c928d4b85dfbfb7c60e75f9b32a79f2a822ae1417bdce5605"
+      },
+      {
+        "bytes": 6382,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/f_gates.py",
+        "sha256": "86974bf91a4519ace069a4b4f3129d3a9f30e7e24e5bfa9cf862ac09a1489f3b"
+      },
+      {
+        "bytes": 247334860,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+        "sha256": "ea49a3af44862129b9afab5594a4eaad4d1d15642985d3ea00ee19222080582a"
+      },
+      {
+        "bytes": 2257,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+        "sha256": "054e07d3067076c1ec2391a530a594892e3366803c46849f45fef6e183ff9109"
+      },
+      {
+        "bytes": 20983015,
+        "files": 189,
+        "kind": "tree",
+        "path": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env",
+        "sha256": "8cf58cc27b02676a8b0a18c819cb7b972c6bc352843a3292d53c20a99bf8b5d8"
+      }
+    ],
+    "plan_sha256": "d1d075dbec135561876517a8572f289a0b66c2ab23b9c80d31c743eb0131a4f4"
+  },
+  "kind": "run",
+  "outcome": "failed",
+  "outputs": {
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp2-up.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp2-up.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp2-up.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp2-up.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp2-up.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp2-up.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp4-up.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp4-up.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp4-up.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp4-up.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp4-up.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp4-up.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8-up.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8-up.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8-up.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8-up.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8-up.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8-up.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8nl-up.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8nl-up.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8nl-up.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8nl-up.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8nl-up.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-mtp8nl-up.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-s0-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-s0-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-s0-up.stdout": {
+      "bytes": 73,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-s0-up.stdout",
+      "sha256": "0a6e90cf189a393620012ed526b5ab208bede62cd8286aaf9a8a5bf29c8baf46"
+    },
+    "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-s0-up.stdout.gpu.jsonl": {
+      "bytes": 12575,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w3-r1/f-05a-mtp-novel-8k-v1/f05-8k-s0-up.stdout.gpu.jsonl",
+      "sha256": "814a5ae365541768c812a0426f8526df4d478767d9b89508780a0f2ff3420813"
+    }
+  },
+  "revisions": {
+    "locks": {
+      "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+      "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+      "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+    },
+    "python": "3.14.10"
+  },
+  "timestamp": "2026-12-05T20:43:45Z"
+}
+```
+
+## Entry 2026-12-05T20:50:01Z (authorization)
+
+```json
+{
+  "approved_by": "celes (owner)",
+  "auth_id": "c470844f962240948d794a5a4a8a128f",
+  "experiment_id": "f-05b-mtp-novel-32k-v1",
+  "kind": "authorization",
+  "note": "FIREBREAK Campaign F window 4; entered by the agent on the owner's explicit instruction (2026-12-05); window 4; manifest=7f6d5086dce140361048b83f0e07af5c5d9ad4f0a31d605e3c78b161a25ba896 archive=c9c991c57526a6d56fd5c9014848b31f161840c99fbaaf8dfa64044e7df1e5e7 controller=d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5 packs=6dd4272a/7782d445 engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72",
+  "plan_sha256": "78f2ec507cfb73e58ffde68d866472ea392761ce809d9774c29a8896b7911ae6",
+  "single_use": true,
+  "step": "gpu:f-05b-mtp-novel-32k-v1",
+  "timestamp": "2026-12-05T20:50:01Z"
+}
+```
+
+## Entry 2026-12-05T20:51:01Z (consumption)
+
+```json
+{
+  "authorization_id": "c470844f962240948d794a5a4a8a128f",
+  "authorization_timestamp": "2026-12-05T20:50:01Z",
+  "experiment_id": "f-05b-mtp-novel-32k-v1",
+  "kind": "consumption",
+  "plan_sha256": "78f2ec507cfb73e58ffde68d866472ea392761ce809d9774c29a8896b7911ae6",
+  "step": "gpu:f-05b-mtp-novel-32k-v1",
+  "timestamp": "2026-12-05T20:51:01Z"
+}
+```
+
+## Entry 2026-12-05T20:54:59Z (run)
+
+```json
+{
+  "command": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --version && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-32k-s0-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w4-r1/home --mkdir /var/lib/foxfire/runs/cf-w4-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w4-r1/f05-32k-s0-up --mkdir /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1 --stdout-file /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-s0-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-s0-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm s0 --label 32K --out /var/lib/foxfire/runs/cf-w4-r1/f05-32k-s0-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w4-r1/f05-32k-s0-up/f05-32k-s0-up.draft.log --items debugging-32K-0,multi_file_edit-32K-0,novel_code-32K-0,reasoning-32K-0,repo_copy-32K-0,structured_json-32K-0,tool_selection-32K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 32768 --spec 0 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-32k-mtp2-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w4-r1/home --mkdir /var/lib/foxfire/runs/cf-w4-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w4-r1/f05-32k-mtp2-up --mkdir /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1 --stdout-file /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp2-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp2-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm mtp2 --label 32K --out /var/lib/foxfire/runs/cf-w4-r1/f05-32k-mtp2-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w4-r1/f05-32k-mtp2-up/f05-32k-mtp2-up.draft.log --items debugging-32K-0,multi_file_edit-32K-0,novel_code-32K-0,reasoning-32K-0,repo_copy-32K-0,structured_json-32K-0,tool_selection-32K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 32768 --spec 2 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w4-r1/f05-32k-mtp2-up/f05-32k-mtp2-up.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-32k-mtp8-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w4-r1/home --mkdir /var/lib/foxfire/runs/cf-w4-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w4-r1/f05-32k-mtp8-up --mkdir /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1 --stdout-file /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp8-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp8-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm mtp8 --label 32K --out /var/lib/foxfire/runs/cf-w4-r1/f05-32k-mtp8-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w4-r1/f05-32k-mtp8-up/f05-32k-mtp8-up.draft.log --items debugging-32K-0,multi_file_edit-32K-0,novel_code-32K-0,reasoning-32K-0,repo_copy-32K-0,structured_json-32K-0,tool_selection-32K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 32768 --spec 8 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w4-r1/f05-32k-mtp8-up/f05-32k-mtp8-up.draft.log",
+  "duration_s": 237.67,
+  "inputs": {
+    "inputs": [
+      {
+        "bytes": 141159,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+        "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+      },
+      {
+        "bytes": 44442523556,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 225965163,
+        "files": 343,
+        "kind": "tree",
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+        "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+      },
+      {
+        "bytes": 2235,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+        "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+      },
+      {
+        "bytes": 8842,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+        "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+      },
+      {
+        "bytes": 6199,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+        "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+      },
+      {
+        "bytes": 11901,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+        "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+      },
+      {
+        "bytes": 19844,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+        "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+      },
+      {
+        "bytes": 12055,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+        "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+      },
+      {
+        "bytes": 8768,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+        "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+      },
+      {
+        "bytes": 1128,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+        "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+      },
+      {
+        "bytes": 9440,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_bench_client.py",
+        "sha256": "c2e1a27f2f0409acd9e267c82c02e1ca80691eea2e39fb7155685b48cd8de73f"
+      },
+      {
+        "bytes": 37498,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/gen_spec_workloads.py",
+        "sha256": "9cf7bce1f5def72fe9ee1641d0ba0e30bcc39cbe33d84be9b83cf369c04e6900"
+      },
+      {
+        "bytes": 27690,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/workloads.json",
+        "sha256": "af008d31909467fb460ef0c030a7978f2726ab3c3558d8cf7e78ebd8ed84ebb4"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 1165,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/debugging-32K-0.json",
+        "sha256": "998a0cdf7202f3fbf6c127a7d628307d491e871a562793f70c269b6f8ea07ec1"
+      },
+      {
+        "bytes": 1654,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
+        "sha256": "64696f55fb3bfd4373a53f3cfb409166cda55d8401845b65b51bf70030ac1df8"
+      },
+      {
+        "bytes": 1864,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/novel_code-32K-0.json",
+        "sha256": "642475c149c79f58e312faf24d70977d180e376071b3a430e63bbd48c3cd3903"
+      },
+      {
+        "bytes": 1141,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/reasoning-32K-0.json",
+        "sha256": "e2a578b81d9d953185da7af58b91b2c0861b345efc4b36c3a5563a292dc02e21"
+      },
+      {
+        "bytes": 1836,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
+        "sha256": "9b647851b95d1e9c5a1484203b83940470a5bf944740308877722c9225f8c07a"
+      },
+      {
+        "bytes": 1371,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/structured_json-32K-0.json",
+        "sha256": "de5c7f3084ce95ff5d4333044d01bde5b11227c9e76153b1c01997d89e02ffac"
+      },
+      {
+        "bytes": 664,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/tool_selection-32K-0.json",
+        "sha256": "7ab116740f29ec10e13c37a6ab61fbe3f927ecddd7fbbbe11888efbabc79d9b1"
+      },
+      {
+        "bytes": 13686,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+        "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+      },
+      {
+        "bytes": 19636,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+        "sha256": "384442b1b9aee3c9f42cec9bc955a96e40136fe464932af0bb96252bc8f80065"
+      },
+      {
+        "bytes": 7511,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/serve_stdin.py",
+        "sha256": "90ae1788012909ba5935e95f7b890b448b4e0bde1560fb62bf46e4ae06dbebb7"
+      },
+      {
+        "bytes": 5208,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agreement_parse.py",
+        "sha256": "e111c74c4a94b0a967f6e675ffcdcbff63464986e91e32133eb54b90f9a467c9"
+      },
+      {
+        "bytes": 10826,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/divergence.py",
+        "sha256": "f2eea1d19d551f7c928d4b85dfbfb7c60e75f9b32a79f2a822ae1417bdce5605"
+      },
+      {
+        "bytes": 6382,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/f_gates.py",
+        "sha256": "86974bf91a4519ace069a4b4f3129d3a9f30e7e24e5bfa9cf862ac09a1489f3b"
+      },
+      {
+        "bytes": 247334860,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+        "sha256": "ea49a3af44862129b9afab5594a4eaad4d1d15642985d3ea00ee19222080582a"
+      },
+      {
+        "bytes": 2257,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+        "sha256": "054e07d3067076c1ec2391a530a594892e3366803c46849f45fef6e183ff9109"
+      },
+      {
+        "bytes": 20983015,
+        "files": 189,
+        "kind": "tree",
+        "path": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env",
+        "sha256": "8cf58cc27b02676a8b0a18c819cb7b972c6bc352843a3292d53c20a99bf8b5d8"
+      }
+    ],
+    "plan_sha256": "78f2ec507cfb73e58ffde68d866472ea392761ce809d9774c29a8896b7911ae6"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp2-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp2-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp2-up.stdout": {
+      "bytes": 53,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp2-up.stdout",
+      "sha256": "77767cf7bebb4a5e6f172f587788dd25166e8596c75464fa5a06334080009145"
+    },
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp2-up.stdout.gpu.jsonl": {
+      "bytes": 22717,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp2-up.stdout.gpu.jsonl",
+      "sha256": "83251eb38f5bc41a2d20dad471d97db585d5e8a4f3775c8a7c625297ae27821d"
+    },
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp8-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp8-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp8-up.stdout": {
+      "bytes": 53,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp8-up.stdout",
+      "sha256": "f0e924dfc2ad41f30b4c98a05048415ac80384f02ae88c84342d5cf6488ddd12"
+    },
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp8-up.stdout.gpu.jsonl": {
+      "bytes": 22559,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-mtp8-up.stdout.gpu.jsonl",
+      "sha256": "86e0aa11436300644fa6e4b1732f83b5e56ddbea38b0dee54fb43d7fb7ef883a"
+    },
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-s0-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-s0-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-s0-up.stdout": {
+      "bytes": 51,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-s0-up.stdout",
+      "sha256": "461598677b634082610b800f25de1d39ff8be7522619d47445a897559c5e8341"
+    },
+    "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-s0-up.stdout.gpu.jsonl": {
+      "bytes": 27214,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w4-r1/f-05b-mtp-novel-32k-v1/f05-32k-s0-up.stdout.gpu.jsonl",
+      "sha256": "5b6ad3dc8f3fdde03a3af64a87ac73105c94c4d9d0222343539faf381fa8932f"
+    }
+  },
+  "revisions": {
+    "locks": {
+      "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+      "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+      "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+    },
+    "python": "3.14.10"
+  },
+  "timestamp": "2026-12-05T20:54:59Z"
+}
+```
+
+## Entry 2026-12-05T21:10:26Z (authorization)
+
+```json
+{
+  "approved_by": "celes (owner)",
+  "auth_id": "0580cef74bbe44789ff23e16d64e0eea",
+  "experiment_id": "f-05c-mtp-novel-128k-v1",
+  "kind": "authorization",
+  "note": "FIREBREAK Campaign F window 5; entered by the agent on the owner's explicit instruction (2026-12-05); window 5; manifest=7f6d5086dce140361048b83f0e07af5c5d9ad4f0a31d605e3c78b161a25ba896 archive=c9c991c57526a6d56fd5c9014848b31f161840c99fbaaf8dfa64044e7df1e5e7 controller=d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5 packs=6dd4272a/7782d445 engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72",
+  "plan_sha256": "fbd23bb8f176f3fb38d379448bd665c9c5af42cc3e4a7fd2877e93b38c709211",
+  "single_use": true,
+  "step": "gpu:f-05c-mtp-novel-128k-v1",
+  "timestamp": "2026-12-05T21:10:26Z"
+}
+```
+
+## Entry 2026-12-05T21:10:26Z (authorization)
+
+```json
+{
+  "approved_by": "celes (owner)",
+  "auth_id": "a1a4db8412d54fe8828e243c8657855f",
+  "experiment_id": "f-07a-fidelity-v1",
+  "kind": "authorization",
+  "note": "FIREBREAK Campaign F window 5; entered by the agent on the owner's explicit instruction (2026-12-05); window 5; manifest=7f6d5086dce140361048b83f0e07af5c5d9ad4f0a31d605e3c78b161a25ba896 archive=c9c991c57526a6d56fd5c9014848b31f161840c99fbaaf8dfa64044e7df1e5e7 controller=d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5 packs=6dd4272a/7782d445 engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72",
+  "plan_sha256": "fe2f70d5778c98f29fdbf9e6d1d78d3f93d454eb71957c602d9c4a3f6621bd1c",
+  "single_use": true,
+  "step": "gpu:f-07a-fidelity-v1",
+  "timestamp": "2026-12-05T21:10:26Z"
+}
+```
+
+## Entry 2026-12-05T21:11:55Z (consumption)
+
+```json
+{
+  "authorization_id": "0580cef74bbe44789ff23e16d64e0eea",
+  "authorization_timestamp": "2026-12-05T21:10:26Z",
+  "experiment_id": "f-05c-mtp-novel-128k-v1",
+  "kind": "consumption",
+  "plan_sha256": "fbd23bb8f176f3fb38d379448bd665c9c5af42cc3e4a7fd2877e93b38c709211",
+  "step": "gpu:f-05c-mtp-novel-128k-v1",
+  "timestamp": "2026-12-05T21:11:55Z"
+}
+```
+
+## Entry 2026-12-05T21:13:37Z (run)
+
+```json
+{
+  "command": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --version && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-128k-s0-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w5-r1/home --mkdir /var/lib/foxfire/runs/cf-w5-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w5-r1/f05-128k-s0-up --mkdir /var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1 --stdout-file /var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-s0-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-s0-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm s0 --label 128K --out /var/lib/foxfire/runs/cf-w5-r1/f05-128k-s0-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w5-r1/f05-128k-s0-up/f05-128k-s0-up.draft.log --items debugging-128K-0,novel_code-128K-0,repo_copy-128K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 131072 --spec 0 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv nvfp4 && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f05-128k-mtp8-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w5-r1/home --mkdir /var/lib/foxfire/runs/cf-w5-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w5-r1/f05-128k-mtp8-up --mkdir /var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1 --stdout-file /var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-mtp8-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-mtp8-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/spec_bench_client.py --base-url http://127.0.0.1:18190 --workloads results/wildfire/firebreak/workloads --arm mtp8 --label 128K --out /var/lib/foxfire/runs/cf-w5-r1/f05-128k-mtp8-up/bench.json --draft-log /var/lib/foxfire/runs/cf-w5-r1/f05-128k-mtp8-up/f05-128k-mtp8-up.draft.log --items debugging-128K-0,novel_code-128K-0,repo_copy-128K-0 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 131072 --spec 8 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv nvfp4 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w5-r1/f05-128k-mtp8-up/f05-128k-mtp8-up.draft.log",
+  "duration_s": 101.74,
+  "inputs": {
+    "inputs": [
+      {
+        "bytes": 141159,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+        "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+      },
+      {
+        "bytes": 44442523556,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 225965163,
+        "files": 343,
+        "kind": "tree",
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+        "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+      },
+      {
+        "bytes": 2235,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+        "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+      },
+      {
+        "bytes": 8842,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+        "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+      },
+      {
+        "bytes": 6199,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+        "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+      },
+      {
+        "bytes": 11901,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+        "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+      },
+      {
+        "bytes": 19844,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+        "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+      },
+      {
+        "bytes": 12055,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+        "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+      },
+      {
+        "bytes": 8768,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+        "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+      },
+      {
+        "bytes": 1128,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+        "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+      },
+      {
+        "bytes": 9440,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_bench_client.py",
+        "sha256": "c2e1a27f2f0409acd9e267c82c02e1ca80691eea2e39fb7155685b48cd8de73f"
+      },
+      {
+        "bytes": 37498,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/gen_spec_workloads.py",
+        "sha256": "9cf7bce1f5def72fe9ee1641d0ba0e30bcc39cbe33d84be9b83cf369c04e6900"
+      },
+      {
+        "bytes": 27690,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/workloads.json",
+        "sha256": "af008d31909467fb460ef0c030a7978f2726ab3c3558d8cf7e78ebd8ed84ebb4"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 1168,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/debugging-128K-0.json",
+        "sha256": "e411e54ba516a8df12cd8084cae85f7febe77209d4e7ce6ec00fb5622b3498a3"
+      },
+      {
+        "bytes": 1868,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/novel_code-128K-0.json",
+        "sha256": "7eae3945b3acfa0aea3f5eb8fb918246bd899a4ea2afd98ecb731322d25d774e"
+      },
+      {
+        "bytes": 1888,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/repo_copy-128K-0.json",
+        "sha256": "f442fc4ee89d41547818c698ee9d39f97ea4c4ab99771f2e97150b9fbba957c6"
+      },
+      {
+        "bytes": 13686,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+        "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+      },
+      {
+        "bytes": 19636,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+        "sha256": "384442b1b9aee3c9f42cec9bc955a96e40136fe464932af0bb96252bc8f80065"
+      },
+      {
+        "bytes": 7511,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/serve_stdin.py",
+        "sha256": "90ae1788012909ba5935e95f7b890b448b4e0bde1560fb62bf46e4ae06dbebb7"
+      },
+      {
+        "bytes": 5208,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agreement_parse.py",
+        "sha256": "e111c74c4a94b0a967f6e675ffcdcbff63464986e91e32133eb54b90f9a467c9"
+      },
+      {
+        "bytes": 10826,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/divergence.py",
+        "sha256": "f2eea1d19d551f7c928d4b85dfbfb7c60e75f9b32a79f2a822ae1417bdce5605"
+      },
+      {
+        "bytes": 6382,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/f_gates.py",
+        "sha256": "86974bf91a4519ace069a4b4f3129d3a9f30e7e24e5bfa9cf862ac09a1489f3b"
+      },
+      {
+        "bytes": 247334860,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+        "sha256": "ea49a3af44862129b9afab5594a4eaad4d1d15642985d3ea00ee19222080582a"
+      },
+      {
+        "bytes": 2257,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+        "sha256": "054e07d3067076c1ec2391a530a594892e3366803c46849f45fef6e183ff9109"
+      },
+      {
+        "bytes": 20983015,
+        "files": 189,
+        "kind": "tree",
+        "path": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env",
+        "sha256": "8cf58cc27b02676a8b0a18c819cb7b972c6bc352843a3292d53c20a99bf8b5d8"
+      }
+    ],
+    "plan_sha256": "fbd23bb8f176f3fb38d379448bd665c9c5af42cc3e4a7fd2877e93b38c709211"
+  },
+  "kind": "run",
+  "outcome": "failed",
+  "outputs": {
+    "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-mtp8-up.stderr": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-mtp8-up.stderr"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-mtp8-up.stdout": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-mtp8-up.stdout"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-mtp8-up.stdout.gpu.jsonl": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-mtp8-up.stdout.gpu.jsonl"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-s0-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-s0-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-s0-up.stdout": {
+      "bytes": 70,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-s0-up.stdout",
+      "sha256": "b7754ab7a5e2bb97cea8b10b64c6dc86b949a5491cd0ccd00aad211d317c1277"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-s0-up.stdout.gpu.jsonl": {
+      "bytes": 30960,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-05c-mtp-novel-128k-v1/f05-128k-s0-up.stdout.gpu.jsonl",
+      "sha256": "1318ec45a979654ea0d9ae012dad8f2aa39014337255f01149216bc4cb64fbb6"
+    }
+  },
+  "revisions": {
+    "locks": {
+      "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+      "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+      "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+    },
+    "python": "3.14.10"
+  },
+  "timestamp": "2026-12-05T21:13:37Z"
+}
+```
+
+## Entry 2026-12-05T21:14:08Z (consumption)
+
+```json
+{
+  "authorization_id": "a1a4db8412d54fe8828e243c8657855f",
+  "authorization_timestamp": "2026-12-05T21:10:26Z",
+  "experiment_id": "f-07a-fidelity-v1",
+  "kind": "consumption",
+  "plan_sha256": "fe2f70d5778c98f29fdbf9e6d1d78d3f93d454eb71957c602d9c4a3f6621bd1c",
+  "step": "gpu:f-07a-fidelity-v1",
+  "timestamp": "2026-12-05T21:14:08Z"
+}
+```
+
+## Entry 2026-12-05T21:15:46Z (run)
+
+```json
+{
+  "command": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt --version && /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --version && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f07a-kmid-on-updiag --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w5-r1/home --mkdir /var/lib/foxfire/runs/cf-w5-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag --mkdir /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1 --stdout-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-on-updiag.stdout --stderr-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-on-updiag.stderr --expect experts live in VRAM --expect session is up --expect prompt experts --expect fused flat NVFP4 --expect MMQ|mmq --expect NVFP4|nvfp4 -- /nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys profile --trace=cuda,nvtx,osrt --cuda-graph-trace=node --sample=none --cpuctxsw=none --duration=150 --force-overwrite=true --export=sqlite -o /var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag/f07a-kmid-on-updiag -- /nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt --model /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --tokens-file results/wildfire/firebreak/workloads/novel_code-8K-0.ids --max-context 8192 --kv fp16 --spec 2 --drafter mtp --prefill 256 --greedy --gpu 0 --vram-reserve-mib 1024 --expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof --diag-logits /var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag/logits.f32 --max-new 64 && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f07a-kmid-off-updiag --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w5-r1/home --mkdir /var/lib/foxfire/runs/cf-w5-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag --mkdir /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1 --stdout-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-off-updiag.stdout --stderr-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-off-updiag.stderr --expect experts live in VRAM --expect session is up --expect prompt experts --expect fused flat NVFP4 --expect MMQ|mmq --expect NVFP4|nvfp4 -- /nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys profile --trace=cuda,nvtx,osrt --cuda-graph-trace=node --sample=none --cpuctxsw=none --duration=150 --force-overwrite=true --export=sqlite -o /var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag/f07a-kmid-off-updiag -- /nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt --model /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --tokens-file results/wildfire/firebreak/workloads/novel_code-8K-0.ids --max-context 8192 --kv fp16 --spec 2 --drafter mtp --prefill 256 --greedy --gpu 0 --vram-reserve-mib 1024 --expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof --diag-logits /var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag/logits.f32 --max-new 64 && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f07a-tf-up-w1 --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w5-r1/home --mkdir /var/lib/foxfire/runs/cf-w5-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w1 --mkdir /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1 --stdout-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w1.stdout --stderr-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w1.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/serve_stdin.py --gen GEN 1 temperature=0 score=7667 score_top=256 ppl_t=1 --ids-file results/wildfire/firebreak/workloads/novel_code-8K-0.forced.ids --out-dir /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w1 --timeout 80 --require-done --require-file /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w1/f07a-tf-up-w1.ppl.tsv -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --serve --model /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --max-context 8192 --kv fp16 --prefill 256 --greedy --gpu 0 --vram-reserve-mib 1024 --expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof --ppl-out /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w1/f07a-tf-up-w1.ppl.tsv --drafter mtp && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f07a-tf-up-w4 --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w5-r1/home --mkdir /var/lib/foxfire/runs/cf-w5-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w4 --mkdir /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1 --stdout-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w4.stdout --stderr-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w4.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/serve_stdin.py --gen GEN 1 temperature=0 score=7667 score_top=256 ppl_t=4 --ids-file results/wildfire/firebreak/workloads/novel_code-8K-0.forced.ids --out-dir /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w4 --timeout 80 --require-done --require-file /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w4/f07a-tf-up-w4.ppl.tsv -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --serve --model /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --max-context 8192 --kv fp16 --prefill 256 --greedy --gpu 0 --vram-reserve-mib 1024 --expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof --ppl-out /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w4/f07a-tf-up-w4.ppl.tsv --drafter mtp && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f07a-tf-up-w8 --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w5-r1/home --mkdir /var/lib/foxfire/runs/cf-w5-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w8 --mkdir /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1 --stdout-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w8.stdout --stderr-file /var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w8.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/serve_stdin.py --gen GEN 1 temperature=0 score=7667 score_top=256 ppl_t=8 --ids-file results/wildfire/firebreak/workloads/novel_code-8K-0.forced.ids --out-dir /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w8 --timeout 80 --require-done --require-file /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w8/f07a-tf-up-w8.ppl.tsv -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --serve --model /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --max-context 8192 --kv fp16 --prefill 256 --greedy --gpu 0 --vram-reserve-mib 1024 --expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof --ppl-out /var/lib/foxfire/runs/cf-w5-r1/f07a-tf-up-w8/f07a-tf-up-w8.ppl.tsv --drafter mtp",
+  "duration_s": 98.65,
+  "inputs": {
+    "inputs": [
+      {
+        "bytes": 141159,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+        "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+      },
+      {
+        "bytes": 44442523556,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 225965163,
+        "files": 343,
+        "kind": "tree",
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+        "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+      },
+      {
+        "bytes": 2235,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+        "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+      },
+      {
+        "bytes": 8842,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+        "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+      },
+      {
+        "bytes": 6199,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+        "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+      },
+      {
+        "bytes": 11901,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+        "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+      },
+      {
+        "bytes": 19844,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+        "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+      },
+      {
+        "bytes": 12055,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+        "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+      },
+      {
+        "bytes": 8768,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+        "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+      },
+      {
+        "bytes": 1128,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+        "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+      },
+      {
+        "bytes": 32475,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/novel_code-8K-0.ids",
+        "sha256": "614838423a85160c8b75585b0d76c3d96737c4860cd4200bc5e89d959810b928"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 6421,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/logits_compare.py",
+        "sha256": "9e31dd3577fb2582be3c9e95b6925c492658d2dbfadd81316b23af3e009bdb68"
+      },
+      {
+        "bytes": 33038,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/novel_code-8K-0.forced.ids",
+        "sha256": "a0fd931aff7644024750fba4c6a7b67f0379b7ee91bb40b486a675ecfc9a6378"
+      },
+      {
+        "bytes": 7511,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/serve_stdin.py",
+        "sha256": "90ae1788012909ba5935e95f7b890b448b4e0bde1560fb62bf46e4ae06dbebb7"
+      },
+      {
+        "bytes": 5208,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agreement_parse.py",
+        "sha256": "e111c74c4a94b0a967f6e675ffcdcbff63464986e91e32133eb54b90f9a467c9"
+      },
+      {
+        "bytes": 13686,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+        "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+      },
+      {
+        "bytes": 19636,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+        "sha256": "384442b1b9aee3c9f42cec9bc955a96e40136fe464932af0bb96252bc8f80065"
+      },
+      {
+        "bytes": 10826,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/divergence.py",
+        "sha256": "f2eea1d19d551f7c928d4b85dfbfb7c60e75f9b32a79f2a822ae1417bdce5605"
+      },
+      {
+        "bytes": 6382,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/f_gates.py",
+        "sha256": "86974bf91a4519ace069a4b4f3129d3a9f30e7e24e5bfa9cf862ac09a1489f3b"
+      },
+      {
+        "bytes": 247339012,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+        "sha256": "e0545006c961099c014b5ec1211207cc92333390530cff3d94ef8ecf912f69db"
+      },
+      {
+        "bytes": 2249,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-diag-closure-manifest.txt",
+        "sha256": "061e861f3044302c47b1a11926633a5768b6e6c6d399f7b130d6b22fc85cd48a"
+      },
+      {
+        "bytes": 247334860,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+        "sha256": "ea49a3af44862129b9afab5594a4eaad4d1d15642985d3ea00ee19222080582a"
+      },
+      {
+        "bytes": 2257,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+        "sha256": "054e07d3067076c1ec2391a530a594892e3366803c46849f45fef6e183ff9109"
+      },
+      {
+        "bytes": 1285482920,
+        "files": 3425,
+        "kind": "tree",
+        "path": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+        "sha256": "327953ca5715c42f25fbf725579c3fdf8a75e93e562d18d0291d84994b6bbb1e"
+      }
+    ],
+    "plan_sha256": "fe2f70d5778c98f29fdbf9e6d1d78d3f93d454eb71957c602d9c4a3f6621bd1c"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-off-updiag.stderr": {
+      "bytes": 14247,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-off-updiag.stderr",
+      "sha256": "23be43f81500611015c7e23d4599e50c6087b7b71c0406c301259ad78a7f0f38"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-off-updiag.stdout": {
+      "bytes": 44749,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-off-updiag.stdout",
+      "sha256": "d230fd5c3941dfdb83504bfa7d114e010f4c6e47909a1d01e54f86ecec1c93de"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-off-updiag.stdout.gpu.jsonl": {
+      "bytes": 7259,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-off-updiag.stdout.gpu.jsonl",
+      "sha256": "140294aeebe824a96a0c521ed6a49047f4f32947091b66892400b32c66de9f04"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-on-updiag.stderr": {
+      "bytes": 14246,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-on-updiag.stderr",
+      "sha256": "14675976914eec393b554bebfd6a29429151720918d3e674451ebed6512e4475"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-on-updiag.stdout": {
+      "bytes": 44590,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-on-updiag.stdout",
+      "sha256": "2c833be8c37c4f8c633c8b9eb7edab8b9b85db0eb51ee34d05ee17e497382223"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-on-updiag.stdout.gpu.jsonl": {
+      "bytes": 7273,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-kmid-on-updiag.stdout.gpu.jsonl",
+      "sha256": "df3de34deaaef58bdf3c7e6783a609cba9307097fdb215b8341e3b1b84fd76d1"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w1.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w1.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w1.stdout": {
+      "bytes": 81,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w1.stdout",
+      "sha256": "2f54c54fc6c6d83ad4e3e2ad7cfd799656e50594f4e85e8d55f7f7ac1a1c302f"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w1.stdout.gpu.jsonl": {
+      "bytes": 4645,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w1.stdout.gpu.jsonl",
+      "sha256": "5ab7fe91a100dbf9a3716a17ef833eb3d3704c3fc1f3213c3dea4b8fb99aace0"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w4.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w4.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w4.stdout": {
+      "bytes": 81,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w4.stdout",
+      "sha256": "2f54c54fc6c6d83ad4e3e2ad7cfd799656e50594f4e85e8d55f7f7ac1a1c302f"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w4.stdout.gpu.jsonl": {
+      "bytes": 4488,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w4.stdout.gpu.jsonl",
+      "sha256": "cadec1e4d5d10fa0e3411724c1d9ce0e28f2a1097117f56568e3d953fb777f35"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w8.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w8.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w8.stdout": {
+      "bytes": 81,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w8.stdout",
+      "sha256": "2f54c54fc6c6d83ad4e3e2ad7cfd799656e50594f4e85e8d55f7f7ac1a1c302f"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w8.stdout.gpu.jsonl": {
+      "bytes": 4489,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f-07a-fidelity-v1/f07a-tf-up-w8.stdout.gpu.jsonl",
+      "sha256": "40c5677191258fc62d5ff14f48d9f2bd328a8ef531044cf2bab284ffc8d82a45"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag/f07a-kmid-off-updiag.nsys-rep": {
+      "bytes": 32027511,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag/f07a-kmid-off-updiag.nsys-rep",
+      "sha256": "5de2e6a124d7d42153a248ff1c59cb3cbe614b1f6e40011d0f36652d0c65c6b6"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag/f07a-kmid-off-updiag.sqlite": {
+      "bytes": 105402368,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag/f07a-kmid-off-updiag.sqlite",
+      "sha256": "a34576ffe65e76aa48efed7115e594b36af4df5610a4df99a43d177f72a7c247"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag/logits.f32": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-off-updiag/logits.f32"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag/f07a-kmid-on-updiag.nsys-rep": {
+      "bytes": 31932875,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag/f07a-kmid-on-updiag.nsys-rep",
+      "sha256": "9dfdddf102e4fd0bea37e75b304f32edb0f0fb481ae18e103bfe1efbfb32aab3"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag/f07a-kmid-on-updiag.sqlite": {
+      "bytes": 105164800,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag/f07a-kmid-on-updiag.sqlite",
+      "sha256": "6c8bff95811fbc13a94a71fc605d018c0d5d0af937bb356ec654f10d9acc836b"
+    },
+    "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag/logits.f32": {
+      "kind": "missing",
+      "path": "/var/lib/foxfire/runs/cf-w5-r1/f07a-kmid-on-updiag/logits.f32"
+    }
+  },
+  "revisions": {
+    "locks": {
+      "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+      "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+      "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+    },
+    "python": "3.14.10"
+  },
+  "timestamp": "2026-12-05T21:15:46Z"
+}
+```
+
+## Entry 2026-12-05T21:26:49Z (authorization)
+
+```json
+{
+  "approved_by": "celes (owner)",
+  "auth_id": "bab7148ccec94155bd9068ecd156a865",
+  "experiment_id": "f-06-six-agent-sustained-v1",
+  "kind": "authorization",
+  "note": "FIREBREAK Campaign F window 6; entered by the agent on the owner's explicit instruction (2026-12-05); window 6; manifest=7f6d5086dce140361048b83f0e07af5c5d9ad4f0a31d605e3c78b161a25ba896 archive=c9c991c57526a6d56fd5c9014848b31f161840c99fbaaf8dfa64044e7df1e5e7 controller=d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5 packs=6dd4272a/7782d445 engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72",
+  "plan_sha256": "bf63526bed7938c4a87d2446756e36c2c0dc20dac9fa7587a4028e0ae7002c99",
+  "single_use": true,
+  "step": "gpu:f-06-six-agent-sustained-v1",
+  "timestamp": "2026-12-05T21:26:49Z"
+}
+```
+
+## Entry 2026-12-05T21:27:49Z (consumption)
+
+```json
+{
+  "authorization_id": "bab7148ccec94155bd9068ecd156a865",
+  "authorization_timestamp": "2026-12-05T21:26:49Z",
+  "experiment_id": "f-06-six-agent-sustained-v1",
+  "kind": "consumption",
+  "plan_sha256": "bf63526bed7938c4a87d2446756e36c2c0dc20dac9fa7587a4028e0ae7002c99",
+  "step": "gpu:f-06-six-agent-sustained-v1",
+  "timestamp": "2026-12-05T21:27:49Z"
+}
+```
+
+## Entry 2026-12-05T21:41:59Z (run)
+
+```json
+{
+  "command": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --version && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f06-agents6-s0-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w6-r1/home --mkdir /var/lib/foxfire/runs/cf-w6-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-s0-up --mkdir /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1 --stdout-file /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-s0-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-s0-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/agent_load.py --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-s0-up --agents 6 --seed 20260101 --warmup 30 --measure 240 --drain 30 --draft-log /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-s0-up/f06-agents6-s0-up.draft.log --workloads results/wildfire/firebreak/workloads -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 16384 --spec 0 --prefill 256 --max-running 6 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv nvfp4 && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f06-agents6-mtp2-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w6-r1/home --mkdir /var/lib/foxfire/runs/cf-w6-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-mtp2-up --mkdir /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1 --stdout-file /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp2-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp2-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/agent_load.py --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-mtp2-up --agents 6 --seed 20260101 --warmup 30 --measure 240 --drain 30 --draft-log /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-mtp2-up/f06-agents6-mtp2-up.draft.log --workloads results/wildfire/firebreak/workloads --speculative -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 16384 --spec 2 --prefill 256 --max-running 6 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv nvfp4 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-mtp2-up/f06-agents6-mtp2-up.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f06-agents6-mtp4-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w6-r1/home --mkdir /var/lib/foxfire/runs/cf-w6-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-mtp4-up --mkdir /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1 --stdout-file /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp4-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp4-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/agent_load.py --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-mtp4-up --agents 6 --seed 20260101 --warmup 30 --measure 240 --drain 30 --draft-log /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-mtp4-up/f06-agents6-mtp4-up.draft.log --workloads results/wildfire/firebreak/workloads --speculative -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 16384 --spec 4 --prefill 256 --max-running 6 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv nvfp4 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w6-r1/f06-agents6-mtp4-up/f06-agents6-mtp4-up.draft.log",
+  "duration_s": 849.65,
+  "inputs": {
+    "inputs": [
+      {
+        "bytes": 141159,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+        "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+      },
+      {
+        "bytes": 44442523556,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 225965163,
+        "files": 343,
+        "kind": "tree",
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+        "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+      },
+      {
+        "bytes": 2235,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+        "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+      },
+      {
+        "bytes": 8842,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+        "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+      },
+      {
+        "bytes": 6199,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+        "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+      },
+      {
+        "bytes": 11901,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+        "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+      },
+      {
+        "bytes": 19844,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+        "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+      },
+      {
+        "bytes": 12055,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+        "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+      },
+      {
+        "bytes": 8768,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+        "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+      },
+      {
+        "bytes": 1128,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+        "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+      },
+      {
+        "bytes": 12069,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agent_load.py",
+        "sha256": "60aa16426a681417adfba5b543cb99fc9b5eb3b58ac38c4c0b258585c7cee412"
+      },
+      {
+        "bytes": 9440,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_bench_client.py",
+        "sha256": "c2e1a27f2f0409acd9e267c82c02e1ca80691eea2e39fb7155685b48cd8de73f"
+      },
+      {
+        "bytes": 25117,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/task_eval.py",
+        "sha256": "f4db9172b54a92a775414553ab2e0cd3a74f80c005eada69bd4238227fb1341a"
+      },
+      {
+        "bytes": 27690,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/workloads/workloads.json",
+        "sha256": "af008d31909467fb460ef0c030a7978f2726ab3c3558d8cf7e78ebd8ed84ebb4"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 13686,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+        "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+      },
+      {
+        "bytes": 19636,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+        "sha256": "384442b1b9aee3c9f42cec9bc955a96e40136fe464932af0bb96252bc8f80065"
+      },
+      {
+        "bytes": 7511,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/serve_stdin.py",
+        "sha256": "90ae1788012909ba5935e95f7b890b448b4e0bde1560fb62bf46e4ae06dbebb7"
+      },
+      {
+        "bytes": 5208,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agreement_parse.py",
+        "sha256": "e111c74c4a94b0a967f6e675ffcdcbff63464986e91e32133eb54b90f9a467c9"
+      },
+      {
+        "bytes": 10826,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/divergence.py",
+        "sha256": "f2eea1d19d551f7c928d4b85dfbfb7c60e75f9b32a79f2a822ae1417bdce5605"
+      },
+      {
+        "bytes": 6382,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/f_gates.py",
+        "sha256": "86974bf91a4519ace069a4b4f3129d3a9f30e7e24e5bfa9cf862ac09a1489f3b"
+      },
+      {
+        "bytes": 247334860,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+        "sha256": "ea49a3af44862129b9afab5594a4eaad4d1d15642985d3ea00ee19222080582a"
+      },
+      {
+        "bytes": 2257,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+        "sha256": "054e07d3067076c1ec2391a530a594892e3366803c46849f45fef6e183ff9109"
+      },
+      {
+        "bytes": 20983015,
+        "files": 189,
+        "kind": "tree",
+        "path": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env",
+        "sha256": "8cf58cc27b02676a8b0a18c819cb7b972c6bc352843a3292d53c20a99bf8b5d8"
+      }
+    ],
+    "plan_sha256": "bf63526bed7938c4a87d2446756e36c2c0dc20dac9fa7587a4028e0ae7002c99"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp2-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp2-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp2-up.stdout": {
+      "bytes": 194,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp2-up.stdout",
+      "sha256": "b9589beb0aea6b8864f975fa38f675f70421d64d16c33583bfb3c411f4829e34"
+    },
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp2-up.stdout.gpu.jsonl": {
+      "bytes": 86821,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp2-up.stdout.gpu.jsonl",
+      "sha256": "31613cedef89c0c68be2a33537740af26ad9c75ad73e66e8fe01dce7cebc3d3d"
+    },
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp4-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp4-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp4-up.stdout": {
+      "bytes": 194,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp4-up.stdout",
+      "sha256": "b600837b0e40432522b79c50ada67e0c82fb8ef55b3443e834cbf9963b9811e0"
+    },
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp4-up.stdout.gpu.jsonl": {
+      "bytes": 85687,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-mtp4-up.stdout.gpu.jsonl",
+      "sha256": "745bbf13e1a4d97140915536cc77e3cb090f6871da2198a74757729d65b56d53"
+    },
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-s0-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-s0-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-s0-up.stdout": {
+      "bytes": 189,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-s0-up.stdout",
+      "sha256": "b8ec91b634ea3f9f60cbcf0da802f55c536333f81f74c825f2d23752c9684ce3"
+    },
+    "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-s0-up.stdout.gpu.jsonl": {
+      "bytes": 89361,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w6-r1/f-06-six-agent-sustained-v1/f06-agents6-s0-up.stdout.gpu.jsonl",
+      "sha256": "d00a7ade252ad4c52509b3774439726f047d975e0e6ad6ba9a8922af593125c3"
+    }
+  },
+  "revisions": {
+    "locks": {
+      "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+      "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+      "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+    },
+    "python": "3.14.10"
+  },
+  "timestamp": "2026-12-05T21:41:59Z"
+}
+```
+
+## Entry 2026-12-05T21:44:07Z (authorization)
+
+```json
+{
+  "approved_by": "celes (owner)",
+  "auth_id": "a684d0184e434e2d9ac8ee07cb1bb18a",
+  "experiment_id": "f-07b-task-quality-v1",
+  "kind": "authorization",
+  "note": "FIREBREAK Campaign F window 7; entered by the agent on the owner's explicit instruction (2026-12-05); window 7; manifest=7f6d5086dce140361048b83f0e07af5c5d9ad4f0a31d605e3c78b161a25ba896 archive=c9c991c57526a6d56fd5c9014848b31f161840c99fbaaf8dfa64044e7df1e5e7 controller=d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5 packs=6dd4272a/7782d445 engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72",
+  "plan_sha256": "487b05ead1ba785670efaed60e4f1e232507a55a1c6b626069026e126aa1f27a",
+  "single_use": true,
+  "step": "gpu:f-07b-task-quality-v1",
+  "timestamp": "2026-12-05T21:44:07Z"
+}
+```
+
+## Entry 2026-12-05T21:45:07Z (consumption)
+
+```json
+{
+  "authorization_id": "a684d0184e434e2d9ac8ee07cb1bb18a",
+  "authorization_timestamp": "2026-12-05T21:44:07Z",
+  "experiment_id": "f-07b-task-quality-v1",
+  "kind": "consumption",
+  "plan_sha256": "487b05ead1ba785670efaed60e4f1e232507a55a1c6b626069026e126aa1f27a",
+  "step": "gpu:f-07b-task-quality-v1",
+  "timestamp": "2026-12-05T21:45:07Z"
+}
+```
+
+## Entry 2026-12-05T21:46:29Z (run)
+
+```json
+{
+  "command": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt --version && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f07b-tasks-s0-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w7-r1/home --mkdir /var/lib/foxfire/runs/cf-w7-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w7-r1/f07b-tasks-s0-up --mkdir /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1 --stdout-file /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-s0-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-s0-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/task_eval.py run --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w7-r1/f07b-tasks-s0-up --tasks st-person,st-invoice,st-ticket,tc-weather,tc-stock,tc-event,co-fizz,co-merge,co-roman,co-wordfreq,rt-8k-d25,rt-8k-d75,rt-32k-d25,rt-32k-d75 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 40960 --spec 0 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f07b-tasks-mtp2-up --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w7-r1/home --mkdir /var/lib/foxfire/runs/cf-w7-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w7-r1/f07b-tasks-mtp2-up --mkdir /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1 --stdout-file /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up.stdout --stderr-file /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/task_eval.py run --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w7-r1/f07b-tasks-mtp2-up --tasks st-person,st-invoice,st-ticket,tc-weather,tc-stock,tc-event,co-fizz,co-merge,co-roman,co-wordfreq,rt-8k-d25,rt-8k-d75,rt-32k-d25,rt-32k-d75 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 40960 --spec 2 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv fp16 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w7-r1/f07b-tasks-mtp2-up/f07b-tasks-mtp2-up.draft.log && /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/baseline_harness.py run --step f07b-tasks-mtp2-up-kvnvfp4 --smi-interval 0.5 --mkdir /var/lib/foxfire/runs/cf-w7-r1/home --mkdir /var/lib/foxfire/runs/cf-w7-r1/tmp --mkdir /var/lib/foxfire/runs/cf-w7-r1/f07b-tasks-mtp2-up-kvnvfp4 --mkdir /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1 --stdout-file /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up-kvnvfp4.stdout --stderr-file /var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up-kvnvfp4.stderr -- /nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 tools/wildfire/task_eval.py run --base-url http://127.0.0.1:18190 --out /var/lib/foxfire/runs/cf-w7-r1/f07b-tasks-mtp2-up-kvnvfp4 --tasks st-person,st-invoice,st-ticket,tc-weather,tc-stock,tc-event,co-fizz,co-merge,co-roman,co-wordfreq,rt-8k-d25,rt-8k-d75,rt-32k-d25,rt-32k-d75 -- /nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt serve /var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt --python /nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env/bin/python3 --port 18190 --max-context 40960 --spec 2 --prefill 256 --max-running 1 --gpu 0 --vram-reserve-mib 1024 --expert-profile /var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof --kv nvfp4 --drafter mtp --draft-log /var/lib/foxfire/runs/cf-w7-r1/f07b-tasks-mtp2-up-kvnvfp4/f07b-tasks-mtp2-up-kvnvfp4.draft.log",
+  "duration_s": 81.23,
+  "inputs": {
+    "inputs": [
+      {
+        "bytes": 141159,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/prompts.json",
+        "sha256": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1"
+      },
+      {
+        "bytes": 44442523556,
+        "kind": "file",
+        "path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+        "sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 225965163,
+        "files": 343,
+        "kind": "tree",
+        "path": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+        "sha256": "36c6140817042cdd4487e3a0a370e0522e4243b685ee0b4c62dd3f5bce47265e"
+      },
+      {
+        "bytes": 2235,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/closure-manifest.txt",
+        "sha256": "2aefbff0490f1ac68ec53d06a78d0fa24ce3a03b87b052b3608b1af0026b0ec3"
+      },
+      {
+        "bytes": 8842,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/fl_step.py",
+        "sha256": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1"
+      },
+      {
+        "bytes": 6199,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/serve_probe.py",
+        "sha256": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9"
+      },
+      {
+        "bytes": 11901,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/firstlight/validate.py",
+        "sha256": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5"
+      },
+      {
+        "bytes": 19844,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/executor.py",
+        "sha256": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151"
+      },
+      {
+        "bytes": 12055,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/experiments.py",
+        "sha256": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1"
+      },
+      {
+        "bytes": 8768,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/quantize/ledger.py",
+        "sha256": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba"
+      },
+      {
+        "bytes": 1128,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/foxfire_env.py",
+        "sha256": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d"
+      },
+      {
+        "bytes": 25117,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/task_eval.py",
+        "sha256": "f4db9172b54a92a775414553ab2e0cd3a74f80c005eada69bd4238227fb1341a"
+      },
+      {
+        "bytes": 1249,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/firebreak/f07-task-subset.json",
+        "sha256": "f2d767f2af1b49625bdb31b24fc54c94a75cf2da6a9db5d0f52712b2d8a74a72"
+      },
+      {
+        "bytes": 81940,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+        "sha256": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02"
+      },
+      {
+        "bytes": 13686,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/baseline_harness.py",
+        "sha256": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a"
+      },
+      {
+        "bytes": 19636,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/spec_counters.py",
+        "sha256": "384442b1b9aee3c9f42cec9bc955a96e40136fe464932af0bb96252bc8f80065"
+      },
+      {
+        "bytes": 7511,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/serve_stdin.py",
+        "sha256": "90ae1788012909ba5935e95f7b890b448b4e0bde1560fb62bf46e4ae06dbebb7"
+      },
+      {
+        "bytes": 5208,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/agreement_parse.py",
+        "sha256": "e111c74c4a94b0a967f6e675ffcdcbff63464986e91e32133eb54b90f9a467c9"
+      },
+      {
+        "bytes": 10826,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/divergence.py",
+        "sha256": "f2eea1d19d551f7c928d4b85dfbfb7c60e75f9b32a79f2a822ae1417bdce5605"
+      },
+      {
+        "bytes": 6382,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/tools/wildfire/f_gates.py",
+        "sha256": "86974bf91a4519ace069a4b4f3129d3a9f30e7e24e5bfa9cf862ac09a1489f3b"
+      },
+      {
+        "bytes": 247334860,
+        "files": 361,
+        "kind": "tree",
+        "path": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+        "sha256": "ea49a3af44862129b9afab5594a4eaad4d1d15642985d3ea00ee19222080582a"
+      },
+      {
+        "bytes": 2257,
+        "kind": "file",
+        "path": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+        "sha256": "054e07d3067076c1ec2391a530a594892e3366803c46849f45fef6e183ff9109"
+      },
+      {
+        "bytes": 20983015,
+        "files": 189,
+        "kind": "tree",
+        "path": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env",
+        "sha256": "8cf58cc27b02676a8b0a18c819cb7b972c6bc352843a3292d53c20a99bf8b5d8"
+      }
+    ],
+    "plan_sha256": "487b05ead1ba785670efaed60e4f1e232507a55a1c6b626069026e126aa1f27a"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up-kvnvfp4.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up-kvnvfp4.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up-kvnvfp4.stdout": {
+      "bytes": 195,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up-kvnvfp4.stdout",
+      "sha256": "213ef39cef0a068d4df6261cbb4529b8ab07080cd9b33441738fb96854a92d64"
+    },
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up-kvnvfp4.stdout.gpu.jsonl": {
+      "bytes": 6928,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up-kvnvfp4.stdout.gpu.jsonl",
+      "sha256": "faff18d64dedd275ac2504b94a8d9167312489b9a713f2fc6f3c650ebb6fe5f9"
+    },
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up.stdout": {
+      "bytes": 195,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up.stdout",
+      "sha256": "213ef39cef0a068d4df6261cbb4529b8ab07080cd9b33441738fb96854a92d64"
+    },
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up.stdout.gpu.jsonl": {
+      "bytes": 6774,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-mtp2-up.stdout.gpu.jsonl",
+      "sha256": "e85446d42f85ac537257b49a8562ed4ed97fc55f762de04acdc04b93adae2902"
+    },
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-s0-up.stderr": {
+      "bytes": 0,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-s0-up.stderr",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-s0-up.stdout": {
+      "bytes": 195,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-s0-up.stdout",
+      "sha256": "213ef39cef0a068d4df6261cbb4529b8ab07080cd9b33441738fb96854a92d64"
+    },
+    "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-s0-up.stdout.gpu.jsonl": {
+      "bytes": 10627,
+      "kind": "file",
+      "path": "/var/lib/foxfire/runs/cf-w7-r1/f-07b-task-quality-v1/f07b-tasks-s0-up.stdout.gpu.jsonl",
+      "sha256": "912f77c3d82b000eb00317df00198b5d189d4fb1b1c74f7e5f7da22bfffbe654"
+    }
+  },
+  "revisions": {
+    "locks": {
+      "pins/basalt.lock": "5b274d5255a9f67d5b1a5ac03db775e092c033e7fe96105d75f06240be77c16f",
+      "pins/foxfire-candidate.lock": "9dfe2a704e8ee22b1bfe49609c72750959b54a3a31f6cb1767546785cba0d9ce",
+      "pins/radixark-repro.lock": "a539696266b43d84999b3adfa620da3c7493a250eb32ae177d363e2d033aca9d"
+    },
+    "python": "3.14.10"
+  },
+  "timestamp": "2026-12-05T21:46:29Z"
+}
+```
