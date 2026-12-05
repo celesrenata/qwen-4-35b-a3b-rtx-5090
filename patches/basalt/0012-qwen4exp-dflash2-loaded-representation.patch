@@ -1,0 +1,269 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 0d280e9e..6b15662a 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -227,6 +227,11 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_dflash2_checks_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(qwen4exp_dflash2_checks_test PRIVATE model_file artifact warnings)
+   basalt_cpu_test(NAME qwen4exp_dflash2_checks_test COMMAND qwen4exp_dflash2_checks_test)
++  # the representation lines the DFlash 2 loader prints and the check that it loaded what --dflash2-weights asked for (host only)
++  add_executable(qwen4exp_dflash2_report_test tests/models/qwen4exp/dflash2_report_test.cpp)
++  target_include_directories(qwen4exp_dflash2_report_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_dflash2_report_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_dflash2_report_test COMMAND qwen4exp_dflash2_report_test)
+ endif()
+ endif()
+ 
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2.hpp b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+index 50da59f7..daa2cdd0 100644
+--- a/include/basalt/models/qwen4exp/decode/dflash2.hpp
++++ b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+@@ -19,6 +19,7 @@
+ 
+ #include "basalt/core/model_file.hpp"
+ #include "basalt/kernels/window_gemm.hpp"
++#include "basalt/models/qwen4exp/decode/dflash2_report.hpp"
+ #include "basalt/models/qwen4exp/decode/layout.hpp"
+ 
+ #include <cuda_runtime.h>
+@@ -69,6 +70,8 @@ public:
+     /// The target's head (Q8_0 rows the native MMVQ takes) and its vocabulary.
+     bool bind(const NativeHead* head, int64_t n_vocab, std::string& err);
+     bool on() const { return loaded_; }
++    /// What `load` loaded, by representation (valid after a successful load); the line it logged is `dflash2_weights_line` of it.
++    const Dflash2LoadReport& load_report() const { return report_; }
+     const Dflash2Config& config() const { return c_; }
+     int drafts() const { return c_.block - 1; }
+ 
+@@ -119,6 +122,9 @@ private:
+     std::vector<void*> allocs_;
+     uint8_t* w_ = nullptr;   // BF16 weights: the section's bytes on the device
+     bool loaded_ = false;
++    Dflash2LoadReport report_;
++    bool count_weights_ = false, dispatch_logged_ = false;
++    uint64_t weight_bytes_ = 0;
+     kernels::wgemm::Format big_ = kernels::wgemm::Format::Bf16;    // q, k, v, o, gate, up, down
+     kernels::wgemm::Format small_ = kernels::wgemm::Format::Bf16;  // fc and the convolutions
+     Mat fc_;
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2_report.hpp b/include/basalt/models/qwen4exp/decode/dflash2_report.hpp
+new file mode 100644
+index 00000000..0f43c82d
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/decode/dflash2_report.hpp
+@@ -0,0 +1,51 @@
++// include/basalt/models/qwen4exp/decode/dflash2_report.hpp - what the DFlash 2 loader says about the weights it actually loaded,
++// and the check that it loaded what --dflash2-weights asked for (host only; the formatting and the check, no device types).
++//
++// The lines are parsed by tools/wildfire/dflash2_repr_check.py:
++//   dflash2: weights requested=R loaded=L big=B small=S tensors bf16=n q8=n nvfp4=n section_bytes=N device_weight_bytes=N
++//   dflash2: dispatch big=B small=S selector=bf16
++// BF16 is silent in the unpatched engine and the default of --dflash2-weights is nvfp4 (options.hpp), so a run that names no
++// precision rounds its projections without any line saying BF16; these lines make either representation positive evidence.
++#pragma once
++#include <cstdint>
++#include <cstdio>
++#include <string>
++namespace basalt::core {
++struct Dflash2LoadReport {
++    std::string requested;   ///< "bf16" or "nvfp4": what --dflash2-weights said (or defaulted to)
++    std::string big, small;  ///< the formats of q k v o gate up down and of fc and the convolutions: bf16, nvfp4, q8
++    int layers = 0;
++    int n_bf16 = 0, n_q8 = 0, n_nvfp4 = 0;   ///< tensors by the representation they were loaded in
++    uint64_t section_bytes = 0, device_weight_bytes = 0;
++    /// What the tensors say they are: nvfp4 when any projection was rounded to NVFP4, q8 when only Q8 planes were made, else bf16.
++    std::string loaded() const { return n_nvfp4 > 0 ? "nvfp4" : n_q8 > 0 ? "q8" : "bf16"; }
++};
++inline std::string dflash2_weights_line(const Dflash2LoadReport& r) {
++    char b[512];
++    std::snprintf(b, sizeof b,
++                  "dflash2: weights requested=%s loaded=%s big=%s small=%s tensors bf16=%d q8=%d nvfp4=%d section_bytes=%llu "
++                  "device_weight_bytes=%llu",
++                  r.requested.c_str(), r.loaded().c_str(), r.big.c_str(), r.small.c_str(), r.n_bf16, r.n_q8, r.n_nvfp4,
++                  (unsigned long long) r.section_bytes, (unsigned long long) r.device_weight_bytes);
++    return b;
++}
++inline std::string dflash2_dispatch_line(const std::string& big, const std::string& small) {
++    return "dflash2: dispatch big=" + big + " small=" + small + " selector=bf16";
++}
++/// Empty when what was loaded is what was requested; else the reason. A drafter has 6 tensors besides its layers' 15 each;
++/// the 7 projections of each layer are the "big" ones, fc and the two convolution projections of each layer the "small" ones.
++inline std::string dflash2_report_problem(const Dflash2LoadReport& r) {
++    if (r.requested != "bf16" && r.requested != "nvfp4") return "the requested precision is neither bf16 nor nvfp4";
++    const int total = 6 + 15 * r.layers;
++    if (r.n_bf16 + r.n_q8 + r.n_nvfp4 != total) return "the tensors counted (" + std::to_string(r.n_bf16 + r.n_q8 + r.n_nvfp4) + ") are not the drafter's " + std::to_string(total);
++    if (r.requested == "bf16") {
++        if (r.big != "bf16" || r.small != "bf16") return "--dflash2-weights bf16 but the formats are big=" + r.big + " small=" + r.small;
++        if (r.n_q8 != 0 || r.n_nvfp4 != 0) return "--dflash2-weights bf16 but " + std::to_string(r.n_q8 + r.n_nvfp4) + " tensors were rounded";
++        if (r.device_weight_bytes < r.section_bytes) return "--dflash2-weights bf16 but the device holds fewer bytes than the section";
++        return "";
++    }
++    if (r.big != "nvfp4" || r.small != "q8") return "--dflash2-weights nvfp4 but the formats are big=" + r.big + " small=" + r.small;
++    if (r.n_nvfp4 != 7 * r.layers || r.n_q8 != 1 + 2 * r.layers) return "--dflash2-weights nvfp4 but nvfp4=" + std::to_string(r.n_nvfp4) + " q8=" + std::to_string(r.n_q8) + " tensors";
++    return "";
++}
++}  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/dflash2.cpp b/src/models/qwen4exp/decode/dflash2.cpp
+index 68dca0c0..6f0e9b1c 100644
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -152,6 +152,11 @@ Dflash2Drafter::~Dflash2Drafter() {
+     if (own_) cudaStreamDestroy(own_);
+ }
+ 
++namespace {
++const char* format_name(wg::Format f) {
++    return f == wg::Format::Bf16 ? "bf16" : f == wg::Format::Nvfp4 ? "nvfp4" : f == wg::Format::Q8 ? "q8" : "other";
++}
++}  // namespace
+ void* Dflash2Drafter::dev(size_t bytes, bool& ok) {
+     void* p = nullptr;
+     if (!ok || cudaMalloc(&p, std::max<size_t>(bytes, 16)) != cudaSuccess) {
+@@ -160,6 +165,7 @@ void* Dflash2Drafter::dev(size_t bytes, bool& ok) {
+         return nullptr;
+     }
+     allocs_.push_back(p);
++    if (count_weights_) weight_bytes_ += std::max<size_t>(bytes, 16);
+     return p;
+ }
+ 
+@@ -213,6 +219,12 @@ bool Dflash2Drafter::load(const FileRange& section, const Json& meta, const Mode
+     n_embd_ = g.n_embd;
+     const int64_t N = n_embd_, AQ = (int64_t) c_.n_head * c_.head_dim, KV = (int64_t) c_.n_kv * c_.head_dim;
+     const int NT = (int) c_.targets.size();
++    report_ = Dflash2LoadReport();
++    report_.requested = wf == Dflash2Weights::Nvfp4 ? "nvfp4" : "bf16";
++    report_.layers = c_.layers;
++    report_.section_bytes = section.bytes;
++    weight_bytes_ = 0;
++    count_weights_ = true;   // the weights' own device bytes, until the rings are allocated
+     big_ = wf == Dflash2Weights::Nvfp4 ? wg::Format::Nvfp4 : wg::Format::Bf16;
+     small_ = wf == Dflash2Weights::Nvfp4 ? wg::Format::Q8 : wg::Format::Bf16;
+     // BF16: the section's bytes, as they are, to the device; rounded: each tensor on its own
+@@ -236,6 +248,7 @@ bool Dflash2Drafter::load(const FileRange& section, const Json& meta, const Mode
+     auto bf = [&](const std::string& name, int64_t elems) -> const uint16_t* {
+         uint64_t off = 0;
+         if (!find(name, elems, off)) return nullptr;
++        ++report_.n_bf16;
+         if (w_ != nullptr) return (const uint16_t*) (w_ + off);
+         void* d = dev((size_t) elems * 2, ok);
+         if (!ok || cudaMemcpy(d, host.data() + off, (size_t) elems * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
+@@ -290,11 +303,14 @@ bool Dflash2Drafter::load(const FileRange& section, const Json& meta, const Mode
+         }
+         m.w = (const uint8_t*) d;
+         m.scale = sc;
++        if (f == wg::Format::Nvfp4) ++report_.n_nvfp4;
++        else ++report_.n_q8;
+         return m;
+     };
+     auto f32 = [&](const std::string& name, int64_t elems) -> float* {
+         uint64_t off = 0;
+         if (!find(name, elems, off)) return nullptr;
++        ++report_.n_bf16;
+         std::vector<float> v((size_t) elems);
+         const uint16_t* src = (const uint16_t*) (host.data() + off);
+         for (int64_t i = 0; i < elems; ++i) v[(size_t) i] = bf16_to_f32(src[i]);
+@@ -338,6 +354,16 @@ bool Dflash2Drafter::load(const FileRange& section, const Json& meta, const Mode
+         D.base_f = f32(p + "mlp_conv.base_kernel", 4 * N);
+     }
+     if (!err.empty()) return false;
++    count_weights_ = false;
++    report_.big = format_name(big_);
++    report_.small = format_name(small_);
++    report_.device_weight_bytes = weight_bytes_;
++    // FIREBREAK: the representation is checked against the request, not assumed, and logged for either precision
++    if (const std::string problem = dflash2_report_problem(report_); !problem.empty()) {
++        err = "dflash2: " + problem;
++        return false;
++    }
++    basalt::log::info("basalt generate", "%s", dflash2_weights_line(report_).c_str());
+     host.clear();
+     host.shrink_to_fit();
+     if (q8d != nullptr) {
+@@ -556,6 +582,10 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+         err = "dflash2: a draft for a session the drafter does not hold";
+         return false;
+     }
++    if (!dispatch_logged_) {   // the formats the window gemm below is called with, once
++        dispatch_logged_ = true;
++        basalt::log::info("basalt generate", "%s", dflash2_dispatch_line(format_name(big_), format_name(small_)).c_str());
++    }
+     const auto t0 = std::chrono::steady_clock::now();
+     const int B = c_.block, D1 = B - 1;
+     const int64_t N = n_embd_, AQ = (int64_t) c_.n_head * c_.head_dim, KV = (int64_t) c_.n_kv * c_.head_dim;
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 2f3960b5..307705d6 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -70,6 +70,11 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+         if (o.drafter == "dflash2" && !block)
+             return fatal_start_error(o.model + (srcs.dflash2.empty() ? " has no dflash2 section" : ": --drafter dflash2 runs without a layer split"));
+         if (o.drafter == "mtp" && !has_mtp) return fatal_start_error(o.model + " has no MTP drafter");
++        // FIREBREAK: the generate decode loop (load/decode.cpp) drafts with the MTP only (`use_mtp = !o.mtp.empty()`) and fills every other
++        // window slot with token 0; only the serve engine drives the block drafter. A generate run that loaded it would verify empty windows.
++        if (block && !o.serve && (!o.spec_given || o.spec >= 2))
++            return fatal_start_error("--drafter dflash2 runs with --serve: the generate decode loop drafts with the MTP only, so it would "
++                                     "verify windows of token-0 drafts (use --drafter mtp, or --spec 0 for no speculation)");
+         if (block) o.dflash2 = o.model;
+         else if (has_mtp) o.mtp = o.model;
+         // the expert profile: the one --expert-profile names, else the engine's for this model when it has one
+diff --git a/tests/models/qwen4exp/dflash2_report_test.cpp b/tests/models/qwen4exp/dflash2_report_test.cpp
+new file mode 100644
+index 00000000..a70cd82b
+--- /dev/null
++++ b/tests/models/qwen4exp/dflash2_report_test.cpp
+@@ -0,0 +1,55 @@
++// tests/models/qwen4exp/dflash2_report_test.cpp - the DFlash 2 loader's representation lines and the check that what was loaded is
++// what --dflash2-weights asked for (host only). The line texts are golden: tools/wildfire/dflash2_repr_check.py parses them.
++#include "basalt/models/qwen4exp/decode/dflash2_report.hpp"
++#include <cstdio>
++#include <string>
++using namespace basalt::core;
++static int failures = 0;
++static void check(bool ok, const char* what) {
++    std::printf("%s   %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) ++failures;
++}
++static Dflash2LoadReport bf16() {
++    Dflash2LoadReport r;
++    r.requested = "bf16", r.big = "bf16", r.small = "bf16", r.layers = 5, r.n_bf16 = 81, r.section_bytes = 790326352, r.device_weight_bytes = 790900000;
++    return r;
++}
++static Dflash2LoadReport nvfp4() {
++    Dflash2LoadReport r;
++    r.requested = "nvfp4", r.big = "nvfp4", r.small = "q8", r.layers = 5, r.n_bf16 = 35, r.n_q8 = 11, r.n_nvfp4 = 35;
++    r.section_bytes = 790326352, r.device_weight_bytes = 422000000;
++    return r;
++}
++int main() {
++    check(dflash2_weights_line(bf16()) == "dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16 tensors bf16=81 q8=0 nvfp4=0 "
++                                         "section_bytes=790326352 device_weight_bytes=790900000",
++          "the BF16 line, golden");
++    check(dflash2_weights_line(nvfp4()) == "dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8 tensors bf16=35 q8=11 nvfp4=35 "
++                                          "section_bytes=790326352 device_weight_bytes=422000000",
++          "the NVFP4 line, golden");
++    check(dflash2_dispatch_line("bf16", "bf16") == "dflash2: dispatch big=bf16 small=bf16 selector=bf16", "the dispatch line, golden");
++    check(dflash2_report_problem(bf16()).empty() && dflash2_report_problem(nvfp4()).empty(), "both consistent reports pass");
++    Dflash2LoadReport a = bf16();
++    a.n_nvfp4 = 35, a.n_bf16 = 46;
++    check(!dflash2_report_problem(a).empty() && a.loaded() == "nvfp4", "BF16 requested, tensors rounded: refused");
++    a = bf16();
++    a.big = "nvfp4";
++    check(!dflash2_report_problem(a).empty(), "BF16 requested, big format nvfp4: refused");
++    a = bf16();
++    a.device_weight_bytes = 421686352;
++    check(!dflash2_report_problem(a).empty(), "BF16 requested, fewer device bytes than the section: refused");
++    a = nvfp4();
++    a.n_nvfp4 = 34, a.n_bf16 = 36;
++    check(!dflash2_report_problem(a).empty(), "NVFP4 requested, one projection left in BF16: refused");
++    a = nvfp4();
++    a.small = "bf16";
++    check(!dflash2_report_problem(a).empty(), "NVFP4 requested, fc in BF16: refused");
++    a = bf16();
++    a.n_bf16 = 80;
++    check(!dflash2_report_problem(a).empty(), "a tensor missing from the count: refused");
++    a = bf16();
++    a.requested = "fp8";
++    check(!dflash2_report_problem(a).empty(), "an unknown request: refused");
++    if (failures != 0) std::printf("%d FAILED\n", failures);
++    return failures == 0 ? 0 : 1;
++}

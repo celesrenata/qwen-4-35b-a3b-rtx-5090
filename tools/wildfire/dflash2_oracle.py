@@ -3,6 +3,7 @@
   dflash2_oracle.py fixtures --out DIR [--rows C] [--seed S] [--tap-rms R]
   dflash2_oracle.py forward  --fixture DIR [--out DIR] [--weights work/dflash2] [--target-dir work/models/radixark-nvfp4] [--float64]
   dflash2_oracle.py compare  --dump DIR [--tol 0.0078125]       oracle on a 0014 feature-dump call directory against the engine's stages
+  dflash2_oracle.py attach-target --dump DIR --proposal-log FILE   put the verifier's rows of the window that checked this draft into meta.json
   dflash2_oracle.py replay-defs --dump DIR                      first proposals on each candidate feature definition vs target rows
   dflash2_oracle.py sensitivity --fixture DIR [--levels ...]    top-1 stability of the first proposal under tap noise
   dflash2_oracle.py selfcheck --out JSON                        fixtures, forward twice, float32 vs float64, sensitivity, on the real weights
@@ -444,10 +445,41 @@ def compare_dump(dr, tt, dump, tol=TOL_DEFAULT):
     return rep
 
 
+def derive_defs(taps_engine, eps=1e-6):
+    """Candidate feature definitions computable from the engine's own taps: `mixed_rmsnorm` is each tap row RMS-normalised without weight
+    (the read's mixed rows as a layer's input norm would see them). The stream-mean definition needs the hyper-connection streams and is
+    not derivable here."""
+    t = taps_engine.astype(np.float64)
+    return {"mixed_rmsnorm": (t / np.sqrt((t * t).mean(axis=-1, keepdims=True) + eps)).astype(np.float32)}
+
+
+def attach_target(dump, proposal_log):
+    """meta.json gets target_rows / sampled from the proposal-log window that verified this call's draft: same position and anchor, and
+    the same proposals (the window verifies exactly what the drafter proposed, unless prompt lookup replaced them: then it is not attached)."""
+    d = pathlib.Path(dump)
+    meta = json.loads((d / "meta.json").read_text())
+    hit = None
+    for line in pathlib.Path(proposal_log).read_text().splitlines():
+        if not line.strip():
+            continue
+        r = json.loads(line)
+        if r.get("pos") == meta["anchor_pos"] and r.get("anchor") == meta["anchor"] and r.get("proposals", [])[:len(meta["proposals"])] == meta["proposals"][:len(r.get("proposals", []))]:
+            hit = r
+            break
+    if hit is None:
+        return False
+    meta["target_rows"], meta["sampled"], meta["verified_by_window"] = hit["target_rows"], hit["sampled"], hit["window"]
+    (d / "meta.json").write_text(json.dumps(meta, indent=1) + "\n")
+    return True
+
+
 def replay_defs(dr, tt, dump):
     """First drafts on every candidate feature definition in the dump, against the target's argmax rows of the verifying window."""
     meta, taps, _ = load_dump(dump)
     target = meta["target_rows"]
+    taps = dict(taps)
+    for k, v in derive_defs(taps["engine"]).items():
+        taps.setdefault(k, v)
     out = {}
     for name, t in taps.items():
         fx = {"taps": t, "ctx_pos": np.array(meta["ctx_positions"]), "anchor": np.array(meta["anchor"])}
@@ -504,7 +536,7 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     root = pathlib.Path(__file__).resolve().parents[2]
-    for n in ("fixtures", "forward", "compare", "replay-defs", "sensitivity", "shift-scan", "selfcheck"):
+    for n in ("fixtures", "forward", "compare", "replay-defs", "attach-target", "sensitivity", "shift-scan", "selfcheck"):
         s = sub.add_parser(n)
         s.add_argument("--weights", default=str(root / "work" / "dflash2"))
         s.add_argument("--target-dir", default=str(root / "work" / "models" / "radixark-nvfp4"))
@@ -519,6 +551,7 @@ def main(argv):
         s.add_argument("--levels", default="0.01,0.03,0.1,0.3")
         s.add_argument("--trials", type=int, default=4)
         s.add_argument("--proposals")
+        s.add_argument("--proposal-log")
         s.add_argument("--target")
     a = ap.parse_args(argv)
     dtype = np.float64 if a.float64 else np.float32
@@ -532,6 +565,10 @@ def main(argv):
         save_fixture(make_fixture(cfg, a.rows, a.seed, a.tap_rms), a.out)
         print(f"fixtures: wrote {a.out}")
         return 0
+    if a.cmd == "attach-target":
+        ok = attach_target(a.dump, a.proposal_log)
+        print("attached" if ok else "no window in the proposal log verified this draft")
+        return 0 if ok else 1
     if a.cmd == "selfcheck":
         return selfcheck(a)
     dr, tt = load_world(a, dtype)

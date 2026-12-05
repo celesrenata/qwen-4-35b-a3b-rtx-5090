@@ -352,10 +352,54 @@ def test_replay_defs_scores_each_candidate_definition_against_the_target_rows(tm
     other = (fx["taps"] * 3.0 + 1.0).astype(np.float32)
     write_dump(tmp_path, dr, tt, fx, defs={"stream_mean": other}, target_rows=p + [0])
     res = do.replay_defs(dr, tt, tmp_path)
-    assert set(res) == {"engine", "stream_mean"}
+    assert set(res) == {"engine", "stream_mean", "mixed_rmsnorm"}
     assert res["engine"]["agree"] == 3 and res["engine"]["first_matches"]       # the target rows were set to the engine definition's drafts
     assert res["stream_mean"]["agree"] < 3
     assert res["engine"]["shift_scan"][0]["agree"] == 3
+
+
+def test_replay_derives_the_rmsnorm_definition_and_attach_target_matches_by_position_and_anchor(tmp_path):
+    dr, e, h = tiny()
+    tt = FakeTables(e, h)
+    fx = do.make_fixture(CFG, rows=6, seed=3, p0=20)
+    p = write_dump(tmp_path, dr, tt, fx)
+    meta = json.loads((tmp_path / "meta.json").read_text())
+    meta.update(anchor_pos=int(fx["block_pos"][0]), proposals=p)
+    del meta["target_rows"]
+    (tmp_path / "meta.json").write_text(json.dumps(meta))
+    log = tmp_path / "p.jsonl"
+    other = {"window": 1, "pos": 999, "anchor": meta["anchor"], "proposals": p, "target_rows": [0] * 4, "sampled": [0] * 4}
+    mine = {"window": 2, "pos": meta["anchor_pos"], "anchor": meta["anchor"], "proposals": p + [1], "target_rows": p + [7, 8], "sampled": p + [7, 8]}
+    log.write_text(json.dumps(other) + "\n" + json.dumps(mine) + "\n")
+    assert do.attach_target(tmp_path, log)
+    meta = json.loads((tmp_path / "meta.json").read_text())
+    assert meta["target_rows"] == p + [7, 8] and meta["verified_by_window"] == 2
+    res = do.replay_defs(dr, tt, tmp_path)
+    assert set(res) == {"engine", "mixed_rmsnorm"} and res["engine"]["agree"] == 3
+    log.write_text(json.dumps(other) + "\n")
+    assert not do.attach_target(tmp_path, log)
+
+
+def test_derived_rmsnorm_rows_have_unit_rms():
+    t = np.random.default_rng(0).standard_normal((4, 2, 32)).astype(np.float32) * 50
+    d = do.derive_defs(t)["mixed_rmsnorm"]
+    assert np.allclose(np.sqrt((d.astype(np.float64) ** 2).mean(-1)), 1.0, atol=1e-4)
+
+
+def test_npy_header_literal_of_patch_0014_is_readable_by_numpy(tmp_path):
+    # the bytes dflash2_report_test.cpp asserts npy_header_f32({2, 3}) produces, followed by six floats
+    def pad(d):   # to the next multiple of 64 bytes counting the 10-byte prefix and the newline, as NumPy and the engine do
+        total = -(-(10 + len(d) + 1) // 64) * 64
+        return d + " " * (total - 10 - len(d) - 1) + "\n"
+    d = pad("{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }")
+    blob = b"\x93NUMPY\x01\x00" + len(d).to_bytes(2, "little") + d.encode() + np.arange(1, 7, dtype="<f4").tobytes()
+    assert (len(blob) - 24) % 64 == 0
+    f = tmp_path / "a.npy"
+    f.write_bytes(blob)
+    assert np.load(f).tolist() == [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
+    d1 = pad("{'descr': '<f4', 'fortran_order': False, 'shape': (5,), }")
+    f.write_bytes(b"\x93NUMPY\x01\x00" + len(d1).to_bytes(2, "little") + d1.encode() + np.zeros(5, dtype="<f4").tobytes())
+    assert np.load(f).shape == (5,)
 
 
 # ---- the real weights -------------------------------------------------------------------------------------------------------
