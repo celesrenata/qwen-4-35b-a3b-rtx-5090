@@ -1,0 +1,35 @@
+diff --git a/src/models/qwen4exp/prefill/expert_stream.cpp b/src/models/qwen4exp/prefill/expert_stream.cpp
+index a449c7d..050c017 100644
+--- a/src/models/qwen4exp/prefill/expert_stream.cpp
++++ b/src/models/qwen4exp/prefill/expert_stream.cpp
+@@ -95,7 +95,7 @@ bool Prefill::Run::Chunk::Experts::Group::stage_one(size_t j) {
+ }
+ 
+ bool Prefill::Run::Chunk::Experts::Group::walk() {
+-    if (cpu_maybe) cudaEventRecord(m.cpu_gev[0], m.cs);
++    if (cpu_maybe && n_cpu > 0) cudaEventRecord(m.cpu_gev[0], m.cs);   // the events exist only once cpu_download ran
+     for (int i = 0; i < DQ; ++i) m.dq_of[i] = -1;   // the ring's contents are this layer's
+     if (!stream_all) {
+         size_t staged = 0;
+diff --git a/src/models/qwen4exp/prefill/routing.cpp b/src/models/qwen4exp/prefill/routing.cpp
+index 4272a4a..78fa2b0 100644
+--- a/src/models/qwen4exp/prefill/routing.cpp
++++ b/src/models/qwen4exp/prefill/routing.cpp
+@@ -59,8 +59,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
+     if (grp_mapped) copy_i32(m.grp_dev, m.ids, T * K, m.cs);
+     else cudaMemcpyAsync(m.ids_host.data(), m.ids, (size_t) T * K * 4, cudaMemcpyDeviceToHost, m.cs);
+     // CPU share (small chunks, experts with a host copy): the layer's activations go to the host on
+-    // their own stream while the routing is read
+-    if (!cpu_download()) return false;
++    // their own stream, but only once the share is known to be non-empty (cpu_select below, n_cpu > 0)
+     // a stall here is the GPU (this layer's attention and router, or the previous layer's
+     // work), not the host: the watchdog's report says so (only its text changes)
+     core::progress_at("reading the prompt (batched): waiting for the GPU (attention, router) at layer",
+@@ -96,6 +95,7 @@ bool Prefill::Run::Chunk::Experts::Group::group() {
+         rows_local = T * K - rows_peer;
+     }
+     cpu_select();
++    if (n_cpu > 0 && !cpu_download()) return false;   // WILDFIRE GHOSTWIRE: the copy only when a CPU expert reads it
+     {
+         int32_t r = 0;
+         for (int32_t e = 0; e < m.g->n_expert; ++e)
