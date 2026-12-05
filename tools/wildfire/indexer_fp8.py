@@ -52,12 +52,14 @@ def quantize_rows(k, mode):
         return e4m3_round(k), IDX_DIM
     if mode == "row":
         amax = np.abs(k).max(axis=1, keepdims=True)
-        scale = np.where(amax > 0, amax / np.float32(E4M3_MAX), np.float32(1.0)).astype(np.float32)
+        scale = amax / np.float32(E4M3_MAX)
+        scale = np.where(scale > 0, scale, np.float32(1.0)).astype(np.float32)  # a denormal amax underflows the scale to 0
         return (e4m3_round(k / scale) * scale).astype(np.float32), IDX_DIM + 4
     if mode == "g32":
         g = k.reshape(k.shape[0], IDX_DIM // 32, 32)
         amax = np.abs(g).max(axis=2, keepdims=True)
-        scale = np.where(amax > 0, amax / np.float32(E4M3_MAX), np.float32(1.0)).astype(np.float32)
+        scale = amax / np.float32(E4M3_MAX)
+        scale = np.where(scale > 0, scale, np.float32(1.0)).astype(np.float32)  # a denormal amax underflows the scale to 0
         return (e4m3_round(g / scale) * scale).astype(np.float32).reshape(k.shape), IDX_DIM + 4 * (IDX_DIM // 32)
     raise ValueError(f"unknown mode {mode!r}")
 
