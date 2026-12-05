@@ -57,24 +57,26 @@ Amendment 01 section 5 asks for new candidates on CUDA 13.5 where compatible. UP
 
 Packs: R0 `work/packs/qwen4-radixark-nvfp4-text.basalt` SHA-256 `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa` (44,442,523,556 B, unchanged); R0D `work/packs/qwen4-radixark-nvfp4-text-dflash2.basalt` SHA-256 `7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141` (45,241,546,237 B; host copy `/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt`, root:vllm 0440; SHA-256 recomputed on esnixi `7782d445...`, equal). Closure manifests (`results/wildfire/closure/*-closure-manifest.txt`, 18 store paths each, written from `nix path-info -r --json` on gremlin-1 by `closure_manifest.py write`, format byte-identical to the Campaign O manifests): upstream-diag, upstream-cuda135, ncu-replay, upstream-kvreport, upstream-f6, upstream-kv, expert-e2e, upstream-occupancy. All new closures except UPCPU (CPU test build, never needed on the host) were copied from `ssh-ng://gremlin-1` to esnixi by root with `nix copy --no-check-sigs`, one command per path; each passed `nix-store --verify-path`, and `nix path-info -r --json` on esnixi equals each committed manifest (`closure_manifest.py check`, 18 paths each, plus A). `bin/basalt` SHA-256 on esnixi equals the builder value for all eight. Engine OCC (routing occupancy) is built but no Q plan uses it (measured occupancy needs an engine run, then `gen-routing --occ-log`). Host manifest, archive, tree digest and host plan hashes: `docs/OVERDRIVE_CAMPAIGN_Q_STAGED_IDENTITIES.md`.
 
+## Campaign Q v2 (generator fix after cq-w1-r1)
+The plan table below is the regenerated **v2** set (`overdrive-q-v2`, plan ids with the `-v2` suffix, run roots `cq2-w1-r1` and `cq2-w2-r1`, stage scripts `cq2-authorize.sh` and `cq2-window.sh`, owner request `docs/OVERDRIVE_CAMPAIGN_Q2_REQUEST.md`). It replaces the v1 plans whose window 1 failed on plan-generation defects (`docs/OVERDRIVE_CAMPAIGN_Q_W1_RESULTS.md`): generate-mode `--spec 0` arms, the nonexistent server flag `--batch` (now `--max-running`), teacher-forced steps that exited 0 with empty output (the engine cancels a request at end of input; `serve_stdin.py` now keeps stdin open until DONE and fails on an empty output) and stub engines that accepted any flag. The CLI conformance gate (`tools/wildfire/cli_conformance.py`) validates every engine and server argv against the real binaries' option tables before the freeze. The staging and authorization sections further down describe the v1 freeze and are superseded until v2 is staged.
 ## Campaign Q (GPU cells ready)
 
 Two windows of 2,700 s, plans filled strictly in the owner's priority order by the controller's full-budget admission; the first plan that fits neither window and everything after it is a reserve plan (generated, hashed and rehearsed through the real controller with stub engines; not requested). Window 1 at its worst case: 2,668.0 s (slack 32.0 s); window 2: 2,576.0 s (slack 124.0 s).
 
 | Plan | Placement | Steps | Worst case | Admission needs | Precomputed hash |
 |---|---|---|---:|---:|---|
-| `q-01-upstream-correctness` | window 1 | 12 | 1,254 s | 1,421 s | `16cc9468fbdc656b` |
-| `q-02-dflash2` | window 1 | 8 | 840 s | 1,007 s | `a066ac05ac4c8953` |
-| `q-03-longctx-speculation-8k` | window 2 | 6 | 950 s | 1,118 s | `7ef0b50789fa159f` |
-| `q-04-multisequence-state-cache` | window 2 | 4 | 1,050 s | 1,218 s | `d4f05407462a0213` |
-| `q-05-upstream-cuda133-vs-135` | reserve (not requested) | 10 | 1,050 s | 1,217 s | `73c1fbec11f70cec` |
-| `q-05b-prefill-quality` | reserve (not requested) | 5 | 1,020 s | 1,188 s | `d3d425d2fdd9bb55` |
-| `q-06-kv-allocation-components` | reserve (not requested) | 7 | 720 s | 887 s | `256202fd993a0d51` |
-| `q-07-four-over-six-numerical` | reserve (not requested) | 10 | 930 s | 1,097 s | `cb95ba1f718c72d7` |
-| `q-08a-ncu-graph-probe` | reserve (not requested) | 2 | 160 s | 327 s | `c39fb6e2e13f2e39` |
-| `q-08b-ncu-eager-probe` | reserve (not requested) | 3 | 280 s | 447 s | `c412e62f2953bac2` |
-| `q-08c-ncu-kernel-replay` | reserve (not requested) | 5 | 350 s | 517 s | `827ac45654905b12` |
-| `q-09-expert-e2e-benchmark` | reserve (not requested) | 2 | 710 s | 877 s | `0509173991c178db` |
+| `q-01-upstream-correctness-v2` | window 1 | 12 | 1,254 s | 1,421 s | `0d481bc6eb016661` |
+| `q-02-dflash2-v2` | window 1 | 8 | 840 s | 1,007 s | `5066799c4597e973` |
+| `q-03-longctx-speculation-8k-v2` | window 2 | 6 | 950 s | 1,118 s | `34800aa086d9afea` |
+| `q-04-multisequence-state-cache-v2` | window 2 | 4 | 1,050 s | 1,218 s | `ac4cfe95a37f2dfe` |
+| `q-05-upstream-cuda133-vs-135-v2` | reserve (not requested) | 10 | 1,050 s | 1,217 s | `6d92eab50de0e956` |
+| `q-05b-prefill-quality-v2` | reserve (not requested) | 5 | 1,020 s | 1,188 s | `bdd491a0386b8d89` |
+| `q-06-kv-allocation-components-v2` | reserve (not requested) | 7 | 720 s | 887 s | `47ec1de815772cac` |
+| `q-07-four-over-six-numerical-v2` | reserve (not requested) | 10 | 930 s | 1,097 s | `d96fb465210cf887` |
+| `q-08a-ncu-graph-probe-v2` | reserve (not requested) | 2 | 160 s | 327 s | `a5dccc734472d9f7` |
+| `q-08b-ncu-eager-probe-v2` | reserve (not requested) | 3 | 280 s | 447 s | `c0a100167891e529` |
+| `q-08c-ncu-kernel-replay-v2` | reserve (not requested) | 5 | 350 s | 517 s | `f82aaeaa9e929de4` |
+| `q-09-expert-e2e-benchmark-v2` | reserve (not requested) | 2 | 710 s | 877 s | `a0b43033db25af87` |
 
 363 cells exist in `results/wildfire/overdrive2/*-cells.json`; 54 of them plus 3 derived q04 cells are in plans, 24 of those in the requested windows. The matrices stay preserved (`preserved_matrices` in the manifest). The full speculation matrix (141 cells) is NOT executed first, as directed: Q takes the highest-value cells of each stage.
 

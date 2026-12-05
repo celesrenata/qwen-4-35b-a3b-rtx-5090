@@ -25,17 +25,54 @@ PLANS = M["plans"] + M["reserve_plans"]
 SPECS = {p["experiment_id"]: yaml.safe_load((REPO / p["spec_path"]).read_text()) for p in PLANS}
 IDS = [p["experiment_id"] for p in M["plans"]]
 IDENT = json.loads((REPO / "results/wildfire/overdrive2/identities.json").read_text())
-SERVE_BRANCH = """if "--serve" in a:        # the teacher-forced protocol of tools/wildfire/serve_stdin.py
-    lines = [l for l in sys.stdin.read().splitlines() if l]
-    if len(lines) != 2 or not lines[0].startswith("GEN 1 ") or lines[1] != "QUIT":
+# The stub engines refuse what the real engine refuses (cq-w1-r1: the old stubs accepted any flag, so --spec 0 in generate mode and --batch passed the rehearsal):
+# the first lines of every stub call cli_conformance.validate_argv(<engine key>, argv), which reads the committed option tables of the real binaries.
+GUARD = """sys.path.insert(0, %r)
+import cli_conformance as _cc
+_errs = _cc.validate_argv(%r, a)
+if _errs:
+    print("stub engine refuses its command line (the real engine would): " + "; ".join(_errs), file=sys.stderr); sys.exit(2)
+"""
+SERVE_BRANCH = """if "--serve" in a:        # the engine's stdin protocol as tools/wildfire/serve_stdin.py drives it: one GEN line, DONE, then QUIT; end of input cancels the request
+    import select
+    buf = b""
+    while b"\\n" not in buf:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            sys.exit(0)
+        buf += chunk
+    line = buf.split(b"\\n", 1)[0].decode()
+    time.sleep(0.2)
+    eof = False
+    while select.select([0], [], [], 0)[0]:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            eof = True
+            break
+        buf += chunk
+    if not line.startswith("GEN "):
         print("ERR stub: bad protocol"); sys.exit(0)
-    out = a[a.index("--ppl-out") + 1]
-    os.makedirs(os.path.dirname(out), exist_ok=True)
-    open(out, "w").write("stub rows\\n")
-    print("OK stub", len(lines[0].split()))
+    n = int(line.split()[1])
+    if "--ppl-out" in a:
+        out = a[a.index("--ppl-out") + 1]
+        os.makedirs(os.path.dirname(out), exist_ok=True)
+        open(out, "w").write("" if eof else "stub rows\\n")
+    elif not eof:
+        for i in range(n):
+            print("T", 1000 + i, flush=True)
+    print("DONE", 0 if eof else n, 5, 1.0, 1.0, "cancel" if eof else "length", 0, 0, 0, flush=True)
+    while not eof and b"QUIT" not in buf:
+        chunk = os.read(0, 65536)
+        if not chunk:
+            break
+        buf += chunk
     sys.exit(0)
 """
-STUB_Q = STUB_BASALT.replace('if a and a[0] == "serve":', SERVE_BRANCH + 'if a and a[0] == "serve":', 1)
+TOOLS = str(REPO / "tools" / "wildfire")
+STUB_Q = STUB_BASALT.replace('if a and a[0] == "serve":', SERVE_BRANCH + 'if a and a[0] == "serve":', 1).replace("import os, sys\n", "import os, sys, time\n", 1)
+def stub_q(key):
+    """The stub engine of engine `key` with the guard of the real option tables."""
+    return STUB_Q.replace("a = sys.argv[1:]\n", "a = sys.argv[1:]\n" + GUARD % (TOOLS, key), 1)
 SERVE_STUB = """import sys
 sys.path.insert(0, {tests!r})
 import stub_server
@@ -71,16 +108,16 @@ def test_committed_manifest_specs_stage_scripts_and_request_equal_generated(tmp_
     for name, text in gq.stage_scripts(fresh).items():
         assert (REPO / "results/wildfire/campaign-q/stage" / name).read_text() == text
     mp = REPO / "results/wildfire/campaign-q/frozen-plans.json"
-    assert (REPO / "docs/OVERDRIVE_CAMPAIGN_Q_REQUEST.md").read_text() == gq.render_request(M, hashlib.sha256(mp.read_bytes()).hexdigest(), gq.load_staged())
+    assert (REPO / "docs/OVERDRIVE_CAMPAIGN_Q2_REQUEST.md").read_text() == gq.render_request(M, hashlib.sha256(mp.read_bytes()).hexdigest(), gq.load_staged())
     assert mp.read_text() == json.dumps(fresh, indent=1, sort_keys=True) + "\n"
     assert sorted(p.name for p in (REPO / "recipes/foxfire/wildfire/campaign-q").glob("*.yaml")) == sorted(pathlib.Path(p["spec_path"]).name for p in PLANS)
 def test_two_windows_each_fit_the_cap_and_every_plan_is_in_priority_order():
     assert [w["index"] for w in M["windows"]] == [1, 2] and all(w["total_s"] == w["max_outage_s"] == gq.CAP_S == 2700 for w in M["windows"])
     order = [p["experiment_id"] for p in PLANS]
     assert order == [d["id"] for d in gq.PLAN_DEFS]
-    assert order[:4] == ["q-01-upstream-correctness", "q-02-dflash2", "q-03-longctx-speculation-8k", "q-04-multisequence-state-cache"]
-    assert order[4:] == ["q-05-upstream-cuda133-vs-135", "q-05b-prefill-quality", "q-06-kv-allocation-components", "q-07-four-over-six-numerical", "q-08a-ncu-graph-probe",
-                         "q-08b-ncu-eager-probe", "q-08c-ncu-kernel-replay", "q-09-expert-e2e-benchmark"]
+    assert order[:4] == ["q-01-upstream-correctness-v2", "q-02-dflash2-v2", "q-03-longctx-speculation-8k-v2", "q-04-multisequence-state-cache-v2"]
+    assert order[4:] == ["q-05-upstream-cuda133-vs-135-v2", "q-05b-prefill-quality-v2", "q-06-kv-allocation-components-v2", "q-07-four-over-six-numerical-v2", "q-08a-ncu-graph-probe-v2",
+                         "q-08b-ncu-eager-probe-v2", "q-08c-ncu-kernel-replay-v2", "q-09-expert-e2e-benchmark-v2"]
     assert [p["window"] for p in M["plans"]] == [1, 1, 2, 2] and all(not p["requested"] and p["window"] is None for p in M["reserve_plans"])
     assert all(p["plan_sha256"] is None and len(p["plan_sha256_precomputed"]) == 64 for p in PLANS)
     # correctness plans come before every performance-only plan; the deferrable/reserve plans are never ahead of a requested one
@@ -111,6 +148,9 @@ def test_controller_window_script_and_campaign_o_outputs_are_unchanged():
             old = subprocess.run(["git", "show", f"{base}:{path}"], cwd=REPO, capture_output=True)
             if old.returncode:
                 pytest.skip("base commit not available")
+            if path == "docs/QUANTIZATION_EXECUTION_LEDGER.md":            # append-only: the authorizations recorded since the base only ever add entries
+                assert (REPO / path).read_bytes().startswith(old.stdout), "the ledger was rewritten, not appended to"
+                continue
             assert hashlib.sha256(old.stdout).hexdigest() == hashlib.sha256((REPO / path).read_bytes()).hexdigest(), path
     assert not list((REPO / "recipes/foxfire/wildfire/campaign-o").glob("q-*")) and not list((REPO / "recipes/foxfire/wildfire/campaign-q").glob("o-*"))
 def test_every_cell_is_independently_identified_with_evidence_class_assertions_controls_and_workload():
@@ -175,12 +215,12 @@ def test_engines_and_packs_are_bound_to_identities_json_and_each_cell_names_its_
         assert "FOXFIRE_PACK" in packs
         for c in s["commands"]:
             if "${FOXFIRE_PACK_DFLASH2}" in c["argv"]:
-                assert pid == "q-02-dflash2" and "FOXFIRE_PACK_DFLASH2" in packs
+                assert pid == "q-02-dflash2-v2" and "FOXFIRE_PACK_DFLASH2" in packs
     # BF16 and NVFP4 DFlash2 arms load the identical R0D pack; the R0 control is the only arm that loads R0
-    q2 = SPECS["q-02-dflash2"]
+    q2 = SPECS["q-02-dflash2-v2"]
     r0d = {c["id"] for c in q2["commands"] if "${FOXFIRE_PACK_DFLASH2}" in c["argv"]}
     assert {"df2-r0d-d8-coding8K-up", "df2-r0d-d8w4-coding8K-up", "df2-r0d-mtp2-coding8K-up", "df2-r0d-s0-coding8K-up"} <= r0d and "df2-r0-mtp2-coding8K-up" not in r0d
-    assert all("--drafter" in argv_of("q-02-dflash2", i) for i in ("df2-r0d-mtp2-coding8K-up", "df2-r0-mtp2-coding8K-up")) and argv_of("q-02-dflash2", "df2-r0-mtp2-coding8K-up")[argv_of("q-02-dflash2", "df2-r0-mtp2-coding8K-up").index("--drafter") + 1] == "mtp"
+    assert all("--drafter" in argv_of("q-02-dflash2-v2", i) for i in ("df2-r0d-mtp2-coding8K-up", "df2-r0-mtp2-coding8K-up")) and argv_of("q-02-dflash2-v2", "df2-r0-mtp2-coding8K-up")[argv_of("q-02-dflash2-v2", "df2-r0-mtp2-coding8K-up").index("--drafter") + 1] == "mtp"
 def test_candidates_are_never_combined_in_one_cell_and_unset_switch_cells_exist():
     for p in PLANS:
         for r in p["cells"]:
@@ -225,7 +265,7 @@ def test_no_step_uses_a_profiler_without_a_fail_fast_probe_first():
     assert seen == 7                                                                                  # graph probe, eager count, eager probe, four replay programs
     assert not any("ncu" in (r.get("profiler") or {}).get("tool", "") for p in M["plans"] for r in p["cells"]), "no requested plan profiles with Nsight Compute"
     assert not any("FL_USER" in " ".join(c["argv"]) for s in SPECS.values() for c in s["commands"])
-    assert [p["experiment_id"] for p in M["reserve_plans"] if any(r.get("profiler") for r in p["cells"])] == ["q-08a-ncu-graph-probe", "q-08b-ncu-eager-probe", "q-08c-ncu-kernel-replay"]
+    assert [p["experiment_id"] for p in M["reserve_plans"] if any(r.get("profiler") for r in p["cells"])] == ["q-08a-ncu-graph-probe-v2", "q-08b-ncu-eager-probe-v2", "q-08c-ncu-kernel-replay-v2"]
 def test_requested_plans_keep_the_pack_read_only_the_ports_free_and_the_run_roots_distinct():
     assert M["windows"][0]["run_root"] != M["windows"][1]["run_root"] and {p["run_root"] for p in M["plans"] if p["window"] == 1} == {M["windows"][0]["run_root"]}
     assert all(p["ports"] == [18190] for p in M["plans"][2:]) and all(not p["ports"] for p in M["plans"][:2])
@@ -235,7 +275,7 @@ def test_requested_plans_keep_the_pack_read_only_the_ports_free_and_the_run_root
             assert not any(a.startswith("--out") and "FOXFIRE_PACK" in a for a in c["argv"])
 def test_stage_scripts_bind_identities_and_never_touch_the_window_script_or_the_unit_user():
     st = REPO / "results/wildfire/campaign-q/stage"
-    win, auth = (st / "cq-window.sh").read_text(), (st / "cq-authorize.sh").read_text()
+    win, auth = (st / "cq2-window.sh").read_text(), (st / "cq2-authorize.sh").read_text()
     for t in (win, auth):
         assert "@HOST_MANIFEST_SHA@" in t and "stage script identities are not bound" in t
         for k, v in M["identity"]["engines"].items():
@@ -244,11 +284,11 @@ def test_stage_scripts_bind_identities_and_never_touch_the_window_script_or_the_
         assert hashlib.sha256((REPO / "tools/wildfire/campaign.py").read_bytes()).hexdigest() in t
         assert subprocess.run(["bash", "-n", "-c", t], capture_output=True).returncode == 0
     assert "FL_USER" not in win and "export FL_SANDBOX=1" in win and 'run "$M" "$W" 2700' in win and "case \"$W\" in 1|2)" in win
-    assert "record_authorization" in auth and "record_authorization" not in win and "cq-host-frozen-plans.json" in auth
+    assert "record_authorization" in auth and "record_authorization" not in win and "cq2-host-frozen-plans.json" in auth
     assert not [ln for ln in win.splitlines() if "qwen4-window.sh" in ln and not ln.startswith("#")]
     assert {k for k, v in M["identity"]["engines"].items() if v["requested"]} == {"A", "UP", "UPDIAG"}
 def test_owner_request_names_the_root_masking_question_the_windows_and_every_placeholder():
-    doc = (REPO / "docs/OVERDRIVE_CAMPAIGN_Q_REQUEST.md").read_text()
+    doc = (REPO / "docs/OVERDRIVE_CAMPAIGN_Q2_REQUEST.md").read_text()
     staged = gq.load_staged()
     assert ("NOT AUTHORIZED, NOT RECORDED, HOST-FROZEN" if staged else "NOT AUTHORIZED, NOT RECORDED, NOT HOST-FROZEN") in doc
     assert "isolated privileged profiling" in doc and "b09c5dd9" in doc and "2,700 s" in doc
@@ -292,7 +332,7 @@ def _prepare(rig, monkeypatch, plans, windows):
         if key in ("A", "B", "GW"):
             continue
         eng = tmp / f"role-{key}" / "engine"
-        _exe(eng / "bin" / "basalt", STUB_Q.format(py=sys.executable))
+        _exe(eng / "bin" / "basalt", stub_q(key).format(py=sys.executable))
         for name in replay if key == "NCUREPLAY" else []:
             _exe(eng / "bin" / name, BENCH_STUB.format(py=sys.executable))
         _exe(eng / "bin" / "qwen4exp_expert_e2e_bench", BENCH_STUB.format(py=sys.executable))
@@ -301,7 +341,7 @@ def _prepare(rig, monkeypatch, plans, windows):
         for var, val in ((f"FOXFIRE_ENGINE_BIN{sfx}", eng / "bin" / "basalt"), (f"FOXFIRE_ENGINE_ROOT{sfx}", eng), (f"FOXFIRE_CLOSURE_MANIFEST{sfx}", tmp / f"closure-{key}.txt")):
             monkeypatch.setenv(var, str(val))
     ctrl = tmp / "role-control" / "engine"
-    _exe(ctrl / "bin" / "basalt", STUB_Q.format(py=sys.executable))
+    _exe(ctrl / "bin" / "basalt", stub_q("A").format(py=sys.executable))
     (ctrl / "serve_stub.py").write_text(SERVE_STUB.format(tests=tests))
     monkeypatch.setenv("FOXFIRE_ENGINE_BIN", str(ctrl / "bin" / "basalt"))
     monkeypatch.setenv("FOXFIRE_ENGINE_ROOT", str(ctrl))
@@ -377,3 +417,15 @@ def test_rehearsal_runs_the_reserve_plans_including_the_profiler_chain_with_stub
     recs = {r["experiment_id"]: r for r in c.records}
     assert {i: r["status"] for i, r in recs.items()} == {p["experiment_id"]: "evidence_complete" for p in plans}, {i: r for i, r in recs.items() if r["status"] != "evidence_complete"}
     assert code == 0 and (rig["run_root"] / "o2-ncu-graph-probe" / "graph_probe.ncu-rep").exists()
+def test_stub_engines_refuse_unknown_flags_and_generate_spec_below_2_from_the_real_option_tables(tmp_path):
+    """Defect 4 of cq-w1-r1: the old stubs accepted any flag. The stubs now call the validator that reads the committed option tables of the real binaries."""
+    exe = tmp_path / "basalt"
+    _exe(exe, stub_q("UP").format(py=sys.executable))
+    gen = ["--model", "m", "--tokens-file", "ids.txt", "--max-context", "8192", "--kv", "fp16", "--prefill", "256", "--greedy", "--gpu", "0", "--max-new", "3"]
+    def run(*a):
+        return subprocess.run([str(exe), *a], capture_output=True, text=True, input="")
+    assert run("--version").returncode == 0 and run(*gen, "--spec", "2").returncode == 0
+    for bad in (gen + ["--spec", "0"], gen + ["--spec", "2", "--no-such-flag"], ["serve", "m", "--python", "p", "--spec", "0", "--prefill", "256", "--batch", "2"]):
+        r = run(*bad)
+        assert r.returncode == 2 and "refuses its command line" in r.stderr, bad
+    assert "--spec T (T >= 2" in run(*gen, "--spec", "0").stderr and "unknown flag --batch" in run("serve", "m", "--spec", "0", "--batch", "2").stderr

@@ -107,7 +107,7 @@ def test_long_context_server_cells_8k_32k_128k_with_allocation_gate():
         for c in longs:
             assert flag(c["argv"], "--max-context") == str(ctx) and c["max_context"] == ctx and flag(c["argv"], "--max-tokens") == "256" and c["max_tokens"] == 256
             assert flag(c["argv"], "--long-tokens") == str(c["long_tokens"]) and c["long_tokens"] * 1.01 + 256 <= ctx          # the filler calibration is within 1%
-            assert flag(c["argv"], "--kv") == c["kv"] == ("nvfp4" if ctx == 131072 else "fp16") and flag(c["argv"], "--batch") == "2"
+            assert flag(c["argv"], "--kv") == c["kv"] == ("nvfp4" if ctx == 131072 else "fp16") and flag(c["argv"], "--max-running") == "2" and "--batch" not in c["argv"]
             assert any("prompt_tokens within 3%" in a for a in c["assertions"]) and any("completion_tokens >= 64" in a for a in c["assertions"])
             assert any("finish_reason" in a for a in c["assertions"])
             assert c["fit"]["fits"] and c["scenario"] == "seq-short-then-long" and c["evidence_class"] == "qualified performance"

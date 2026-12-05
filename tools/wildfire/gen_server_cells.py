@@ -47,7 +47,7 @@ MIXED = controls("--expert-cache 4096 on both sides: 4096 of 10240 expert slots 
                  "same pack file, page cache warm, RAM complement as the engine reports it at start; the same --expert-cache and profile on both sides")
 def server_cmd(engine, spec, extra=(), draft_log=None, max_context=40960, batch=6):
     c = ["${FOXFIRE_ENGINE_BIN" + SUFFIX[engine] + "}", "serve", "${FOXFIRE_PACK}", "--python", "${FOXFIRE_SERVE_PY}/bin/python3", "--port", str(PORT),
-         "--max-context", str(max_context), "--spec", str(spec), "--prefill", "256", "--batch", str(batch), "--gpu", "0", "--vram-reserve-mib", "1024",
+         "--max-context", str(max_context), "--spec", str(spec), "--prefill", "256", "--max-running", str(batch), "--gpu", "0", "--vram-reserve-mib", "1024",
          "--expert-profile", PROFILE]
     c += list(extra)
     if draft_log:
