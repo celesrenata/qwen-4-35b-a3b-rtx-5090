@@ -325,14 +325,15 @@ def build_cells(engines):
 
 def engines_from_identities():
     ident = json.loads((OD2 / "identities.json").read_text())["engines"]
-    have = [k for k in ("UP", "UP135") if k in ident]
-    return have, [k for k in ("UP135",) if k not in ident]
+    # FEAT-005 built UP135 and recorded it in identities.json, but DFlash 2 cells are not doubled for it: they wait for the 13.3/13.5 verdict of cuda135-cells.json
+    # (its tf-up135 source cells do not exist either). UP135 stays pending until a later step decides, so this document is unchanged by FEAT-005.
+    return ["UP"], ["UP135"]
 
 def document():
     have, pending = engines_from_identities()
     return {"schema": 1, "run": "never run by this tool; each cell is an independently authorized GPU experiment staged by FEAT-009. No GPU use on this host.",
             "engine_keys": have, "pending_engine_keys": pending,
-            "pending_note": "UP135 (upstream built with CUDA 13.5) is added by FEAT-005; once it is in identities.json this generator emits the same cells for it (no hand edit)",
+            "pending_note": "UP135 (upstream built with CUDA 13.5, FEAT-005, in identities.json) gets no DFlash 2 cells until the 13.3/13.5 ABBA of cuda135-cells.json says 13.5 is retained; then add it to engines_from_identities() and the correctness source cells tf-up135-*",
             "packs": {"r0": "work/packs/qwen4-radixark-nvfp4-text.basalt (FOXFIRE_PACK)", "r0d": "work/packs/qwen4-radixark-nvfp4-text-dflash2.basalt (FOXFIRE_PACK_DFLASH2), identity in identities.json pack.r0_dflash2"},
             "throughput_requirement": {"round_ms": ROUND_MS_REF, "committed_per_round_for_412_tok_s": requirement(412), "committed_per_round_for_600_tok_s": requirement(600)},
             "limits": ["no conversation prompt longer than 51 tokens exists: the conversation class has a short context only",

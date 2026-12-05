@@ -119,7 +119,7 @@ def test_load_all_unknown_engine_key_rejected(tmp_path):
 def test_identities_seed_matches_known_prefixes():
     ident = json.loads((oc.OVERDRIVE2 / "identities.json").read_text())
     eng = ident["engines"]
-    assert {k: v["bin_sha256"][:8] for k, v in eng.items()} == {"A": "2a4a5a79", "B": "86a4db34", "GW": "717facad", "UP": "91d60ed1", "UPDIAG": "3c730a72", "UPCPU": "05c08c48"}
+    assert {k: v["bin_sha256"][:8] for k, v in eng.items()} == {"A": "2a4a5a79", "B": "86a4db34", "GW": "717facad", "UP": "91d60ed1", "UP135": "e631ccfc", "UPDIAG": "3c730a72", "UPCPU": "05c08c48"}
     assert all(v["store_path"].startswith("/nix/store/") for v in eng.values())
     assert ident["pack"]["r0"]["sha256"].startswith("6dd4272a")
     assert ident["pack"]["r0_dflash2"]["sha256"].startswith("7782d445") and ident["pack"]["r0_dflash2"]["derived_from"] == "r0"
@@ -227,3 +227,44 @@ def test_dflash2_cells_generator_is_current():
     import subprocess
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "wildfire" / "gen_dflash2_cells.py"), "--check"], capture_output=True)
     assert r.returncode == 0
+# ---- FEAT-005: cuda135-cells.json, prefill-quality-cells.json
+def _doc(name):
+    return json.loads((oc.OVERDRIVE2 / name).read_text())
+def test_cuda135_and_prefill_quality_cells_validate_and_generator_is_current():
+    import subprocess
+    cells = oc.load_all()
+    mine = [c for c in cells if c["_file"] in ("cuda135-cells.json", "prefill-quality-cells.json")]
+    assert len(mine) == 40 and all(c["feat"] == "FEAT-005" for c in mine)
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "wildfire" / "gen_cuda135_cells.py"), "--check"], capture_output=True)
+    assert r.returncode == 0
+def test_cuda135_abba_arms_differ_only_in_the_engine():
+    cells = {c["id"]: c for c in _doc("cuda135-cells.json")["cells"]}
+    for tag in ("dec8K", "pf32K"):
+        runs = [cells[f"c135-{tag}-{k}"] for k in ("A1", "B1", "B2", "A2")]
+        assert [c["engine_key"] for c in runs] == ["UP", "UP135", "UP135", "UP"]
+        assert len({json.dumps([a for a in c["argv"] if "draft.log" not in a]) for c in runs}) == 1
+        assert len({json.dumps(c["workload"], sort_keys=True) for c in runs}) == 1
+        assert all(c["comparison"] and c["evidence_class"] == "qualified performance" for c in runs)
+    assert _flag_values(cells["c135-dec8K-A1"]["argv"], "--max-new") == ["128"] and _flag_values(cells["c135-dec8K-A1"]["argv"], "--spec") == ["2"]
+    assert _flag_values(cells["c135-pf32K-B1"]["argv"], "--prefill") == ["4096"]
+    assert {"c135-nsys-dec8K-up", "c135-nsys-dec8K-up135", "c135-nsys-pf32K-up", "c135-nsys-pf32K-up135"} <= set(cells)
+def test_dplan_cells_are_not_all_resident_and_state_the_source_facts():
+    doc = _doc("cuda135-cells.json")
+    cells = {c["id"]: c for c in doc["cells"]}
+    assert _flag_values(cells["dplan-nsys-mixed-up"]["argv"], "--expert-cache") == ["4096"]
+    assert "--expert-cache" not in cells["dplan-round-resident-up"]["argv"] and cells["dplan-round-resident-up"]["comparison"] is False
+    f = doc["source_facts"]
+    assert f["pr1293_device_planned_moe"]["present_in_pin"] and "min(kVerifyDmMaxRows (16)" in f["pr1293_device_planned_moe"]["rows"]
+    assert f["pr1227_prefill"]["present_in_pin"] and f["pr1227_prefill"]["windows_specific_synchronization"]
+def test_prefill_quality_cells_cover_every_chunk_task_kind_and_mark_token_identity_diagnostic():
+    doc = _doc("prefill-quality-cells.json")
+    cells = {c["id"]: c for c in doc["cells"]}
+    for ch in ("c256", "c4096", "c8192", "auto"):
+        for fam in ("pq-q", "pq-lat", "pq-alloc"):
+            assert f"{fam}-{ch}-up" in cells
+    assert {t["kind"] for t in doc["tasks"]} == {"structured", "tool_call", "coding", "retrieval"}
+    assert "--concurrent-decode" in cells["pq-lat-c4096-up"]["argv"] and "--prefill" in cells["pq-q-c8192-up"]["argv"]
+    assert _flag_values(cells["pq-q-auto-up"]["argv"], "--prefill") == ["auto"] and _flag_values(cells["pq-q-c4096-up"]["argv"], "--prefill") == ["4096"]
+    tok = [c for c in doc["cells"] if c["id"].startswith("pq-tok-")]
+    assert len(tok) == 12 and all(c["diagnostic_only"] and "DIAGNOSTIC ONLY" in c["acceptance"][0] for c in tok)
+    assert "--drafter" not in cells["pq-alloc-c4096-a"]["argv"] and cells["pq-alloc-c4096-a"]["engine_key"] == "A"

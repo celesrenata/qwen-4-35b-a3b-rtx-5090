@@ -1,0 +1,1856 @@
+{
+ "schema": 1,
+ "run": "never run by this tool; each cell is an independently authorized GPU experiment staged by FEAT-009. No GPU use on this host.",
+ "chunks": [
+  "256",
+  "4096",
+  "8192",
+  "auto"
+ ],
+ "task_eval": "tools/wildfire/task_eval.py (deterministic validators, CPU-tested by tests/wildfire/test_task_eval.py)",
+ "token_identity": "diagnostic only: never a pass criterion",
+ "tasks": [
+  {
+   "id": "st-person",
+   "kind": "structured"
+  },
+  {
+   "id": "st-invoice",
+   "kind": "structured"
+  },
+  {
+   "id": "st-ticket",
+   "kind": "structured"
+  },
+  {
+   "id": "tc-weather",
+   "kind": "tool_call"
+  },
+  {
+   "id": "tc-stock",
+   "kind": "tool_call"
+  },
+  {
+   "id": "tc-event",
+   "kind": "tool_call"
+  },
+  {
+   "id": "co-fizz",
+   "kind": "coding"
+  },
+  {
+   "id": "co-merge",
+   "kind": "coding"
+  },
+  {
+   "id": "co-roman",
+   "kind": "coding"
+  },
+  {
+   "id": "co-wordfreq",
+   "kind": "coding"
+  },
+  {
+   "id": "rt-8k-d25",
+   "kind": "retrieval"
+  },
+  {
+   "id": "rt-8k-d75",
+   "kind": "retrieval"
+  },
+  {
+   "id": "rt-32k-d25",
+   "kind": "retrieval"
+  },
+  {
+   "id": "rt-32k-d75",
+   "kind": "retrieval"
+  }
+ ],
+ "cells": [
+  {
+   "id": "pq-q-c256-up",
+   "feat": "FEAT-005",
+   "kind": "quality",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/pq-q-c256-up",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--batch",
+    "4",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/server_regress/client.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 145,
+   "worst_s": 290,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "outputs.json and report.json written; every task has a recorded status 200 and usage",
+    "engine log 'prompt chunk auto: N tokens' recorded when the chunk is auto (the auto value is derived from the lendable expert slots, not a constant)"
+   ],
+   "acceptance": [
+    "tools/wildfire/task_eval.py grade: pass rate per kind (structured, tool_call, coding, retrieval) at this chunk; the same 14 tasks at every chunk, temperature 0",
+    "a chunk qualifies for a quality claim only if no kind is below the c256 rate; the generated token ids are NOT the criterion (c4096 changed greedy tokens at token 5-8 on held-out prompts)"
+   ],
+   "chunk": "256",
+   "tasks": [
+    "st-person",
+    "st-invoice",
+    "st-ticket",
+    "tc-weather",
+    "tc-stock",
+    "tc-event",
+    "co-fizz",
+    "co-merge",
+    "co-roman",
+    "co-wordfreq",
+    "rt-8k-d25",
+    "rt-8k-d75",
+    "rt-32k-d25",
+    "rt-32k-d75"
+   ],
+   "group": "pq-quality"
+  },
+  {
+   "id": "pq-lat-c256-up",
+   "feat": "FEAT-005",
+   "kind": "latency",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/pq-lat-c256-up",
+    "--tasks",
+    "rt-32k-d25,rt-32k-d75",
+    "--concurrent-decode",
+    "2",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--batch",
+    "4",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/server_regress/client.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 100,
+   "worst_s": 200,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "2 background streams delivered content events before the first long prompt (settle 5 s)"
+   ],
+   "acceptance": [
+    "inter-token gap P50, P95, P99 and max (ms) of the 2 concurrent streaming decodes while two ~32K prompts are prefilled at this chunk (task_eval latency_stats); a larger chunk is expected to raise the tail: the P99 is the cost side of the chunk's prefill gain",
+    "the FEAT-002 harness (server_regress client and ServerProc) starts and stops the server; this cell is its latency counterpart"
+   ],
+   "chunk": "256",
+   "tasks": [
+    "rt-32k-d25",
+    "rt-32k-d75"
+   ],
+   "group": "pq-latency"
+  },
+  {
+   "id": "pq-q-c4096-up",
+   "feat": "FEAT-005",
+   "kind": "quality",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/pq-q-c4096-up",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "2",
+    "--prefill",
+    "4096",
+    "--batch",
+    "4",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/server_regress/client.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 145,
+   "worst_s": 290,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "outputs.json and report.json written; every task has a recorded status 200 and usage",
+    "engine log 'prompt chunk auto: N tokens' recorded when the chunk is auto (the auto value is derived from the lendable expert slots, not a constant)"
+   ],
+   "acceptance": [
+    "tools/wildfire/task_eval.py grade: pass rate per kind (structured, tool_call, coding, retrieval) at this chunk; the same 14 tasks at every chunk, temperature 0",
+    "a chunk qualifies for a quality claim only if no kind is below the c256 rate; the generated token ids are NOT the criterion (c4096 changed greedy tokens at token 5-8 on held-out prompts)"
+   ],
+   "chunk": "4096",
+   "tasks": [
+    "st-person",
+    "st-invoice",
+    "st-ticket",
+    "tc-weather",
+    "tc-stock",
+    "tc-event",
+    "co-fizz",
+    "co-merge",
+    "co-roman",
+    "co-wordfreq",
+    "rt-8k-d25",
+    "rt-8k-d75",
+    "rt-32k-d25",
+    "rt-32k-d75"
+   ],
+   "group": "pq-quality"
+  },
+  {
+   "id": "pq-lat-c4096-up",
+   "feat": "FEAT-005",
+   "kind": "latency",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/pq-lat-c4096-up",
+    "--tasks",
+    "rt-32k-d25,rt-32k-d75",
+    "--concurrent-decode",
+    "2",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "2",
+    "--prefill",
+    "4096",
+    "--batch",
+    "4",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/server_regress/client.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 100,
+   "worst_s": 200,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "2 background streams delivered content events before the first long prompt (settle 5 s)"
+   ],
+   "acceptance": [
+    "inter-token gap P50, P95, P99 and max (ms) of the 2 concurrent streaming decodes while two ~32K prompts are prefilled at this chunk (task_eval latency_stats); a larger chunk is expected to raise the tail: the P99 is the cost side of the chunk's prefill gain",
+    "the FEAT-002 harness (server_regress client and ServerProc) starts and stops the server; this cell is its latency counterpart"
+   ],
+   "chunk": "4096",
+   "tasks": [
+    "rt-32k-d25",
+    "rt-32k-d75"
+   ],
+   "group": "pq-latency"
+  },
+  {
+   "id": "pq-q-c8192-up",
+   "feat": "FEAT-005",
+   "kind": "quality",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/pq-q-c8192-up",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "2",
+    "--prefill",
+    "8192",
+    "--batch",
+    "4",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/server_regress/client.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 145,
+   "worst_s": 290,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 8192 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "outputs.json and report.json written; every task has a recorded status 200 and usage",
+    "engine log 'prompt chunk auto: N tokens' recorded when the chunk is auto (the auto value is derived from the lendable expert slots, not a constant)"
+   ],
+   "acceptance": [
+    "tools/wildfire/task_eval.py grade: pass rate per kind (structured, tool_call, coding, retrieval) at this chunk; the same 14 tasks at every chunk, temperature 0",
+    "a chunk qualifies for a quality claim only if no kind is below the c256 rate; the generated token ids are NOT the criterion (c4096 changed greedy tokens at token 5-8 on held-out prompts)"
+   ],
+   "chunk": "8192",
+   "tasks": [
+    "st-person",
+    "st-invoice",
+    "st-ticket",
+    "tc-weather",
+    "tc-stock",
+    "tc-event",
+    "co-fizz",
+    "co-merge",
+    "co-roman",
+    "co-wordfreq",
+    "rt-8k-d25",
+    "rt-8k-d75",
+    "rt-32k-d25",
+    "rt-32k-d75"
+   ],
+   "group": "pq-quality"
+  },
+  {
+   "id": "pq-lat-c8192-up",
+   "feat": "FEAT-005",
+   "kind": "latency",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/pq-lat-c8192-up",
+    "--tasks",
+    "rt-32k-d25,rt-32k-d75",
+    "--concurrent-decode",
+    "2",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "2",
+    "--prefill",
+    "8192",
+    "--batch",
+    "4",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/server_regress/client.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 100,
+   "worst_s": 200,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 8192 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "2 background streams delivered content events before the first long prompt (settle 5 s)"
+   ],
+   "acceptance": [
+    "inter-token gap P50, P95, P99 and max (ms) of the 2 concurrent streaming decodes while two ~32K prompts are prefilled at this chunk (task_eval latency_stats); a larger chunk is expected to raise the tail: the P99 is the cost side of the chunk's prefill gain",
+    "the FEAT-002 harness (server_regress client and ServerProc) starts and stops the server; this cell is its latency counterpart"
+   ],
+   "chunk": "8192",
+   "tasks": [
+    "rt-32k-d25",
+    "rt-32k-d75"
+   ],
+   "group": "pq-latency"
+  },
+  {
+   "id": "pq-q-auto-up",
+   "feat": "FEAT-005",
+   "kind": "quality",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/pq-q-auto-up",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "2",
+    "--prefill",
+    "auto",
+    "--batch",
+    "4",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/server_regress/client.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 145,
+   "worst_s": 290,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill auto on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "outputs.json and report.json written; every task has a recorded status 200 and usage",
+    "engine log 'prompt chunk auto: N tokens' recorded when the chunk is auto (the auto value is derived from the lendable expert slots, not a constant)"
+   ],
+   "acceptance": [
+    "tools/wildfire/task_eval.py grade: pass rate per kind (structured, tool_call, coding, retrieval) at this chunk; the same 14 tasks at every chunk, temperature 0",
+    "a chunk qualifies for a quality claim only if no kind is below the c256 rate; the generated token ids are NOT the criterion (c4096 changed greedy tokens at token 5-8 on held-out prompts)"
+   ],
+   "chunk": "auto",
+   "tasks": [
+    "st-person",
+    "st-invoice",
+    "st-ticket",
+    "tc-weather",
+    "tc-stock",
+    "tc-event",
+    "co-fizz",
+    "co-merge",
+    "co-roman",
+    "co-wordfreq",
+    "rt-8k-d25",
+    "rt-8k-d75",
+    "rt-32k-d25",
+    "rt-32k-d75"
+   ],
+   "group": "pq-quality"
+  },
+  {
+   "id": "pq-lat-auto-up",
+   "feat": "FEAT-005",
+   "kind": "latency",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/pq-lat-auto-up",
+    "--tasks",
+    "rt-32k-d25,rt-32k-d75",
+    "--concurrent-decode",
+    "2",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "2",
+    "--prefill",
+    "auto",
+    "--batch",
+    "4",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/server_regress/client.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 100,
+   "worst_s": 200,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill auto on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "2 background streams delivered content events before the first long prompt (settle 5 s)"
+   ],
+   "acceptance": [
+    "inter-token gap P50, P95, P99 and max (ms) of the 2 concurrent streaming decodes while two ~32K prompts are prefilled at this chunk (task_eval latency_stats); a larger chunk is expected to raise the tail: the P99 is the cost side of the chunk's prefill gain",
+    "the FEAT-002 harness (server_regress client and ServerProc) starts and stops the server; this cell is its latency counterpart"
+   ],
+   "chunk": "auto",
+   "tasks": [
+    "rt-32k-d25",
+    "rt-32k-d75"
+   ],
+   "group": "pq-latency"
+  },
+  {
+   "id": "pq-alloc-c256-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-alloc",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "1"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.1,
+   "worst_s": 130,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "engine log load lines and 'prompt chunk auto: N tokens' when auto",
+    "nvidia-smi memory.used at 1 Hz, plateau after load and peak during the prefill"
+   ],
+   "acceptance": [
+    "prefill workspace per chunk = peak VRAM during the 32K prefill minus the plateau after load. PR 1227 (in the pin): the fp4_fused MoE scratch no longer sizes the MMQ fallback for chunks above FP4_MIN_TOKENS (about 410 MiB claimed): read the delta between chunks and against the control cell"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 1,
+    "end": "length",
+    "generated_tokens": 1
+   },
+   "group": "pq-alloc",
+   "drafter_note": "spec 0: no drafter state in the workspace figure"
+  },
+  {
+   "id": "pq-alloc-c4096-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-alloc",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "1"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.1,
+   "worst_s": 130,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "engine log load lines and 'prompt chunk auto: N tokens' when auto",
+    "nvidia-smi memory.used at 1 Hz, plateau after load and peak during the prefill"
+   ],
+   "acceptance": [
+    "prefill workspace per chunk = peak VRAM during the 32K prefill minus the plateau after load. PR 1227 (in the pin): the fp4_fused MoE scratch no longer sizes the MMQ fallback for chunks above FP4_MIN_TOKENS (about 410 MiB claimed): read the delta between chunks and against the control cell"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 1,
+    "end": "length",
+    "generated_tokens": 1
+   },
+   "group": "pq-alloc",
+   "drafter_note": "spec 0: no drafter state in the workspace figure"
+  },
+  {
+   "id": "pq-alloc-c8192-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-alloc",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "8192",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "1"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.1,
+   "worst_s": 130,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 8192 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "engine log load lines and 'prompt chunk auto: N tokens' when auto",
+    "nvidia-smi memory.used at 1 Hz, plateau after load and peak during the prefill"
+   ],
+   "acceptance": [
+    "prefill workspace per chunk = peak VRAM during the 32K prefill minus the plateau after load. PR 1227 (in the pin): the fp4_fused MoE scratch no longer sizes the MMQ fallback for chunks above FP4_MIN_TOKENS (about 410 MiB claimed): read the delta between chunks and against the control cell"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 1,
+    "end": "length",
+    "generated_tokens": 1
+   },
+   "group": "pq-alloc",
+   "drafter_note": "spec 0: no drafter state in the workspace figure"
+  },
+  {
+   "id": "pq-alloc-auto-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-alloc",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "auto",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "1"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.1,
+   "worst_s": 130,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill auto on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "engine log load lines and 'prompt chunk auto: N tokens' when auto",
+    "nvidia-smi memory.used at 1 Hz, plateau after load and peak during the prefill"
+   ],
+   "acceptance": [
+    "prefill workspace per chunk = peak VRAM during the 32K prefill minus the plateau after load. PR 1227 (in the pin): the fp4_fused MoE scratch no longer sizes the MMQ fallback for chunks above FP4_MIN_TOKENS (about 410 MiB claimed): read the delta between chunks and against the control cell"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 1,
+    "end": "length",
+    "generated_tokens": 1
+   },
+   "group": "pq-alloc",
+   "drafter_note": "spec 0: no drafter state in the workspace figure"
+  },
+  {
+   "id": "pq-alloc-c4096-a",
+   "feat": "FEAT-005",
+   "kind": "prefill-alloc",
+   "comparison": true,
+   "engine_key": "A",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "1"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.1,
+   "worst_s": 130,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "same flags as pq-alloc-c4096-up except --drafter (control engine 53aa09a6 has no 1227 fix)"
+   ],
+   "acceptance": [
+    "workspace delta UP versus the control at chunk 4096: includes every difference between the trees, not only PR 1227 (confounded, labelled)"
+   ],
+   "workload": {
+    "spec": 0,
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 1,
+    "end": "length",
+    "generated_tokens": 1
+   },
+   "group": "pq-alloc"
+  },
+  {
+   "id": "pq-tok-structured-c256-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/structured_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/structured_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "b1aa76260ef4a877eaf4eda4a170a00af9e18359f0d8881162903c8ce92330c2",
+    "prompt_tokens": 7644,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-structured",
+   "diagnostic_only": true,
+   "prompt_class": "structured"
+  },
+  {
+   "id": "pq-tok-structured-c4096-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/structured_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/structured_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "b1aa76260ef4a877eaf4eda4a170a00af9e18359f0d8881162903c8ce92330c2",
+    "prompt_tokens": 7644,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-structured",
+   "diagnostic_only": true,
+   "prompt_class": "structured"
+  },
+  {
+   "id": "pq-tok-structured-c8192-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/structured_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "8192",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/structured_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 8192 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "b1aa76260ef4a877eaf4eda4a170a00af9e18359f0d8881162903c8ce92330c2",
+    "prompt_tokens": 7644,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-structured",
+   "diagnostic_only": true,
+   "prompt_class": "structured"
+  },
+  {
+   "id": "pq-tok-structured-auto-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/structured_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "auto",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/structured_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill auto on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "b1aa76260ef4a877eaf4eda4a170a00af9e18359f0d8881162903c8ce92330c2",
+    "prompt_tokens": 7644,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-structured",
+   "diagnostic_only": true,
+   "prompt_class": "structured"
+  },
+  {
+   "id": "pq-tok-reasoning-c256-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/reasoning_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/reasoning_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "10f76fb41c8b558693efc7d7436c504b37c0ae9cc5699f1c9a49204df5ff261d",
+    "prompt_tokens": 7644,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-reasoning",
+   "diagnostic_only": true,
+   "prompt_class": "reasoning"
+  },
+  {
+   "id": "pq-tok-reasoning-c4096-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/reasoning_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/reasoning_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "10f76fb41c8b558693efc7d7436c504b37c0ae9cc5699f1c9a49204df5ff261d",
+    "prompt_tokens": 7644,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-reasoning",
+   "diagnostic_only": true,
+   "prompt_class": "reasoning"
+  },
+  {
+   "id": "pq-tok-reasoning-c8192-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/reasoning_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "8192",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/reasoning_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 8192 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "10f76fb41c8b558693efc7d7436c504b37c0ae9cc5699f1c9a49204df5ff261d",
+    "prompt_tokens": 7644,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-reasoning",
+   "diagnostic_only": true,
+   "prompt_class": "reasoning"
+  },
+  {
+   "id": "pq-tok-reasoning-auto-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/reasoning_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "auto",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/reasoning_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill auto on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "10f76fb41c8b558693efc7d7436c504b37c0ae9cc5699f1c9a49204df5ff261d",
+    "prompt_tokens": 7644,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-reasoning",
+   "diagnostic_only": true,
+   "prompt_class": "reasoning"
+  },
+  {
+   "id": "pq-tok-tools-c256-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/tool_call_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/tool_call_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "a136450db37d7902348d39b892d674b0887cace2f8fc745671c933f41ad10dc8",
+    "prompt_tokens": 7645,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-tools",
+   "diagnostic_only": true,
+   "prompt_class": "tools"
+  },
+  {
+   "id": "pq-tok-tools-c4096-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/tool_call_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/tool_call_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "a136450db37d7902348d39b892d674b0887cace2f8fc745671c933f41ad10dc8",
+    "prompt_tokens": 7645,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-tools",
+   "diagnostic_only": true,
+   "prompt_class": "tools"
+  },
+  {
+   "id": "pq-tok-tools-c8192-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/tool_call_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "8192",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/tool_call_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 8192 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "a136450db37d7902348d39b892d674b0887cace2f8fc745671c933f41ad10dc8",
+    "prompt_tokens": 7645,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-tools",
+   "diagnostic_only": true,
+   "prompt_class": "tools"
+  },
+  {
+   "id": "pq-tok-tools-auto-up",
+   "feat": "FEAT-005",
+   "kind": "prefill-token-diagnostic",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/tool_call_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "0",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "auto",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/tool_call_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill auto on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "64 generated ids recorded",
+    "engine log 'prompt chunk auto: N tokens' when auto"
+   ],
+   "acceptance": [
+    "DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity). A difference is not a quality verdict and an identity is not either; the verdicts are the pq-q and pq-lat cells. Candidate cause to test only if differences appear: upstream ed511041 (pinned algorithm per dense prompt product shape)"
+   ],
+   "workload": {
+    "spec": 0,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "a136450db37d7902348d39b892d674b0887cace2f8fc745671c933f41ad10dc8",
+    "prompt_tokens": 7645,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "pq-tok-tools",
+   "diagnostic_only": true,
+   "prompt_class": "tools"
+  }
+ ]
+}
