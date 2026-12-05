@@ -1,0 +1,948 @@
+{
+ "base_commit": "174cb7e",
+ "budgets": {
+  "estimate": "step worst case 45 s + prompt/1000 tok/s + new/50 tok/s (nsys: 3x + 30 s; ncu: + 3.0 s per launch + 20 s, UNMEASURED); plan = steps + freeze + release",
+  "exec_allowance_s": 60,
+  "expected": "8 s + prompt/3000 + new/200 per step (nsys 3x + 30 s; ncu + 0.5 s per launch + 10 s), + 27 s freeze + 5 s release per plan",
+  "freeze_s": 60,
+  "gpu_free_s": 60,
+  "kill_grace_s": 30,
+  "max_window_s": 7200,
+  "overhead_s": 330,
+  "plan_release_s": 30,
+  "restore_s": 180,
+  "stop_s": 60
+ },
+ "campaign_id": "overdrive-o-v1",
+ "cap": {
+  "basis": "OVERDRIVE plan: Campaign O maximum outage 2,700 s",
+  "default_s": 2700,
+  "owner_may_change": true,
+  "used_s": 2700
+ },
+ "conditional": {
+  "o-03-ncu-hc8": "ncu_probe fails fast when the unit cannot read GPU counters; later steps of that plan do not run",
+  "o-08-prefill-qualification": "last plan; its last step is the 64K allocation point and an allocation failure ends the window"
+ },
+ "host": {
+  "booted_nixos_generation": 487,
+  "booted_system": "/nix/store/5456gnsknnsmda803sbymkzn0mzvb2ij-nixos-system-esnixi-27.05.20261201.c555305",
+  "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
+  "hostname": "esnixi",
+  "kernel": "7.3.7",
+  "nvidia_driver": "620.85.02",
+  "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline: driver 620.85.02), then into 487 at 13:40 (same driver and kernel); plan hashes do not depend on the generation, the window records production identity at T0"
+ },
+ "host_frozen": false,
+ "host_python": "3.14.10",
+ "host_vars": {
+  "FOXFIRE_CLOSURE_MANIFEST_135": "/var/lib/foxfire/repo/results/wildfire/closure/cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_GW": "/var/lib/foxfire/repo/results/wildfire/closure/ghostwire-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+  "FOXFIRE_ENCODER_DIR": "/var/lib/foxfire/checkpoint/qwen4",
+  "FOXFIRE_ENGINE_BIN_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_ROOT_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+  "FOXFIRE_NCU_BIN": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5/bin/ncu",
+  "FOXFIRE_NCU_ROOT": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5",
+  "FOXFIRE_NSYS_BIN": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+  "FOXFIRE_NSYS_ROOT": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+  "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+  "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+  "FOXFIRE_REPO_ROOT": "/var/lib/foxfire/repo",
+  "FOXFIRE_SERVE_PY": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env"
+ },
+ "identity": {
+  "engines": {
+   "A": {
+    "bin_sha256": "2a4a5a79920ab250a1896b358d7673bc927714f86364044af5f1db070e2a8c7a",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "variable_suffix": "",
+    "what": "control, CUDA 13.3"
+   },
+   "B": {
+    "bin_sha256": "86a4db349a6b9a650c88dc98c7e1a240e949fc3688cb8b2ecd44eafdb9b74c75",
+    "out": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2",
+    "variable_suffix": "_135",
+    "what": "candidate, CUDA 13.5"
+   },
+   "GW": {
+    "bin_sha256": "717facadc6a7767c6b264b65fc11ef4a396aac0183e5500854e334255c92bf29",
+    "out": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2",
+    "variable_suffix": "_GW",
+    "what": "ghostwire candidate (patch 0005), CUDA 13.3"
+   },
+   "UP": {
+    "bin_sha256": "91d60ed11deef05c25f1241d3b792dcdbb13ec00155fab7f1769d5dda8e4f90b",
+    "out": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+    "variable_suffix": "_UP",
+    "what": "upstream assimilation bd262913 + patch 0004, CUDA 13.3"
+   }
+  },
+  "pack_sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+ },
+ "measured_basis": {
+  "decode_tok_s": [
+   258,
+   251
+  ],
+  "first_use_prefill_ms": 11780,
+  "freeze_s_approx": 27,
+  "outage_s": [
+   12,
+   54,
+   67
+  ],
+  "restore_verify_s": [
+   3,
+   3,
+   6
+  ],
+  "source": "results/firstlight/fl-01-r2/window/outage-*.txt, docs/FL01_RESULTS.md",
+  "stop_s": [
+   6,
+   3,
+   4
+  ],
+  "warm_load_step_s": 17.8
+ },
+ "omitted": [
+  {
+   "id": "O-06",
+   "reason": "FP4 expert end-to-end benchmark is not built: docs/TENSORFIRE_E2E_PLAN.md is a design only; no frozen plan exists"
+  },
+  {
+   "id": "O-07/dflash2",
+   "reason": "DFlash2 needs a new pack artifact on a copy (docs/UPSTREAM_ASSIMILATION.md section 5.1); not built, not scheduled"
+  },
+  {
+   "id": "O-07/concurrency",
+   "reason": "upstream concurrency, cache-reuse and slot-reuse cells (results/wildfire/upstream/gate-cells.json) have no serve harness here; not frozen"
+  },
+  {
+   "id": "O-01/64K",
+   "reason": "no 64K coding prompt is generated and the 64K allocation is unmeasured; the longer prefill is limited to 32K at chunk 4096"
+  }
+ ],
+ "plans": [
+  {
+   "admission_total_s": 857.0,
+   "also_uses_engines": [
+    "B"
+   ],
+   "authorization_step": "gpu:o-01-cuda133-vs-135-abba",
+   "cell_kind_order": [
+    "correctness",
+    "performance"
+   ],
+   "cells": [
+    {
+     "engine": "A",
+     "kind": "version",
+     "step": "version_A"
+    },
+    {
+     "engine": "B",
+     "kind": "version",
+     "step": "version_B"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "dec8K_A1"
+    },
+    {
+     "engine": "B",
+     "kind": "performance",
+     "step": "dec8K_B1"
+    },
+    {
+     "engine": "B",
+     "kind": "performance",
+     "step": "dec8K_B2"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "dec8K_A2"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "pf32K_A1"
+    },
+    {
+     "engine": "B",
+     "kind": "performance",
+     "step": "pf32K_B1"
+    },
+    {
+     "engine": "B",
+     "kind": "performance",
+     "step": "pf32K_B2"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "pf32K_A2"
+    }
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 690,
+   "expected_s": 155.2,
+   "experiment_id": "o-01-cuda133-vs-135-abba",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 1,
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "b896ac2809eca72ae1b5c6a3e7144363de2db4ffe0530517fed03a54fdf1140a",
+   "ports": [],
+   "priority": "core",
+   "required_evidence": [
+    {
+     "command": "dec8K_A1",
+     "measure": "dec8K_A1"
+    },
+    {
+     "command": "dec8K_B1",
+     "measure": "dec8K_B1"
+    },
+    {
+     "command": "dec8K_B2",
+     "measure": "dec8K_B2"
+    },
+    {
+     "command": "dec8K_A2",
+     "measure": "dec8K_A2"
+    },
+    {
+     "command": "pf32K_A1",
+     "measure": "pf32K_A1"
+    },
+    {
+     "command": "pf32K_B1",
+     "measure": "pf32K_B1"
+    },
+    {
+     "command": "pf32K_B2",
+     "measure": "pf32K_B2"
+    },
+    {
+     "command": "pf32K_A2",
+     "measure": "pf32K_A2"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/co-w1-r1/executor-o-01-cuda133-vs-135-abba",
+   "run_root": "/var/lib/foxfire/runs/co-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-o/o-01-cuda133-vs-135-abba.yaml",
+   "spec_sha256": "61b5a95044832aab09bd7a641765a0fa4b61ddea9dddc6960c14ab4d76819d81",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the candidate, CUDA 13.5 engine closure and write results/wildfire/closure/cuda135-closure-manifest.txt"
+   ],
+   "step_timeouts_s": {
+    "dec8K_A1": 60,
+    "dec8K_A2": 60,
+    "dec8K_B1": 60,
+    "dec8K_B2": 60,
+    "pf32K_A1": 80,
+    "pf32K_A2": 80,
+    "pf32K_B1": 80,
+    "pf32K_B2": 80,
+    "version_A": 20,
+    "version_B": 20
+   },
+   "steps": [
+    "version_A",
+    "version_B",
+    "dec8K_A1",
+    "dec8K_B1",
+    "dec8K_B2",
+    "dec8K_A2",
+    "pf32K_A1",
+    "pf32K_B1",
+    "pf32K_B2",
+    "pf32K_A2"
+   ],
+   "window": 1
+  },
+  {
+   "admission_total_s": 598.0,
+   "also_uses_engines": [],
+   "authorization_step": "gpu:o-02-spectre-controls",
+   "cell_kind_order": [
+    "control",
+    "performance"
+   ],
+   "cells": [
+    {
+     "engine": "A",
+     "kind": "version",
+     "step": "version_A"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "sp-g-default"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "sp-g-lookup-off"
+    },
+    {
+     "engine": "A",
+     "kind": "control",
+     "step": "sp-s-off"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "sp-s-on"
+    }
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 430,
+   "expected_s": 116.6,
+   "experiment_id": "o-02-spectre-controls",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 2,
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "d2a90819647453d4cba52ced614e208a5d48c83f993a5900ecfb1604fd922d87",
+   "ports": [
+    18190
+   ],
+   "priority": "core",
+   "required_evidence": [
+    {
+     "command": "sp-g-default",
+     "measure": "sp-g-default"
+    },
+    {
+     "command": "sp-g-lookup-off",
+     "measure": "sp-g-lookup-off"
+    },
+    {
+     "command": "sp-s-off",
+     "measure": "sp-s-off_load"
+    },
+    {
+     "command": "sp-s-off",
+     "measure": "tokenize"
+    },
+    {
+     "command": "sp-s-off",
+     "measure": "completion"
+    },
+    {
+     "command": "sp-s-off",
+     "measure": "shutdown"
+    },
+    {
+     "command": "sp-s-on",
+     "measure": "sp-s-on_load"
+    },
+    {
+     "command": "sp-s-on",
+     "measure": "tokenize"
+    },
+    {
+     "command": "sp-s-on",
+     "measure": "completion"
+    },
+    {
+     "command": "sp-s-on",
+     "measure": "shutdown"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/co-w1-r1/executor-o-02-spectre-controls",
+   "run_root": "/var/lib/foxfire/runs/co-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-o/o-02-spectre-controls.yaml",
+   "spec_sha256": "6855d4e4d557f8c5fdaff5f3ac70bd482296eb0471bb58ab2fd78bd26952b141",
+   "split_from": null,
+   "staging_prerequisites": [],
+   "step_timeouts_s": {
+    "sp-g-default": 60,
+    "sp-g-lookup-off": 60,
+    "sp-s-off": 100,
+    "sp-s-on": 100,
+    "version_A": 20
+   },
+   "steps": [
+    "version_A",
+    "sp-g-default",
+    "sp-g-lookup-off",
+    "sp-s-off",
+    "sp-s-on"
+   ],
+   "window": 1
+  },
+  {
+   "admission_total_s": 517.0,
+   "also_uses_engines": [],
+   "authorization_step": "gpu:o-03-ncu-hc8",
+   "cell_kind_order": [
+    "probe",
+    "performance"
+   ],
+   "cells": [
+    {
+     "engine": "A",
+     "kind": "version",
+     "step": "version_A"
+    },
+    {
+     "engine": "A",
+     "kind": "probe",
+     "launches": 1,
+     "step": "ncu_probe"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "launches": 24,
+     "step": "ncu_hc8"
+    }
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 350,
+   "expected_s": 84.7,
+   "experiment_id": "o-03-ncu-hc8",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 3,
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "1f99c3ed12f41575e8a45a8129096e09da06fd191a0105cd0c3c878956c7e93f",
+   "ports": [],
+   "priority": "core",
+   "required_evidence": [
+    {
+     "command": "ncu_probe",
+     "measure": "ncu_probe"
+    },
+    {
+     "command": "ncu_hc8",
+     "measure": "ncu_hc8"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/co-w1-r1/executor-o-03-ncu-hc8",
+   "run_root": "/var/lib/foxfire/runs/co-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-o/o-03-ncu-hc8.yaml",
+   "spec_sha256": "20b625f782d6f7c732152228081bfd8539862a4cc763ad789484c9a6a2743dda",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage nsight_compute (pins/nsight.lock) for FOXFIRE_NCU_BIN; run as root (FL_USER=root)"
+   ],
+   "step_timeouts_s": {
+    "ncu_hc8": 160,
+    "ncu_probe": 80,
+    "version_A": 20
+   },
+   "steps": [
+    "version_A",
+    "ncu_probe",
+    "ncu_hc8"
+   ],
+   "window": 1
+  },
+  {
+   "admission_total_s": 447.0,
+   "also_uses_engines": [],
+   "authorization_step": "gpu:o-04-ncu-decode-kernels",
+   "cell_kind_order": [
+    "performance"
+   ],
+   "cells": [
+    {
+     "engine": "A",
+     "kind": "version",
+     "step": "version_A"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "launches": 30,
+     "step": "ncu_decode"
+    }
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 280,
+   "expected_s": 68.9,
+   "experiment_id": "o-04-ncu-decode-kernels",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 4,
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "e05bdf0470e96c0fe23ceb19d7247d5e2b55323e33cb6078718539841f643119",
+   "ports": [],
+   "priority": "core",
+   "required_evidence": [
+    {
+     "command": "ncu_decode",
+     "measure": "ncu_decode"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/co-w1-r1/executor-o-04-ncu-decode-kernels",
+   "run_root": "/var/lib/foxfire/runs/co-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-o/o-04-ncu-decode-kernels.yaml",
+   "spec_sha256": "025ed3294977fad64e381c42b328cba6bd8841fa4f9334c7a93377a798ddb1ed",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage nsight_compute (pins/nsight.lock) for FOXFIRE_NCU_BIN; run as root (FL_USER=root)"
+   ],
+   "step_timeouts_s": {
+    "ncu_decode": 170,
+    "version_A": 20
+   },
+   "steps": [
+    "version_A",
+    "ncu_decode"
+   ],
+   "window": 1
+  },
+  {
+   "admission_total_s": 867.0,
+   "also_uses_engines": [
+    "B"
+   ],
+   "authorization_step": "gpu:o-05-kv-alloc-and-dispatch",
+   "cell_kind_order": [
+    "allocation",
+    "dispatch"
+   ],
+   "cells": [
+    {
+     "engine": "A",
+     "kind": "version",
+     "step": "version_A"
+    },
+    {
+     "engine": "B",
+     "kind": "version",
+     "step": "version_B"
+    },
+    {
+     "engine": "A",
+     "kind": "allocation",
+     "step": "kv_nvfp4_8192"
+    },
+    {
+     "engine": "A",
+     "kind": "allocation",
+     "step": "kv_nvfp4_32768"
+    },
+    {
+     "engine": "A",
+     "kind": "allocation",
+     "step": "kv_fp16_32768"
+    },
+    {
+     "engine": "A",
+     "kind": "dispatch",
+     "step": "nsys_dec8K_A"
+    },
+    {
+     "engine": "B",
+     "kind": "dispatch",
+     "step": "nsys_dec8K_B"
+    }
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 700,
+   "expected_s": 184.0,
+   "experiment_id": "o-05-kv-alloc-and-dispatch",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 5,
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "b5fbff585b2bbb7cc3a39c5d18406ed4f5a0ca2963f42c94ea0e371ea68043f8",
+   "ports": [],
+   "priority": "deferrable",
+   "required_evidence": [
+    {
+     "command": "kv_nvfp4_8192",
+     "measure": "kv_nvfp4_8192"
+    },
+    {
+     "command": "kv_nvfp4_32768",
+     "measure": "kv_nvfp4_32768"
+    },
+    {
+     "command": "kv_fp16_32768",
+     "measure": "kv_fp16_32768"
+    },
+    {
+     "command": "nsys_dec8K_A",
+     "measure": "nsys_dec8K_A"
+    },
+    {
+     "command": "nsys_dec8K_B",
+     "measure": "nsys_dec8K_B"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/co-w1-r1/executor-o-05-kv-alloc-and-dispatch",
+   "run_root": "/var/lib/foxfire/runs/co-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-o/o-05-kv-alloc-and-dispatch.yaml",
+   "spec_sha256": "f44dbe5a1f7adcc6cf06131d19a214144955c39fc85ed6867a1e2599524aa47a",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the candidate, CUDA 13.5 engine closure and write results/wildfire/closure/cuda135-closure-manifest.txt"
+   ],
+   "step_timeouts_s": {
+    "kv_fp16_32768": 50,
+    "kv_nvfp4_32768": 50,
+    "kv_nvfp4_8192": 50,
+    "nsys_dec8K_A": 210,
+    "nsys_dec8K_B": 210,
+    "version_A": 20,
+    "version_B": 20
+   },
+   "steps": [
+    "version_A",
+    "version_B",
+    "kv_nvfp4_8192",
+    "kv_nvfp4_32768",
+    "kv_fp16_32768",
+    "nsys_dec8K_A",
+    "nsys_dec8K_B"
+   ],
+   "window": 1
+  },
+  {
+   "admission_total_s": 1007.0,
+   "also_uses_engines": [
+    "GW",
+    "UP"
+   ],
+   "authorization_step": "gpu:o-07-candidate-smoke",
+   "cell_kind_order": [
+    "correctness",
+    "dispatch"
+   ],
+   "cells": [
+    {
+     "engine": "A",
+     "kind": "version",
+     "step": "version_A"
+    },
+    {
+     "engine": "GW",
+     "kind": "version",
+     "step": "version_GW"
+    },
+    {
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP"
+    },
+    {
+     "engine": "A",
+     "kind": "correctness",
+     "step": "corr_ctrl_8K_c256"
+    },
+    {
+     "engine": "UP",
+     "kind": "correctness",
+     "step": "corr_up_8K_c256"
+    },
+    {
+     "engine": "A",
+     "kind": "correctness",
+     "step": "corr_ctrl_8K_c1024"
+    },
+    {
+     "engine": "GW",
+     "kind": "correctness",
+     "step": "corr_gw_8K_c1024"
+    },
+    {
+     "engine": "UP",
+     "kind": "dispatch",
+     "step": "nsys_up_dec8K"
+    },
+    {
+     "engine": "GW",
+     "kind": "dispatch",
+     "step": "nsys_gw_pf16K_c1024"
+    }
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 840,
+   "expected_s": 210.8,
+   "experiment_id": "o-07-candidate-smoke",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 6,
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "59e84f2d923d24c8d34cee459c476300bfc5fb08f14b60f316bbb30c5dd6ade8",
+   "ports": [],
+   "priority": "deferrable",
+   "required_evidence": [
+    {
+     "command": "corr_ctrl_8K_c256",
+     "measure": "corr_ctrl_8K_c256"
+    },
+    {
+     "command": "corr_up_8K_c256",
+     "measure": "corr_up_8K_c256"
+    },
+    {
+     "command": "corr_ctrl_8K_c1024",
+     "measure": "corr_ctrl_8K_c1024"
+    },
+    {
+     "command": "corr_gw_8K_c1024",
+     "measure": "corr_gw_8K_c1024"
+    },
+    {
+     "command": "nsys_up_dec8K",
+     "measure": "nsys_up_dec8K"
+    },
+    {
+     "command": "nsys_gw_pf16K_c1024",
+     "measure": "nsys_gw_pf16K_c1024"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/co-w1-r1/executor-o-07-candidate-smoke",
+   "run_root": "/var/lib/foxfire/runs/co-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-o/o-07-candidate-smoke.yaml",
+   "spec_sha256": "4e555b05bad358758c2b48970cfb1a919bd5973c27eab028b587b1515fbfc79c",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the ghostwire candidate (patch 0005), CUDA 13.3 engine closure and write results/wildfire/closure/ghostwire-closure-manifest.txt",
+    "stage the upstream assimilation bd262913 + patch 0004, CUDA 13.3 engine closure and write results/wildfire/closure/upstream-assimilation-closure-manifest.txt"
+   ],
+   "step_timeouts_s": {
+    "corr_ctrl_8K_c1024": 60,
+    "corr_ctrl_8K_c256": 60,
+    "corr_gw_8K_c1024": 60,
+    "corr_up_8K_c256": 60,
+    "nsys_gw_pf16K_c1024": 240,
+    "nsys_up_dec8K": 210,
+    "version_A": 20,
+    "version_GW": 20,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_A",
+    "version_GW",
+    "version_UP",
+    "corr_ctrl_8K_c256",
+    "corr_up_8K_c256",
+    "corr_ctrl_8K_c1024",
+    "corr_gw_8K_c1024",
+    "nsys_up_dec8K",
+    "nsys_gw_pf16K_c1024"
+   ],
+   "window": 1
+  },
+  {
+   "admission_total_s": 627.0,
+   "also_uses_engines": [],
+   "authorization_step": "gpu:o-08-prefill-qualification",
+   "cell_kind_order": [
+    "performance",
+    "allocation"
+   ],
+   "cells": [
+    {
+     "engine": "A",
+     "kind": "version",
+     "step": "version_A"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "pq_reasoning_8K_c256"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "pq_reasoning_8K_c1024"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "pq_reasoning_8K_c4096"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "pq_tool_call_8K_c256"
+    },
+    {
+     "engine": "A",
+     "kind": "performance",
+     "step": "pq_tool_call_8K_c4096"
+    },
+    {
+     "engine": "A",
+     "kind": "allocation",
+     "step": "kv_nvfp4_65536"
+    }
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 460,
+   "expected_s": 94.7,
+   "experiment_id": "o-08-prefill-qualification",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 7,
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "56dfdfbdbe518109e00067d242ce481c35d88cc6cb3779a31fe51658e6f7c629",
+   "ports": [],
+   "priority": "deferrable",
+   "required_evidence": [
+    {
+     "command": "pq_reasoning_8K_c256",
+     "measure": "pq_reasoning_8K_c256"
+    },
+    {
+     "command": "pq_reasoning_8K_c1024",
+     "measure": "pq_reasoning_8K_c1024"
+    },
+    {
+     "command": "pq_reasoning_8K_c4096",
+     "measure": "pq_reasoning_8K_c4096"
+    },
+    {
+     "command": "pq_tool_call_8K_c256",
+     "measure": "pq_tool_call_8K_c256"
+    },
+    {
+     "command": "pq_tool_call_8K_c4096",
+     "measure": "pq_tool_call_8K_c4096"
+    },
+    {
+     "command": "kv_nvfp4_65536",
+     "measure": "kv_nvfp4_65536"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/co-w1-r1/executor-o-08-prefill-qualification",
+   "run_root": "/var/lib/foxfire/runs/co-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-o/o-08-prefill-qualification.yaml",
+   "spec_sha256": "40292402eeee5bf55dfad62e5777650ab9432102bdebc8c118d1fd509300d8f1",
+   "split_from": null,
+   "staging_prerequisites": [],
+   "step_timeouts_s": {
+    "kv_nvfp4_65536": 50,
+    "pq_reasoning_8K_c1024": 60,
+    "pq_reasoning_8K_c256": 60,
+    "pq_reasoning_8K_c4096": 60,
+    "pq_tool_call_8K_c256": 60,
+    "pq_tool_call_8K_c4096": 60,
+    "version_A": 20
+   },
+   "steps": [
+    "version_A",
+    "pq_reasoning_8K_c256",
+    "pq_reasoning_8K_c1024",
+    "pq_reasoning_8K_c4096",
+    "pq_tool_call_8K_c256",
+    "pq_tool_call_8K_c4096",
+    "kv_nvfp4_65536"
+   ],
+   "window": 1
+  }
+ ],
+ "precomputed": true,
+ "precomputed_assumptions": [
+  "FOXFIRE_ENCODER_DIR (host path of the checkpoint directory holding encoding_qwen4.py is not known to this repository)",
+  "closure manifests of the ghostwire, upstream and 13.5 engines and the nsight_compute root are staged later"
+ ],
+ "schema": 1,
+ "templates": [],
+ "windows": [
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "o-01-cuda133-vs-135-abba",
+    "o-02-spectre-controls",
+    "o-03-ncu-hc8",
+    "o-04-ncu-decode-kernels"
+   ],
+   "core_slack_s": 41.0,
+   "core_worst_case_admission_s": 2659.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 929.9,
+   "index": 1,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 3750,
+   "plans": [
+    "o-01-cuda133-vs-135-abba",
+    "o-02-spectre-controls",
+    "o-03-ncu-hc8",
+    "o-04-ncu-decode-kernels",
+    "o-05-kv-alloc-and-dispatch",
+    "o-07-candidate-smoke",
+    "o-08-prefill-qualification"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/co-w1-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fits are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  }
+ ]
+}
