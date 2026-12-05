@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # OVERDRIVE Campaign O, part C: ONE maintenance window, absolute deadline T0 + 2,700 s. Stops inkling2-rtx once, runs the frozen plans in manifest order
 # through the controller (full-budget admission, 210 s restoration reserve), restores and verifies production on any end. Refuses before anything is stopped unless
-# every identity below matches. FL_USER=root is the owner's decision for Nsight Compute (RmProfilingAdminOnly=1): it changes the execution identity of the transient
+# every identity below matches. FL_USER=root is requested of the owner (not yet approved) for Nsight Compute (RmProfilingAdminOnly=1): it changes the execution identity of the transient
 # unit only (FL_SANDBOX stays 1); no profiling permission, driver or NixOS setting changes. tools/deploy/qwen4-window.sh is not edited.
 set -euo pipefail
 ON_FAIL="nothing was changed"
