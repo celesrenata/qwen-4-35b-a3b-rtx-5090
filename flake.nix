@@ -33,6 +33,15 @@
       engineFp4 = mk { patches = seriesPatches ./patches/basalt/series.fp4; pname = "basalt-qwen4-fp4-candidate"; };
       # control series + 0004 (an extra `spectre counters` report line in generate mode; existing lines and counter names unchanged)
       engineSpectre = mk { patches = seriesPatches ./patches/basalt/series.spectre; pname = "basalt-qwen4-spectre-candidate"; };
+      # OVERDRIVE FEAT-002: upstream bd262913 adopted wholesale + 0004 (spectre counters, complements). 0001/0002 are superseded upstream,
+      # 0003 stays its own candidate (patches/basalt/series.upstream). The control's own patch list is replaced, not stacked.
+      # The source is fetched by rev + narHash (pins/upstream.lock) instead of a flake input so flake.lock, which the control's identity
+      # pins record by hash, stays byte-identical.
+      upstreamSrc = builtins.fetchTree {
+        type = "github"; owner = "jesdga95"; repo = "basalt"; rev = "bd2629131020bb88677af5a065a3d0046126d9ba";
+        narHash = "sha256-T8N85GB/e2BlQEZ/Q9Vut3Cn7yV1wCUn7HwV5cUuDAA=";
+      };
+      engineUpstream = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; pname = "basalt-qwen4-upstream-assimilation"; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -54,6 +63,7 @@
         basalt-server = engineServer;
         basalt-fp4-candidate = engineFp4;
         basalt-spectre-candidate = engineSpectre;
+        basalt-upstream-assimilation = engineUpstream;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
           pname = "fp4-microbench"; version = "1";
