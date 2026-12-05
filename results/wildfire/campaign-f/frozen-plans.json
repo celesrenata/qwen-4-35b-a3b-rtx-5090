@@ -1,0 +1,3371 @@
+{
+ "base_commit": "25d361b",
+ "budgets": {
+  "estimate": "step timeout = the cell's worst_s (server start 65 s, 5 s + prompt/1000 + new/50 per request, shutdown 15 s, nsys 3x + 30 s); plan = steps + freeze + release; est_s = half of worst_s is an ASSUMPTION until a window measures it",
+  "exec_allowance_s": 60,
+  "freeze_s": 60,
+  "gpu_free_s": 60,
+  "kill_grace_s": 30,
+  "max_window_s": 7200,
+  "overhead_s": 330,
+  "plan_release_s": 30,
+  "restore_s": 180,
+  "stop_s": 60
+ },
+ "campaign_id": "foxfire-firebreak-f-v1",
+ "cap": {
+  "basis": "the unchanged controller's 2,700 s maximum outage per window",
+  "default_s": 2700,
+  "owner_may_change": true,
+  "used_s": 2700
+ },
+ "cli_conformance": {
+  "commands_checked": 44,
+  "gate": "tools/wildfire/cli_conformance.py: every engine and server argv of every plan validated against the option tables of results/wildfire/cli-options; the freeze fails on any unknown or invalid flag (CPU only, no binary executed)",
+  "not_checked_other_programs": [
+   "f-01-loader-verification-v1/f01-bf16-updf-repr",
+   "f-01-loader-verification-v1/f01-nvfp4-updf-repr",
+   "f-01-loader-verification-v1/f01-eq-compare",
+   "f-02-first-draft-capture-v1/f02-dump-short-updf-repr",
+   "f-02-first-draft-capture-v1/f02-dump-8k-updf-repr",
+   "f-02-first-draft-capture-v1/f02-dump-8k-chunk1024-updf-repr",
+   "f-03-dflash2-bf16-v1/f03-precondition",
+   "f-03-dflash2-bf16-v1/f03-d8-bf16-updf-repr",
+   "f-04-dflash2-nvfp4-v1/f04-precondition",
+   "f-04-dflash2-nvfp4-v1/f04-d8-nvfp4-updf-repr"
+  ],
+  "tables": {
+   "UP": {
+    "bin_sha256": "91d60ed11deef05c25f1241d3b792dcdbb13ec00155fab7f1769d5dda8e4f90b",
+    "table_sha256": "5678372355b1ba510e8971a9ebc27ce40ce4198dbb346a3ef02327c334587146"
+   },
+   "UPDF": {
+    "bin_sha256": "1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5",
+    "table_sha256": "726b183e901ddb3b3929e73a2a8e2da0e9038f81f5f002c1b949ed12ccb4fa86"
+   },
+   "UPDIAG": {
+    "bin_sha256": "3c730a72e780b01ea154b8f99180c57fee0c3dfedb6b7b1cc68a83abb3c59230",
+    "table_sha256": "fa781b08bceeab8f4c4a006859b85eb0150a2fc5bf99071ca78061cc4f224cfb"
+   }
+  }
+ },
+ "decisions": [
+  {
+   "decision": "F-02 contains a GPU feature-dump cell",
+   "evidence": "the CPU oracle (tools/wildfire/dflash2_oracle.py) reproduces the drafter's arithmetic from the real checkpoint but needs the target's auxiliary taps; computing them needs a forward of 36 hyper-connected GDN/MoE layers from the 11-shard NVFP4 checkpoint, for which the repository has no reference implementation, no torch, and which would not reproduce R0's non-expert quantization (docs/FIREBREAK_DFLASH2_RECOVERY.md section 5)",
+   "id": "feature-dump-cell"
+  },
+  {
+   "decision": "computed by assign_windows (see `windows`)",
+   "evidence": "per-plan admission = steps + freeze + release + allowance + kill grace + GPU release + monitoring; usable per window = 2,700 - 240 - 30 s; groups never share a window",
+   "id": "window-count"
+  },
+  {
+   "decision": "F-03 and F-04 are separately authorized windows and open with a precondition step",
+   "evidence": "directive section 7: no DFlash2 performance cell runs after a fundamental first-draft defect; the verdict file lives outside every plan hash and is written offline by f_gates.py write-verdict",
+   "id": "f03-f04-guard"
+  },
+  {
+   "decision": "one request per class and context, MTP arms limited to the high-information set",
+   "evidence": "the full gen_f_cells matrix needs 10 plans (about 8 windows); depth sweeps at 8K, 3 arms at 32K, 2 at 128K keep the depth, lookup and context axes (directive section 4) at the cost of per-class replicates",
+   "id": "matrix-trim"
+  }
+ ],
+ "host": {
+  "booted_nixos_generation": 487,
+  "booted_system": "/nix/store/5456gnsknnsmda803sbymkzn0mzvb2ij-nixos-system-esnixi-27.05.20261201.c555305",
+  "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
+  "hostname": "esnixi",
+  "kernel": "7.3.7",
+  "nvidia_driver": "620.85.02",
+  "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline: driver 620.85.02), then into 487 at 13:40 (same driver and kernel); plan hashes do not depend on the generation, the window records production identity at T0"
+ },
+ "host_frozen": false,
+ "host_python": "3.14.10",
+ "host_vars": {
+  "FOXFIRE_CLOSURE_MANIFEST_135": "/var/lib/foxfire/repo/results/wildfire/closure/cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_GW": "/var/lib/foxfire/repo/results/wildfire/closure/ghostwire-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDF": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-dflash2-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDIAG": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-diag-closure-manifest.txt",
+  "FOXFIRE_ENCODER_DIR": "/var/lib/foxfire/checkpoint/qwen4",
+  "FOXFIRE_ENGINE_BIN_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_ROOT_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+  "FOXFIRE_NCU_BIN": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5/bin/ncu",
+  "FOXFIRE_NCU_ROOT": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5",
+  "FOXFIRE_NSYS_BIN": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+  "FOXFIRE_NSYS_ROOT": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+  "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+  "FOXFIRE_PACK_DFLASH2": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+  "FOXFIRE_REPO_ROOT": "/var/lib/foxfire/repo",
+  "FOXFIRE_SERVE_PY": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env"
+ },
+ "identity": {
+  "engines": {
+   "UP": {
+    "bin_sha256": "91d60ed11deef05c25f1241d3b792dcdbb13ec00155fab7f1769d5dda8e4f90b",
+    "closure_manifest": "results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+    "nar_hash": "sha256-aJsZN/M0Q9M348UwSak7XED2d3dyguRshkl/C2x69VM=",
+    "out": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UP",
+    "what": "upstream assimilation (bd262913 + 0004), CUDA 13.3"
+   },
+   "UPDF": {
+    "bin_sha256": "1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5",
+    "closure_manifest": "results/wildfire/closure/upstream-dflash2-closure-manifest.txt",
+    "nar_hash": "sha256-O6fAvJQ9UtyuwvmFhRQ/rRAlg5/LjTUBGPbB4tLkEC8=",
+    "out": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UPDF",
+    "what": "UP + patches 0012-0014 (DFlash2 loaded-representation line and self-check, proposal log, feature dump; log-only or env-gated)"
+   },
+   "UPDIAG": {
+    "bin_sha256": "3c730a72e780b01ea154b8f99180c57fee0c3dfedb6b7b1cc68a83abb3c59230",
+    "closure_manifest": "results/wildfire/closure/upstream-diag-closure-manifest.txt",
+    "nar_hash": "filled at staging (nix path-info on esnixi vs the closure manifest)",
+    "out": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UPDIAG",
+    "what": "UP + patch 0011 (opt-in fused-hc / mid-chain disable switch)"
+   }
+  },
+  "new_pack": null,
+  "pack_bytes": 44442523556,
+  "pack_dflash2_bytes": 45241546237,
+  "pack_dflash2_host_path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "pack_dflash2_sha256": "7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141",
+  "pack_sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+ },
+ "ledger_untouched": {
+  "bytes": 394748,
+  "note": "the generator never opens the ledger for writing; a test asserts it is a prefix-preserving superset of its 25d361b bytes",
+  "sha256": "e6eb5485493354e88d75b88b79047c887ad01c6a12fa8cb3d5794a5cd60627c1"
+ },
+ "measured_basis": {
+  "decode_tok_s": [
+   258,
+   251
+  ],
+  "first_use_prefill_ms": 11780,
+  "freeze_s_approx": 27,
+  "outage_s": [
+   12,
+   54,
+   67
+  ],
+  "restore_verify_s": [
+   3,
+   3,
+   6
+  ],
+  "source": "results/firstlight/fl-01-r2/window/outage-*.txt, docs/FL01_RESULTS.md",
+  "stop_s": [
+   6,
+   3,
+   4
+  ],
+  "warm_load_step_s": 17.8
+ },
+ "omitted": [
+  {
+   "id": "dflash2/depth-sweep",
+   "reason": "the directive forbids repairing acceptance by changing depth, temperature or scheduler parameters; one depth (8, the pack default) is measured until the first draft is understood"
+  },
+  {
+   "id": "dflash2/32K-128K",
+   "reason": "context scaling of DFlash2 waits for an acceptance above noise at 8K"
+  },
+  {
+   "id": "f-cells/per-class-replicates",
+   "reason": "one request per class and context (k=0); the k=1 items are preserved in workloads.json for a later campaign"
+  },
+  {
+   "id": "f-cells/mtp2nl-mtp4-32K-128K",
+   "reason": "arms beyond s0, mtp2 (32K), mtp8 and the prompt-lookup pair at 8K are not scheduled: the window count is the cost"
+  },
+  {
+   "id": "f-cells/256K",
+   "reason": "generated, unscheduled: baseline_harness.precheck needs the 128K peak from F-05c first"
+  },
+  {
+   "id": "f6-gpu",
+   "reason": "Four Over Six stays the reserve plan q-07 of Campaign Q (no new GPU plan)"
+  },
+  {
+   "id": "forced-oracle-dflash2",
+   "reason": "a teacher-forced DFlash2 verification cell (--spec-oracle) is not scheduled: the proposal log separates sources and the F-02 shift scan decides alignment first"
+  }
+ ],
+ "plans": [
+  {
+   "acceptance": [
+    "every server step exits 0; every repr-check step exits 0 (a nonzero exit invalidates its cell); f01-eq-compare exits 0",
+    "BF16 loads and drafts without a refusal, or the refusal text is the finding",
+    "device weight bytes of the BF16 and NVFP4 loads are recorded"
+   ],
+   "admission_total_s": 788.0,
+   "also_uses_engines": [
+    "UP",
+    "UPDF"
+   ],
+   "authorization_step": "gpu:f-01-loader-verification-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPDF",
+     "kind": "version",
+     "step": "version_UPDF",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "the engine logs `dflash2: weights requested=... loaded=... big=... small=...` and, at the first draft, `dflash2: dispatch big=...`; both equal the request (`dflash2_repr_check.py check --engine updf`); BF16 has never executed on this binary, so a load failure is itself the finding",
+      "device_weight_bytes of the BF16 and NVFP4 cells give the real load saving (claimed 306 MiB net, 351.6 MiB weights-only derived)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "task_eval report.json written (one request, status 200)",
+      "argv names `--dflash2-weights bf16` explicitly; the loaded representation is asserted by the following repr-check step, never assumed",
+      "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid"
+     ],
+     "cell": "f01-bf16-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "same server flags except the stated variable",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 50,
+     "evidence_class": "runtime dispatch",
+     "feat": "FIREBREAK-F-01",
+     "kind": "loader-verification",
+     "mode": "serve",
+     "step": "f01-bf16-updf",
+     "timeout_s": 100,
+     "workload": {
+      "dflash2_weights": "bf16",
+      "drafter": "dflash2",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "prompt_lookup": true,
+      "spec": 8,
+      "task": "co-fizz"
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+      "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+     ],
+     "cell": "f01-bf16-updf-repr",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-01",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f01-bf16-updf-repr",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "the engine logs `dflash2: weights requested=... loaded=... big=... small=...` and, at the first draft, `dflash2: dispatch big=...`; both equal the request (`dflash2_repr_check.py check --engine updf`); BF16 has never executed on this binary, so a load failure is itself the finding",
+      "device_weight_bytes of the BF16 and NVFP4 cells give the real load saving (claimed 306 MiB net, 351.6 MiB weights-only derived)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "task_eval report.json written (one request, status 200)",
+      "argv names `--dflash2-weights nvfp4` explicitly; the loaded representation is asserted by the following repr-check step, never assumed",
+      "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid"
+     ],
+     "cell": "f01-nvfp4-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "same server flags except the stated variable",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 50,
+     "evidence_class": "runtime dispatch",
+     "feat": "FIREBREAK-F-01",
+     "kind": "loader-verification",
+     "mode": "serve",
+     "step": "f01-nvfp4-updf",
+     "timeout_s": 100,
+     "workload": {
+      "dflash2_weights": "nvfp4",
+      "drafter": "dflash2",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "prompt_lookup": true,
+      "spec": 8,
+      "task": "co-fizz"
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+      "argv names --dflash2-weights nvfp4 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+     ],
+     "cell": "f01-nvfp4-updf-repr",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-01",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f01-nvfp4-updf-repr",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "UP and UPDF with MTP on the original R0 pack and no variable set give equal text (the device code is byte-identical, updf-cubin-sha256.txt): `f_gates.py same-outputs` exits 0. A difference means the patches changed dispatch and every UPDF result is void"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "task_eval outputs.json written"
+     ],
+     "cell": "f01-eq-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "same server flags except the stated variable",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 50,
+     "evidence_class": "runtime dispatch",
+     "feat": "FIREBREAK-F-01",
+     "kind": "engine-equality",
+     "mode": "serve",
+     "step": "f01-eq-up",
+     "timeout_s": 100,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "prompt_lookup": true,
+      "spec": 2,
+      "task": "co-fizz"
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "UP and UPDF with MTP on the original R0 pack and no variable set give equal text (the device code is byte-identical, updf-cubin-sha256.txt): `f_gates.py same-outputs` exits 0. A difference means the patches changed dispatch and every UPDF result is void"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "task_eval outputs.json written"
+     ],
+     "cell": "f01-eq-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "same server flags except the stated variable",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 50,
+     "evidence_class": "runtime dispatch",
+     "feat": "FIREBREAK-F-01",
+     "kind": "engine-equality",
+     "mode": "serve",
+     "step": "f01-eq-updf",
+     "timeout_s": 100,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "prompt_lookup": true,
+      "spec": 2,
+      "task": "co-fizz"
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0: equal, non-empty text for the task"
+     ],
+     "cell": "f01-eq-compare",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-01",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f01-eq-compare",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    }
+   ],
+   "control": "the repr-check step of each arm is the control of its server cell; f01-eq-up is the control of f01-eq-updf.",
+   "depends_on": null,
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 620,
+   "expected_s": 264.0,
+   "experiment_id": "f-01-loader-verification-v1",
+   "feat": "FIREBREAK-F-01",
+   "gate": "F-01",
+   "group": "diagnosis",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 1,
+   "pack_variables": [
+    "FOXFIRE_PACK",
+    "FOXFIRE_PACK_DFLASH2"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "8436d162e16442fb053cd4eb0a8fb30b1da2da946090724b181f8d29e4ce7c94",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f01-bf16-updf",
+     "measure": "f01-bf16-updf"
+    },
+    {
+     "command": "f01-bf16-updf-repr",
+     "measure": "f01-bf16-updf-repr"
+    },
+    {
+     "command": "f01-nvfp4-updf",
+     "measure": "f01-nvfp4-updf"
+    },
+    {
+     "command": "f01-nvfp4-updf-repr",
+     "measure": "f01-nvfp4-updf-repr"
+    },
+    {
+     "command": "f01-eq-up",
+     "measure": "f01-eq-up"
+    },
+    {
+     "command": "f01-eq-updf",
+     "measure": "f01-eq-updf"
+    },
+    {
+     "command": "f01-eq-compare",
+     "measure": "f01-eq-compare"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w1-r1/executor-f-01-loader-verification-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-01-loader-verification-v1.yaml",
+   "spec_sha256": "03834b50db1188321737fb3300d881440faba384c64527f4b4c967f8847ec80f",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3 engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env",
+    "stage the UP + patches 0012-0014 (DFlash2 loaded-representation line and self-check, proposal log, feature dump; log-only or env-gated) engine (UPDF): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-dflash2-closure-manifest.txt, write FOXFIRE_*_UPDF into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f01-bf16-updf": 100,
+    "f01-bf16-updf-repr": 30,
+    "f01-eq-compare": 30,
+    "f01-eq-up": 100,
+    "f01-eq-updf": 100,
+    "f01-nvfp4-updf": 100,
+    "f01-nvfp4-updf-repr": 30,
+    "version_UP": 20,
+    "version_UPDF": 20
+   },
+   "steps": [
+    "version_UPDF",
+    "version_UP",
+    "f01-bf16-updf",
+    "f01-bf16-updf-repr",
+    "f01-nvfp4-updf",
+    "f01-nvfp4-updf-repr",
+    "f01-eq-up",
+    "f01-eq-updf",
+    "f01-eq-compare"
+   ],
+   "window": 1
+  },
+  {
+   "acceptance": [
+    "every step exits 0 (the repr-check steps included)",
+    "the dump holds four draft calls per cell and proposals.jsonl has dflash2-source windows",
+    "offline, on the CPU: oracle compare gives the earliest divergent stage, proposal_analysis.py the proposal-versus-verification class; `f_gates.py write-verdict` records the F-02 verdict"
+   ],
+   "admission_total_s": 688.0,
+   "also_uses_engines": [
+    "UPDF"
+   ],
+   "authorization_step": "gpu:f-02-first-draft-capture-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPDF",
+     "kind": "version",
+     "step": "version_UPDF",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "dump and proposal log are the offline replay input (`dflash2_oracle.py attach-target`, `compare`, `replay-defs`, `shift-scan`; `proposal_analysis.py`); the earliest divergent stage and the proposal-versus-verification class are decided on the CPU, not here"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "dump directory holds call-0..call-3 each with meta.json, taps_engine.npy and stages_engine/*.npy (patch 0014)",
+      "proposals.jsonl has one JSON line per verified window with source dflash2 (prompt lookup is off: every proposal is the drafter's)"
+     ],
+     "cell": "f02-dump-short-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "same server flags except the stated variable",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 50,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-02",
+     "kind": "feature-capture",
+     "mode": "serve",
+     "step": "f02-dump-short-updf",
+     "timeout_s": 100,
+     "workload": {
+      "dflash2_weights": "bf16",
+      "drafter": "dflash2",
+      "dump_drafts": 4,
+      "kv": "fp16",
+      "max_context": 8192,
+      "no_capture": true,
+      "prompt_lookup": false,
+      "spec": 8,
+      "task": "co-fizz"
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+      "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+     ],
+     "cell": "f02-dump-short-updf-repr",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-02",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f02-dump-short-updf-repr",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "the first draft after an 8K prefill: proposals against the target's argmax rows, the shift scan at -3..+3, and the oracle replay on each candidate feature definition decide the class (proposal_analysis.py: sound, proposal_defect, alignment_defect, implementation_defect, verification_defect)",
+      "chunk 256 versus 1024 taps: the relative distance between the two dumps is the noise floor against which the oracle-versus-engine stage distances are read"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "request counts_valid (usage present, status 200); done_matched true",
+      "dump directory holds the first 4 draft calls",
+      "no prompt lookup window (`--suffix-draft 0`): every proposal in proposals.jsonl has source dflash2"
+     ],
+     "cell": "f02-dump-8k-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the 256 and 1024 chunk cells differ only in --prefill: their tap dumps bound the target-side numerical noise the drafter sees",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 55,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-02",
+     "kind": "feature-capture",
+     "mode": "serve",
+     "step": "f02-dump-8k-updf",
+     "timeout_s": 110,
+     "workload": {
+      "dflash2_weights": "bf16",
+      "drafter": "dflash2",
+      "dump_drafts": 4,
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "novel_code-8K-0": 512
+      },
+      "no_capture": true,
+      "prefill": 256,
+      "prompt_ids_sha256": {
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e"
+      },
+      "prompt_lookup": false,
+      "prompt_tokens": {
+       "novel_code-8K-0": 7668
+      },
+      "requests": [
+       "novel_code-8K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 110
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+      "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+     ],
+     "cell": "f02-dump-8k-updf-repr",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-02",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f02-dump-8k-updf-repr",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "the first draft after an 8K prefill: proposals against the target's argmax rows, the shift scan at -3..+3, and the oracle replay on each candidate feature definition decide the class (proposal_analysis.py: sound, proposal_defect, alignment_defect, implementation_defect, verification_defect)",
+      "chunk 256 versus 1024 taps: the relative distance between the two dumps is the noise floor against which the oracle-versus-engine stage distances are read"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "request counts_valid (usage present, status 200); done_matched true",
+      "dump directory holds the first 4 draft calls",
+      "no prompt lookup window (`--suffix-draft 0`): every proposal in proposals.jsonl has source dflash2"
+     ],
+     "cell": "f02-dump-8k-chunk1024-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the 256 and 1024 chunk cells differ only in --prefill: their tap dumps bound the target-side numerical noise the drafter sees",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 55,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-02",
+     "kind": "feature-capture",
+     "mode": "serve",
+     "step": "f02-dump-8k-chunk1024-updf",
+     "timeout_s": 110,
+     "workload": {
+      "dflash2_weights": "bf16",
+      "drafter": "dflash2",
+      "dump_drafts": 4,
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "novel_code-8K-0": 512
+      },
+      "no_capture": true,
+      "prefill": 1024,
+      "prompt_ids_sha256": {
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e"
+      },
+      "prompt_lookup": false,
+      "prompt_tokens": {
+       "novel_code-8K-0": 7668
+      },
+      "requests": [
+       "novel_code-8K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 110
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+      "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+     ],
+     "cell": "f02-dump-8k-chunk1024-updf-repr",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-02",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f02-dump-8k-chunk1024-updf-repr",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    }
+   ],
+   "control": "the 256 and 1024 chunk dumps are the noise-floor pair; the short-prompt dump is the control of the 8K position and tap-window handling.",
+   "depends_on": null,
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 520,
+   "expected_s": 223.0,
+   "experiment_id": "f-02-first-draft-capture-v1",
+   "feat": "FIREBREAK-F-02",
+   "gate": "F-02",
+   "group": "diagnosis",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 2,
+   "pack_variables": [
+    "FOXFIRE_PACK",
+    "FOXFIRE_PACK_DFLASH2"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "46bcbd8c574e563418b6a1b9686e47233c4c65d75a8cfcc7d890e105d8ad4f65",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f02-dump-short-updf",
+     "measure": "f02-dump-short-updf"
+    },
+    {
+     "command": "f02-dump-short-updf-repr",
+     "measure": "f02-dump-short-updf-repr"
+    },
+    {
+     "command": "f02-dump-8k-updf",
+     "measure": "f02-dump-8k-updf"
+    },
+    {
+     "command": "f02-dump-8k-updf-repr",
+     "measure": "f02-dump-8k-updf-repr"
+    },
+    {
+     "command": "f02-dump-8k-chunk1024-updf",
+     "measure": "f02-dump-8k-chunk1024-updf"
+    },
+    {
+     "command": "f02-dump-8k-chunk1024-updf-repr",
+     "measure": "f02-dump-8k-chunk1024-updf-repr"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w1-r1/executor-f-02-first-draft-capture-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-02-first-draft-capture-v1.yaml",
+   "spec_sha256": "d2dcec0e1fefd6392a34ca595f3cb440af263df902fc9303f78091d397accd3f",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the UP + patches 0012-0014 (DFlash2 loaded-representation line and self-check, proposal log, feature dump; log-only or env-gated) engine (UPDF): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-dflash2-closure-manifest.txt, write FOXFIRE_*_UPDF into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f02-dump-8k-chunk1024-updf": 110,
+    "f02-dump-8k-chunk1024-updf-repr": 30,
+    "f02-dump-8k-updf": 110,
+    "f02-dump-8k-updf-repr": 30,
+    "f02-dump-short-updf": 100,
+    "f02-dump-short-updf-repr": 30,
+    "version_UPDF": 20
+   },
+   "steps": [
+    "version_UPDF",
+    "f02-dump-short-updf",
+    "f02-dump-short-updf-repr",
+    "f02-dump-8k-updf",
+    "f02-dump-8k-updf-repr",
+    "f02-dump-8k-chunk1024-updf",
+    "f02-dump-8k-chunk1024-updf-repr"
+   ],
+   "window": 1
+  },
+  {
+   "acceptance": [
+    "every step exits 0; the precondition step exits 0",
+    "committed tokens per round and accepted tokens by source come from the proposal log, not from acceptance alone",
+    "a DFlash2 request whose completion differs from s0 is reported with its first differing index (near-tie versus corruption is read against F-07a)"
+   ],
+   "admission_total_s": 968.0,
+   "also_uses_engines": [
+    "UPDF"
+   ],
+   "authorization_step": "gpu:f-03-dflash2-bf16-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPDF",
+     "kind": "version",
+     "step": "version_UPDF",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0 only when /var/lib/foxfire/stage/f02-verdict.json is an F-02 verdict `proceed` (loader checks passed, proposal analysis `sound`): otherwise the DFlash2 performance cells must not run"
+     ],
+     "cell": "f03-precondition",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-03",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f03-precondition",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "per request: decode tok/s, TTFT, committed tokens per round, accepted tokens by source from the proposal log (proposal_analysis.py) and the draft log; the general score is the mean of per-class medians over the novel classes (spec_report.py); repo_copy is not in this plan",
+      "no counter mixes sources: DFlash2, MTP, lookup and forced proposals are separate"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "every request counts_valid; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "workload identity valid for every request; done_matched true for every request",
+      "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid"
+     ],
+     "cell": "f03-d8-bf16-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "s0 and mtp8 on the same R0D pack and the same UPDF engine are the controls of the DFlash2 arms; the proposal log (small JSON lines, host only) is on in every speculative arm of the plan",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 105,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-03",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f03-d8-bf16-updf",
+     "timeout_s": 210,
+     "workload": {
+      "dflash2_weights": "bf16",
+      "drafter": "dflash2",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "novel_code-8K-0",
+       "multi_file_edit-8K-0",
+       "debugging-8K-0",
+       "tool_selection-8K-0",
+       "structured_json-8K-0",
+       "reasoning-8K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 210
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+      "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+     ],
+     "cell": "f03-d8-bf16-updf-repr",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-03",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f03-d8-bf16-updf-repr",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "per request: decode tok/s, TTFT, committed tokens per round, accepted tokens by source from the proposal log (proposal_analysis.py) and the draft log; the general score is the mean of per-class medians over the novel classes (spec_report.py); repo_copy is not in this plan",
+      "no counter mixes sources: DFlash2, MTP, lookup and forced proposals are separate"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "every request counts_valid; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "workload identity valid for every request; done_matched true for every request"
+     ],
+     "cell": "f03-mtp8-r0d-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "s0 and mtp8 on the same R0D pack and the same UPDF engine are the controls of the DFlash2 arms; the proposal log (small JSON lines, host only) is on in every speculative arm of the plan",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 105,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-03",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f03-mtp8-r0d-updf",
+     "timeout_s": 210,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "novel_code-8K-0",
+       "multi_file_edit-8K-0",
+       "debugging-8K-0",
+       "tool_selection-8K-0",
+       "structured_json-8K-0",
+       "reasoning-8K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 210
+    },
+    {
+     "acceptance": [
+      "per request: decode tok/s, TTFT, committed tokens per round, accepted tokens by source from the proposal log (proposal_analysis.py) and the draft log; the general score is the mean of per-class medians over the novel classes (spec_report.py); repo_copy is not in this plan",
+      "no counter mixes sources: DFlash2, MTP, lookup and forced proposals are separate"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "every request counts_valid; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "workload identity valid for every request; done_matched true for every request"
+     ],
+     "cell": "f03-s0-r0d-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "s0 and mtp8 on the same R0D pack and the same UPDF engine are the controls of the DFlash2 arms; the proposal log (small JSON lines, host only) is on in every speculative arm of the plan",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 105,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-03",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f03-s0-r0d-updf",
+     "timeout_s": 210,
+     "workload": {
+      "drafter": null,
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "novel_code-8K-0",
+       "multi_file_edit-8K-0",
+       "debugging-8K-0",
+       "tool_selection-8K-0",
+       "structured_json-8K-0",
+       "reasoning-8K-0"
+      ],
+      "spec": 0
+     },
+     "worst_s": 210
+    }
+   ],
+   "control": "s0 and mtp8 on the same pack, engine and prompts are the controls of the DFlash2 arm.",
+   "depends_on": "F-02 verdict",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 800,
+   "expected_s": 368.0,
+   "experiment_id": "f-03-dflash2-bf16-v1",
+   "feat": "FIREBREAK-F-03",
+   "gate": "F-03",
+   "group": "dflash2-performance",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 3,
+   "pack_variables": [
+    "FOXFIRE_PACK",
+    "FOXFIRE_PACK_DFLASH2"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "d27288832bb7697d04ee89e2a7928b1897ada1b77018cb6cb2f2a9ce801229e8",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f03-precondition",
+     "measure": "f03-precondition"
+    },
+    {
+     "command": "f03-d8-bf16-updf",
+     "measure": "f03-d8-bf16-updf"
+    },
+    {
+     "command": "f03-d8-bf16-updf-repr",
+     "measure": "f03-d8-bf16-updf-repr"
+    },
+    {
+     "command": "f03-mtp8-r0d-updf",
+     "measure": "f03-mtp8-r0d-updf"
+    },
+    {
+     "command": "f03-s0-r0d-updf",
+     "measure": "f03-s0-r0d-updf"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w2-r1/executor-f-03-dflash2-bf16-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w2-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-03-dflash2-bf16-v1.yaml",
+   "spec_sha256": "3ade386e8a4de23489f9b53b9f633c751a3ee4cf9d7d8bd83ffefd36028e7825",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the UP + patches 0012-0014 (DFlash2 loaded-representation line and self-check, proposal log, feature dump; log-only or env-gated) engine (UPDF): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-dflash2-closure-manifest.txt, write FOXFIRE_*_UPDF into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f03-d8-bf16-updf": 210,
+    "f03-d8-bf16-updf-repr": 30,
+    "f03-mtp8-r0d-updf": 210,
+    "f03-precondition": 30,
+    "f03-s0-r0d-updf": 210,
+    "version_UPDF": 20
+   },
+   "steps": [
+    "version_UPDF",
+    "f03-precondition",
+    "f03-d8-bf16-updf",
+    "f03-d8-bf16-updf-repr",
+    "f03-mtp8-r0d-updf",
+    "f03-s0-r0d-updf"
+   ],
+   "window": 2
+  },
+  {
+   "acceptance": [
+    "every step exits 0; the repr-check step proves the NVFP4 representation",
+    "acceptance, throughput and load VRAM against BF16 give the real saving and cost of the rounding"
+   ],
+   "admission_total_s": 548.0,
+   "also_uses_engines": [
+    "UPDF"
+   ],
+   "authorization_step": "gpu:f-04-dflash2-nvfp4-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPDF",
+     "kind": "version",
+     "step": "version_UPDF",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0 only when /var/lib/foxfire/stage/f02-verdict.json is an F-02 verdict `proceed`"
+     ],
+     "cell": "f04-precondition",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-04",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f04-precondition",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "per request: decode tok/s, TTFT, committed tokens per round, accepted tokens by source from the proposal log (proposal_analysis.py) and the draft log; the general score is the mean of per-class medians over the novel classes (spec_report.py); repo_copy is not in this plan",
+      "no counter mixes sources: DFlash2, MTP, lookup and forced proposals are separate"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "every request counts_valid; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "workload identity valid for every request; done_matched true for every request",
+      "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid"
+     ],
+     "cell": "f04-d8-nvfp4-updf",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "s0 and mtp8 on the same R0D pack and the same UPDF engine are the controls of the DFlash2 arms; the proposal log (small JSON lines, host only) is on in every speculative arm of the plan",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDF",
+     "est_s": 105,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-04",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f04-d8-nvfp4-updf",
+     "timeout_s": 210,
+     "workload": {
+      "dflash2_weights": "nvfp4",
+      "drafter": "dflash2",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "novel_code-8K-0",
+       "multi_file_edit-8K-0",
+       "debugging-8K-0",
+       "tool_selection-8K-0",
+       "structured_json-8K-0",
+       "reasoning-8K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 210
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+      "argv names --dflash2-weights nvfp4 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+     ],
+     "cell": "f04-d8-nvfp4-updf-repr",
+     "comparison": false,
+     "engine": "UPDF",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FIREBREAK-F-04",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "f04-d8-nvfp4-updf-repr",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    }
+   ],
+   "control": "the BF16 arm of F-03 (same window, same pack, same prompts) is the control.",
+   "depends_on": "F-02 verdict",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 380,
+   "expected_s": 158.0,
+   "experiment_id": "f-04-dflash2-nvfp4-v1",
+   "feat": "FIREBREAK-F-04",
+   "gate": "F-04",
+   "group": "dflash2-performance",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 4,
+   "pack_variables": [
+    "FOXFIRE_PACK",
+    "FOXFIRE_PACK_DFLASH2"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "c8a84e47cdfee8d262bb4fa4d72493c7af0ccd87f1fe2886dd88037b4498adea",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f04-precondition",
+     "measure": "f04-precondition"
+    },
+    {
+     "command": "f04-d8-nvfp4-updf",
+     "measure": "f04-d8-nvfp4-updf"
+    },
+    {
+     "command": "f04-d8-nvfp4-updf-repr",
+     "measure": "f04-d8-nvfp4-updf-repr"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w2-r1/executor-f-04-dflash2-nvfp4-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w2-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-04-dflash2-nvfp4-v1.yaml",
+   "spec_sha256": "ec5e134aca29ff5ae5de98cf7f73bc0be10994e290a0600ce0854c30f95f2b7c",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the UP + patches 0012-0014 (DFlash2 loaded-representation line and self-check, proposal log, feature dump; log-only or env-gated) engine (UPDF): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-dflash2-closure-manifest.txt, write FOXFIRE_*_UPDF into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f04-d8-nvfp4-updf": 210,
+    "f04-d8-nvfp4-updf-repr": 30,
+    "f04-precondition": 30,
+    "version_UPDF": 20
+   },
+   "steps": [
+    "version_UPDF",
+    "f04-precondition",
+    "f04-d8-nvfp4-updf",
+    "f04-d8-nvfp4-updf-repr"
+   ],
+   "window": 2
+  },
+  {
+   "acceptance": [
+    "every step exits 0; every request counts_valid and workload-valid",
+    "spec_report.py builds the general coding score from the novel classes only"
+   ],
+   "admission_total_s": 1428.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:f-05a-mtp-novel-8k-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+     ],
+     "cell": "f05-8k-s0-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 115,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-8k-s0-up",
+     "timeout_s": 230,
+     "workload": {
+      "drafter": null,
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "repo_copy-8K-0": 512,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "repo_copy-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "debugging-8K-0",
+       "multi_file_edit-8K-0",
+       "novel_code-8K-0",
+       "reasoning-8K-0",
+       "repo_copy-8K-0",
+       "structured_json-8K-0",
+       "tool_selection-8K-0"
+      ],
+      "spec": 0
+     },
+     "worst_s": 230
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "largest W in the draft log <= 4 (verify width cap from the flags)"
+     ],
+     "cell": "f05-8k-mtp2-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 115,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-8k-mtp2-up",
+     "timeout_s": 230,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "repo_copy-8K-0": 512,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "repo_copy-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "debugging-8K-0",
+       "multi_file_edit-8K-0",
+       "novel_code-8K-0",
+       "reasoning-8K-0",
+       "repo_copy-8K-0",
+       "structured_json-8K-0",
+       "tool_selection-8K-0"
+      ],
+      "spec": 2
+     },
+     "worst_s": 230
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "largest W in the draft log <= 6 (verify width cap from the flags)"
+     ],
+     "cell": "f05-8k-mtp4-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 115,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-8k-mtp4-up",
+     "timeout_s": 230,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "repo_copy-8K-0": 512,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "repo_copy-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "debugging-8K-0",
+       "multi_file_edit-8K-0",
+       "novel_code-8K-0",
+       "reasoning-8K-0",
+       "repo_copy-8K-0",
+       "structured_json-8K-0",
+       "tool_selection-8K-0"
+      ],
+      "spec": 4
+     },
+     "worst_s": 230
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "largest W in the draft log <= 8 (verify width cap from the flags)"
+     ],
+     "cell": "f05-8k-mtp8-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 115,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-8k-mtp8-up",
+     "timeout_s": 230,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "repo_copy-8K-0": 512,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "repo_copy-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "debugging-8K-0",
+       "multi_file_edit-8K-0",
+       "novel_code-8K-0",
+       "reasoning-8K-0",
+       "repo_copy-8K-0",
+       "structured_json-8K-0",
+       "tool_selection-8K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 230
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "largest W in the draft log <= 8 (verify width cap from the flags); with --suffix-draft 0 no lookup windows"
+     ],
+     "cell": "f05-8k-mtp8nl-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 115,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-8k-mtp8nl-up",
+     "timeout_s": 230,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 8192,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-8K-0": 384,
+       "multi_file_edit-8K-0": 384,
+       "novel_code-8K-0": 512,
+       "reasoning-8K-0": 384,
+       "repo_copy-8K-0": 512,
+       "structured_json-8K-0": 512,
+       "tool_selection-8K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+       "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+       "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+       "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+       "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+       "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+       "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+      },
+      "prompt_lookup": false,
+      "prompt_tokens": {
+       "debugging-8K-0": 7661,
+       "multi_file_edit-8K-0": 7667,
+       "novel_code-8K-0": 7668,
+       "reasoning-8K-0": 7667,
+       "repo_copy-8K-0": 7667,
+       "structured_json-8K-0": 7673,
+       "tool_selection-8K-0": 7668
+      },
+      "requests": [
+       "debugging-8K-0",
+       "multi_file_edit-8K-0",
+       "novel_code-8K-0",
+       "reasoning-8K-0",
+       "repo_copy-8K-0",
+       "structured_json-8K-0",
+       "tool_selection-8K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 230
+    }
+   ],
+   "control": "s0 on the same server flags is the control; arms differ only in --spec, --drafter and --suffix-draft.",
+   "depends_on": null,
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1260,
+   "expected_s": 608.0,
+   "experiment_id": "f-05a-mtp-novel-8k-v1",
+   "feat": "FIREBREAK-F-05a",
+   "gate": "F-05a",
+   "group": "mtp",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 5,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "562a4f70c7745f330addb574ca95fd02479cd37c4897340c931ebf3c41a2c384",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f05-8k-s0-up",
+     "measure": "f05-8k-s0-up"
+    },
+    {
+     "command": "f05-8k-mtp2-up",
+     "measure": "f05-8k-mtp2-up"
+    },
+    {
+     "command": "f05-8k-mtp4-up",
+     "measure": "f05-8k-mtp4-up"
+    },
+    {
+     "command": "f05-8k-mtp8-up",
+     "measure": "f05-8k-mtp8-up"
+    },
+    {
+     "command": "f05-8k-mtp8nl-up",
+     "measure": "f05-8k-mtp8nl-up"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w3-r1/executor-f-05a-mtp-novel-8k-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-05a-mtp-novel-8k-v1.yaml",
+   "spec_sha256": "861d7053a4e3a6a625ed50675918d3ebb9d5ec220f0650a773b6d996f8d87c2e",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3 engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f05-8k-mtp2-up": 230,
+    "f05-8k-mtp4-up": 230,
+    "f05-8k-mtp8-up": 230,
+    "f05-8k-mtp8nl-up": 230,
+    "f05-8k-s0-up": 230,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "f05-8k-s0-up",
+    "f05-8k-mtp2-up",
+    "f05-8k-mtp4-up",
+    "f05-8k-mtp8-up",
+    "f05-8k-mtp8nl-up"
+   ],
+   "window": 3
+  },
+  {
+   "acceptance": [
+    "every step exits 0; requests valid",
+    "novel and copy-heavy results are separate tables"
+   ],
+   "admission_total_s": 1508.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:f-05b-mtp-novel-32k-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+     ],
+     "cell": "f05-32k-s0-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 205,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-32k-s0-up",
+     "timeout_s": 410,
+     "workload": {
+      "drafter": null,
+      "kv": "fp16",
+      "max_context": 32768,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-32K-0": 384,
+       "multi_file_edit-32K-0": 384,
+       "novel_code-32K-0": 512,
+       "reasoning-32K-0": 384,
+       "repo_copy-32K-0": 512,
+       "structured_json-32K-0": 512,
+       "tool_selection-32K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
+       "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
+       "novel_code-32K-0": "2d1aa80c1114ae85b3bcaa331a3bbae453ef506b267b40ff99d190b107e32171",
+       "reasoning-32K-0": "3067f2ea85054bcbc5418e22bf03fc4a9f2aafed19f44ec60f8704a82076b8d1",
+       "repo_copy-32K-0": "0fc4d2b835ffa1407f59a87dfeba7e7d8967c01858970a130349e8976bf7b1ae",
+       "structured_json-32K-0": "fd08946c4fa853492bfe9115c30d2395ba502fb16e1103d2c01d93c7eb707f60",
+       "tool_selection-32K-0": "fda84449c9b346b47d8603eba8ba30942262e91df1703b95f85b9c03f7025f0d"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-32K-0": 32238,
+       "multi_file_edit-32K-0": 32244,
+       "novel_code-32K-0": 32233,
+       "reasoning-32K-0": 32245,
+       "repo_copy-32K-0": 32246,
+       "structured_json-32K-0": 32241,
+       "tool_selection-32K-0": 32254
+      },
+      "requests": [
+       "debugging-32K-0",
+       "multi_file_edit-32K-0",
+       "novel_code-32K-0",
+       "reasoning-32K-0",
+       "repo_copy-32K-0",
+       "structured_json-32K-0",
+       "tool_selection-32K-0"
+      ],
+      "spec": 0
+     },
+     "worst_s": 410
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "largest W in the draft log <= 4 (verify width cap from the flags)"
+     ],
+     "cell": "f05-32k-mtp2-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 205,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-32k-mtp2-up",
+     "timeout_s": 410,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 32768,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-32K-0": 384,
+       "multi_file_edit-32K-0": 384,
+       "novel_code-32K-0": 512,
+       "reasoning-32K-0": 384,
+       "repo_copy-32K-0": 512,
+       "structured_json-32K-0": 512,
+       "tool_selection-32K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
+       "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
+       "novel_code-32K-0": "2d1aa80c1114ae85b3bcaa331a3bbae453ef506b267b40ff99d190b107e32171",
+       "reasoning-32K-0": "3067f2ea85054bcbc5418e22bf03fc4a9f2aafed19f44ec60f8704a82076b8d1",
+       "repo_copy-32K-0": "0fc4d2b835ffa1407f59a87dfeba7e7d8967c01858970a130349e8976bf7b1ae",
+       "structured_json-32K-0": "fd08946c4fa853492bfe9115c30d2395ba502fb16e1103d2c01d93c7eb707f60",
+       "tool_selection-32K-0": "fda84449c9b346b47d8603eba8ba30942262e91df1703b95f85b9c03f7025f0d"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-32K-0": 32238,
+       "multi_file_edit-32K-0": 32244,
+       "novel_code-32K-0": 32233,
+       "reasoning-32K-0": 32245,
+       "repo_copy-32K-0": 32246,
+       "structured_json-32K-0": 32241,
+       "tool_selection-32K-0": 32254
+      },
+      "requests": [
+       "debugging-32K-0",
+       "multi_file_edit-32K-0",
+       "novel_code-32K-0",
+       "reasoning-32K-0",
+       "repo_copy-32K-0",
+       "structured_json-32K-0",
+       "tool_selection-32K-0"
+      ],
+      "spec": 2
+     },
+     "worst_s": 410
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "largest W in the draft log <= 8 (verify width cap from the flags)"
+     ],
+     "cell": "f05-32k-mtp8-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 205,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-32k-mtp8-up",
+     "timeout_s": 410,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 32768,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-32K-0": 384,
+       "multi_file_edit-32K-0": 384,
+       "novel_code-32K-0": 512,
+       "reasoning-32K-0": 384,
+       "repo_copy-32K-0": 512,
+       "structured_json-32K-0": 512,
+       "tool_selection-32K-0": 128
+      },
+      "prompt_ids_sha256": {
+       "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
+       "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
+       "novel_code-32K-0": "2d1aa80c1114ae85b3bcaa331a3bbae453ef506b267b40ff99d190b107e32171",
+       "reasoning-32K-0": "3067f2ea85054bcbc5418e22bf03fc4a9f2aafed19f44ec60f8704a82076b8d1",
+       "repo_copy-32K-0": "0fc4d2b835ffa1407f59a87dfeba7e7d8967c01858970a130349e8976bf7b1ae",
+       "structured_json-32K-0": "fd08946c4fa853492bfe9115c30d2395ba502fb16e1103d2c01d93c7eb707f60",
+       "tool_selection-32K-0": "fda84449c9b346b47d8603eba8ba30942262e91df1703b95f85b9c03f7025f0d"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-32K-0": 32238,
+       "multi_file_edit-32K-0": 32244,
+       "novel_code-32K-0": 32233,
+       "reasoning-32K-0": 32245,
+       "repo_copy-32K-0": 32246,
+       "structured_json-32K-0": 32241,
+       "tool_selection-32K-0": 32254
+      },
+      "requests": [
+       "debugging-32K-0",
+       "multi_file_edit-32K-0",
+       "novel_code-32K-0",
+       "reasoning-32K-0",
+       "repo_copy-32K-0",
+       "structured_json-32K-0",
+       "tool_selection-32K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 410
+    }
+   ],
+   "control": "s0 is the control.",
+   "depends_on": null,
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1340,
+   "expected_s": 648.0,
+   "experiment_id": "f-05b-mtp-novel-32k-v1",
+   "feat": "FIREBREAK-F-05b",
+   "gate": "F-05b",
+   "group": "mtp",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 6,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "084cbc2816d7a8a77ec2c62b864b728520d81e9694c96874a81d8f1acfa1ec52",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f05-32k-s0-up",
+     "measure": "f05-32k-s0-up"
+    },
+    {
+     "command": "f05-32k-mtp2-up",
+     "measure": "f05-32k-mtp2-up"
+    },
+    {
+     "command": "f05-32k-mtp8-up",
+     "measure": "f05-32k-mtp8-up"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w4-r1/executor-f-05b-mtp-novel-32k-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w4-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-05b-mtp-novel-32k-v1.yaml",
+   "spec_sha256": "cbb9742256217acf53b3169036be5a040100ce9dd0f399d121c417e6f5823f96",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3 engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f05-32k-mtp2-up": 410,
+    "f05-32k-mtp8-up": 410,
+    "f05-32k-s0-up": 410,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "f05-32k-s0-up",
+    "f05-32k-mtp2-up",
+    "f05-32k-mtp8-up"
+   ],
+   "window": 4
+  },
+  {
+   "acceptance": [
+    "every step exits 0; the 128K peak and prompt tokens are recorded (the allocation precheck input for 256K)"
+   ],
+   "admission_total_s": 1318.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:f-05c-mtp-novel-128k-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+     ],
+     "cell": "f05-128k-s0-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 260,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-128k-s0-up",
+     "timeout_s": 520,
+     "workload": {
+      "drafter": null,
+      "kv": "nvfp4",
+      "max_context": 131072,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-128K-0": 384,
+       "novel_code-128K-0": 512,
+       "repo_copy-128K-0": 512
+      },
+      "prompt_ids_sha256": {
+       "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+       "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+       "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-128K-0": 130528,
+       "novel_code-128K-0": 130559,
+       "repo_copy-128K-0": 130535
+      },
+      "requests": [
+       "debugging-128K-0",
+       "novel_code-128K-0",
+       "repo_copy-128K-0"
+      ],
+      "spec": 0
+     },
+     "worst_s": 520
+    },
+    {
+     "acceptance": [
+      "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+      "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+      "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+      "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+      "DONE lines matched to the requests in order (done_matched true for every request)",
+      "largest W in the draft log <= 8 (verify width cap from the flags)"
+     ],
+     "cell": "f05-128k-mtp8-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 260,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-05",
+     "kind": "spec-benchmark",
+     "mode": "serve",
+     "step": "f05-128k-mtp8-up",
+     "timeout_s": 520,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "nvfp4",
+      "max_context": 131072,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-128K-0": 384,
+       "novel_code-128K-0": 512,
+       "repo_copy-128K-0": 512
+      },
+      "prompt_ids_sha256": {
+       "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+       "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+       "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
+      },
+      "prompt_lookup": true,
+      "prompt_tokens": {
+       "debugging-128K-0": 130528,
+       "novel_code-128K-0": 130559,
+       "repo_copy-128K-0": 130535
+      },
+      "requests": [
+       "debugging-128K-0",
+       "novel_code-128K-0",
+       "repo_copy-128K-0"
+      ],
+      "spec": 8
+     },
+     "worst_s": 520
+    }
+   ],
+   "control": "s0 is the control.",
+   "depends_on": null,
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1150,
+   "expected_s": 553.0,
+   "experiment_id": "f-05c-mtp-novel-128k-v1",
+   "feat": "FIREBREAK-F-05c",
+   "gate": "F-05c",
+   "group": "mtp",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 7,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "c7d425cc826fe34cce9dc6ef1006a4470591503963a15b7eaa45accb18f026e4",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f05-128k-s0-up",
+     "measure": "f05-128k-s0-up"
+    },
+    {
+     "command": "f05-128k-mtp8-up",
+     "measure": "f05-128k-mtp8-up"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w5-r1/executor-f-05c-mtp-novel-128k-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w5-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-05c-mtp-novel-128k-v1.yaml",
+   "spec_sha256": "8da60d1a4cce6ad55ebe1430094d7dc7810def3b1a393f3787525862b31c2be3",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3 engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f05-128k-mtp8-up": 520,
+    "f05-128k-s0-up": 520,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "f05-128k-s0-up",
+    "f05-128k-mtp8-up"
+   ],
+   "window": 5
+  },
+  {
+   "acceptance": [
+    "every step exits 0; every agent has measured requests",
+    "the cell is `speculative_concurrency` only when at least 25 % of verify windows are wider than 1, else it is reported as batching only"
+   ],
+   "admission_total_s": 1778.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:f-06-six-agent-sustained-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "six clients with seeded request sequences overlap for the whole measured window; fairness is the Jain index of per-agent tok/s; validated tasks are the task_eval checkers' passes; validated tasks per GPU-hour use the harness wall time (warmup + measure + drain)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "every agent has at least one measured request (the tool exits 1 otherwise)",
+      "report.json has per-agent tok/s, aggregate tok/s, Jain fairness, TTFT P50/P95/P99, latency P95/P99, inter-token P95/P99 and validated_tasks_per_gpu_hour",
+      "no drafter is loaded"
+     ],
+     "cell": "f06-agents6-s0-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 380,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-06",
+     "kind": "agent-load",
+     "mode": "serve",
+     "step": "f06-agents6-s0-up",
+     "timeout_s": 500,
+     "workload": {
+      "agents": 6,
+      "drafter": null,
+      "kv": "nvfp4",
+      "max_context": 16384,
+      "max_running": 6,
+      "phases_s": {
+       "drain": 30,
+       "measure": 240,
+       "warmup": 30
+      },
+      "prompt_lookup": true,
+      "seed": 20260101,
+      "spec": 0,
+      "task_set": "agent_load.graded_ids() + novel_code-8K-0/1"
+     },
+     "worst_s": 500
+    },
+    {
+     "acceptance": [
+      "six clients with seeded request sequences overlap for the whole measured window; fairness is the Jain index of per-agent tok/s; validated tasks are the task_eval checkers' passes; validated tasks per GPU-hour use the harness wall time (warmup + measure + drain)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "every agent has at least one measured request (the tool exits 1 otherwise)",
+      "report.json has per-agent tok/s, aggregate tok/s, Jain fairness, TTFT P50/P95/P99, latency P95/P99, inter-token P95/P99 and validated_tasks_per_gpu_hour",
+      "cell_status in report.json is speculative_concurrency: at least 25 % of the verify windows are wider than 1 (the Q v2 six-session run had 185 of 190 at width 1); below that the cell is not_speculative_concurrency and is reported as batching only"
+     ],
+     "cell": "f06-agents6-mtp2-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 380,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-06",
+     "kind": "agent-load",
+     "mode": "serve",
+     "step": "f06-agents6-mtp2-up",
+     "timeout_s": 500,
+     "workload": {
+      "agents": 6,
+      "drafter": "mtp",
+      "kv": "nvfp4",
+      "max_context": 16384,
+      "max_running": 6,
+      "phases_s": {
+       "drain": 30,
+       "measure": 240,
+       "warmup": 30
+      },
+      "prompt_lookup": true,
+      "seed": 20260101,
+      "spec": 2,
+      "task_set": "agent_load.graded_ids() + novel_code-8K-0/1"
+     },
+     "worst_s": 500
+    },
+    {
+     "acceptance": [
+      "six clients with seeded request sequences overlap for the whole measured window; fairness is the Jain index of per-agent tok/s; validated tasks are the task_eval checkers' passes; validated tasks per GPU-hour use the harness wall time (warmup + measure + drain)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "every agent has at least one measured request (the tool exits 1 otherwise)",
+      "report.json has per-agent tok/s, aggregate tok/s, Jain fairness, TTFT P50/P95/P99, latency P95/P99, inter-token P95/P99 and validated_tasks_per_gpu_hour",
+      "cell_status in report.json is speculative_concurrency: at least 25 % of the verify windows are wider than 1 (the Q v2 six-session run had 185 of 190 at width 1); below that the cell is not_speculative_concurrency and is reported as batching only"
+     ],
+     "cell": "f06-agents6-mtp4-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 380,
+     "evidence_class": "qualified performance",
+     "feat": "FIREBREAK-F-06",
+     "kind": "agent-load",
+     "mode": "serve",
+     "step": "f06-agents6-mtp4-up",
+     "timeout_s": 500,
+     "workload": {
+      "agents": 6,
+      "drafter": "mtp",
+      "kv": "nvfp4",
+      "max_context": 16384,
+      "max_running": 6,
+      "phases_s": {
+       "drain": 30,
+       "measure": 240,
+       "warmup": 30
+      },
+      "prompt_lookup": true,
+      "seed": 20260101,
+      "spec": 4,
+      "task_set": "agent_load.graded_ids() + novel_code-8K-0/1"
+     },
+     "worst_s": 500
+    }
+   ],
+   "control": "s0 under the same six clients is the control.",
+   "depends_on": null,
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1610,
+   "expected_s": 1173.0,
+   "experiment_id": "f-06-six-agent-sustained-v1",
+   "feat": "FIREBREAK-F-06",
+   "gate": "F-06",
+   "group": "mtp",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 8,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "5cf8c7ddc879cac5f0d26bbb56cbb4db08fa6fd6988b510fb9cbe1c66e4bf3cc",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f06-agents6-s0-up",
+     "measure": "f06-agents6-s0-up"
+    },
+    {
+     "command": "f06-agents6-mtp2-up",
+     "measure": "f06-agents6-mtp2-up"
+    },
+    {
+     "command": "f06-agents6-mtp4-up",
+     "measure": "f06-agents6-mtp4-up"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w6-r1/executor-f-06-six-agent-sustained-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w6-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-06-six-agent-sustained-v1.yaml",
+   "spec_sha256": "d27c08b1b2c3c79bd38000bcd18824c9848dc742232172c1605bf7dfd9a118c8",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3 engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f06-agents6-mtp2-up": 500,
+    "f06-agents6-mtp4-up": 500,
+    "f06-agents6-s0-up": 500,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "f06-agents6-s0-up",
+    "f06-agents6-mtp2-up",
+    "f06-agents6-mtp4-up"
+   ],
+   "window": 6
+  },
+  {
+   "acceptance": [
+    "every step exits 0",
+    "k_mid launches > 0 only in the on cell, else the comparison is inconclusive",
+    "noise 0.05 nats, corruption 1.0 nat"
+   ],
+   "admission_total_s": 1087.0,
+   "also_uses_engines": [
+    "UP",
+    "UPDIAG"
+   ],
+   "authorization_step": "gpu:f-07a-fidelity-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPDIAG",
+     "kind": "version",
+     "step": "version_UPDIAG",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "logits_compare.py compare of the on and off logits files: rows identical or max |dNLL| below 0.05 nats = the fused mid-layer is numerically equivalent on the decode path; a first divergent row is reported with its top-2 margins (a near tie is not corruption); any row at or above 1.0 nat is corruption",
+      "the verdict is valid only when the on cell shows k_mid launches and the off cell shows none"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: '--diag-logits: no drafting, one row per window' (the generate adapter runs width-1 windows)",
+      "64 rows of 248320 float32 in logits.f32 (63.5 MiB)",
+      "logits_compare.py dispatch on the nsys sqlite: launches of mkmid_a3b::k_mid > 0 (else the comparison is inconclusive: the kernel did not run, source eligibility notwithstanding)"
+     ],
+     "cell": "f07a-kmid-on-updiag",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDIAG",
+     "est_s": 90,
+     "evidence_class": "runtime dispatch",
+     "feat": "FIREBREAK-F-07a",
+     "kind": "decode-path-comparison",
+     "mode": "generate",
+     "step": "f07a-kmid-on-updiag",
+     "timeout_s": 260,
+     "workload": {
+      "diag_logits": true,
+      "drafter": "mtp",
+      "k_mid": "enabled",
+      "max_tokens": 64,
+      "prompt_ids_sha256": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+      "prompt_lookup": true,
+      "prompt_tokens": 7668,
+      "spec": 2
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "logits_compare.py compare of the on and off logits files: rows identical or max |dNLL| below 0.05 nats = the fused mid-layer is numerically equivalent on the decode path; a first divergent row is reported with its top-2 margins (a near tie is not corruption); any row at or above 1.0 nat is corruption",
+      "the verdict is valid only when the on cell shows k_mid launches and the off cell shows none"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: '--diag-logits: no drafting, one row per window' (the generate adapter runs width-1 windows)",
+      "64 rows of 248320 float32 in logits.f32 (63.5 MiB)",
+      "logits_compare.py dispatch on the nsys sqlite: launches of mkmid_a3b::k_mid == 0 (the path is off)"
+     ],
+     "cell": "f07a-kmid-off-updiag",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPDIAG",
+     "est_s": 90,
+     "evidence_class": "runtime dispatch",
+     "feat": "FIREBREAK-F-07a",
+     "kind": "decode-path-comparison",
+     "mode": "generate",
+     "step": "f07a-kmid-off-updiag",
+     "timeout_s": 260,
+     "workload": {
+      "diag_logits": true,
+      "drafter": "mtp",
+      "k_mid": "disabled",
+      "max_tokens": 64,
+      "prompt_ids_sha256": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+      "prompt_lookup": true,
+      "prompt_tokens": 7668,
+      "spec": 2
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "window 4 and 8 rows agree with the window-1 rows within 0.05 nats and with zero top-1 flips: the speculation verify width does not change the target distribution beyond noise; a row at or above 1.0 nat, or error that grows with position, is state corruption",
+      "limited verification item (directive 3): the Q v2 maximum |dNLL| above the noise line is re-measured on novel (non-copy) text"
+     ],
+     "assertions": [
+      "exit 0 after QUIT (serve_stdin.py with --require-done --require-file <ppl tsv>)",
+      "the TSV has 128 rows, each with 256 id:logprob pairs"
+     ],
+     "cell": "f07a-tf-up-w1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-07a",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "f07a-tf-up-w1",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_sha256": "6ca9a90d619e5bc67cbf08fb4dd5ddc1dacccbcdf3e3f19073b5abbab262ec3e",
+      "rows": 128,
+      "spec": 0,
+      "teacher_forced": true,
+      "verify_window": 1
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "window 4 and 8 rows agree with the window-1 rows within 0.05 nats and with zero top-1 flips: the speculation verify width does not change the target distribution beyond noise; a row at or above 1.0 nat, or error that grows with position, is state corruption",
+      "limited verification item (directive 3): the Q v2 maximum |dNLL| above the noise line is re-measured on novel (non-copy) text"
+     ],
+     "assertions": [
+      "exit 0 after QUIT (serve_stdin.py with --require-done --require-file <ppl tsv>)",
+      "the TSV has 128 rows, each with 256 id:logprob pairs"
+     ],
+     "cell": "f07a-tf-up-w4",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-07a",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "f07a-tf-up-w4",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_sha256": "6ca9a90d619e5bc67cbf08fb4dd5ddc1dacccbcdf3e3f19073b5abbab262ec3e",
+      "rows": 128,
+      "spec": 4,
+      "teacher_forced": true,
+      "verify_window": 4
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "window 4 and 8 rows agree with the window-1 rows within 0.05 nats and with zero top-1 flips: the speculation verify width does not change the target distribution beyond noise; a row at or above 1.0 nat, or error that grows with position, is state corruption",
+      "limited verification item (directive 3): the Q v2 maximum |dNLL| above the noise line is re-measured on novel (non-copy) text"
+     ],
+     "assertions": [
+      "exit 0 after QUIT (serve_stdin.py with --require-done --require-file <ppl tsv>)",
+      "the TSV has 128 rows, each with 256 id:logprob pairs"
+     ],
+     "cell": "f07a-tf-up-w8",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-07a",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "f07a-tf-up-w8",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_sha256": "6ca9a90d619e5bc67cbf08fb4dd5ddc1dacccbcdf3e3f19073b5abbab262ec3e",
+      "rows": 128,
+      "spec": 8,
+      "teacher_forced": true,
+      "verify_window": 8
+     },
+     "worst_s": 90
+    }
+   ],
+   "control": "k_mid off and window 1 are the controls.",
+   "depends_on": null,
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 920,
+   "expected_s": 334.0,
+   "experiment_id": "f-07a-fidelity-v1",
+   "feat": "FIREBREAK-F-07a",
+   "gate": "F-07a",
+   "group": "mtp",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 9,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "85cb1b219be2249701c833f6e4330ede1dd8cd50a87a461f0c1cf4dc485513e8",
+   "ports": [],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f07a-kmid-on-updiag",
+     "measure": "f07a-kmid-on-updiag"
+    },
+    {
+     "command": "f07a-kmid-off-updiag",
+     "measure": "f07a-kmid-off-updiag"
+    },
+    {
+     "command": "f07a-tf-up-w1",
+     "measure": "f07a-tf-up-w1"
+    },
+    {
+     "command": "f07a-tf-up-w4",
+     "measure": "f07a-tf-up-w4"
+    },
+    {
+     "command": "f07a-tf-up-w8",
+     "measure": "f07a-tf-up-w8"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w5-r1/executor-f-07a-fidelity-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w5-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-07a-fidelity-v1.yaml",
+   "spec_sha256": "a569f4b17b75db3d12c376aa306e859d2f3acfe2ec805b7cb2b8d53ce4de8e4d",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3 engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env",
+    "stage the UP + patch 0011 (opt-in fused-hc / mid-chain disable switch) engine (UPDIAG): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-diag-closure-manifest.txt, write FOXFIRE_*_UPDIAG into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f07a-kmid-off-updiag": 260,
+    "f07a-kmid-on-updiag": 260,
+    "f07a-tf-up-w1": 90,
+    "f07a-tf-up-w4": 90,
+    "f07a-tf-up-w8": 90,
+    "version_UP": 20,
+    "version_UPDIAG": 20
+   },
+   "steps": [
+    "version_UPDIAG",
+    "version_UP",
+    "f07a-kmid-on-updiag",
+    "f07a-kmid-off-updiag",
+    "f07a-tf-up-w1",
+    "f07a-tf-up-w4",
+    "f07a-tf-up-w8"
+   ],
+   "window": 5
+  },
+  {
+   "acceptance": [
+    "every step exits 0; every task graded (a missing output is a failed task)"
+   ],
+   "admission_total_s": 1238.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:f-07b-task-quality-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "pass rate by kind (structured, tool_call, coding, retrieval) for s0 and mtp2, and the ids that fail in each; token identity between the arms is diagnostic only. The subset is 14 tasks (the whole of task_eval.py): a difference of one task is not a finding, and run-to-run variation is not estimated (one run per arm)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "report.json grades all 14 tasks; a missing output is a failed task, never skipped"
+     ],
+     "cell": "f07b-tasks-s0-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 160,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-07b",
+     "kind": "task-quality",
+     "mode": "serve",
+     "step": "f07b-tasks-s0-up",
+     "timeout_s": 320,
+     "workload": {
+      "drafter": null,
+      "kv": "fp16",
+      "max_context": 40960,
+      "max_running": 1,
+      "prompt_lookup": true,
+      "spec": 0,
+      "tasks": [
+       "st-person",
+       "st-invoice",
+       "st-ticket",
+       "tc-weather",
+       "tc-stock",
+       "tc-event",
+       "co-fizz",
+       "co-merge",
+       "co-roman",
+       "co-wordfreq",
+       "rt-8k-d25",
+       "rt-8k-d75",
+       "rt-32k-d25",
+       "rt-32k-d75"
+      ]
+     },
+     "worst_s": 320
+    },
+    {
+     "acceptance": [
+      "pass rate by kind (structured, tool_call, coding, retrieval) for s0 and mtp2, and the ids that fail in each; token identity between the arms is diagnostic only. The subset is 14 tasks (the whole of task_eval.py): a difference of one task is not a finding, and run-to-run variation is not estimated (one run per arm)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "report.json grades all 14 tasks; a missing output is a failed task, never skipped"
+     ],
+     "cell": "f07b-tasks-mtp2-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 160,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-07b",
+     "kind": "task-quality",
+     "mode": "serve",
+     "step": "f07b-tasks-mtp2-up",
+     "timeout_s": 320,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "fp16",
+      "max_context": 40960,
+      "max_running": 1,
+      "prompt_lookup": true,
+      "spec": 2,
+      "tasks": [
+       "st-person",
+       "st-invoice",
+       "st-ticket",
+       "tc-weather",
+       "tc-stock",
+       "tc-event",
+       "co-fizz",
+       "co-merge",
+       "co-roman",
+       "co-wordfreq",
+       "rt-8k-d25",
+       "rt-8k-d75",
+       "rt-32k-d25",
+       "rt-32k-d75"
+      ]
+     },
+     "worst_s": 320
+    },
+    {
+     "acceptance": [
+      "pass rate by kind (structured, tool_call, coding, retrieval) for s0 and mtp2, and the ids that fail in each; token identity between the arms is diagnostic only. The subset is 14 tasks (the whole of task_eval.py): a difference of one task is not a finding, and run-to-run variation is not estimated (one run per arm)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "report.json grades all 14 tasks; a missing output is a failed task, never skipped"
+     ],
+     "cell": "f07b-tasks-mtp2-up-kvnvfp4",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UP",
+     "est_s": 160,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FIREBREAK-F-07b",
+     "kind": "task-quality",
+     "mode": "serve",
+     "step": "f07b-tasks-mtp2-up-kvnvfp4",
+     "timeout_s": 320,
+     "workload": {
+      "drafter": "mtp",
+      "kv": "nvfp4",
+      "max_context": 40960,
+      "max_running": 1,
+      "prompt_lookup": true,
+      "spec": 2,
+      "tasks": [
+       "st-person",
+       "st-invoice",
+       "st-ticket",
+       "tc-weather",
+       "tc-stock",
+       "tc-event",
+       "co-fizz",
+       "co-merge",
+       "co-roman",
+       "co-wordfreq",
+       "rt-8k-d25",
+       "rt-8k-d75",
+       "rt-32k-d25",
+       "rt-32k-d75"
+      ]
+     },
+     "worst_s": 320
+    }
+   ],
+   "control": "s0 is the control; one run per arm, a one-task difference is not a finding.",
+   "depends_on": null,
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1070,
+   "expected_s": 513.0,
+   "experiment_id": "f-07b-task-quality-v1",
+   "feat": "FIREBREAK-F-07b",
+   "gate": "F-07b",
+   "group": "mtp",
+   "independent": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 10,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "e5679e0e0701d3e25b81dde2926b2e18dcc1aaf4a4a1059dd4906a1cd3ad064b",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "f07b-tasks-s0-up",
+     "measure": "f07b-tasks-s0-up"
+    },
+    {
+     "command": "f07b-tasks-mtp2-up",
+     "measure": "f07b-tasks-mtp2-up"
+    },
+    {
+     "command": "f07b-tasks-mtp2-up-kvnvfp4",
+     "measure": "f07b-tasks-mtp2-up-kvnvfp4"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cf-w7-r1/executor-f-07b-task-quality-v1",
+   "run_root": "/var/lib/foxfire/runs/cf-w7-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-f/f-07b-task-quality-v1.yaml",
+   "spec_sha256": "e4ad29eec1b710f345f972beb14db3e4c2cbf16352f15664e0bbed699cf354ee",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3 engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "f07b-tasks-mtp2-up": 320,
+    "f07b-tasks-mtp2-up-kvnvfp4": 320,
+    "f07b-tasks-s0-up": 320,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "f07b-tasks-s0-up",
+    "f07b-tasks-mtp2-up",
+    "f07b-tasks-mtp2-up-kvnvfp4"
+   ],
+   "window": 7
+  }
+ ],
+ "precomputed": true,
+ "precomputed_assumptions": [
+  "FOXFIRE_ENCODER_DIR (host path of the checkpoint directory holding encoding_qwen4.py is not known to this repository)",
+  "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt is where Campaign Q v2 staged the R0D pack (hash-verified on esnixi); no new pack is built",
+  "/var/lib/foxfire/stage/f02-verdict.json is written by the owner after the F-02 evidence is read; F-03 and F-04 open with a step that refuses without it"
+ ],
+ "reserve_plans": [],
+ "schema": 1,
+ "superseded_v1_authorizations": {
+  "ids": [
+   "aa1a64b5",
+   "d70391e4"
+  ],
+  "rule": "they bind Campaign Q v1 hashes that no plan of any later campaign reproduces; no F plan reuses an experiment id, authorization step or hash of any ledger entry (tested)"
+ },
+ "templates": [],
+ "window_order_rule": "windows are numbered by group (diagnosis, dflash2-performance, mtp); the first-fit of the controller's full-budget admission fills each group's windows in gate order",
+ "windows": [
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "f-01-loader-verification-v1",
+    "f-02-first-draft-capture-v1"
+   ],
+   "core_slack_s": 984.0,
+   "core_worst_case_admission_s": 1716.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 502.0,
+   "gates": [
+    "F-01",
+    "F-02"
+   ],
+   "group": "diagnosis",
+   "index": 1,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 1140,
+   "plans": [
+    "f-01-loader-verification-v1",
+    "f-02-first-draft-capture-v1"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cf-w1-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fit are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  },
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "f-03-dflash2-bf16-v1",
+    "f-04-dflash2-nvfp4-v1"
+   ],
+   "core_slack_s": 944.0,
+   "core_worst_case_admission_s": 1756.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 541.0,
+   "gates": [
+    "F-03",
+    "F-04"
+   ],
+   "group": "dflash2-performance",
+   "index": 2,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 1180,
+   "plans": [
+    "f-03-dflash2-bf16-v1",
+    "f-04-dflash2-nvfp4-v1"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cf-w2-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fit are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  },
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "f-05a-mtp-novel-8k-v1"
+   ],
+   "core_slack_s": 1032.0,
+   "core_worst_case_admission_s": 1668.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 623.0,
+   "gates": [
+    "F-05a"
+   ],
+   "group": "mtp",
+   "index": 3,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 1260,
+   "plans": [
+    "f-05a-mtp-novel-8k-v1"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cf-w3-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fit are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  },
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "f-05b-mtp-novel-32k-v1"
+   ],
+   "core_slack_s": 952.0,
+   "core_worst_case_admission_s": 1748.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 663.0,
+   "gates": [
+    "F-05b"
+   ],
+   "group": "mtp",
+   "index": 4,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 1340,
+   "plans": [
+    "f-05b-mtp-novel-32k-v1"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cf-w4-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fit are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  },
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "f-05c-mtp-novel-128k-v1",
+    "f-07a-fidelity-v1"
+   ],
+   "core_slack_s": 55.0,
+   "core_worst_case_admission_s": 2645.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 902.0,
+   "gates": [
+    "F-05c",
+    "F-07a"
+   ],
+   "group": "mtp",
+   "index": 5,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 2070,
+   "plans": [
+    "f-05c-mtp-novel-128k-v1",
+    "f-07a-fidelity-v1"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cf-w5-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fit are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  },
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "f-06-six-agent-sustained-v1"
+   ],
+   "core_slack_s": 682.0,
+   "core_worst_case_admission_s": 2018.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 1188.0,
+   "gates": [
+    "F-06"
+   ],
+   "group": "mtp",
+   "index": 6,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 1610,
+   "plans": [
+    "f-06-six-agent-sustained-v1"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cf-w6-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fit are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  },
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "f-07b-task-quality-v1"
+   ],
+   "core_slack_s": 1222.0,
+   "core_worst_case_admission_s": 1478.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 528.0,
+   "gates": [
+    "F-07b"
+   ],
+   "group": "mtp",
+   "index": 7,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 1070,
+   "plans": [
+    "f-07b-task-quality-v1"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cf-w7-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fit are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  }
+ ]
+}

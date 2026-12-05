@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Reject a DFlash 2 cell whose loaded weight representation differs from the requested precision (CPU only, reads logs).
-  dflash2_repr_check.py check --stderr FILE --want bf16|nvfp4 [--engine legacy|updf] [--json OUT]
+  dflash2_repr_check.py check --stderr FILE [--also FILE ...] --want bf16|nvfp4 [--engine legacy|updf] [--json OUT]   (--also: more log files read as one, e.g. the server's stdout)
   dflash2_repr_check.py argv  --cells FILE        every `--drafter dflash2` cell must pass --dflash2-weights explicitly and run in --serve mode
   dflash2_repr_check.py drafted --stdout FILE --spec N   a generate-mode report whose non-lookup windows are all full width with no accepted draft:
                                                    the signature of a loop that never called the drafter (see GENERATE_NEVER_DRAFTS)
@@ -169,6 +169,7 @@ def main(argv):
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("check")
     c.add_argument("--stderr", required=True)
+    c.add_argument("--also", action="append", default=[])
     c.add_argument("--want", required=True)
     c.add_argument("--engine", default="updf", choices=("legacy", "updf"))
     c.add_argument("--allow-unproven", action="store_true")
@@ -200,13 +201,18 @@ def main(argv):
     if not p.is_file():
         print(f"dflash2_repr_check: no such file {p}", file=sys.stderr)
         return EXIT_USAGE
-    verdict, why = check(p.read_text(errors="replace"), a.want, a.engine)
+    extra = [pathlib.Path(x) for x in a.also]
+    if not all(x.is_file() for x in extra):
+        print(f"dflash2_repr_check: no such file in --also: {[str(x) for x in extra if not x.is_file()]}", file=sys.stderr)
+        return EXIT_USAGE
+    text = "\n".join([p.read_text(errors="replace")] + [x.read_text(errors="replace") for x in extra])
+    verdict, why = check(text, a.want, a.engine)
     for w in why:
         print(f"dflash2_repr_check: {w}")
     print(f"dflash2_repr_check: want={a.want} engine={a.engine} verdict={verdict}")
     if a.json:
         pathlib.Path(a.json).write_text(json.dumps({"want": a.want, "engine": a.engine, "verdict": verdict, "reasons": why,
-                                                    "facts": parse(p.read_text(errors="replace"))}, indent=1, sort_keys=True) + "\n")
+                                                    "facts": parse(text)}, indent=1, sort_keys=True) + "\n")
     ok = verdict == "pass" or (verdict == "unproven" and a.allow_unproven)
     return EXIT_OK if ok else EXIT_MISMATCH
 

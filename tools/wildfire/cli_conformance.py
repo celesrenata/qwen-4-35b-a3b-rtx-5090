@@ -266,7 +266,10 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(ROOT / "tools" / "wildfire"))
     import gen_campaign_q as gq
     specs = {p.stem: yaml.safe_load(p.read_text()) for p in sorted(pathlib.Path(a.plans).glob("*.yaml"))}
-    errors, report = check_plans(specs, {v: k for k, v in gq.SUFFIX.items()}, ident)
+    fb = ROOT / "results" / "wildfire" / "firebreak" / "identities.json"       # FIREBREAK engines (UPDF) are not in overdrive2/identities.json
+    if fb.exists():
+        ident = {**ident, "engines": {**ident["engines"], **{k: v for k, v in json.loads(fb.read_text())["engines"].items() if k not in ident["engines"]}}}
+    errors, report = check_plans(specs, {**{v: k for k, v in gq.SUFFIX.items()}, "_UPDF": "UPDF"}, ident)
     for e in errors:
         print("cli-conformance:", e)
     print(f"cli-conformance: {report['commands_checked']} engine/server commands in {len(specs)} plans, {len(errors)} error(s)")
