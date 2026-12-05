@@ -42,6 +42,10 @@
         narHash = "sha256-T8N85GB/e2BlQEZ/Q9Vut3Cn7yV1wCUn7HwV5cUuDAA=";
       };
       engineUpstream = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; pname = "basalt-qwen4-upstream-assimilation"; };
+      # OVERDRIVE phase 2 FEAT-005: UP (same upstreamSrc, same series.upstream) with the CUDA 13.5 package set; the only change is the toolchain
+      # (nvcc, cuBLAS, CCCL, cudart, nvrtc together). One parameterization of `mk`, no second branch. The control 13.5 engine B was built the same way.
+      cuda135 = pkgs.cudaPackages_13_5;
+      engineUpstream135 = mk { cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; pname = "basalt-qwen4-upstream-assimilation-cuda135"; };
       # OVERDRIVE phase 2 FEAT-001: UP + patch 0011 (opt-in BASALT_QWEN4_DIAG_DISABLE=hc,mid, unset: dispatches as UP) for the token-20 localization cells
       engineUpstreamDiag = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-diag; pname = "basalt-qwen4-upstream-diag"; };
       # OVERDRIVE phase 2 FEAT-001 step 6: the upstream tree with its tests (builds the parity programs, runs `ctest -L cpu` in the check phase; no GPU)
@@ -70,6 +74,7 @@
         basalt-fp4-candidate = engineFp4;
         basalt-spectre-candidate = engineSpectre;
         basalt-upstream-assimilation = engineUpstream;
+        basalt-upstream-cuda135 = engineUpstream135;
         basalt-upstream-diag = engineUpstreamDiag;
         basalt-upstream-cpu-tests = engineUpstreamCpuTests;
         basalt-ghostwire-candidate = engineGhostwire;
