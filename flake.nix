@@ -55,6 +55,16 @@
       engineUpstreamKvReport = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-kvreport; pname = "basalt-qwen4-upstream-kvreport"; jobs = fastJobs; };
       engineUpstreamF6 = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-f6; pname = "basalt-qwen4-upstream-f6"; jobs = fastJobs; };
       engineUpstreamKv = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-kv; pname = "basalt-qwen4-upstream-kv"; jobs = fastJobs; };
+      # OVERDRIVE phase 2 FEAT-007: the Four Over Six rule (kv_f6.hpp of patch 0010) compiled for the host, without CUDA, and run against golden vectors from the Python
+      # reference (tests/engine/f6_golden_test.cpp, tools/wildfire/f6_golden.py). Built from the patched upstream tree, so it tests the header the engine compiles.
+      f6GoldenCheck = pkgs.stdenv.mkDerivation {
+        pname = "basalt-f6-golden"; version = "1";
+        src = upstreamSrc;
+        patches = seriesPatches ./patches/basalt/series.upstream-f6;
+        dontConfigure = true;
+        buildPhase = "$CXX -std=c++17 -O1 -ffp-contract=off -Wall -Wextra -Iinclude -I${./tests/engine} ${./tests/engine/f6_golden_test.cpp} -o f6_golden_test";
+        installPhase = "mkdir -p $out && ./f6_golden_test | tee $out/result.txt";
+      };
       # OVERDRIVE phase 2 FEAT-001 step 6: the upstream tree with its tests (builds the parity programs, runs `ctest -L cpu` in the check phase; no GPU)
       engineUpstreamCpuTests = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; withTests = true; pname = "basalt-qwen4-upstream-cpu-tests"; };
       # OVERDRIVE phase 2 FEAT-006 (step 3): the isolated real-shape kernel replay programs for Nsight Compute (docs/NCU_REDESIGN.md). The upstream tree with
@@ -132,6 +142,7 @@
       checks.${system} = {
         # builds BUILD_TESTING=ON and runs only `ctest -L cpu` in the sandbox (no GPU device)
         basalt-cpu-tests = engineTests;
+        basalt-f6-golden = f6GoldenCheck;
       } // (import ./nix/checks.nix { inherit self nixpkgs pkgs system foxfirePython; });
       devShells.${system}.foxfire = pkgs.mkShell { packages = [ foxfirePython ]; };
     };
