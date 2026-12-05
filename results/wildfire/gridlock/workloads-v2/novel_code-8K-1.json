@@ -1,0 +1,17 @@
+{
+ "id": "novel_code-8K-1",
+ "max_new": 512,
+ "messages_sha256": "fef932e2e079472559364b6566dff8d3c2b1d67cd8c458b06e2548e575785cd6",
+ "n_prompt_tokens": 7666,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "novel_code",
+  "k": 1,
+  "label": "8K",
+  "n_blocks": 18,
+  "n_fine": 2,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 1411131342
+ },
+ "reference_completion": "```python\nimport random\n\n\nclass RetryPlanner:\n    def __init__(self, base_s: float, cap_s: float, seed: int):\n        self.base_s = base_s\n        self.cap_s = cap_s\n        self.seed = seed\n\n    def delay(self, attempt: int) -> float:\n        if attempt < 0:\n            raise ValueError('attempt must not be negative')\n        raw = min(self.cap_s, self.base_s * (2 ** attempt))\n        jitter = random.Random(self.seed + attempt).uniform(0.0, 0.25)\n        return min(self.cap_s, raw * (1.0 + jitter))\n\n    def schedule(self, n: int) -> list[float]:\n        return [self.delay(a) for a in range(n)]\n\n    @staticmethod\n    def should_retry(status: int) -> bool:\n        return status == 429 or 500 <= status <= 599\n\n\ndef test_delay_is_capped():\n    p = RetryPlanner(1.0, 8.0, 3)\n    assert all(d <= 8.0 for d in p.schedule(10))\n\n\ndef test_same_seed_same_schedule():\n    assert RetryPlanner(0.5, 30.0, 9).schedule(6) == RetryPlanner(0.5, 30.0, 9).schedule(6)\n\n\ndef test_status_policy():\n    assert RetryPlanner.should_retry(503) and RetryPlanner.should_retry(429) and not RetryPlanner.should_retry(404)\n```\n"
+}

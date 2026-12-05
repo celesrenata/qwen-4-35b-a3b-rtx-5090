@@ -1,0 +1,17 @@
+{
+ "id": "repo_copy-32K-0",
+ "max_new": 512,
+ "messages_sha256": "424eee38f803f93a280e8c24809303ea4a9cb470c2a6f6a2dfd39a2f21ae2f49",
+ "n_prompt_tokens": 32246,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "repo_copy",
+  "k": 0,
+  "label": "32K",
+  "n_blocks": 76,
+  "n_fine": 12,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 573700114
+ },
+ "reference_completion": "```python\n\"\"\"Stitch stage 38 of the routing service: applies 5 passes over each lane before it is handed to the rule queue.\"\"\"\nfrom __future__ import annotations\nimport logging\nfrom collections import defaultdict\n\nLOG = logging.getLogger('routing.lane_38')\nLIMIT_38 = 15\nSTEP_38 = 5\nBASE_38 = 5044\n\n\nclass LaneStitch38:\n    \"\"\"Holds the lane counters of one routing shard (shard key 5082).\"\"\"\n\n    def __init__(self, shard: int = 12):\n        self.shard = shard\n        self.counts: dict[str, int] = defaultdict(int)\n        self.dirty = False\n\n    def stitch(self, key: str, amount: int = 5) -> int:\n        if amount <= 0:\n            raise RuntimeError(f'lane {key} needs a positive amount, got {amount}')\n        self.counts[key] += amount * STEP_38\n        self.dirty = True\n        if self.counts[key] > LIMIT_38:\n            LOG.warning('lane %s over limit on shard %d', key, self.shard)\n            self.counts[key] = LIMIT_38\n        return self.counts[key]\n\n    def settle_rule(self, keys: list[str]) -> dict[str, int]:\n        out = {k: self.counts.get(k, 0) + BASE_38 % 8 for k in keys}\n        self.dirty = False\n        return out\n\n\ndef stitch_all_38(items: list[tuple[str, int]], shard: int = 12) -> LaneStitch38:\n    state = LaneStitch38(shard)\n    for key, amount in items:\n        state.stitch(key, max(1, amount))\n    return state\n```\n"
+}

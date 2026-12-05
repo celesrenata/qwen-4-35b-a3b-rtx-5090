@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Reject a DFlash 2 cell whose loaded weight representation differs from the requested precision (CPU only, reads logs).
   dflash2_repr_check.py check --stderr FILE [--also FILE ...] --want bf16|nvfp4 [--engine legacy|updf] [--json OUT]   (--also: more log files read as one, e.g. the server's stdout)
+  dflash2_repr_check.py serve-check --stdout SERVER.stdout --home HOME --want bf16|nvfp4 [--provenance FILE] [--proposals FILE] [--min-windows N] [--json OUT]
+                                                   serve mode: the evidence is the engine log the server NAMES on its stdout (`[server] engine log: PATH`) under an isolated
+                                                   per-cell HOME, bound to this server process, engine identity and request, plus real proposals consumed by the verifier
+  dflash2_repr_check.py provenance-begin --out FILE --cell ID --home HOME --engine-bin BIN --expected-sha256 SHA [--prompt-tokens N]
+                                                   written by a CPU step BEFORE the server cell: start stamp (engine-log clock), the engine binary's real SHA-256 against the frozen one
   dflash2_repr_check.py argv  --cells FILE        every `--drafter dflash2` cell must pass --dflash2-weights explicitly and run in --serve mode
   dflash2_repr_check.py drafted --stdout FILE --spec N   a generate-mode report whose non-lookup windows are all full width with no accepted draft:
                                                    the signature of a loop that never called the drafter (see GENERATE_NEVER_DRAFTS)
@@ -15,10 +20,12 @@ Two engine kinds:
           --allow-unproven), because a missing line cannot tell BF16 from a binary that does not print it.  An NVFP4 request
           is accepted when the line is present and rejected when it is absent."""
 import argparse
+import hashlib
 import json
 import pathlib
 import re
 import sys
+import time
 
 EXIT_OK, EXIT_MISMATCH, EXIT_USAGE = 0, 5, 2
 LEGACY_NVFP4_LINE = "dflash2: projections rounded at load to NVFP4 (fc and convolutions Q8)"
@@ -102,6 +109,101 @@ def check(text, want, engine="updf"):
     return ("pass" if not why else "mismatch"), why
 
 
+# ---------------------------------------------------------------- serve mode (FOXFIRE FIREBREAK recovery)
+# Campaign F's check read server.stdout/stderr, but a serve-mode engine writes the representation and dispatch lines only to HOME/.cache/basalt/<id>/engine.log.
+# The server names that file on its own stdout, so the log of THIS process is found by what the process says, never by globbing a shared HOME.
+ENGINE_LOG_RE = re.compile(r"^\[server\] engine log: (\S+)", re.M)
+STAMP_RE = re.compile(r"^(\d\d-\d\d \d\d:\d\d:\d\d) ", re.M)
+DONE_RE = re.compile(r"^\[server\] s\d+ done\s+pp=(\d+)/(\d+)c\s+[\d.]+s(?:\s+[\d.]+t/s)?\s+tg=(\d+)", re.M)   # the prefill rate appears on long prompts
+MIN_WINDOWS = 3
+def home_of(log_path):
+    """HOME of an engine log path .../<HOME>/.cache/basalt/<id>/engine.log, else None."""
+    parts = pathlib.PurePosixPath(log_path).parts
+    return str(pathlib.PurePosixPath(*parts[:-4])) if len(parts) >= 5 and parts[-4:-2] == (".cache", "basalt") and parts[-1] == "engine.log" else None
+def proposal_facts(text):
+    """Counts from a BASALT_QWEN4_PROPOSAL_LOG (patch 0013): natural dflash2 windows, proposed tokens, windows the verifier consumed
+    (target_rows of the window's width and a commit of accepted+1 tokens), accepted and committed totals. Malformed lines are counted, never skipped silently."""
+    f = {"records": 0, "malformed": 0, "dflash2_windows": 0, "proposed": 0, "verified": 0, "accepted": 0, "committed": 0, "other_sources": {}}
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            r = json.loads(line)
+        except ValueError:
+            f["malformed"] += 1
+            continue
+        f["records"] += 1
+        src = r.get("source")
+        if src != "dflash2" or r.get("corrupted"):
+            f["other_sources"][str(src)] = f["other_sources"].get(str(src), 0) + 1
+            continue
+        f["dflash2_windows"] += 1
+        props, rows, com, acc = r.get("proposals") or [], r.get("target_rows") or [], r.get("committed") or [], r.get("accepted")
+        f["proposed"] += len(props)
+        if props and len(rows) == r.get("T") and isinstance(acc, int) and len(com) == acc + 1:
+            f["verified"] += 1
+            f["accepted"] += acc
+            f["committed"] += len(com)
+    return f
+def serve_check(stdout_text, log_texts, want, prov=None, proposals_text=None, min_windows=MIN_WINDOWS):
+    """Verdict for a serve-mode DFlash 2 cell. log_texts: {path: text} of the engine logs the harness collected. Returns (verdict, reasons, facts).
+    pass needs, all of: the server's own stdout names exactly one engine log under an isolated HOME and that log was read; the log is this process's (one load line,
+    stamps inside the provenance window, engine and pid identity equal to the expected ones, the cell's request served); requested and loaded representation and the
+    dispatch equal the request (`check`); proposal evidence: at least `min_windows` natural dflash2 windows whose proposals the verifier consumed.
+    Initialisation or a first dispatch alone is `mismatch`."""
+    why, facts = [], {}
+    named = ENGINE_LOG_RE.findall(stdout_text)
+    if len(set(named)) != 1:
+        why.append(f"the server stdout names {len(set(named))} engine logs ({sorted(set(named))[:3]}); exactly one `[server] engine log:` line is required (is this a serve-mode stdout?)")
+        return "mismatch", why, facts
+    path = named[0]
+    home = home_of(path)
+    facts["engine_log"], facts["home"] = path, home
+    if home is None:
+        why.append(f"{path} is not HOME/.cache/basalt/<id>/engine.log")
+    elif prov and prov.get("home") and prov["home"] != home:
+        why.append(f"engine log HOME {home} is not the cell's isolated HOME {prov['home']} (a shared HOME mixes the evidence of several servers)")
+    elif prov and prov.get("cell") and prov["cell"] not in home:
+        why.append(f"HOME {home} does not carry the cell id {prov['cell']}: not an isolated per-cell log directory")
+    text = log_texts.get(path)
+    if text is None:
+        why.append(f"the engine log {path} was not collected: the evidence is absent, not negative")
+        return "mismatch", why, facts
+    loads = len(re.findall(r"dflash2: weights requested=", text))
+    facts["load_lines"] = loads
+    if loads != 1:
+        why.append(f"the engine log holds {loads} `dflash2: weights requested=` lines: more than one server start (stale or shared log), or none")
+    if prov:
+        stamps = STAMP_RE.findall(text)
+        lo, hi = prov.get("start_stamp"), prov.get("end_stamp")
+        if stamps and lo and stamps[0] < lo:
+            why.append(f"the engine log starts at {stamps[0]}, before this server started ({lo}): a stale log")
+        if stamps and hi and stamps[-1] > hi:
+            why.append(f"the engine log runs to {stamps[-1]}, after this cell ended ({hi}): another process wrote it")
+        if prov.get("expected_engine_sha256") and prov.get("engine_sha256") != prov["expected_engine_sha256"]:
+            why.append(f"engine binary {str(prov.get('engine_sha256'))[:8]} is not the frozen identity {prov['expected_engine_sha256'][:8]}")
+        if prov.get("server_pid") is not None and prov.get("request_pid") != prov["server_pid"]:
+            why.append(f"the request was served by pid {prov.get('request_pid')}, the server this cell started is pid {prov['server_pid']}")
+        want_pp = prov.get("prompt_tokens")
+        done = [int(m.group(1)) for m in DONE_RE.finditer(stdout_text)]
+        facts["served_prompt_tokens"] = done
+        if want_pp is not None and want_pp not in done:
+            why.append(f"no `[server] sN done pp={want_pp}` line: the request of this cell was not served by this server")
+    verdict, rwhy = check(text, want, "updf")
+    why += rwhy
+    facts["representation"] = parse(text)
+    pf = proposal_facts(proposals_text) if proposals_text is not None else None
+    facts["proposals"] = pf
+    if pf is None:
+        why.append("no proposal log: a load line and a first dispatch prove initialisation, not that DFlash2 proposals reached the verifier")
+    else:
+        if pf["malformed"]:
+            why.append(f"proposal log has {pf['malformed']} malformed lines")
+        if pf["dflash2_windows"] < min_windows:
+            why.append(f"only {pf['dflash2_windows']} natural dflash2 windows in the proposal log, at least {min_windows} required")
+        elif pf["verified"] < min_windows:
+            why.append(f"{pf['verified']} windows show verifier consumption (target_rows and a commit of accepted+1), at least {min_windows} required")
+    return ("pass" if not why else "mismatch"), why, facts
 GENERATE_NEVER_DRAFTS = ("load/decode.cpp (bd262913) drives the speculative generate loop with `use_mtp = !o.mtp.empty()`; with --drafter dflash2 only "
                          "o.dflash2 is set, so the loop fills every window slot with token 0 (`: 0`, no oracle) at the fixed width --spec and never "
                          "calls Dflash2Drafter::commit or draft. Only the serve engine (qfn_solo.cpp solo_draft_block, qfn_session.cpp) drives it.")
@@ -176,6 +278,22 @@ def main(argv):
     c.add_argument("--json")
     g = sub.add_parser("argv")
     g.add_argument("--cells", required=True)
+    sv = sub.add_parser("serve-check")
+    sv.add_argument("--stdout", required=True)
+    sv.add_argument("--home", required=True)
+    sv.add_argument("--want", required=True)
+    sv.add_argument("--provenance")
+    sv.add_argument("--proposals")
+    sv.add_argument("--min-windows", type=int, default=MIN_WINDOWS)
+    sv.add_argument("--json")
+    sv.add_argument("--seal", action="store_true", help="stamp the end of the cell now (the check runs right after the server stopped)")
+    pb = sub.add_parser("provenance-begin")
+    pb.add_argument("--out", required=True)
+    pb.add_argument("--cell", required=True)
+    pb.add_argument("--home", required=True)
+    pb.add_argument("--engine-bin", required=True)
+    pb.add_argument("--expected-sha256", required=True)
+    pb.add_argument("--prompt-tokens", type=int)
     d = sub.add_parser("drafted")
     d.add_argument("--stdout", required=True)
     d.add_argument("--spec", type=int, required=True)
@@ -183,6 +301,38 @@ def main(argv):
         a = ap.parse_args(argv)
     except SystemExit:
         return EXIT_USAGE
+    if a.cmd == "provenance-begin":
+        h = hashlib.sha256()
+        with open(a.engine_bin, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        doc = {"cell": a.cell, "home": a.home, "start_stamp": time.strftime("%m-%d %H:%M:%S", time.localtime(time.time() - 2)), "engine_sha256": h.hexdigest(),
+               "expected_engine_sha256": a.expected_sha256, "prompt_tokens": a.prompt_tokens}
+        pathlib.Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        pathlib.Path(a.out).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+        print(f"dflash2_repr_check: provenance {a.cell} engine {doc['engine_sha256'][:8]} start {doc['start_stamp']}")
+        return EXIT_OK if doc["engine_sha256"] == a.expected_sha256 else EXIT_MISMATCH
+    if a.cmd == "serve-check":
+        if a.want not in WANT:
+            print(f"dflash2_repr_check: --want must be bf16 or nvfp4, not {a.want!r}", file=sys.stderr)
+            return EXIT_USAGE
+        so = pathlib.Path(a.stdout)
+        if not so.is_file():
+            print(f"dflash2_repr_check: no such file {so}", file=sys.stderr)
+            return EXIT_USAGE
+        stdout_text = so.read_text(errors="replace")
+        logs = {str(p): p.read_text(errors="replace") for p in pathlib.Path(a.home).glob(".cache/basalt/*/engine.log")}     # only the cell's isolated HOME is read
+        prov = json.loads(pathlib.Path(a.provenance).read_text()) if a.provenance else None
+        if prov is not None and a.seal:
+            prov["end_stamp"] = time.strftime("%m-%d %H:%M:%S", time.localtime(time.time() + 2))
+        props = pathlib.Path(a.proposals).read_text(errors="replace") if a.proposals and pathlib.Path(a.proposals).is_file() else None
+        verdict, why, facts = serve_check(stdout_text, logs, a.want, prov, props, a.min_windows)
+        for w in why:
+            print(f"dflash2_repr_check: {w}")
+        print(f"dflash2_repr_check: serve want={a.want} verdict={verdict}")
+        if a.json:
+            pathlib.Path(a.json).write_text(json.dumps({"want": a.want, "verdict": verdict, "reasons": why, "facts": facts}, indent=1, sort_keys=True) + "\n")
+        return EXIT_OK if verdict == "pass" else EXIT_MISMATCH
     if a.cmd == "drafted":
         never, facts = never_drafted(pathlib.Path(a.stdout).read_text(errors="replace"), a.spec)
         print(f"dflash2_repr_check: {facts}")

@@ -12,11 +12,23 @@ the window in proportion to the share of its content events that fell inside it 
 Report (report.json): per-agent tok/s, aggregate tok/s, Jain fairness of the per-agent tok/s, TTFT P50/P95/P99, request latency P95/P99, inter-token gap P95/P99,
 validated tasks (the task_eval checkers; novel_code is ungraded and never counts) per GPU-hour from the harness wall time, and with --draft-log the fraction of
 verify windows wider than 1. On a speculative arm a fraction below 25 % marks the cell `not_speculative_concurrency`: it measured batching, not concurrent speculation.
+GRIDLOCK additions (FOXFIRE; the F-06 sustained loop and compute_metrics are unchanged, so cell C repeats F-06 exactly):
+  --burst decode|arrival --levels 1,2,4,6 [--repeats N]   one server, a sequence of synchronized bursts: at each level L, L clients submit at one barrier.
+      decode   short prompts (DECODE_PROMPTS, under 100 tokens) with long outputs: every prompt is prefilled within the first rounds, then the window from the LAST first
+               token to the FIRST completion has all L sequences decoding and no prefill. This is the nearest valid equivalent of decode-only saturation: the server has
+               no decode-only switch, and a request's prefill cannot be separated from its admission.
+      arrival  the F-06 request mix (graded tasks and novel_code-8K) arriving together: batched prefill competing with decode.
+  separated_metrics() (report.json `separated`, also for the sustained run when the server stdout is present) keeps apart: output tokens per wall second, per
+  decode-active second (union of [first token, end] intervals, never their sum), input tokens per second, combined, the per-request server decode rate of the
+  `[server] sN done ... tg=N R t/s` line (the primary rate: client event spacing reads about 2x high), queueing (server ttft minus server prefill time),
+  completion time, per-agent throughput, time with no request in flight, and drafting time from the draft log. GPU prefill/decode/idle time is not observable
+  from the client: it is null, with its source (gridlock_trace.py on the nsys export).
 Exit 0 when the run completed and every agent finished at least one measured request, 1 otherwise, 2 on bad usage."""
 from __future__ import annotations
 import argparse
 import json
 import pathlib
+import re
 import sys
 import threading
 import time
@@ -79,6 +91,128 @@ def compute_metrics(recs: list[dict], agents: int, w0: float, w1: float, wall_s:
             "graded_requests": graded, "validated_tasks": validated, "wall_s": wall_s,
             "validated_tasks_per_gpu_hour": validated * 3600.0 / wall_s if wall_s > 0 else None,
             "validated_tasks_per_gpu_hour_basis": "harness wall time (warmup + measure + drain), not the measure window alone"}
+# ---------------------------------------------------------------- GRIDLOCK: separated metrics (pure)
+SERVER_DONE_RE = re.compile(r"^\[server\] s(\d+) done\s+pp=(\d+)/(\d+)c\s+([\d.]+)s(?:\s+([\d.]+)t/s)?\s+tg=(\d+)\s+([\d.]+)t/s"
+                            r"(?:\s+acc=(\d+)%)?(?:\s+dl=([\d.]+))?\s+ttft=([\d.]+)s\s+end=(\w+)", re.M)
+DECODE_PROMPTS = [f"Write a long, detailed story about the lighthouse keeper of harbour {i}, in at least 900 words, without headings." for i in range(8)]
+DECODE_MAX_NEW = 512
+def server_done(text: str) -> list[dict]:
+    """The server's per-request `[server] sN done` lines, in completion order."""
+    out = []
+    for m in SERVER_DONE_RE.finditer(text):
+        g = m.groups()
+        out.append({"slot": int(g[0]), "prompt": int(g[1]), "cached": int(g[2]), "prefill_s": float(g[3]), "prefill_tok_s": float(g[4]) if g[4] else None,
+                    "generated": int(g[5]), "decode_tok_s": float(g[6]), "acc_pct": int(g[7]) if g[7] else None, "tokens_per_window": float(g[8]) if g[8] else None,
+                    "ttft_s": float(g[9]), "end": g[10]})
+    return out
+def union_s(intervals) -> float:
+    """Length of the union of (start, end) intervals: overlapping work is never summed as serialized time."""
+    total, cur = 0.0, None
+    for a, b in sorted((a, b) for a, b in intervals if b > a):
+        if cur is None or a > cur[1]:
+            if cur is not None:
+                total += cur[1] - cur[0]
+            cur = [a, b]
+        else:
+            cur[1] = max(cur[1], b)
+    return total + (cur[1] - cur[0] if cur else 0.0)
+def match_done(recs: list[dict], done: list[dict]) -> dict:
+    """{record key: done line}: requests in completion order matched to done lines with equal prompt and generated counts (usage), each line used once."""
+    left = list(done)
+    out = {}
+    for r in sorted((r for r in recs if r.get("ok")), key=lambda r: r["t_end"]):
+        i = next((i for i, d in enumerate(left) if d["prompt"] == r.get("prompt_tokens") and d["generated"] == r.get("completion_tokens")), None)
+        if i is not None:
+            out[r["key"]] = left.pop(i)
+    return out
+def _clip(a, b, w0, w1):
+    return max(a, w0), min(b, w1)
+def separated_metrics(recs: list[dict], done: list[dict], w0: float, w1: float, agents: int, draft: dict | None = None) -> dict:
+    """The GRIDLOCK metric set over the window [w0, w1) (definitions in the module docstring). recs carry t_submit, t_end, stamps, prompt_tokens, completion_tokens."""
+    span = w1 - w0
+    counted = [r for r in recs if w0 <= r["t_submit"] < w1 and r.get("ok")]
+    m = match_done(recs, done)
+    out_tok = sum(tokens_in_window(r, w0, w1) for r in recs if r.get("ok"))
+    decode_active = union_s([_clip(r["stamps"][0], r["t_end"], w0, w1) for r in recs if r.get("ok") and r["stamps"]])
+    inflight = union_s([_clip(r["t_submit"], r["t_end"], w0, w1) for r in recs])
+    inp = sum((r.get("prompt_tokens") or 0) - (m[r["key"]]["cached"] if r["key"] in m else 0) for r in counted)
+    rates = [m[r["key"]]["decode_tok_s"] for r in counted if r["key"] in m]
+    queue = [max(0.0, m[r["key"]]["ttft_s"] - m[r["key"]]["prefill_s"]) for r in counted if r["key"] in m]
+    comp = [r["t_end"] - r["t_submit"] for r in counted]
+    per_agent = {str(a): sum(tokens_in_window(r, w0, w1) for r in recs if r["agent"] == a and r.get("ok")) / span for a in range(agents)}
+    return {"window_s": span, "output_tokens": out_tok, "output_tok_per_wall_s": out_tok / span if span > 0 else None,
+            "decode_active_s": decode_active, "output_tok_per_decode_active_s": out_tok / decode_active if decode_active > 0 else None,
+            "input_tokens": inp, "input_tok_s": inp / span if span > 0 else None, "combined_tok_s": (inp + out_tok) / span if span > 0 else None,
+            "server_decode_tok_s": {"p50": pct(rates, 50), "p5": pct(rates, 5), "p95": pct(rates, 95), "n": len(rates),
+                                    "source": "[server] sN done tg=N R t/s (per request; never summed across overlapping requests)"},
+            "queueing_s": {"p50": pct(queue, 50), "p95": pct(queue, 95), "n": len(queue), "definition": "server ttft minus server prefill seconds of the done line"},
+            "completion_s": {"p50": pct(comp, 50), "p95": pct(comp, 95), "n": len(comp)},
+            "per_agent_tok_s": per_agent, "no_request_in_flight_s": span - inflight,
+            "done_matched": len([r for r in counted if r["key"] in m]), "done_unmatched": len([r for r in counted if r["key"] not in m]),
+            "drafting_s": (draft["mean_ms"]["pre_ms"] * draft["windows"] / 1000.0) if draft and draft.get("windows") else None,
+            "drafting_basis": "draft log pre_ms summed over every window of the server run (the log has no timestamps: not clipped to the window)",
+            "prefill_gpu_s": None, "decode_gpu_s": None, "scheduler_idle_gpu_s": None,
+            "gpu_time_source": "tools/wildfire/gridlock_trace.py on the nsys sqlite export of a trace cell"}
+def saturation_window(burst: list[dict]) -> tuple[float, float] | None:
+    """[last first token, first completion] of one burst: every sequence is past its prefill and none has finished. None when the burst never overlapped."""
+    st = [r for r in burst if r.get("ok") and r["stamps"]]
+    if len(st) != len(burst) or not st:
+        return None
+    a, b = max(r["stamps"][0] for r in st), min(r["t_end"] for r in st)
+    return (a, b) if b > a else None
+def burst_metrics(burst: list[dict], done: list[dict], level: int) -> dict:
+    """Decode-saturation figures of one burst: tokens delivered inside the saturation window (usage counts attributed to the window), its length, the
+    per-request server decode rates, and overlap = saturation window over the union of the decode intervals."""
+    w = saturation_window(burst)
+    m = match_done(burst, done)
+    rates = [m[r["key"]]["decode_tok_s"] for r in burst if r["key"] in m]
+    union = union_s([(r["stamps"][0], r["t_end"]) for r in burst if r.get("ok") and r["stamps"]])
+    rec = {"level": level, "requests": len(burst), "server_decode_tok_s_per_request": rates, "done_matched": len(rates),
+           "saturation_window_s": None, "tokens_in_saturation_window": None, "aggregate_tok_s_in_saturation_window": None, "overlap": None}
+    if w:
+        tok = sum(tokens_in_window(r, w[0], w[1]) for r in burst)
+        rec.update(saturation_window_s=w[1] - w[0], tokens_in_saturation_window=tok, aggregate_tok_s_in_saturation_window=tok / (w[1] - w[0]),
+                   overlap=(w[1] - w[0]) / union if union > 0 else None)
+    return rec
+def burst_requests(pattern: str, level: int, rep: int, seed: int, workloads=WORKLOADS) -> list[tuple[str, list[dict], int]]:
+    """(item, messages, max_new) for each client of one burst: decode = short prompts, long outputs; arrival = the F-06 mix in its seeded order."""
+    if pattern == "decode":
+        return [(f"decode-{(rep * level + i) % len(DECODE_PROMPTS)}", [{"role": "user", "content": DECODE_PROMPTS[(rep * level + i) % len(DECODE_PROMPTS)]}], DECODE_MAX_NEW)
+                for i in range(level)]
+    if pattern != "arrival":
+        raise ValueError(f"burst pattern {pattern!r} is not decode or arrival")
+    out = []
+    for i in range(level):
+        item = agent_schedule(seed, i)[rep]["item"]
+        msgs, mx = request_for(item, workloads)
+        out.append((item, msgs, mx))
+    return out
+def run_bursts(base_url: str, pattern: str, levels: list[int], repeats: int, seed: int, workloads=WORKLOADS, stream=sbc.stream_chat, gap_s: float = 2.0) -> list[dict]:
+    """Synchronized bursts: all clients of a burst wait on one barrier, then submit; the next burst starts after the last reply. Records carry level and burst."""
+    recs = []
+    for level in levels:
+        for rep in range(repeats):
+            reqs = burst_requests(pattern, level, rep, seed, workloads)
+            bar = threading.Barrier(level)
+            got: list[dict] = []
+            lock = threading.Lock()
+            def client(i, item, msgs, mx, level=level, rep=rep, bar=bar, got=got):
+                bar.wait()
+                raw = stream(base_url, msgs, mx)
+                m = sbc.request_metrics(raw)
+                r = {"agent": i, "level": level, "burst": rep, "item": item, "key": f"L{level}:{rep}:{i}", "t_submit": raw["t_submit"], "t_end": raw["t_end"],
+                     "stamps": raw["stamps"], "completion_tokens": m["completion_tokens"], "prompt_tokens": m["prompt_tokens"], "finish_reason": m["finish_reason"],
+                     "ok": m["counts_valid"], "error": m["error"], "text": raw["text"]}
+                with lock:
+                    got.append(r)
+            th = [threading.Thread(target=client, args=(i, *q), daemon=True) for i, q in enumerate(reqs)]
+            for t in th:
+                t.start()
+            for t in th:
+                t.join(timeout=1800)
+            recs += sorted(got, key=lambda r: r["agent"])
+            time.sleep(gap_s)
+    return recs
 def width_fraction(draft_log_text: str) -> dict:
     import spec_counters as sc
     d = sc.parse_draft_log(draft_log_text)
@@ -143,6 +277,9 @@ def main(argv=None) -> int:
     ap.add_argument("--draft-log")
     ap.add_argument("--speculative", action="store_true", help="the arm speculates: apply the width-fraction guard")
     ap.add_argument("--workloads", default=str(WORKLOADS))
+    ap.add_argument("--burst", help="GRIDLOCK synchronized bursts instead of the sustained loop: decode, arrival, or a comma list run in order on one server")
+    ap.add_argument("--levels", default="1,2,4,6")
+    ap.add_argument("--repeats", type=int, default=2)
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = []
     if "--" in argv:
@@ -161,6 +298,40 @@ def main(argv=None) -> int:
         if not proc.start():
             print(json.dumps({"server": "did not become healthy", "stop": proc.stop()}))
             return 1
+    if a.burst:
+        levels = [int(x) for x in a.levels.split(",")]
+        patterns = a.burst.split(",")
+        if not all(p in ("decode", "arrival") for p in patterns):
+            print(f"agent_load: --burst must be decode, arrival or a comma list of them, not {a.burst!r}", file=sys.stderr)
+            if proc:
+                proc.stop()
+            return 2
+        t0 = time.monotonic()
+        recs = []
+        try:
+            for pat in patterns:
+                got = run_bursts(a.base_url, pat, levels, a.repeats, a.seed, pathlib.Path(a.workloads))
+                recs += [dict(r, pattern=pat, key=f"{pat}:{r['key']}") for r in got]
+        finally:
+            stop = proc.stop() if proc else None
+        so = out / "server.stdout"
+        done = server_done(so.read_text(errors="replace")) if so.exists() else []
+        bursts = [dict(burst_metrics([r for r in recs if r["pattern"] == pat and r["level"] == L and r["burst"] == b], done, L), pattern=pat)
+                  for pat in patterns for L in levels for b in range(a.repeats)]
+        w0 = min((r["t_submit"] for r in recs), default=t0)
+        w1 = max((r["t_end"] for r in recs), default=t0)
+        draft = None
+        if a.draft_log and pathlib.Path(a.draft_log).exists():
+            import spec_counters as sc
+            draft = sc.parse_draft_log(pathlib.Path(a.draft_log).read_text(errors="replace"))
+        rep = {"pattern": a.burst, "levels": levels, "repeats": a.repeats, "bursts": bursts, "separated": separated_metrics(recs, done, w0, w1 + 1e-9, max(levels), draft),
+               "server_stop": stop, "done_lines": len(done), "seed": a.seed}
+        (out / "requests.json").write_text(json.dumps([{k: (round(v - t0, 4) if k in ("t_submit", "t_end") else ([round(x - t0, 4) for x in v] if k == "stamps" else v))
+                                                        for k, v in r.items() if k != "text"} for r in recs], indent=1) + "\n")
+        (out / "report.json").write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
+        print(json.dumps({"pattern": a.burst, "bursts": len(bursts), "done_lines": len(done)}, sort_keys=True))
+        ok = all(r.get("ok") for r in recs) and len(recs) == sum(levels) * a.repeats * len(patterns)
+        return 0 if ok else 1
     try:
         recs, (w0, w1), wall = run_load(a.base_url, a.agents, a.seed, a.warmup, a.measure, a.drain, pathlib.Path(a.workloads))
     finally:
@@ -172,6 +343,11 @@ def main(argv=None) -> int:
         width = width_fraction(pathlib.Path(a.draft_log).read_text(errors="replace"))
     rep.update({"width": width, "cell_status": cell_status(width, a.speculative), "agents": a.agents, "seed": a.seed, "phases_s": {"warmup": a.warmup, "measure": a.measure, "drain": a.drain},
                 "server_stop": stop, "task_set": graded_ids() + list(NOVEL_ITEMS)})
+    so = out / "server.stdout"
+    if so.exists():
+        import spec_counters as sc
+        draft = sc.parse_draft_log(pathlib.Path(a.draft_log).read_text(errors="replace")) if a.draft_log and pathlib.Path(a.draft_log).exists() else None
+        rep["separated"] = separated_metrics(recs, server_done(so.read_text(errors="replace")), w0, w1, a.agents, draft)
     t0 = w0 - a.warmup
     (out / "requests.json").write_text(json.dumps([{k: (round(v - t0, 4) if k in ("t_submit", "t_end") else ([round(x - t0, 4) for x in v] if k == "stamps" else v)) for k, v in r.items() if k != "text"}
                                                   for r in recs], indent=1) + "\n")

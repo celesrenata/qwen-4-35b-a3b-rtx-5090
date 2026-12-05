@@ -3,6 +3,9 @@
   f_gates.py same-outputs --a OUTPUTS.json --b OUTPUTS.json     task_eval outputs of two engines: every task id present in both with equal, non-empty text (exit 0), else exit 5
   f_gates.py write-verdict --analysis PA.json --repr R.json [R.json ...] --out FILE [--min-windows N]
                                                                the F-02 verdict, from proposal_analysis.py --json and dflash2_repr_check.py --json files (run offline, on the dump)
+  f_gates.py write-verdict-g02 --analysis PA.json --repr R.json [...] --replay REPLAY.json --out FILE [--min-windows N]
+                                                               the corrected (FOXFIRE G-02) verdict: refuses to decide before the independent NumPy replay
+                                                               (dflash2_oracle.py replay) has a `complete` result; an earliest divergence is a `stop`
   f_gates.py precondition --verdict FILE                       the first step of the F-03 and F-04 plans: exit 0 only for a recorded F-02 verdict `proceed`, else exit 5
 Exit 0 pass, 5 refused, 2 usage.
 Why: the DFlash2 performance gates must not run when the first-draft diagnostics found a fundamental defect (directive section 7). The owner authorizes the F-03/F-04 window
@@ -56,6 +59,35 @@ def write_verdict(analysis_path: pathlib.Path, repr_paths: list[pathlib.Path], o
            "evidence_sha256": {str(p): sha256_file(p) for p in [analysis_path, *repr_paths]}}
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     return doc
+SCHEMA_G02 = "foxfire-g02-verdict-v1"
+REPLAY_SCHEMA = "foxfire-dflash2-replay-v1"
+class ReplayMissing(RuntimeError):
+    pass
+def require_replay(replay: dict | None) -> None:
+    """The diagnostic verdict is not issued before the independent replay exists: raises ReplayMissing otherwise."""
+    if replay is None:
+        raise ReplayMissing("no NumPy replay result: run dflash2_oracle.py replay on the captured dump before any diagnostic verdict")
+    if replay.get("schema") != REPLAY_SCHEMA:
+        raise ReplayMissing(f"replay file schema {replay.get('schema')!r} is not {REPLAY_SCHEMA}")
+    if replay.get("status") != "complete":
+        raise ReplayMissing(f"replay status {replay.get('status')!r}: the captured first drafts were not all replayed")
+def decide_g02(analysis: dict, reprs: list[dict], replay: dict | None, min_windows: int = 4) -> tuple[str, list[str]]:
+    require_replay(replay)
+    verdict, why = decide(analysis, reprs, min_windows)
+    if replay.get("earliest_divergence"):
+        why.append(f"the NumPy replay finds the earliest divergence at stage {replay['earliest_divergence']}")
+    return ("proceed" if not why else "stop"), why
+def write_verdict_g02(analysis_path: pathlib.Path, repr_paths: list[pathlib.Path], replay_path: pathlib.Path | None, out: pathlib.Path, min_windows: int = 4) -> dict:
+    replay = json.loads(replay_path.read_text()) if replay_path is not None and replay_path.is_file() else None
+    require_replay(replay)
+    analysis = json.loads(analysis_path.read_text())
+    reprs = [json.loads(p.read_text()) for p in repr_paths]
+    verdict, why = decide_g02(analysis, reprs, replay, min_windows)
+    doc = {"schema": SCHEMA_G02, "gate": "G-02", "verdict": verdict, "reasons": why, "classification": analysis.get("classification"),
+           "replay": {"status": replay["status"], "earliest_divergence": replay.get("earliest_divergence"), "calls": len(replay.get("calls", []))},
+           "evidence_sha256": {str(p): sha256_file(p) for p in [analysis_path, *repr_paths, replay_path]}}
+    out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    return doc
 def precondition(path: pathlib.Path) -> tuple[bool, list[str]]:
     if not path.is_file():
         return False, [f"no F-02 verdict at {path}: the first-draft diagnostics have not been evaluated"]
@@ -83,6 +115,12 @@ def main(argv=None) -> int:
     w.add_argument("--repr", nargs="+", required=True)
     w.add_argument("--out", required=True)
     w.add_argument("--min-windows", type=int, default=4)
+    g = sub.add_parser("write-verdict-g02")
+    g.add_argument("--analysis", required=True)
+    g.add_argument("--repr", nargs="+", required=True)
+    g.add_argument("--replay")
+    g.add_argument("--out", required=True)
+    g.add_argument("--min-windows", type=int, default=4)
     p = sub.add_parser("precondition")
     p.add_argument("--verdict", default=VERDICT_PATH)
     try:
@@ -99,6 +137,17 @@ def main(argv=None) -> int:
             print("f_gates:", x)
         print("f_gates: same-outputs", "equal" if ok else "DIFFERENT")
         return EXIT_OK if ok else EXIT_REFUSED
+    if a.cmd == "write-verdict-g02":
+        try:
+            d = write_verdict_g02(pathlib.Path(a.analysis), [pathlib.Path(x) for x in a.repr], pathlib.Path(a.replay) if a.replay else None, pathlib.Path(a.out), a.min_windows)
+        except ReplayMissing as e:
+            print(f"f_gates: REFUSED: {e}", file=sys.stderr)
+            return EXIT_REFUSED
+        except (OSError, ValueError) as e:
+            print(f"f_gates: {e}", file=sys.stderr)
+            return EXIT_USAGE
+        print(f"f_gates: G-02 verdict {d['verdict']} {d['reasons']}")
+        return EXIT_OK
     if a.cmd == "write-verdict":
         try:
             d = write_verdict(pathlib.Path(a.analysis), [pathlib.Path(x) for x in a.repr], pathlib.Path(a.out), a.min_windows)

@@ -234,8 +234,18 @@ def check_plans(specs: dict[str, dict], suffix_to_key: dict[str, str], identitie
             errors += [f"{pid}/{inv['step']}: {e}" for e in validate_argv(key, inv["argv"], t)]
             errors += [f"{pid}/{e}" for e in driver_errors(inv["step"], inv)]
     return errors, {"commands_checked": checked, "not_checked_other_programs": unchecked, "tables": dict(sorted(used.items()))}
-def gate(specs: dict[str, dict], suffix_to_key: dict[str, str], identities: dict) -> dict:
+def gate(specs: dict[str, dict], suffix_to_key: dict[str, str], identities: dict, preflight_cells: list[dict] | None = None, manifest: dict | None = None) -> dict:
+    """Raises before anything is frozen. With `preflight_cells` (the cells of the plans) and/or `manifest`, the FOXFIRE pre-freeze certification
+    (tools/wildfire/preflight.py: context with the authoritative encoder and the derived CTX_SLACK, runtime dependencies, evidence provenance, plan-to-window) runs too."""
     errors, report = check_plans(specs, suffix_to_key, identities)
+    if preflight_cells is not None or manifest is not None:
+        import preflight
+        try:
+            errors += preflight.check_cells(preflight_cells or [])
+            errors += preflight.check_manifest(manifest) if manifest is not None else []
+        except preflight.PreflightError as e:
+            errors.append(f"preflight: {e}")
+        report["preflight"] = {"cells": len(preflight_cells or []), "manifest": manifest is not None, "gpu_only_contracts": [g["id"] for g in preflight.GPU_ONLY_CONTRACTS]}
     if errors:
         raise ConformanceError("CLI conformance failed, the plans are not frozen:\n  " + "\n  ".join(errors))
     return report

@@ -111,3 +111,39 @@ def test_the_workload_table_in_the_qualification_document_is_the_generated_one()
     text = (ROOT / "docs" / "FIREBREAK_MTP_QUALIFICATION.md").read_text()
     b, e = "<!-- BEGIN GENERATED: workload-table -->", "<!-- END GENERATED: workload-table -->"
     assert text[text.index(b) + len(b):text.index(e)].strip() == gw.render_table(INDEX).strip()
+# ---- FOXFIRE corrected v2 set: every item fits prompt + max_new + CTX_SLACK, only the over-context items changed, v1 untouched -----------------------
+WL2 = ROOT / "results" / "wildfire" / "gridlock" / "workloads-v2"
+V2 = json.loads((WL2 / "workloads.json").read_text())
+def test_v2_fits_the_server_reserve_and_names_its_corrections():
+    assert V2["version"] == 2 and V2["ctx_slack"] == 8 and gw.over_context(V2, 8) == []
+    assert gw.over_context(INDEX, 8) == V2["corrected"] == ["novel_code-128K-0", "novel_code-8K-1", "repo_copy-256K-0", "structured_json-8K-0", "structured_json-8K-1"]
+    assert gw.gate_errors(V2) == []
+def test_v2_keeps_every_task_objective_and_every_other_item_byte_identical():
+    assert set(V2["items"]) == set(ITEMS)
+    for iid, e in V2["items"].items():
+        old = ITEMS[iid]
+        if iid in V2["corrected"]:
+            r = {k: v for k, v in e["recipe"].items() if k not in ("n_blocks", "n_fine")}
+            assert r == {k: v for k, v in old["recipe"].items() if k not in ("n_blocks", "n_fine")}       # same class, context, variant, seed, namespace
+            assert e["max_new"] == old["max_new"] and e["max_context"] == old["max_context"] and e["copy_heavy"] == old["copy_heavy"]
+            assert e["corrected_from"]["ids_sha256"] == old["ids_sha256"] and e["target_tokens"] == old["target_tokens"] - 8
+            assert e["n_prompt_tokens"] + e["max_new"] + 8 <= e["max_context"] < old["n_prompt_tokens"] + old["max_new"] + 8
+        else:
+            assert e == old
+            for suffix in (".json", ".ids", ".forced.ids"):
+                f = WL / f"{iid}{suffix}"
+                if f.exists():
+                    assert (WL2 / f.name).read_bytes() == f.read_bytes()
+def test_the_corrected_messages_are_rebuilt_from_their_recipe():
+    for iid in V2["corrected"]:
+        e = V2["items"][iid]
+        assert gw.messages_sha256(gw.messages_for(e["recipe"])) == e["messages_sha256"]
+def test_item_list_slack_moves_only_the_target():
+    a, b = gw.item_list(), gw.item_list(8)
+    assert [x["target_tokens"] - 8 for x in a] == [x["target_tokens"] for x in b] and [x["id"] for x in a] == [x["id"] for x in b]
+@pytest.mark.skipif(not (ROOT / "work" / "packs" / "qwen4-radixark-nvfp4-text.basalt").exists() or not (ROOT / "work" / "models" / "radixark-nvfp4" / "encoding_qwen4.py").exists(),
+                    reason="pack or checkpoint absent")
+def test_correct_reproduces_the_committed_v2_set(tmp_path):
+    v2 = gw.correct(WL, tmp_path, 8, ROOT / "work/packs/qwen4-radixark-nvfp4-text.basalt", ROOT / "work/models/radixark-nvfp4", ROOT / "third_party/basalt/tools")
+    assert {i: e["ids_sha256"] for i, e in v2["items"].items()} == {i: e["ids_sha256"] for i, e in V2["items"].items()}
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(p.name for p in WL2.iterdir())

@@ -1,0 +1,105 @@
+{
+ "campaign": "F",
+ "cells": [
+  {
+   "acceptance": [
+    "pass rate by kind (structured, tool_call, coding, retrieval) for s0 and mtp2, and the ids that fail in each; token identity between the arms is diagnostic only. The subset is 14 tasks (the whole of task_eval.py): a difference of one task is not a finding, and run-to-run variation is not estimated (one run per arm)"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/f07b-tasks-s0-up",
+    "--tasks",
+    "st-person,st-invoice,st-ticket,tc-weather,tc-stock,tc-event,co-fizz,co-merge,co-roman,co-wordfreq,rt-8k-d25,rt-8k-d75,rt-32k-d25,rt-32k-d75",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "40960",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "report.json grades all 14 tasks; a missing output is a failed task, never skipped"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "est_s": 160,
+   "evidence_class": "measured numerical correctness",
+   "feat": "FIREBREAK-F-07b",
+   "id": "f07b-tasks-s0-up",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/f07-task-subset.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "kind": "task-quality",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "F-07b",
+   "workload": {
+    "drafter": null,
+    "kv": "fp16",
+    "max_context": 40960,
+    "max_running": 1,
+    "prompt_lookup": true,
+    "spec": 0,
+    "tasks": [
+     "st-person",
+     "st-invoice",
+     "st-ticket",
+     "tc-weather",
+     "tc-stock",
+     "tc-event",
+     "co-fizz",
+     "co-merge",
+     "co-roman",
+     "co-wordfreq",
+     "rt-8k-d25",
+     "rt-8k-d75",
+     "rt-32k-d25",
+     "rt-32k-d75"
+    ]
+   },
+   "worst_s": 320
+  }
+ ],
+ "expect": [
+  "rt-32k-d25: over context",
+  "rt-32k-d75: over context",
+  "rt-32k-d25: labelled 32K",
+  "rt-8k-d25: labelled 8K"
+ ],
+ "failure": "F-07b: rt-32k-d25/d75 are 64,781 and 64,815 tokens, labelled 32K, over the 40,960 context (HTTP 400)",
+ "kind": "cells",
+ "source": "docs/FIREBREAK_CAMPAIGN_F_RESULTS.md section 6"
+}

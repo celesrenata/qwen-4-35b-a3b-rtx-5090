@@ -1,0 +1,119 @@
+{
+ "campaign": "F",
+ "cells": [
+  {
+   "acceptance": [
+    "the engine logs `dflash2: weights requested=... loaded=... big=... small=...` and, at the first draft, `dflash2: dispatch big=...`; both equal the request (`dflash2_repr_check.py check --engine updf`); BF16 has never executed on this binary, so a load failure is itself the finding",
+    "device_weight_bytes of the BF16 and NVFP4 cells give the real load saving (claimed 306 MiB net, 351.6 MiB weights-only derived)"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/f01-bf16-updf",
+    "--tasks",
+    "co-fizz",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPDF}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/f01-bf16-updf/f01-bf16-updf.draft.log"
+   ],
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "task_eval report.json written (one request, status 200)",
+    "argv names `--dflash2-weights bf16` explicitly; the loaded representation is asserted by the following repr-check step, never assumed",
+    "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "same server flags except the stated variable",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPDF",
+   "env": {
+    "HOME": "${RUN}/home"
+   },
+   "est_s": 50,
+   "evidence_class": "runtime dispatch",
+   "feat": "FIREBREAK-F-01",
+   "id": "f01-bf16-updf",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "loader-verification",
+   "mkdirs": [],
+   "mode": "serve",
+   "plan": "F-01",
+   "server_log": "${RUN}/server",
+   "workload": {
+    "dflash2_weights": "bf16",
+    "drafter": "dflash2",
+    "kv": "fp16",
+    "max_context": 8192,
+    "max_running": 1,
+    "prompt_lookup": true,
+    "spec": 8,
+    "task": "co-fizz"
+   },
+   "worst_s": 100
+  },
+  {
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "serve-check",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/f01-bf16-updf/server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/f01-bf16-updf/home",
+    "--want",
+    "bf16"
+   ],
+   "engine_key": "UPDF",
+   "id": "f01-bf16-updf-repr",
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "workload": {}
+  }
+ ],
+ "expect": [
+  "serve-check without --proposals"
+ ],
+ "failure": "a loader check that passes on initialisation and a first dispatch alone (Campaign F could only show BF16 load and first-draft dispatch; proposals reaching the verifier were not established)",
+ "kind": "cells",
+ "source": "docs/FIREBREAK_CAMPAIGN_F_RESULTS.md section 2 (Not established)"
+}

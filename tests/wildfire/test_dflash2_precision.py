@@ -248,3 +248,100 @@ def test_cell_assertions_name_the_lines_the_check_demands():
         # the lines the assertion quotes are exactly what the check accepts
         log = f"dflash2: weights requested={w} loaded={w} big={w} small={small} tensors bf16={81 if w == 'bf16' else 35} q8={0 if w == 'bf16' else 11} nvfp4={0 if w == 'bf16' else 35} section_bytes=790326352 device_weight_bytes=790326352\ndflash2: dispatch big={w} small={small} selector=bf16\n"
         assert rc.check(log, w)[0] == "pass"
+# ---- serve-mode evidence (FOXFIRE FIREBREAK recovery): the engine log the server names, bound to this process, plus real proposals --------------------------
+SERVE_FX = pathlib.Path(__file__).parent / "fixtures" / "dflash2_serve"
+F_STDOUT = (SERVE_FX / "f01-bf16.server.stdout").read_text()          # Campaign F window 1, f01-bf16-updf (real)
+F_LOG = (SERVE_FX / "f01-bf16.engine.log").read_text()
+F_LOG_PATH = "/var/lib/foxfire/runs/cf-w1-r1/home/.cache/basalt/93e15fb8a8f14942/engine.log"
+CELL_HOME = "/var/lib/foxfire/runs/g-f01-bf16/home"
+def cell_stdout(home=CELL_HOME):
+    return F_STDOUT.replace("/var/lib/foxfire/runs/cf-w1-r1/home", home)
+def cell_logs(text=F_LOG, home=CELL_HOME):
+    return {F_LOG_PATH.replace("/var/lib/foxfire/runs/cf-w1-r1/home", home): text}
+PROV = {"cell": "g-f01-bf16", "home": CELL_HOME, "start_stamp": "12-05 12:27:40", "end_stamp": "12-05 12:30:00", "expected_engine_sha256": "1aa0d213" + "0" * 56,
+        "engine_sha256": "1aa0d213" + "0" * 56, "server_pid": 4242, "request_pid": 4242, "prompt_tokens": 84}
+def proposals(n=4, source="dflash2", T=4, accepted=2, corrupted=False):
+    rows = []
+    for w in range(n):
+        rows.append({"window": w, "session": 1, "pos": 84 + w * 3, "T": T, "source": source, "corrupted": corrupted, "anchor": 7, "proposals": list(range(T - 1)),
+                     "target_rows": list(range(T)), "sampled": list(range(T)), "accepted": accepted, "reject_row": accepted, "committed": list(range(accepted + 1)), "verify_rows": list(range(T))})
+    return "\n".join(json.dumps(r) for r in rows) + "\n"
+def test_campaign_f_bf16_result_is_preserved_by_the_engine_log_check():
+    """The BF16 loader and runtime dispatch result of Campaign F window 1 still passes `check` when the engine log (not stdout) is read."""
+    assert rc.check(F_LOG, "bf16")[0] == "pass"
+    assert rc.check(F_STDOUT, "bf16")[0] == "mismatch"                      # the Campaign F defect: stdout carries none of the lines
+def test_serve_check_passes_with_log_provenance_and_consumed_proposals():
+    v, why, facts = rc.serve_check(cell_stdout(), cell_logs(), "bf16", PROV, proposals())
+    assert (v, why) == ("pass", []) and facts["proposals"]["verified"] == 4 and facts["home"] == CELL_HOME
+def test_serve_check_init_only_is_not_a_pass():
+    v, why, _ = rc.serve_check(cell_stdout(), cell_logs(), "bf16", PROV, None)
+    assert v == "mismatch" and any("initialisation" in w for w in why)
+    v, why, _ = rc.serve_check(cell_stdout(), cell_logs(), "bf16", PROV, "")
+    assert v == "mismatch" and any("0 natural dflash2 windows" in w for w in why)
+def test_serve_check_rejects_proposals_the_verifier_did_not_consume_or_from_another_source():
+    assert rc.serve_check(cell_stdout(), cell_logs(), "bf16", PROV, proposals(source="mtp"))[0] == "mismatch"
+    assert rc.serve_check(cell_stdout(), cell_logs(), "bf16", PROV, proposals(corrupted=True))[0] == "mismatch"
+    broken = proposals().replace('"target_rows": [0, 1, 2, 3]', '"target_rows": []')
+    v, why, _ = rc.serve_check(cell_stdout(), cell_logs(), "bf16", PROV, broken)
+    assert v == "mismatch" and any("verifier consumption" in w for w in why)
+    v, why, _ = rc.serve_check(cell_stdout(), cell_logs(), "bf16", PROV, proposals() + "not json\n")
+    assert v == "mismatch" and any("malformed" in w for w in why)
+def test_serve_check_rejects_a_stale_log():
+    twice = F_LOG + F_LOG                                                     # a second server appended to the same file
+    assert rc.serve_check(cell_stdout(), cell_logs(twice), "bf16", PROV, proposals())[0] == "mismatch"
+    old = dict(PROV, start_stamp="12-05 13:00:00", end_stamp="12-05 14:00:00")
+    v, why, _ = rc.serve_check(cell_stdout(), cell_logs(), "bf16", old, proposals())
+    assert v == "mismatch" and any("stale" in w for w in why)
+    late = dict(PROV, end_stamp="12-05 12:28:00")
+    assert any("another process" in w for w in rc.serve_check(cell_stdout(), cell_logs(), "bf16", late, proposals())[1])
+def test_serve_check_rejects_a_log_that_is_not_in_the_cell_home():
+    shared = "/var/lib/foxfire/runs/cf-w1-r1/home"
+    v, why, _ = rc.serve_check(cell_stdout(shared), cell_logs(home=shared), "bf16", PROV, proposals())
+    assert v == "mismatch" and any("isolated HOME" in w for w in why)
+    other = dict(PROV, home=shared)                                           # provenance names the shared home but the cell id is missing from it
+    assert any("isolated per-cell" in w for w in rc.serve_check(cell_stdout(shared), cell_logs(home=shared), "bf16", other, proposals())[1])
+def test_serve_check_rejects_wrong_pid_engine_and_request():
+    assert any("pid 77" in w for w in rc.serve_check(cell_stdout(), cell_logs(), "bf16", dict(PROV, request_pid=77), proposals())[1])
+    assert any("frozen identity" in w for w in rc.serve_check(cell_stdout(), cell_logs(), "bf16", dict(PROV, engine_sha256="ab" * 32), proposals())[1])
+    assert any("done pp=999" in w for w in rc.serve_check(cell_stdout(), cell_logs(), "bf16", dict(PROV, prompt_tokens=999), proposals())[1])
+def test_serve_check_stdout_only_or_uncollected_log_is_absent_evidence():
+    v, why, _ = rc.serve_check("[server] ready\n", {}, "bf16", PROV, proposals())
+    assert v == "mismatch" and any("names 0 engine logs" in w for w in why)
+    v, why, _ = rc.serve_check(cell_stdout(), {}, "bf16", PROV, proposals())
+    assert v == "mismatch" and any("not collected" in w for w in why)
+def test_serve_check_asserts_the_requested_precision_against_the_loaded_one():
+    v, why, _ = rc.serve_check(cell_stdout(), cell_logs(), "nvfp4", PROV, proposals())
+    assert v == "mismatch" and any("requested=bf16" in w for w in why)
+    nv = F_LOG.replace("requested=bf16 loaded=bf16 big=bf16 small=bf16 tensors bf16=81 q8=0 nvfp4=0", "requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8 tensors bf16=35 q8=11 nvfp4=35") \
+        .replace("dispatch big=bf16 small=bf16", "dispatch big=nvfp4 small=q8")
+    assert rc.serve_check(cell_stdout(), cell_logs(nv), "nvfp4", PROV, proposals())[0] == "pass"
+def test_serve_check_cli_reads_only_the_isolated_home(tmp_path):
+    home = tmp_path / "g-f01-bf16" / "home"
+    d = home / ".cache" / "basalt" / "93e15fb8a8f14942"
+    d.mkdir(parents=True)
+    (d / "engine.log").write_text(F_LOG)
+    so = tmp_path / "server.stdout"
+    so.write_text(F_STDOUT.replace("/var/lib/foxfire/runs/cf-w1-r1/home", str(home)))
+    pr = tmp_path / "proposals.jsonl"
+    pr.write_text(proposals())
+    prov = tmp_path / "prov.json"
+    prov.write_text(json.dumps(dict(PROV, cell="g-f01-bf16", home=str(home), server_pid=None)))
+    args = ["serve-check", "--stdout", str(so), "--home", str(home), "--want", "bf16", "--provenance", str(prov), "--proposals", str(pr), "--json", str(tmp_path / "o.json")]
+    assert rc.main(args) == 0 and json.loads((tmp_path / "o.json").read_text())["verdict"] == "pass"
+    assert rc.main(args[:-4] + ["--proposals", str(tmp_path / "missing")]) == rc.EXIT_MISMATCH
+    assert rc.main(["serve-check", "--stdout", str(so), "--home", str(home), "--want", "fp8"]) == rc.EXIT_USAGE
+def test_provenance_begin_records_the_real_engine_hash(tmp_path):
+    import hashlib
+    binf = tmp_path / "basalt"
+    binf.write_bytes(b"engine bytes")
+    sha = hashlib.sha256(b"engine bytes").hexdigest()
+    out = tmp_path / "p" / "prov.json"
+    argv = ["provenance-begin", "--out", str(out), "--cell", "g-x", "--home", "/h/g-x/home", "--engine-bin", str(binf), "--expected-sha256", sha, "--prompt-tokens", "84"]
+    assert rc.main(argv) == 0
+    d = json.loads(out.read_text())
+    assert d["engine_sha256"] == sha and d["prompt_tokens"] == 84 and re.fullmatch(r"\d\d-\d\d \d\d:\d\d:\d\d", d["start_stamp"])
+    argv[argv.index("--expected-sha256") + 1] = "0" * 64
+    assert rc.main(argv) == rc.EXIT_MISMATCH                                  # a binary that is not the frozen identity
+def test_done_line_regex_reads_lines_with_and_without_the_prefill_rate():
+    assert [int(m.group(1)) for m in rc.DONE_RE.finditer("[server] s5 done  pp=15702/0c 4.1s 3873t/s  tg=26 5.2t/s acc=83% dl=2.0  ttft=11.1s  end=stop\n"
+                                                           "[server] s1 done  pp=84/0c 11.3s  tg=105 868.5t/s acc=93% dl=6.6  ttft=11.4s  end=stop\n")] == [15702, 84]

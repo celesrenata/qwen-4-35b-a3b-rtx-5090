@@ -1,0 +1,1280 @@
+{
+ "schema": 1,
+ "campaign": "FOXFIRE FIREBREAK recovery (corrected F-01/F-02)",
+ "window_2": "HELD: no DFlash2 performance cell exists here",
+ "cells": [
+  {
+   "id": "g01-bf16-updf-prov",
+   "feat": "FOXFIRE-G-01",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf-prov/prov.json",
+    "--cell",
+    "g01-bf16-updf",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPDF}/bin/basalt",
+    "--expected-sha256",
+    "1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5",
+    "--prompt-tokens",
+    "84"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 20,
+   "worst_s": 60,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (1aa0d213...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf-prov/prov.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g01-bf16-updf",
+   "feat": "FOXFIRE-G-01",
+   "kind": "loader-verification",
+   "comparison": true,
+   "engine_key": "UPDF",
+   "mode": "serve",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf",
+    "--tasks",
+    "co-fizz",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPDF}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/g01-bf16-updf.draft.log"
+   ],
+   "env": {
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache",
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/proposals.jsonl"
+   },
+   "server_log": "${RUN}/server",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/home/.cache"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 50,
+   "worst_s": 100,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "comparison_note": "same server flags except the stated variable"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "task_eval report.json written (one request, status 200)",
+    "argv names `--dflash2-weights bf16` explicitly; the loaded representation is asserted by the following repr-check step, never assumed",
+    "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid"
+   ],
+   "acceptance": [
+    "the engine logs `dflash2: weights requested=... loaded=... big=... small=...` and, at the first draft, `dflash2: dispatch big=...`; both equal the request (`dflash2_repr_check.py check --engine updf`); BF16 has never executed on this binary, so a load failure is itself the finding",
+    "device_weight_bytes of the BF16 and NVFP4 cells give the real load saving (claimed 306 MiB net, 351.6 MiB weights-only derived)"
+   ],
+   "workload": {
+    "spec": 8,
+    "drafter": "dflash2",
+    "dflash2_weights": "bf16",
+    "prompt_lookup": true,
+    "kv": "fp16",
+    "max_context": 8192,
+    "task": "co-fizz",
+    "max_running": 1
+   },
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/home",
+   "preflight": {
+    "output_tokens": "usage.completion_tokens",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/report.json",
+     "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/home/.cache/basalt",
+     "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/proposals.jsonl"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)"
+   }
+  },
+  {
+   "id": "g01-bf16-updf-repr",
+   "feat": "FOXFIRE-G-01",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "serve-check",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/home",
+    "--want",
+    "bf16",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf-repr/repr.json"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 10,
+   "worst_s": 30,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "`dflash2_repr_check.py serve-check --want bf16` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=bf16 loaded=bf16 big=bf16 small=bf16` and `dispatch big=bf16 small=bf16`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g01-bf16-updf-repr/repr.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g01-nvfp4-updf-prov",
+   "feat": "FOXFIRE-G-01",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf-prov/prov.json",
+    "--cell",
+    "g01-nvfp4-updf",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPDF}/bin/basalt",
+    "--expected-sha256",
+    "1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5",
+    "--prompt-tokens",
+    "84"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 20,
+   "worst_s": 60,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (1aa0d213...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf-prov/prov.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g01-nvfp4-updf",
+   "feat": "FOXFIRE-G-01",
+   "kind": "loader-verification",
+   "comparison": true,
+   "engine_key": "UPDF",
+   "mode": "serve",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf",
+    "--tasks",
+    "co-fizz",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPDF}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--dflash2-weights",
+    "nvfp4",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/g01-nvfp4-updf.draft.log"
+   ],
+   "env": {
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache",
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/proposals.jsonl"
+   },
+   "server_log": "${RUN}/server",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/home/.cache"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 50,
+   "worst_s": 100,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "comparison_note": "same server flags except the stated variable"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "task_eval report.json written (one request, status 200)",
+    "argv names `--dflash2-weights nvfp4` explicitly; the loaded representation is asserted by the following repr-check step, never assumed",
+    "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid"
+   ],
+   "acceptance": [
+    "the engine logs `dflash2: weights requested=... loaded=... big=... small=...` and, at the first draft, `dflash2: dispatch big=...`; both equal the request (`dflash2_repr_check.py check --engine updf`); BF16 has never executed on this binary, so a load failure is itself the finding",
+    "device_weight_bytes of the BF16 and NVFP4 cells give the real load saving (claimed 306 MiB net, 351.6 MiB weights-only derived)"
+   ],
+   "workload": {
+    "spec": 8,
+    "drafter": "dflash2",
+    "dflash2_weights": "nvfp4",
+    "prompt_lookup": true,
+    "kv": "fp16",
+    "max_context": 8192,
+    "task": "co-fizz",
+    "max_running": 1
+   },
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/home",
+   "preflight": {
+    "output_tokens": "usage.completion_tokens",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/report.json",
+     "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/home/.cache/basalt",
+     "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/proposals.jsonl"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)"
+   }
+  },
+  {
+   "id": "g01-nvfp4-updf-repr",
+   "feat": "FOXFIRE-G-01",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "serve-check",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/home",
+    "--want",
+    "nvfp4",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf-repr/repr.json"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 10,
+   "worst_s": 30,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "`dflash2_repr_check.py serve-check --want nvfp4` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8` and `dispatch big=nvfp4 small=q8`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g01-nvfp4-updf-repr/repr.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g01-eq-up",
+   "feat": "FOXFIRE-G-01",
+   "kind": "engine-equality",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "serve",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g01-eq-up",
+    "--tasks",
+    "co-fizz",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "mtp",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g01-eq-up/g01-eq-up.draft.log"
+   ],
+   "env": {
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
+   "server_log": "${RUN}/server",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/g01-eq-up/home/.cache"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 50,
+   "worst_s": 100,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "comparison_note": "same server flags except the stated variable"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "task_eval outputs.json written"
+   ],
+   "acceptance": [
+    "UP and UPDF with MTP on the original R0 pack and no variable set give equal text (the device code is byte-identical, updf-cubin-sha256.txt): `f_gates.py same-outputs` exits 0. A difference means the patches changed dispatch and every UPDF result is void"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "kv": "fp16",
+    "max_context": 8192,
+    "task": "co-fizz",
+    "max_running": 1
+   },
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/g01-eq-up/home",
+   "preflight": {
+    "output_tokens": "usage.completion_tokens",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/g01-eq-up/report.json",
+     "${FOXFIRE_RUN_ROOT}/g01-eq-up/home/.cache/basalt"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)"
+   }
+  },
+  {
+   "id": "g01-eq-updf",
+   "feat": "FOXFIRE-G-01",
+   "kind": "engine-equality",
+   "comparison": true,
+   "engine_key": "UPDF",
+   "mode": "serve",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g01-eq-updf",
+    "--tasks",
+    "co-fizz",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPDF}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "mtp",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g01-eq-updf/g01-eq-updf.draft.log"
+   ],
+   "env": {
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
+   "server_log": "${RUN}/server",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/g01-eq-updf/home/.cache"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 50,
+   "worst_s": 100,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "comparison_note": "same server flags except the stated variable"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "task_eval outputs.json written"
+   ],
+   "acceptance": [
+    "UP and UPDF with MTP on the original R0 pack and no variable set give equal text (the device code is byte-identical, updf-cubin-sha256.txt): `f_gates.py same-outputs` exits 0. A difference means the patches changed dispatch and every UPDF result is void"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "kv": "fp16",
+    "max_context": 8192,
+    "task": "co-fizz",
+    "max_running": 1
+   },
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/g01-eq-updf/home",
+   "preflight": {
+    "output_tokens": "usage.completion_tokens",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/g01-eq-updf/report.json",
+     "${FOXFIRE_RUN_ROOT}/g01-eq-updf/home/.cache/basalt"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)"
+   }
+  },
+  {
+   "id": "g01-eq-compare",
+   "feat": "FOXFIRE-G-01",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-01",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/f_gates.py",
+    "same-outputs",
+    "--a",
+    "${FOXFIRE_RUN_ROOT}/g01-eq-up/outputs.json",
+    "--b",
+    "${FOXFIRE_RUN_ROOT}/g01-eq-updf/outputs.json"
+   ],
+   "inputs": [
+    "tools/wildfire/f_gates.py"
+   ],
+   "est_s": 10,
+   "worst_s": 30,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "exit 0: equal, non-empty text for the task"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [],
+   "workload": {}
+  },
+  {
+   "id": "g02-dump-short-updf-prov",
+   "feat": "FOXFIRE-G-02",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf-prov/prov.json",
+    "--cell",
+    "g02-dump-short-updf",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPDF}/bin/basalt",
+    "--expected-sha256",
+    "1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5",
+    "--prompt-tokens",
+    "84"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 20,
+   "worst_s": 60,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (1aa0d213...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf-prov/prov.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g02-dump-short-updf",
+   "feat": "FOXFIRE-G-02",
+   "kind": "feature-capture",
+   "comparison": true,
+   "engine_key": "UPDF",
+   "mode": "serve",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf",
+    "--tasks",
+    "co-fizz",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPDF}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--no-capture",
+    "--no-pool",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/g02-dump-short-updf.draft.log"
+   ],
+   "env": {
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/proposals.jsonl",
+    "BASALT_QWEN4_DFLASH2_DUMP": "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/dump",
+    "BASALT_QWEN4_DFLASH2_DUMP_DRAFTS": "4",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
+   "server_log": "${RUN}/server",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/dump",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/home/.cache"
+   ],
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 50,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "comparison_note": "same server flags except the stated variable",
+    "diagnostic_mode_note": "the captured production-style path: --no-capture --no-pool removes CUDA graph capture and the CPU expert pool, so numerics, residency and scheduling differ; no tok/s, TTFT or round time of these cells enters any performance table"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "dump directory holds call-0..call-3 each with meta.json, taps_engine.npy and stages_engine/*.npy (patch 0014)",
+    "proposals.jsonl has one JSON line per verified window with source dflash2 (prompt lookup is off: every proposal is the drafter's)"
+   ],
+   "acceptance": [
+    "dump and proposal log are the offline replay input (`dflash2_oracle.py attach-target`, `compare`, `replay-defs`, `shift-scan`; `proposal_analysis.py`); the earliest divergent stage and the proposal-versus-verification class are decided on the CPU, not here"
+   ],
+   "workload": {
+    "spec": 8,
+    "drafter": "dflash2",
+    "dflash2_weights": "bf16",
+    "prompt_lookup": false,
+    "kv": "fp16",
+    "max_context": 8192,
+    "task": "co-fizz",
+    "no_capture": true,
+    "dump_drafts": 4
+   },
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/home",
+   "preflight": {
+    "output_tokens": "usage.completion_tokens",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/report.json",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/home/.cache/basalt",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/proposals.jsonl",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/dump"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)"
+   },
+   "diagnostic_only": true,
+   "never_compare_with": "the captured production-style path: --no-capture --no-pool removes CUDA graph capture and the CPU expert pool, so numerics, residency and scheduling differ; no tok/s, TTFT or round time of these cells enters any performance table",
+   "numerics_changed_by": [
+    "--no-capture (no CUDA graph capture)",
+    "--no-pool (no CPU expert pool; every expert resident)"
+   ]
+  },
+  {
+   "id": "g02-dump-short-updf-repr",
+   "feat": "FOXFIRE-G-02",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "serve-check",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/home",
+    "--want",
+    "bf16",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf-repr/repr.json"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 10,
+   "worst_s": 30,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "`dflash2_repr_check.py serve-check --want bf16` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=bf16 loaded=bf16 big=bf16 small=bf16` and `dispatch big=bf16 small=bf16`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-short-updf-repr/repr.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g02-dump-8k-updf-prov",
+   "feat": "FOXFIRE-G-02",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf-prov/prov.json",
+    "--cell",
+    "g02-dump-8k-updf",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPDF}/bin/basalt",
+    "--expected-sha256",
+    "1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5",
+    "--prompt-tokens",
+    "7668"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 20,
+   "worst_s": 60,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (1aa0d213...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf-prov/prov.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g02-dump-8k-updf",
+   "feat": "FOXFIRE-G-02",
+   "kind": "feature-capture",
+   "comparison": true,
+   "engine_key": "UPDF",
+   "mode": "serve",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "dflash2-bf16-diag",
+    "--label",
+    "8K",
+    "--items",
+    "novel_code-8K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/g02-dump-8k-updf.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPDF}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--no-capture",
+    "--no-pool",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/g02-dump-8k-updf.draft.log"
+   ],
+   "env": {
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/proposals.jsonl",
+    "BASALT_QWEN4_DFLASH2_DUMP": "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/dump",
+    "BASALT_QWEN4_DFLASH2_DUMP_DRAFTS": "4",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
+   "server_log": "${RUN}/bench.server",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/dump",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/home/.cache"
+   ],
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/novel_code-8K-0.json"
+   ],
+   "est_s": 55,
+   "worst_s": 110,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "comparison_note": "the 256 and 1024 chunk cells differ only in --prefill: their tap dumps bound the target-side numerical noise the drafter sees",
+    "diagnostic_mode_note": "the captured production-style path: --no-capture --no-pool removes CUDA graph capture and the CPU expert pool, so numerics, residency and scheduling differ; no tok/s, TTFT or round time of these cells enters any performance table"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "request counts_valid (usage present, status 200); done_matched true",
+    "dump directory holds the first 4 draft calls",
+    "no prompt lookup window (`--suffix-draft 0`): every proposal in proposals.jsonl has source dflash2"
+   ],
+   "acceptance": [
+    "the first draft after an 8K prefill: proposals against the target's argmax rows, the shift scan at -3..+3, and the oracle replay on each candidate feature definition decide the class (proposal_analysis.py: sound, proposal_defect, alignment_defect, implementation_defect, verification_defect)",
+    "chunk 256 versus 1024 taps: the relative distance between the two dumps is the noise floor against which the oracle-versus-engine stage distances are read"
+   ],
+   "workload": {
+    "spec": 8,
+    "drafter": "dflash2",
+    "prompt_lookup": false,
+    "kv": "fp16",
+    "max_context": 8192,
+    "requests": [
+     "novel_code-8K-0"
+    ],
+    "prompt_ids_sha256": {
+     "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e"
+    },
+    "prompt_tokens": {
+     "novel_code-8K-0": 7668
+    },
+    "max_tokens": {
+     "novel_code-8K-0": 512
+    },
+    "max_running": 1,
+    "dflash2_weights": "bf16",
+    "prefill": 256,
+    "no_capture": true,
+    "dump_drafts": 4
+   },
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/home",
+   "preflight": {
+    "output_tokens": "usage.completion_tokens",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/bench.json",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/home/.cache/basalt",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/proposals.jsonl",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/dump"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)"
+   },
+   "diagnostic_only": true,
+   "never_compare_with": "the captured production-style path: --no-capture --no-pool removes CUDA graph capture and the CPU expert pool, so numerics, residency and scheduling differ; no tok/s, TTFT or round time of these cells enters any performance table",
+   "numerics_changed_by": [
+    "--no-capture (no CUDA graph capture)",
+    "--no-pool (no CPU expert pool; every expert resident)"
+   ]
+  },
+  {
+   "id": "g02-dump-8k-updf-repr",
+   "feat": "FOXFIRE-G-02",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "serve-check",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/bench.server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/home",
+    "--want",
+    "bf16",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf-repr/repr.json"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 10,
+   "worst_s": 30,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "`dflash2_repr_check.py serve-check --want bf16` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=bf16 loaded=bf16 big=bf16 small=bf16` and `dispatch big=bf16 small=bf16`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-updf-repr/repr.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g02-dump-8k-chunk1024-updf-prov",
+   "feat": "FOXFIRE-G-02",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf-prov/prov.json",
+    "--cell",
+    "g02-dump-8k-chunk1024-updf",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPDF}/bin/basalt",
+    "--expected-sha256",
+    "1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5",
+    "--prompt-tokens",
+    "7668"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 20,
+   "worst_s": 60,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (1aa0d213...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf-prov/prov.json"
+   ],
+   "workload": {}
+  },
+  {
+   "id": "g02-dump-8k-chunk1024-updf",
+   "feat": "FOXFIRE-G-02",
+   "kind": "feature-capture",
+   "comparison": true,
+   "engine_key": "UPDF",
+   "mode": "serve",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "dflash2-bf16-diag",
+    "--label",
+    "8K",
+    "--items",
+    "novel_code-8K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/g02-dump-8k-chunk1024-updf.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPDF}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "1024",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--no-capture",
+    "--no-pool",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/g02-dump-8k-chunk1024-updf.draft.log"
+   ],
+   "env": {
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/proposals.jsonl",
+    "BASALT_QWEN4_DFLASH2_DUMP": "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/dump",
+    "BASALT_QWEN4_DFLASH2_DUMP_DRAFTS": "4",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
+   "server_log": "${RUN}/bench.server",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/dump",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/home/.cache"
+   ],
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/novel_code-8K-0.json"
+   ],
+   "est_s": 55,
+   "worst_s": 110,
+   "evidence_class": "measured numerical correctness",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "comparison_note": "the 256 and 1024 chunk cells differ only in --prefill: their tap dumps bound the target-side numerical noise the drafter sees",
+    "diagnostic_mode_note": "the captured production-style path: --no-capture --no-pool removes CUDA graph capture and the CPU expert pool, so numerics, residency and scheduling differ; no tok/s, TTFT or round time of these cells enters any performance table"
+   },
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "request counts_valid (usage present, status 200); done_matched true",
+    "dump directory holds the first 4 draft calls",
+    "no prompt lookup window (`--suffix-draft 0`): every proposal in proposals.jsonl has source dflash2"
+   ],
+   "acceptance": [
+    "the first draft after an 8K prefill: proposals against the target's argmax rows, the shift scan at -3..+3, and the oracle replay on each candidate feature definition decide the class (proposal_analysis.py: sound, proposal_defect, alignment_defect, implementation_defect, verification_defect)",
+    "chunk 256 versus 1024 taps: the relative distance between the two dumps is the noise floor against which the oracle-versus-engine stage distances are read"
+   ],
+   "workload": {
+    "spec": 8,
+    "drafter": "dflash2",
+    "prompt_lookup": false,
+    "kv": "fp16",
+    "max_context": 8192,
+    "requests": [
+     "novel_code-8K-0"
+    ],
+    "prompt_ids_sha256": {
+     "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e"
+    },
+    "prompt_tokens": {
+     "novel_code-8K-0": 7668
+    },
+    "max_tokens": {
+     "novel_code-8K-0": 512
+    },
+    "max_running": 1,
+    "dflash2_weights": "bf16",
+    "prefill": 1024,
+    "no_capture": true,
+    "dump_drafts": 4
+   },
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/home",
+   "preflight": {
+    "output_tokens": "usage.completion_tokens",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/bench.json",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/home/.cache/basalt",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/proposals.jsonl",
+     "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/dump"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)"
+   },
+   "diagnostic_only": true,
+   "never_compare_with": "the captured production-style path: --no-capture --no-pool removes CUDA graph capture and the CPU expert pool, so numerics, residency and scheduling differ; no tok/s, TTFT or round time of these cells enters any performance table",
+   "numerics_changed_by": [
+    "--no-capture (no CUDA graph capture)",
+    "--no-pool (no CPU expert pool; every expert resident)"
+   ]
+  },
+  {
+   "id": "g02-dump-8k-chunk1024-updf-repr",
+   "feat": "FOXFIRE-G-02",
+   "kind": "cpu-check",
+   "engine_key": "UPDF",
+   "mode": "cpu",
+   "plan": "G-02",
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "serve-check",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/bench.server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/home",
+    "--want",
+    "bf16",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf-repr/repr.json"
+   ],
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "est_s": 10,
+   "worst_s": 30,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "`dflash2_repr_check.py serve-check --want bf16` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=bf16 loaded=bf16 big=bf16 small=bf16` and `dispatch big=bf16 small=bf16`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
+   ],
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/g02-dump-8k-chunk1024-updf-repr/repr.json"
+   ],
+   "workload": {}
+  }
+ ]
+}

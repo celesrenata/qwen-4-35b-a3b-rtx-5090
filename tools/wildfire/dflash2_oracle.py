@@ -4,6 +4,8 @@
   dflash2_oracle.py forward  --fixture DIR [--out DIR] [--weights work/dflash2] [--target-dir work/models/radixark-nvfp4] [--float64]
   dflash2_oracle.py compare  --dump DIR [--tol 0.0078125]       oracle on a 0014 feature-dump call directory against the engine's stages
   dflash2_oracle.py attach-target --dump DIR --proposal-log FILE   put the verifier's rows of the window that checked this draft into meta.json
+  dflash2_oracle.py replay --dump DIR [--dump DIR ...] --out JSON   the independent NumPy replay of a cell's captured first drafts (every call-* directory): oracle compare
+                                                                 and candidate-definition replay per call; status `complete`, `partial` or `no_evidence` (written either way)
   dflash2_oracle.py replay-defs --dump DIR                      first proposals on each candidate feature definition vs target rows
   dflash2_oracle.py sensitivity --fixture DIR [--levels ...]    top-1 stability of the first proposal under tap noise
   dflash2_oracle.py selfcheck --out JSON                        fixtures, forward twice, float32 vs float64, sensitivity, on the real weights
@@ -489,6 +491,42 @@ def replay_defs(dr, tt, dump):
     return out
 
 
+REPLAY_SCHEMA = "foxfire-dflash2-replay-v1"
+def dump_calls(root):
+    """The 0014 call directories under a cell's dump root (call-0, call-1, ...) in call order; a root that is itself a call directory counts as one."""
+    root = pathlib.Path(root)
+    if (root / "meta.json").is_file():
+        return [root]
+    calls = [d for d in root.glob("call-*") if d.is_dir()] if root.is_dir() else []
+    return sorted(calls, key=lambda d: int(d.name.split("-", 1)[1]) if d.name.split("-", 1)[1].isdigit() else 1 << 30)
+def replay(dr, tt, dump_roots, tol=TOL_DEFAULT):
+    """The independent NumPy replay of captured first drafts. Per call: oracle stages against the engine's (`compare_dump`), and, when the verifying window's target rows
+    are attached, the first proposals on every candidate feature definition (`replay_defs`). A call without meta.json or engine taps is `unreadable`, never skipped.
+    status: complete (every call replayed), partial (some calls unreadable), no_evidence (no call directory at all: the dump was never written)."""
+    calls, n_ok = [], 0
+    roots = [str(r) for r in dump_roots]
+    for root in dump_roots:
+        for d in dump_calls(root):
+            rec = {"call": str(d)}
+            try:
+                rep = compare_dump(dr, tt, d, tol)
+                rec.update(earliest_divergence=rep["earliest_divergence"], stages_in_dump=rep["stages_in_dump"])
+                meta = json.loads((d / "meta.json").read_text())
+                if meta.get("target_rows"):
+                    rd = replay_defs(dr, tt, d)
+                    rec["defs"] = {k: {"agree": v["agree"], "first_matches": v["first_matches"], "proposals": [int(x) for x in v["proposals"]]} for k, v in rd.items()}
+                else:
+                    rec["defs"] = None
+                    rec["note"] = "no target rows attached (attach-target with the proposal log first): stage comparison only"
+                rec["status"] = "replayed"
+                n_ok += 1
+            except (OSError, KeyError, ValueError) as e:
+                rec.update(status="unreadable", error=f"{type(e).__name__}: {e}")
+            calls.append(rec)
+    status = "no_evidence" if not calls else ("complete" if n_ok == len(calls) else "partial")
+    return {"schema": REPLAY_SCHEMA, "status": status, "dump_roots": roots, "calls": calls, "tolerance": tol,
+            "earliest_divergence": next((c["earliest_divergence"] for c in calls if c.get("earliest_divergence")), None),
+            "implementation": "tools/wildfire/dflash2_oracle.py (NumPy, from the SpecForge reference modules; independent of the engine)"}
 def selfcheck(a):
     """The oracle on the real checkpoint with a deterministic synthetic fixture: finite per-stage norms, bit-identical reruns,
     float32 against float64 per stage, and the first proposal's stability under tap noise. Synthetic taps carry no meaning for
@@ -536,12 +574,12 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     root = pathlib.Path(__file__).resolve().parents[2]
-    for n in ("fixtures", "forward", "compare", "replay-defs", "attach-target", "sensitivity", "shift-scan", "selfcheck"):
+    for n in ("fixtures", "forward", "compare", "replay", "replay-defs", "attach-target", "sensitivity", "shift-scan", "selfcheck"):
         s = sub.add_parser(n)
         s.add_argument("--weights", default=str(root / "work" / "dflash2"))
         s.add_argument("--target-dir", default=str(root / "work" / "models" / "radixark-nvfp4"))
         s.add_argument("--fixture")
-        s.add_argument("--dump")
+        s.add_argument("--dump", action="append" if n == "replay" else "store")
         s.add_argument("--out")
         s.add_argument("--rows", type=int, default=64)
         s.add_argument("--seed", type=int, default=0)
@@ -571,6 +609,19 @@ def main(argv):
         return 0 if ok else 1
     if a.cmd == "selfcheck":
         return selfcheck(a)
+    if a.cmd == "replay":
+        if not a.dump or not a.out:
+            print("replay: --dump and --out are required", file=sys.stderr)
+            return 2
+        if not any(dump_calls(d) for d in a.dump):            # nothing to replay: the result is written without loading weights
+            doc = replay(None, None, [pathlib.Path(d) for d in a.dump], a.tol)
+        else:
+            dr, tt = load_world(a, dtype)
+            doc = replay(dr, tt, [pathlib.Path(d) for d in a.dump], a.tol)
+        pathlib.Path(a.out).parent.mkdir(parents=True, exist_ok=True)
+        pathlib.Path(a.out).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+        print(f"replay: status={doc['status']} calls={len(doc['calls'])} earliest_divergence={doc['earliest_divergence']}")
+        return 0 if doc["status"] == "complete" else 1
     dr, tt = load_world(a, dtype)
     if a.cmd == "forward":
         fx = load_fixture(a.fixture)

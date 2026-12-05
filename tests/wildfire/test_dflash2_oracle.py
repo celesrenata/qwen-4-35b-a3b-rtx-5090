@@ -420,3 +420,48 @@ def test_real_checkpoint_forward_is_finite_and_deterministic():
         assert np.isfinite(np.asarray(v, dtype=np.float64)).all(), n
         assert np.array_equal(v, S2[n]), n
     assert list(S1) == do.stage_names(5)
+# ---- the independent NumPy replay (FOXFIRE G-02) and the verdict that refuses without it -----------------------------------------------------
+import f_gates  # noqa: E402
+def test_replay_of_a_cell_dump_root_is_complete_and_reports_the_divergence(tmp_path):
+    dr, e, h = tiny()
+    tt = FakeTables(e, h)
+    fx = do.make_fixture(CFG, rows=6, seed=3, p0=20)
+    p = write_dump(tmp_path / "ok" / "call-0", dr, tt, fx, target_rows=None)
+    write_dump(tmp_path / "ok" / "call-1", dr, tt, fx, target_rows=p + [0])
+    rep = do.replay(dr, tt, [tmp_path / "ok"])
+    assert rep["schema"] == do.REPLAY_SCHEMA and rep["status"] == "complete" and rep["earliest_divergence"] is None
+    assert [pathlib.Path(c["call"]).name for c in rep["calls"]] == ["call-0", "call-1"] and rep["calls"][1]["defs"]["engine"]["first_matches"]
+    write_dump(tmp_path / "bad" / "call-0", dr, tt, fx, mutate_stage=("l0.attn_out", lambda v: v * 1.3))
+    assert do.replay(dr, tt, [tmp_path / "bad"])["earliest_divergence"] == "l0.attn_out"
+def test_replay_without_a_dump_is_no_evidence_and_an_unreadable_call_is_partial(tmp_path):
+    (tmp_path / "empty").mkdir()
+    assert do.replay(None, None, [tmp_path / "empty"])["status"] == "no_evidence"
+    assert do.main(["replay", "--dump", str(tmp_path / "empty"), "--out", str(tmp_path / "r.json")]) == 1
+    assert json.loads((tmp_path / "r.json").read_text())["status"] == "no_evidence"
+    dr, e, h = tiny()
+    tt = FakeTables(e, h)
+    fx = do.make_fixture(CFG, rows=6, seed=3, p0=20)
+    write_dump(tmp_path / "d" / "call-0", dr, tt, fx)
+    (tmp_path / "d" / "call-1").mkdir()
+    (tmp_path / "d" / "call-1" / "meta.json").write_text("{}")
+    rep = do.replay(dr, tt, [tmp_path / "d"])
+    assert rep["status"] == "partial" and rep["calls"][1]["status"] == "unreadable"
+def test_g02_verdict_refuses_before_the_replay_exists(tmp_path):
+    pa = {"classification": "sound", "evidence": {"windows": 9}, "counters": {"violations": []}}
+    ok = {"want": "bf16", "verdict": "pass"}
+    done = {"schema": do.REPLAY_SCHEMA, "status": "complete", "calls": [{}], "earliest_divergence": None}
+    for bad in (None, dict(done, status="no_evidence"), dict(done, status="partial"), dict(done, schema="x")):
+        with pytest.raises(f_gates.ReplayMissing):
+            f_gates.decide_g02(pa, [ok], bad)
+    assert f_gates.decide_g02(pa, [ok], done) == ("proceed", [])
+    v, why = f_gates.decide_g02(pa, [ok], dict(done, earliest_divergence="l2.q"))
+    assert v == "stop" and "l2.q" in why[0]
+    (tmp_path / "pa.json").write_text(json.dumps(pa))
+    (tmp_path / "r.json").write_text(json.dumps(ok))
+    args = ["write-verdict-g02", "--analysis", str(tmp_path / "pa.json"), "--repr", str(tmp_path / "r.json"), "--out", str(tmp_path / "v.json")]
+    assert f_gates.main(args) == 5 and not (tmp_path / "v.json").exists()
+    assert f_gates.main(args + ["--replay", str(tmp_path / "missing.json")]) == 5
+    (tmp_path / "rp.json").write_text(json.dumps(done))
+    assert f_gates.main(args + ["--replay", str(tmp_path / "rp.json")]) == 0
+    d = json.loads((tmp_path / "v.json").read_text())
+    assert d["schema"] == "foxfire-g02-verdict-v1" and d["verdict"] == "proceed" and len(d["evidence_sha256"]) == 3
