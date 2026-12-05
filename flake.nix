@@ -25,6 +25,8 @@
       seriesPatches = file: map (n: ./patches/basalt + "/${n}")
         (map (l: builtins.head (lib.splitString " " l))
           (lib.filter (l: l != "" && !(lib.hasPrefix "#" l)) (lib.splitString "\n" (builtins.readFile file))));
+      # Existing outputs keep basalt.nix's default `jobs = 8` (identities unchanged). Add `jobs = fastJobs;` to NEW candidate outputs only.
+      fastJobs = null;
       mk = args: pkgs.callPackage ./nix/basalt.nix ({ inherit cuda; stdenv = cuda.backendStdenv; src = basalt; patches = patchFiles; } // args);
       engine = mk { };
       # control series + patch 0002 (authoritative Qwen4 encoder in the server); Python-only change, not exposed to production
