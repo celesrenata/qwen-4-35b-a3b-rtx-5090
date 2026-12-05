@@ -4,7 +4,7 @@
                                           revision (pins/upstream.lock head) in scratch git-archive extracts; print the matrix
   upstream_gate.py cells                  write results/wildfire/upstream/gate-cells.json
   upstream_gate.py table                  print the defect table as JSON
-A defect is `verified-fixed` only if a CPU test fails on the old pin (compile error because the fixed API is absent, or a runtime
+`fix-located-api-differs` = fixing commit located and a CPU test for the fix fails to build (or fails) on the old pin and passes on the fixed revision; the defect itself is NOT reproduced (no behavioural failure of the old code). A defect would be verified only if a CPU test fails on the old pin (compile error because the fixed API is absent, or a runtime
 failure) and passes on the fixed revision. `gpu-cell` = fixing commits located (or not) but no CPU reproduction; qualified only by a
 GPU cell. `not-reproducible-cpu` = no fix located and no CPU test."""
 import json
@@ -25,10 +25,10 @@ CPU_TESTS = {
 }
 DEFECTS = [
     {"id": "D1-checkpoint-restore", "claim": "prefix/conversation-cache restoration error: a solo checkpoint survives a slot-0 park or kv_trim(0) and is restored onto empty KV",
-     "commits": ["51303567"], "cpu_test": "prompt_parts", "status": "verified-fixed",
+     "commits": ["51303567"], "cpu_test": "prompt_parts", "status": "fix-located-api-differs",
      "note": "old pin lacks merge_prefix_checkpoints (compile error against the fixed test); the kv_valid_ guard in deepseek41 is not part of Qwen4"},
     {"id": "D2-shared-prefix-reuse", "claim": "cache reuse: a long shared system prompt is not reused across new chats (root checkpoint never taken)",
-     "commits": ["c97d9d66"], "cpu_test": "prompt_parts", "status": "verified-fixed",
+     "commits": ["c97d9d66"], "cpu_test": "prompt_parts", "status": "fix-located-api-differs",
      "note": "root_boundary signature differs on the old pin (compile error); a reuse/performance defect, not a corruption"},
     {"id": "D4-kv-differing-lengths", "claim": "KV corruption under consecutive requests of differing context length",
      "commits": ["5fddcd97", "b2381867", "ecbc548c", "1c15c2ce"], "cpu_test": None, "status": "gpu-cell",
