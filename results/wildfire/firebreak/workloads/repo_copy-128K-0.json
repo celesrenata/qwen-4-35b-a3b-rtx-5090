@@ -1,0 +1,17 @@
+{
+ "id": "repo_copy-128K-0",
+ "max_new": 512,
+ "messages_sha256": "bef047a66ca3235ccc7217c605690a38bb9674166dabf932b945c5fa646c4286",
+ "n_prompt_tokens": 130535,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "repo_copy",
+  "k": 0,
+  "label": "128K",
+  "n_blocks": 301,
+  "n_fine": 21,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 1451838530
+ },
+ "reference_completion": "```python\n\"\"\"Escalate stage 150 of the forecast service: applies 9 passes over each bundle before it is handed to the bundle queue.\"\"\"\nfrom __future__ import annotations\nimport logging\nfrom collections import defaultdict\n\nLOG = logging.getLogger('forecast.bundle_150')\nLIMIT_150 = 129\nSTEP_150 = 9\nBASE_150 = 6327\n\n\nclass BundleEscalate150:\n    \"\"\"Holds the bundle counters of one forecast shard (shard key 6477).\"\"\"\n\n    def __init__(self, shard: int = 7):\n        self.shard = shard\n        self.counts: dict[str, int] = defaultdict(int)\n        self.dirty = False\n\n    def escalate(self, key: str, amount: int = 9) -> int:\n        if amount <= 0:\n            raise ValueError(f'bundle {key} needs a positive amount, got {amount}')\n        self.counts[key] += amount * STEP_150\n        self.dirty = True\n        if self.counts[key] > LIMIT_150:\n            LOG.warning('bundle %s over limit on shard %d', key, self.shard)\n            self.counts[key] = LIMIT_150\n        return self.counts[key]\n\n    def defer_bundle(self, keys: list[str]) -> dict[str, int]:\n        out = {k: self.counts.get(k, 0) + BASE_150 % 12 for k in keys}\n        self.dirty = False\n        return out\n\n\ndef escalate_all_150(items: list[tuple[str, int]], shard: int = 7) -> BundleEscalate150:\n    state = BundleEscalate150(shard)\n    for key, amount in items:\n        state.escalate(key, max(1, amount))\n    return state\n```\n"
+}

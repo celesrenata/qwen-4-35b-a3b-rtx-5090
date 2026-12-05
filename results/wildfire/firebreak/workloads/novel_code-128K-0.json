@@ -1,0 +1,17 @@
+{
+ "id": "novel_code-128K-0",
+ "max_new": 512,
+ "messages_sha256": "7865154e76442a1786914eb2733000fdd49123abd842cbeff75717e3764238c3",
+ "n_prompt_tokens": 130559,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "novel_code",
+  "k": 0,
+  "label": "128K",
+  "n_blocks": 301,
+  "n_fine": 12,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 3608923509
+ },
+ "reference_completion": "```python\nfrom collections import deque\n\n\nclass QuotaWindow:\n    def __init__(self, limit: int, span_s: float):\n        if limit <= 0 or span_s <= 0:\n            raise ValueError('limit and span_s must be positive')\n        self.limit = limit\n        self.span_s = span_s\n        self._events: dict[str, deque] = {}\n\n    def _trim(self, tenant: str, now: float) -> int:\n        q = self._events.setdefault(tenant, deque())\n        while q and q[0][0] <= now - self.span_s:\n            q.popleft()\n        return sum(u for _, u in q)\n\n    def try_take(self, tenant: str, units: int, now: float) -> bool:\n        if units <= 0:\n            raise ValueError('units must be positive')\n        if self._trim(tenant, now) + units > self.limit:\n            return False\n        self._events[tenant].append((now, units))\n        return True\n\n    def left(self, tenant: str, now: float) -> int:\n        return self.limit - self._trim(tenant, now)\n\n    def report(self) -> dict[str, int]:\n        return {t: sum(u for _, u in q) for t, q in self._events.items() if q}\n\n\ndef test_refuses_over_limit():\n    w = QuotaWindow(5, 10.0)\n    assert w.try_take('a', 3, 0.0)\n    assert not w.try_take('a', 3, 1.0)\n    assert w.left('a', 1.0) == 2\n\n\ndef test_window_expires():\n    w = QuotaWindow(5, 10.0)\n    w.try_take('a', 5, 0.0)\n    assert w.try_take('a', 5, 10.5)\n    assert w.report() == {'a': 5}\n```\n"
+}
