@@ -71,7 +71,7 @@ def test_committed_manifest_specs_stage_scripts_and_request_equal_generated(tmp_
     for name, text in gq.stage_scripts(fresh).items():
         assert (REPO / "results/wildfire/campaign-q/stage" / name).read_text() == text
     mp = REPO / "results/wildfire/campaign-q/frozen-plans.json"
-    assert (REPO / "docs/OVERDRIVE_CAMPAIGN_Q_REQUEST.md").read_text() == gq.render_request(M, hashlib.sha256(mp.read_bytes()).hexdigest())
+    assert (REPO / "docs/OVERDRIVE_CAMPAIGN_Q_REQUEST.md").read_text() == gq.render_request(M, hashlib.sha256(mp.read_bytes()).hexdigest(), gq.load_staged())
     assert mp.read_text() == json.dumps(fresh, indent=1, sort_keys=True) + "\n"
     assert sorted(p.name for p in (REPO / "recipes/foxfire/wildfire/campaign-q").glob("*.yaml")) == sorted(pathlib.Path(p["spec_path"]).name for p in PLANS)
 def test_two_windows_each_fit_the_cap_and_every_plan_is_in_priority_order():
@@ -249,10 +249,17 @@ def test_stage_scripts_bind_identities_and_never_touch_the_window_script_or_the_
     assert {k for k, v in M["identity"]["engines"].items() if v["requested"]} == {"A", "UP", "UPDIAG"}
 def test_owner_request_names_the_root_masking_question_the_windows_and_every_placeholder():
     doc = (REPO / "docs/OVERDRIVE_CAMPAIGN_Q_REQUEST.md").read_text()
-    assert "NOT AUTHORIZED, NOT RECORDED, NOT HOST-FROZEN" in doc and "isolated privileged profiling" in doc and "b09c5dd9" in doc and "2,700 s" in doc
+    staged = gq.load_staged()
+    assert ("NOT AUTHORIZED, NOT RECORDED, HOST-FROZEN" if staged else "NOT AUTHORIZED, NOT RECORDED, NOT HOST-FROZEN") in doc
+    assert "isolated privileged profiling" in doc and "b09c5dd9" in doc and "2,700 s" in doc
     for p in PLANS:
         assert f"`{p['experiment_id']}`" in doc and p["plan_sha256_precomputed"][:16] in doc
-    assert doc.count("filled at staging") >= 4
+    if staged:   # after the host freeze every placeholder is filled with a host value
+        assert "filled at staging" not in doc and staged["archive_sha256"] in doc and staged["tree_digest"] in doc and staged["host_manifest_sha256"] in doc
+        assert all(h in doc for h in staged["host_plan_sha256"].values()) and set(staged["host_plan_sha256"]) == {p["experiment_id"] for p in M["plans"]}
+        assert all(n in doc for n in staged["engine_nar"].values()) and staged["pack_dflash2_sha256_on_host"] == M["identity"]["pack_dflash2_sha256"]
+    else:
+        assert doc.count("filled at staging") >= 4
     for k, v in M["identity"]["engines"].items():
         assert v["bin_sha256"][:8] in doc and v["out"] in doc
     assert "Reserve plans" in doc and "not requested" in doc.lower() or "NOT requested" in doc
@@ -260,8 +267,9 @@ def test_status_doc_has_every_identity_the_skipped_tests_and_the_not_reached_lis
     doc = (REPO / "docs/OVERDRIVE_CPU_PHASE2_STATUS.md").read_text()
     for k, v in IDENT["engines"].items():
         assert v["store_path"] in doc and v["bin_sha256"] in doc, k
-        assert v.get("nar_hash") in doc if v.get("nar_hash") else "filled at staging" in doc
-    assert IDENT["pack"]["r0"]["sha256"] in doc and IDENT["pack"]["r0_dflash2"]["sha256"] in doc and "filled at staging" in doc
+        nar = v.get("nar_hash") or (gq.load_staged() or {}).get("engine_nar", {}).get(k)
+        assert nar in doc if nar else "not staged (CPU test build" in doc
+    assert IDENT["pack"]["r0"]["sha256"] in doc and IDENT["pack"]["r0_dflash2"]["sha256"] in doc
     for name in ("test_decode_output", "test_f6_contract", "test_leak_check", "test_modelopt_adapter", "test_prompt_parity"):
         assert name in doc
     assert "Unresolved correctness dependency" in doc and "Not reached, with reasons" in doc and "Patch 0009" in doc
