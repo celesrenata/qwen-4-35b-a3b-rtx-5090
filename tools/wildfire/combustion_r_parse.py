@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """COMBUSTION Campaign R: parse the raw run directory (engine stdout/stderr, nvidia-smi samples, executor results) into one JSON table per step.
-Read-only over the evidence. Usage: combustion_r_parse.py RUN_DIR OUT_JSON"""
+Read-only over the evidence. Usage: combustion_r_parse.py RUN_DIR OUT_JSON [PLAN_DIR_PREFIX, default cr-]"""
 from __future__ import annotations
 import glob
 import json
@@ -85,8 +85,8 @@ def parse_step(stdout_path):
     return r
 
 
-def main(run_dir, out):
-    steps = [parse_step(p) for p in sorted(glob.glob(os.path.join(run_dir, "cr-*", "*.stdout")))]
+def main(run_dir, out, prefix="cr-"):
+    steps = [parse_step(p) for p in sorted(glob.glob(os.path.join(run_dir, prefix + "*", "*.stdout")))]
     res = json.load(open(os.path.join(run_dir, "campaign-result.json")))
     durations = {}
     for d in glob.glob(os.path.join(run_dir, "executor-*")):
@@ -100,4 +100,4 @@ def main(run_dir, out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2], *sys.argv[3:4])
