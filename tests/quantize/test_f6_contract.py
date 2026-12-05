@@ -133,3 +133,52 @@ def test_native_and_ratfire_readers_are_the_same_source_file():
     if not copies:
         pytest.skip("no RATFIRE copies of kv_fp4.cuh present")
     assert all(copies.values())
+# ---- FIREBREAK Workstream 2: the independently selectable K-only, V-only and combined writers keep the native NVFP4 byte layout (bytes, not dequantized values)
+def _stored_bytes(x, rule):
+    codes, sc, _ = kv.quantize_nvfp4_blocks(np.asarray(x, F32).reshape(-1, kv.BLOCK), rule)
+    return kv.pack_row_bytes(codes, sc)
+def _policy_bytes():
+    rng = np.random.default_rng(11)
+    k = (rng.standard_normal((96, 256)) * rng.lognormal(0, 1.2, (96, 1))).astype(F32)
+    v = (rng.standard_normal((96, 256)) * rng.lognormal(0, 1.2, (96, 1))).astype(F32)
+    out = {}
+    for pol in ("F0", "F1", "F2", "F3"):
+        kr, vr = kv.writer_rules(pol)
+        out[pol] = (_stored_bytes(k, kr), _stored_bytes(v, vr))
+    return out
+def test_k_only_leaves_v_bytes_equal_to_off_and_v_only_leaves_k_bytes_equal_to_off():
+    b = _policy_bytes()
+    assert np.array_equal(b["F1"][1], b["F0"][1])           # K-only: the V bytes are the legacy writer's
+    assert np.array_equal(b["F2"][0], b["F0"][0])           # V-only: the K bytes are the legacy writer's
+    assert not np.array_equal(b["F1"][0], b["F0"][0])       # and the selected side does change (a variant that changed nothing would pass the lines above)
+    assert not np.array_equal(b["F2"][1], b["F0"][1])
+def test_combined_writer_is_the_union_of_the_two_single_side_writers():
+    b = _policy_bytes()
+    assert np.array_equal(b["F3"][0], b["F1"][0]) and np.array_equal(b["F3"][1], b["F2"][1])
+def test_packed_byte_layout_is_identical_in_all_four_modes():
+    b = _policy_bytes()
+    assert kv.HEAD_DIM // 2 + kv.HEAD_DIM // kv.BLOCK == 144   # 128 code bytes then 16 E4M3 scale bytes per head vector (the 144 B of kv_q4_bytes_per_cell)
+    for pol, (kb, vb) in b.items():
+        for rows in (kb, vb):
+            assert rows.dtype == np.uint8 and rows.shape == (96, 144), pol
+            # scale placement: the last 16 bytes of a row are scales, valid E4M3 codes (no NaN encodings), the first 128 hold two codes per byte
+            assert not np.isnan(nf.E4M3[rows[:, 128:]]).any(), pol
+            assert np.array_equal(kv.unpack_row_bytes(rows).shape, (96, 256)), pol
+    shapes = {(kb.shape, vb.shape, kb.dtype, vb.dtype) for kb, vb in b.values()}
+    assert len(shapes) == 1
+def test_f6_changes_only_scale_choice_so_the_reader_needs_no_change():
+    # a block's code bytes may differ (the scale differs), but both rules decode through the one reader to values on the same E2M1 x E4M3 grid
+    rng = np.random.default_rng(5)
+    x = (rng.standard_normal((32, 256)) * rng.lognormal(0, 1, (32, 1))).astype(F32)
+    for rule in ("legacy", "f6"):
+        rows = _stored_bytes(x, rule)
+        dq = kv.unpack_row_bytes(rows)
+        s = nf.E4M3[rows[:, 128:]].astype(F32)
+        mags = np.abs(dq.reshape(32, 16, 16) / np.where(s[..., None] == 0, 1, s[..., None]))
+        grid = np.unique(np.abs(nf.E2M1.astype(F32)))
+        assert np.isin(np.round(mags[s > 0], 6), np.round(grid, 6)).all(), rule
+def test_patch_0010_touches_no_target_weight_code():
+    patch = (ROOT / "patches" / "basalt" / "0010-qwen4exp-four-over-six-kv-writer.patch").read_text()
+    files = [l[len("+++ b/"):] for l in patch.splitlines() if l.startswith("+++ b/")]
+    assert files and all(("kv_" in f or "qsa_dec_fused" in f) for f in files), files
+    assert not any(any(w in f for w in ("weights", "convert", "pack", "load/", "quantize")) for f in files), files

@@ -35,6 +35,8 @@ RESERVE = 512                                   # the prompt is built to ctx - R
 MAX_NEW = {"novel_code": 512, "multi_file_edit": 384, "debugging": 384, "tool_selection": 128, "structured_json": 512, "reasoning": 384, "repo_copy": 512}
 TOLERANCE = 0.03                                # n_prompt_tokens within 3 % of the target
 NOVEL_MAX_RECOVERABLE_4, COPY_MIN_RECOVERABLE_4 = 0.30, 0.80
+FORCED_ITEMS = ("novel_code-8K-0",)             # teacher-forced fidelity input: the prompt ids followed by the first FORCED_ROWS reference-completion ids
+FORCED_ROWS = 128
 IDS_COMMIT_MAX = 32768                          # ids files are committed up to this context
 # ---------------------------------------------------------------- deterministic randomness
 class Rng:
@@ -332,7 +334,7 @@ def make_encoder(pack, checkpoint, tools_dir):
     return tok, enc_mod.Qwen4ChatEncoder(Seg()), meta
 def build_all(pack, checkpoint, tools_dir, only=None):
     tok, enc, meta = make_encoder(pack, checkpoint, tools_dir)
-    index, ids_out, docs = {}, {}, {}
+    index, ids_out, docs, forced_out = {}, {}, {}, {}
     for it in item_list():
         if only and it["id"] not in only:
             continue
@@ -350,6 +352,12 @@ def build_all(pack, checkpoint, tools_dir, only=None):
                  "ids_sha256": hashlib.sha256(json.dumps(ids).encode()).hexdigest(), "ids_committed": it["max_context"] <= IDS_COMMIT_MAX,
                  "messages_sha256": messages_sha256(msgs), "reference_tokens": len(ref_ids), "reference_sha256": hashlib.sha256(ref.encode()).hexdigest(),
                  "recoverability_4gram": recoverability(ids, ref_ids, 4, g4, is_alpha), "recoverability_8gram": recoverability(ids, ref_ids, 8, g8)}
+        if it["id"] in FORCED_ITEMS:
+            forced = ids + ref_ids[:FORCED_ROWS]
+            entry["forced"] = {"file": f"{it['id']}.forced.ids", "sha256": hashlib.sha256(json.dumps(forced).encode()).hexdigest(), "n_ids": len(forced),
+                               "score_from": len(ids) - 1, "rows": min(FORCED_ROWS, len(ref_ids)),
+                               "source": "the item's prompt ids + the first reference-completion tokens (a deterministic text, not the model's own output): scoring it measures the verify path on that text"}
+            forced_out[it["id"]] = forced
         index[it["id"]] = entry
         ids_out[it["id"]] = ids
         docs[it["id"]] = {"id": it["id"], "recipe": recipe, "max_new": it["max_new"], "reference_completion": ref, "n_prompt_tokens": len(ids),
@@ -358,14 +366,31 @@ def build_all(pack, checkpoint, tools_dir, only=None):
            "copy_heavy_classes": sorted(COPY_HEAVY), "gates": {"novel_max_recoverability_4gram": NOVEL_MAX_RECOVERABLE_4, "copy_min_recoverability_4gram": COPY_MIN_RECOVERABLE_4},
            "recoverability_definition": "fraction of reference-completion tokens inside a 4-gram (or 8-gram) that also occurs in the prompt ids; a 4-gram counts only when it holds a token with a letter (digit-only 4-grams collide by chance in long prompts); a pre-run estimate, spec_report.py measures the real completions",
            "items": index}
-    return top, ids_out, docs
-def write_all(top, ids_out, docs, out: pathlib.Path) -> None:
+    return top, ids_out, docs, forced_out
+def write_all(top, ids_out, docs, forced_out, out: pathlib.Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     for iid, doc in docs.items():
         (out / f"{iid}.json").write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
         if top["items"][iid]["ids_committed"]:
             (out / f"{iid}.ids").write_text(",".join(map(str, ids_out[iid])) + "\n")
+    for iid, forced in forced_out.items():
+        (out / top["items"][iid]["forced"]["file"]).write_text(",".join(map(str, forced)) + "\n")
     (out / "workloads.json").write_text(json.dumps(top, indent=1, sort_keys=True) + "\n")
+def render_table(top: dict) -> str:
+    """Markdown table of the committed index: one row per class and context, the variants folded into ranges."""
+    rows = ["| class | group | context | requests | prompt tokens | max new | reference tokens | pre-run recoverability (4-gram) | 8-gram | scheduled |", "|---|---|---|---|---|---|---|---|---|---|"]
+    for cls in CLASSES:
+        for label in CONTEXTS:
+            es = [e for e in top["items"].values() if e["cls"] == cls and e["label"] == label]
+            if not es:
+                continue
+            def rng(f, fmt="d"):
+                lo, hi = (format(min(f(e) for e in es), fmt), format(max(f(e) for e in es), fmt))
+                return lo if lo == hi else f"{lo} to {hi}"
+            rows.append(f"| {cls} | {'copy-heavy' if cls in COPY_HEAVY else 'novel'} | {label} | {len(es)} | {rng(lambda e: e['n_prompt_tokens'])} | {es[0]['max_new']} | "
+                        f"{rng(lambda e: e['reference_tokens'])} | {rng(lambda e: e['recoverability_4gram'], '.2f')} | {rng(lambda e: e['recoverability_8gram'], '.2f')} | "
+                        f"{'yes' if es[0]['scheduled'] else 'no (generated only)'} |")
+    return "\n".join(rows)
 def gate_errors(top: dict) -> list[str]:
     g, errs = top["gates"], []
     for iid, e in top["items"].items():
@@ -385,8 +410,8 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--only", nargs="*")
     a = ap.parse_args(argv)
-    top, ids_out, docs = build_all(pathlib.Path(a.pack), pathlib.Path(a.checkpoint), pathlib.Path(a.tools), set(a.only) if a.only else None)
-    write_all(top, ids_out, docs, pathlib.Path(a.out))
+    top, ids_out, docs, forced_out = build_all(pathlib.Path(a.pack), pathlib.Path(a.checkpoint), pathlib.Path(a.tools), set(a.only) if a.only else None)
+    write_all(top, ids_out, docs, forced_out, pathlib.Path(a.out))
     print(f"{'id':26s} {'prompt':>7s} {'ref':>5s} {'rec4':>6s} {'rec8':>6s} copy sched")
     for iid, e in top["items"].items():
         print(f"{iid:26s} {e['n_prompt_tokens']:7d} {e['reference_tokens']:5d} {e['recoverability_4gram']:6.3f} {e['recoverability_8gram']:6.3f} {str(e['copy_heavy'])[0]}    {str(e['scheduled'])[0]}")

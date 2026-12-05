@@ -53,6 +53,14 @@ def test_messages_are_rebuilt_from_the_recipe_and_hash_equal():
         msgs = gw.messages_for(e["recipe"])
         assert gw.messages_sha256(msgs) == e["messages_sha256"], iid
         assert gw.reference_for(e["recipe"]) == json.loads((WL / f"{iid}.json").read_text())["reference_completion"]
+def test_the_forced_teacher_input_is_the_prompt_plus_reference_ids():
+    forced = {iid: e["forced"] for iid, e in ITEMS.items() if "forced" in e}
+    assert set(forced) == set(gw.FORCED_ITEMS)
+    for iid, f in forced.items():
+        ids = [int(x) for x in (WL / f["file"]).read_text().replace("\n", "").split(",") if x]
+        assert ids[:ITEMS[iid]["n_prompt_tokens"]] == ids_of(iid) and len(ids) == f["n_ids"] == ITEMS[iid]["n_prompt_tokens"] + f["rows"]
+        assert f["score_from"] == ITEMS[iid]["n_prompt_tokens"] - 1 and f["rows"] == gw.FORCED_ROWS
+        assert hashlib.sha256(json.dumps(ids).encode()).hexdigest() == f["sha256"]
 def test_generation_is_deterministic():
     r = ITEMS["debugging-8K-0"]["recipe"]
     assert gw.messages_for(r) == gw.messages_for(r)
@@ -97,3 +105,9 @@ def test_regeneration_reproduces_the_committed_8k_item(tmp_path):
     for iid, e in new.items():
         assert e == ITEMS[iid]
         assert (out / f"{iid}.ids").read_text() == (WL / f"{iid}.ids").read_text()
+        if "forced" in e:
+            assert (out / e["forced"]["file"]).read_text() == (WL / e["forced"]["file"]).read_text()
+def test_the_workload_table_in_the_qualification_document_is_the_generated_one():
+    text = (ROOT / "docs" / "FIREBREAK_MTP_QUALIFICATION.md").read_text()
+    b, e = "<!-- BEGIN GENERATED: workload-table -->", "<!-- END GENERATED: workload-table -->"
+    assert text[text.index(b) + len(b):text.index(e)].strip() == gw.render_table(INDEX).strip()
