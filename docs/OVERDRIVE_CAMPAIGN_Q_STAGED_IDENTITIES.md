@@ -1,16 +1,19 @@
-# Campaign Q: staged identities on esnixi (2026-12-05 06:10 PST)
-Staged from branch `overdrive-cpu-phase2` HEAD `12cab7a1b707d577446f5c200f284a6b9b841a5a` (base `427b198`). Staging only: no authorization recorded, no window script run, no GPU process started, `inkling2-rtx.service` active with main PID 2318374 before, during and after (read-only `systemctl show` between steps). No Nix trust setting, profiling permission, driver, NixOS, OmniRoute or routing change. Nothing pushed.
+# Campaign Q v2: staged identities on esnixi (2026-12-05 08:5x PST)
+Re-staged from branch `cq-gen-fix` commit `5a8d0d6` (fixes of the cq-w1-r1 plan defects, `docs/OVERDRIVE_CAMPAIGN_Q_W1_RESULTS.md`). Staging only: no authorization recorded, no window run, no GPU process started, `inkling2-rtx.service` active with MainPID **8324** before, during and after (read-only `systemctl show`; the PID changed from 2318374 in the v1 doc because the earlier window restarted the unit; boot unchanged). Only GPU process before and after: PID 8830 (`basalt-inkling2-ratfire-pool`, production). No Nix trust, profiling permission, driver, NixOS, OmniRoute or routing change. Nothing pushed. The v1 stage scripts, manifest and `cq-w1-r1` run root are untouched; the v1 q-03/q-04 authorizations (`aa1a64b5`, `d70391e4`) bind v1 hashes and match no v2 plan.
+The archive is built from the code commit, so it holds the earlier placeholder rendering of the docs; the owner request and this file were committed after staging.
 ## Repository
 | Identity | Value |
 |---|---|
-| Archive | `git archive --format=tar HEAD`, `/home/celes/foxfire-incoming/foxfire-repo-12cab7a.tar` (celes), root copy `/root/foxfire/foxfire-repo-12cab7a.tar` (root:root 0640) |
-| Archive SHA-256 | `dd72b4c3150bd37cacbc41985d4c11979b8dc3156885caaf7c6c1b526b0fdb66` (948 files, 118 directories, no other entry types; computed on the Mac and again on esnixi before extraction) |
-| Tree digest (stage-script rule: ledger and `.foxfire-archive-sha256` excluded) | `c02c0fe88b3305c10267325aa76c2bdf011be84b1af6457a3ec307106fb7a4bf` (computed from the tar on the Mac and from `/var/lib/foxfire/repo` on esnixi; equal) |
+| Archive | `git archive --format=tar 5a8d0d6`, `/home/celes/foxfire-incoming/foxfire-repo-5a8d0d6.tar`, root copy `/root/foxfire/foxfire-repo-5a8d0d6.tar` (root:root 0640); 1,011 files, 127 directories, no other entry types |
+| Archive SHA-256 | `9a2fb47360abadaf82bf6353f13be1914deaa2d598b1b7210eecc492f5be896b` (Mac, and again on esnixi before extraction) |
+| Tree digest (ledger and `.foxfire-archive-sha256` excluded) | `0b990310198231d0f6a9b99ee9dd2287e4a243795062cf278b2e5c6d536370c2` (equal on the Mac from the tar and on esnixi from `/var/lib/foxfire/repo`) |
 | Installed at | `/var/lib/foxfire/repo` (root:vllm, ledger vllm:vllm 0640) |
-| Previous repository | `/var/lib/foxfire/repo.prev-5c2bb3c2c2dd-20261205T054154` (Campaign O archive `5c2bb3c2...`) kept intact |
-| Ledger | carried forward under the append-only check: live 255,692 bytes, committed prefix 255,692 bytes (no entries since the committed copy) |
+| Previous repository | `/var/lib/foxfire/repo.prev-dd72b4c3150b-20261205T085139` (v1 archive `dd72b4c3...`) kept intact |
+| Ledger | carried forward under the append-only check: live 303,911 bytes, committed prefix 303,911 bytes |
 | Controller `tools/wildfire/campaign.py` | `d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5` (unchanged) |
-| Wrapper `tools/deploy/qwen4-campaign.sh` | `df6313e7f012c224ab421518cdb28b528bdefd38a64ab8d5e1f073a2a89cb791` |
+| Wrapper `tools/deploy/qwen4-campaign.sh` | `df6313e7f012c224ab421518cdb28b528bdefd38a64ab8d5e1f073a2a89cb791` (unchanged) |
+## CLI conformance gate (before the freeze)
+`python3 tools/wildfire/cli_conformance.py check` (CPU only, nothing executed) on the archived tree: `69 engine/server commands in 12 plans, 0 error(s)`, exit 0. `gen_campaign_q.make()` ran the same gate when the plans were generated.
 ## Engines and harness closures
 Copied from `ssh-ng://gremlin-1` by root on esnixi, one `nix copy --no-check-sigs --from ssh-ng://gremlin-1 <path>` per path (nice 19, ionice idle), each followed by `nix-store --verify-path` (all exit 0). `nix path-info -r --json` on esnixi equals each committed closure manifest (`closure_manifest.py check`, 18 paths, exit 0). Requested engines are marked; the others are reserve and are not bound into the stage scripts. A and UP were already on the host (Campaign O, unchanged).
 | Key | Store path | `bin/basalt` SHA-256 | NAR (SRI, equals manifest) | NAR (nix base32 on esnixi) | Closure manifest SHA-256 | GC root (`/var/lib/foxfire/engine/`) |
@@ -32,34 +35,30 @@ Also on the host from Campaign O and unchanged: B `5c5m225d...` (`86a4db34...`),
 | R0 | `/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt` (existing, root:vllm 0440) | 44,442,523,556 | `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa` (unchanged; size checked by the stage scripts, hashed by every plan freeze) |
 | R0D (new, DFlash2) | `/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt` (root:vllm 0440) | 45,241,546,237 | `7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141` (rsync from the Mac to `/home/celes/foxfire-incoming/packs`, size checked, moved on the same filesystem, ownership changed, SHA-256 recomputed on esnixi after the change; equals the value in the manifest) |
 ## Host manifest and plans
-Host manifest `/var/lib/foxfire/stage/cq-host-frozen-plans.json` (root:vllm 0640), SHA-256 `9e914dc9e205dae08fda9ea35181b56532938c842c1668c50e2a4b244f0d8b1d`, from `campaign.py freeze` run as `vllm` (nice 19, ionice idle; 167 s for 4 plans) on the committed `results/wildfire/campaign-q/frozen-plans.json` (SHA-256 `95f024ad6a2f65362cab1b8b3227f561eaa74f41b04cdab87b019d22c211b9b0`, unchanged by staging).
-| Plan | Window | Run root | Host plan_sha256 | Precomputed (drift check) |
-|---|---|---|---|---|
-| `q-01-upstream-correctness` | 1 | `/var/lib/foxfire/runs/cq-w1-r1` | `1dadc92917b0327ed6b1585d322e30abf939f713c719bc5d3f763f51fd4dde9d` | `16cc9468fbdc656b...` |
-| `q-02-dflash2` | 1 | `/var/lib/foxfire/runs/cq-w1-r1` | `b394d0156820843dd9cda43e07dcb1e314655edeeda6e485646703b5fadbae5e` | `a066ac05ac4c8953...` |
-| `q-03-longctx-speculation-8k` | 2 | `/var/lib/foxfire/runs/cq-w2-r1` | `829558e8c31487d5afc0bd99a56e09969c73fc8c9fae11d6b97bcab0db4fe2bd` | `7ef0b50789fa159f...` |
-| `q-04-multisequence-state-cache` | 2 | `/var/lib/foxfire/runs/cq-w2-r1` | `d33b7a0e723cc68a40f93b1008e73db7edd544fbe0ba768deb919fae269f294c` | `d4f05407462a0213...` |
-The host and precomputed hashes differ by design: the host hash covers the pack and engine trees, which exist only there. The eight reserve plans are not in the host manifest and have no host hash.
+Host manifest `/var/lib/foxfire/stage/cq2-host-frozen-plans.json` (root:vllm 0640), SHA-256 `ac6c812e064bddd7ea6c4a20122aca8e61f73ca4771e592f6f527b38c437bac6`, from `campaign.py freeze` as `vllm` (nice 19, ionice idle; 138 s for 4 plans) on the committed `results/wildfire/campaign-q/frozen-plans.json` (campaign `overdrive-q-v2`, SHA-256 `3d59d229d172588e33ac20f5c2c642e485575d3fab4fa2c0acf94c8edf9ff0f7`).
+| Plan | Window | Run root | Host plan_sha256 |
+|---|---|---|---|
+| `q-01-upstream-correctness-v2` | 1 | `/var/lib/foxfire/runs/cq2-w1-r1` | `a09f65a1a4edfe5a76fb84b48df556e6fc41851280f469e0771bad5a513a3e96` |
+| `q-02-dflash2-v2` | 1 | `/var/lib/foxfire/runs/cq2-w1-r1` | `1f511599d77b669a89860c098c612b2d3a6471d73b666f5dbaa5dbf6dda21a8a` |
+| `q-03-longctx-speculation-8k-v2` | 2 | `/var/lib/foxfire/runs/cq2-w2-r1` | `aad33b371ab13c82b7f0b95f6390134511c04b2840d6ab7906e68302cc0f4325` |
+| `q-04-multisequence-state-cache-v2` | 2 | `/var/lib/foxfire/runs/cq2-w2-r1` | `fdb0236fa29b5c96dbae37968d25bc74fd9d84181d25d1d6ea2b109258e45394` |
+The eight reserve plans are not in the host manifest.
 ## Identity-binding stage scripts (`/var/lib/foxfire/stage`, root:root 0500)
 | Script | Bound SHA-256 | Template in archive (`results/wildfire/campaign-q/stage/`) |
 |---|---|---|
-| cq-authorize.sh | `cce9956a1819562f73e407a4bcf1272b18c8609df72214ad4712812054026fca` | `22431c812480a151d2571a178ca2c12ca0c0a14639eef17b0ab2c3d48cf717e9` |
-| cq-window.sh | `a85d8d718c6e7463161651a0b995655edf8e14e46b78e0b3a17e137ad14be724` | `25583aa55ef54533d179dd30c4db8813efcb79cf59914a609141ef5c29ac1960` |
-The only change from template to bound script is three lines, the placeholders `MANIFEST_SHA=9e914dc9...`, `ARCHIVE_SHA=dd72b4c3...`, `TREE_SHA=c02c0fe8...`. Their read-only identity checks (manifest, archive, tree, controller, wrapper, three engine binaries, both pack sizes, nvidia-smi path and hash, driver 620.85.02) were run alone, without the ledger and window `exec` lines, and passed (exit 0) for both scripts. The Campaign O and R scripts remain untouched.
-`/var/lib/foxfire/stage/campaign.env` (root:vllm 0640), SHA-256 `8d1a315d78d8d2a2e538eb0cbf4e20324f3c01c78f6dea7a0267941d08fc08b3`: the Campaign O file plus 26 appended `FOXFIRE_*` lines (closure manifest, engine bin and root for UPDIAG, UPF6, UPKV, UPKVREPORT, UP135, E2E, NCUREPLAY, OCC; `FOXFIRE_E2E_BIN`; `FOXFIRE_PACK_DFLASH2`); previous copy kept as `campaign.env.prev-co-20261205T054245`. The staging helper scripts are under `/root/foxfire/cq-*.sh`.
-## Validation (as vllm; `FOXFIRE_RUN_ROOT` = the window's run root; env from `campaign.env`; `qwen4-campaign.sh validate`)
+| cq2-authorize.sh | `0505bbae693114b34c8d0ca904ecef2a606f155af617e40d24d3bffe5d82fd95` | `c4e5dc298639abd21ef6fd4d46e34cf8f369e40d70ac2fce6a1900fc9b0b42f8` |
+| cq2-window.sh | `54ea46eb7255ef7bbf2bf31d90aa5cdaa670650670a8e948ded94a4f29f79672` | `dce97d052b41b05e86d4d3fca8cba1a5cf4ef0769fa5d286e87e85f4d7db0a34` |
+Only three lines differ from the templates (`MANIFEST_SHA`, `ARCHIVE_SHA`, `TREE_SHA`). Their read-only identity checks (ledger and window `exec` lines cut off) passed with exit 0 for both. `campaign.env` is unchanged from v1 (`8d1a315d...`). Staging helpers: `/root/foxfire/cq2-{repo-install,freeze,bind,validate}.sh`.
+## Validation (as vllm; `FOXFIRE_RUN_ROOT` = the window's run root; `qwen4-campaign.sh validate`)
 ```
 --- window 1
-FAIL q-01-upstream-correctness: step 'gpu:q-01-upstream-correctness', experiment 'q-01-upstream-correctness': no unconsumed authorization for this experiment
-FAIL q-02-dflash2: step 'gpu:q-02-dflash2', experiment 'q-02-dflash2': no unconsumed authorization for this experiment
-validate: FAILED window=1
+FAIL q-01-upstream-correctness-v2: ... no unconsumed authorization for this experiment
+FAIL q-02-dflash2-v2: ... no unconsumed authorization for this experiment
 --- window 2
-FAIL q-03-longctx-speculation-8k: step 'gpu:q-03-longctx-speculation-8k', experiment 'q-03-longctx-speculation-8k': no unconsumed authorization for this experiment
-FAIL q-04-multisequence-state-cache: step 'gpu:q-04-multisequence-state-cache', experiment 'q-04-multisequence-state-cache': no unconsumed authorization for this experiment
-validate: FAILED window=2
+FAIL q-03-longctx-speculation-8k-v2: ... no unconsumed authorization for this experiment
+FAIL q-04-multisequence-state-cache-v2: ... no unconsumed authorization for this experiment
 ```
-Exit code 1 for both. Every failure is a missing authorization. The run roots `cq-w1-r1` and `cq-w2-r1` do not exist yet.
+Exit 1 for both windows; every failure is a missing authorization. The run roots `cq2-w1-r1` and `cq2-w2-r1` do not exist yet.
 ## Notes
-- The secret-masking drop-in is not needed by these plans. If a root unit is needed later, only the approved pattern applies: `results/wildfire/campaign-o/stage/foxfire-fl-no-secrets.conf` (SHA-256 `b09c5dd9...`).
-- The request document is rendered from `results/wildfire/campaign-q/staged-identities.json` by `gen_campaign_q.py` and checked by `tests/wildfire/test_campaign_q.py`; the archive on the host contains the earlier, placeholder rendering.
-- No GPU use: no `nvidia-smi`, engine, `ncu` or `nsys` ran on esnixi during staging.
+- No GPU use: only read-only `systemctl show` and a compute-apps query ran on esnixi; no engine, server, `ncu` or `nsys`.
+- No profiler in the requested plans, so no root unit or secret-masking drop-in is needed.
