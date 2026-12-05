@@ -1,0 +1,368 @@
+diff --git a/include/basalt/kernels/kv_f6.hpp b/include/basalt/kernels/kv_f6.hpp
+new file mode 100644
+index 0000000..d30f987
+--- /dev/null
++++ b/include/basalt/kernels/kv_f6.hpp
+@@ -0,0 +1,122 @@
++// include/basalt/kernels/kv_f6.hpp - the Four Over Six scale rule ("f6") of the NVFP4 KV writer (OVERDRIVE FEAT-007, patch 0010).
++//
++// The NVFP4 K/V writer (kv_fp4.cuh) stores a group of 16 values as E2M1 codes and one E4M3 scale byte, the scale being
++// E4M3(amax / 6).  Rule f6 also forms c4 = E4M3(amax / 4), reconstructs the group with each of the two scale codes, and keeps c4
++// only when its block squared error is STRICTLY lower than c0's (a tie keeps c0).  Both codes are clamped to [1, 126] and the
++// amax floor is 2^-9 times the divisor (6 or 4).  The bytes stored keep the legacy layout; only the scale byte and the codes
++// that follow from it differ, so every reader is unchanged.  The reference is tools/quantize/kv_profiles.py,
++// quantize_nvfp4_blocks(rule="f6").
++//
++// The error is e = fl32(x - dq), sq = fl32(e * e), summed over the 16 lanes of the group as a butterfly (xor distances 1, 2, 4, 8,
++// float32 adds, no fused multiply-add).  Every lane ends with the same sum.  The host emulation `tree16` below performs the same adds
++// in the same order, which is what tests/engine/f6_golden_test.cpp compares against the Python reference's golden vectors.
++//
++// The algorithm is written once over a primitives class P (the E4M3 and E2M1 conversions and the legacy scale), so the same source
++// runs on the device (DevP) and in a host test (the test's own P).  Header only; compiles without CUDA for the host test.
++#pragma once
++#include <cstdint>
++#if defined(__CUDACC__)
++#include "basalt/kernels/kv_fp4.cuh"
++#define BASALT_KV6_FN __device__ __forceinline__
++#else
++#define BASALT_KV6_FN inline
++#endif
++namespace basalt::kernels::f6 {
++constexpr float kFloor = 0.001953125f;   // 2^-9: the scale floor of both candidates (times 6 and 4)
++BASALT_KV6_FN float mul(float a, float b) {
++#if defined(__CUDACC__)
++    return __fmul_rn(a, b);
++#else
++    return a * b;
++#endif
++}
++BASALT_KV6_FN float add(float a, float b) {
++#if defined(__CUDACC__)
++    return __fadd_rn(a, b);
++#else
++    return a + b;
++#endif
++}
++BASALT_KV6_FN float sub(float a, float b) {
++#if defined(__CUDACC__)
++    return __fsub_rn(a, b);
++#else
++    return a - b;
++#endif
++}
++BASALT_KV6_FN uint32_t clamp_code(uint32_t c) { return c < 1u ? 1u : (c > 126u ? 126u : c); }
++struct Codes {
++    uint32_t c0, c4;
++};
++// c0: the writer's existing scale code (P::legacy_scale: E4M3(max(amax, 6 * 2^-9) / 6)); c4: E4M3(max(amax, 4 * 2^-9) / 4).  amax / 4 is exact.
++template <class P>
++BASALT_KV6_FN Codes scale_codes(float amax) {
++    const float a4 = amax > 4.0f * kFloor ? amax : 4.0f * kFloor;
++    Codes c;
++    c.c0 = clamp_code(P::legacy_scale(amax));
++    c.c4 = clamp_code(P::e4m3_code(mul(a4, 0.25f)));
++    return c;
++}
++// One lane's squared error when its value x is stored under the scale code sc: the E2M1 code the writer would store, decoded, times the scale.
++template <class P>
++BASALT_KV6_FN float lane_sq(float x, uint32_t sc) {
++    const float s = P::e4m3_value(sc);
++    const float dq = mul(P::e2m1_value(P::group_code(x, s)), s);
++    const float e = sub(x, dq);
++    return mul(e, e);
++}
++// c4 only when strictly better, a tie keeps c0 (also when the two codes are equal).
++BASALT_KV6_FN uint32_t choose(uint32_t c0, uint32_t c4, float sse0, float sse4) { return (c4 != c0 && sse4 < sse0) ? c4 : c0; }
++// The device's butterfly over a group's 16 lanes, emulated on the host: step o adds lane i and lane i ^ o (float32).
++BASALT_KV6_FN float tree16(const float (&e)[16]) {
++    float t[16];
++    for (int i = 0; i < 16; ++i) t[i] = e[i];
++    for (int o = 1; o < 16; o <<= 1) {
++        float n[16];
++        for (int i = 0; i < 16; ++i) n[i] = add(t[i], t[i ^ o]);
++        for (int i = 0; i < 16; ++i) t[i] = n[i];
++    }
++    return t[0];
++}
++// The scale code of a whole group, from its 16 values (host test; the device does the same one lane at a time).
++template <class P>
++BASALT_KV6_FN uint32_t group_scale16(const float (&x)[16]) {
++    float amax = 0.0f;
++    for (int i = 0; i < 16; ++i) {
++        const float a = x[i] < 0.0f ? -x[i] : x[i];
++        amax = a > amax ? a : amax;
++    }
++    const Codes c = scale_codes<P>(amax);
++    float e0[16], e4[16];
++    for (int i = 0; i < 16; ++i) {
++        e0[i] = lane_sq<P>(x[i], c.c0);
++        e4[i] = lane_sq<P>(x[i], c.c4);
++    }
++    return choose(c.c0, c.c4, tree16(e0), tree16(e4));
++}
++#if defined(__CUDACC__)
++struct DevP {
++    static __device__ __forceinline__ uint32_t legacy_scale(float amax) { return kv4_group_scale(amax); }
++    static __device__ __forceinline__ uint32_t e4m3_code(float v) { return kv4_e4m3_code(v); }
++    static __device__ __forceinline__ float e4m3_value(uint32_t c) { return kv4_e4m3_value(c); }
++    static __device__ __forceinline__ uint32_t group_code(float x, float s) { return kv4_group_code(x, s); }
++    static __device__ __forceinline__ float e2m1_value(uint32_t q) { return kv4_e2m1_value14(q) * 16384.0f; }
++};
++}  // namespace basalt::kernels::f6
++namespace basalt::kernels {
++// The Four Over Six scale code of the 16-lane group that holds x (one value per lane) whose largest magnitude is amax (kv4_amax16).  Every
++// lane of the warp calls it, and lanes of one 16-group must agree on amax; the shuffles are 16 wide.
++__device__ __forceinline__ uint32_t kv4_f6_group_scale(float x, float amax) {
++    const f6::Codes c = f6::scale_codes<f6::DevP>(amax);
++    float s0 = f6::lane_sq<f6::DevP>(x, c.c0), s4 = f6::lane_sq<f6::DevP>(x, c.c4);
++#pragma unroll
++    for (int o = 1; o < 16; o <<= 1) {
++        s0 = __fadd_rn(s0, __shfl_xor_sync(0xffffffffu, s0, o, 16));
++        s4 = __fadd_rn(s4, __shfl_xor_sync(0xffffffffu, s4, o, 16));
++    }
++    return f6::choose(c.c0, c.c4, s0, s4);
++}
++}  // namespace basalt::kernels
++#else
++}  // namespace basalt::kernels::f6
++#endif
+diff --git a/include/basalt/models/qwen4exp/kernels/kv_q4.hpp b/include/basalt/models/qwen4exp/kernels/kv_q4.hpp
+index fb8d14b..d95d66b 100644
+--- a/include/basalt/models/qwen4exp/kernels/kv_q4.hpp
++++ b/include/basalt/models/qwen4exp/kernels/kv_q4.hpp
+@@ -52,6 +52,10 @@ void kv_append_q4(uint8_t* k_q4, uint8_t* v_q4, const int32_t* page_table, int64
+                   const float* V, const QsaShapes& s, void* stream, const KvHostPools* host = nullptr,
+                   const KvHostPools* stage = nullptr, bool fp4 = false);
+ 
++/// Four Over Six writer (patch 0010, docs/SPEC_FOUR_OVER_SIX.md): BASALT_QWEN4_KV_F6 = off | k | v | kv, read once.  Bit 0: K rows, bit 1: V rows
++/// take the f6 scale rule (kv_f6.hpp); 0 (unset, empty or off) is the legacy amax / 6 writer, byte for byte.  Only `--kv nvfp4` writes use it.
++/// Any other value stops the engine at the first write rather than run the legacy rule under a name that says otherwise.
++int kv4_f6_mask();
+ /// Gather step[kStepWidth] cells named by `ids` into FP16 scratch [id][kv_head][head_dim] (still rotated).
+ void kv_gather_q4_step(const uint8_t* k_q4, const uint8_t* v_q4, const int32_t* page_table, const int32_t* ids,
+                        const int32_t* step, int64_t max_ids, const QsaShapes& s, uint16_t* k_scratch,
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp b/include/basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp
+index f7164d4..781afdb 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp
+@@ -30,6 +30,7 @@ struct QsaDecKvPost {
+     /// same launch. Mode 0 only (the streaming copy keeps the per-token path).
+     uint8_t *k_q4 = nullptr, *v_q4 = nullptr;
+     bool kv_fp4 = false;                ///< when k_q4/v_q4 are non-null: NVFP4 (E2M1 + E4M3/16) instead of Q4_0
++    uint8_t kv_f6 = 0;                  ///< set by qsa_dec_kv_post from kv4_f6_mask(): bit 0 K rows, bit 1 V rows take the Four Over Six scale rule (NVFP4 only)
+     uint8_t *k_q80 = nullptr, *v_q51 = nullptr;     ///< K8V5 (`--kv k8v5`): rotated Q8_0 K + rotated Q5_1 V
+     uint16_t *k_pool = nullptr, *v_pool = nullptr;  ///< FP16 pools when k_q is null (a resident FP16 batch window)
+     const int32_t* page_table = nullptr;
+diff --git a/src/models/qwen4exp/kernels/kv_q4.cu b/src/models/qwen4exp/kernels/kv_q4.cu
+index 06c7872..2b4989f 100644
+--- a/src/models/qwen4exp/kernels/kv_q4.cu
++++ b/src/models/qwen4exp/kernels/kv_q4.cu
+@@ -3,12 +3,14 @@
+ #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
+ #include "basalt/kernels/f16_bits.hpp"
+ #include "basalt/kernels/kv_fp4.cuh"
++#include "basalt/kernels/kv_f6.hpp"
+ #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
+ 
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+ #include <cstdio>
+ #include <cstdlib>
++#include <string>
+ #include "basalt/log.hpp"
+ 
+ namespace basalt::kernels {
+@@ -94,9 +96,18 @@ __device__ __forceinline__ uint16_t q4_group(float x, int lane, uint8_t& byte) {
+ 
+ // Two 16-value NVFP4 groups packed into one 18-byte block_q4_0 slot: d = d0 | (d1 << 8) (E4M3 scale bytes),
+ // qs[j] = code(j) | (code(j + 16) << 4) (E2M1 nibbles).
+-__device__ __forceinline__ uint16_t fp4_group(float x, int lane, uint8_t& byte) {
++// F6 (bit 0: K rows, bit 1: V rows): the Four Over Six scale rule of kv_f6.hpp for that tensor; 0 is the legacy rule (the code below is then
++// the code it was).  `is_v` is the same for every lane of the block, so the warp shuffles of the f6 rule are never divergent.
++template <int F6>
++__device__ __forceinline__ uint16_t fp4_group(float x, int lane, uint8_t& byte, bool is_v) {
+     const float amax = kv4_amax16(x);
+-    const uint32_t sc_byte = kv4_group_scale(amax);
++    uint32_t sc_byte;
++    if constexpr (F6 == 0) {
++        sc_byte = kv4_group_scale(amax);
++    } else {
++        const bool use_f6 = ((F6 >> (is_v ? 1 : 0)) & 1) != 0;
++        sc_byte = use_f6 ? kv4_f6_group_scale(x, amax) : kv4_group_scale(amax);
++    }
+     const float s = kv4_e4m3_value(sc_byte);
+     const uint32_t qc = kv4_group_code(x, s);
+     const uint32_t qhi = __shfl_down_sync(0xffffffffu, qc, 16);
+@@ -114,7 +125,7 @@ __device__ __forceinline__ void q4_store(uint8_t* pool, long long row, int b, in
+ 
+ // One block = one 32-value group of one KV head of K (blockIdx.z = 0) or V (1); 32 threads. KV streaming: the VRAM
+ // page only if the block is resident (table >= 0), the host copy always (identity layout) when there is one.
+-template <bool FP4>
++template <bool FP4, int F6 = 0>
+ __global__ void kv_append_q4_kernel(uint8_t* __restrict__ k_q4, uint8_t* __restrict__ v_q4,
+                                     const int32_t* __restrict__ table, const int32_t* __restrict__ step,
+                                     const float* __restrict__ kcur, const float* __restrict__ vcur,
+@@ -124,7 +135,7 @@ __global__ void kv_append_q4_kernel(uint8_t* __restrict__ k_q4, uint8_t* __restr
+     const bool is_v = blockIdx.z == 1;
+     const float x = (is_v ? vcur : kcur)[h * head_dim + b * QK4_0 + t];
+     uint8_t byte;
+-    const uint16_t d = FP4 ? fp4_group(x, t, byte) : q4_group(x, t, byte);
++    const uint16_t d = FP4 ? fp4_group<F6>(x, t, byte, is_v) : q4_group(x, t, byte);
+     const long long page = (long long) table[pos / page_size];
+     if (page >= 0) q4_store(is_v ? v_q4 : k_q4, (page * kv_heads + h) * page_size + (pos % page_size), b, t, d, byte);
+     if (host.k_q4 != nullptr)
+@@ -133,7 +144,7 @@ __global__ void kv_append_q4_kernel(uint8_t* __restrict__ k_q4, uint8_t* __restr
+ }
+ 
+ // The prompt path: grid (T, kv_heads, groups), K then V; also into the staging pool (identity layout) when given.
+-template <bool FP4>
++template <bool FP4, int F6 = 0>
+ __global__ void kv_append_q4_batch_kernel(uint8_t* __restrict__ k_q4, uint8_t* __restrict__ v_q4,
+                                           const int32_t* __restrict__ table, int64_t pos0,
+                                           const float* __restrict__ K, const float* __restrict__ V,
+@@ -145,7 +156,7 @@ __global__ void kv_append_q4_batch_kernel(uint8_t* __restrict__ k_q4, uint8_t* _
+     const bool is_v = is_v_grid != 0;
+     const float x = (is_v ? V : K)[t * (kv_heads * head_dim) + h * head_dim + b * QK4_0 + th];
+     uint8_t byte;
+-    const uint16_t d = FP4 ? fp4_group(x, th, byte) : q4_group(x, th, byte);
++    const uint16_t d = FP4 ? fp4_group<F6>(x, th, byte, is_v) : q4_group(x, th, byte);
+     const long long page = (long long) table[pos / page_size];
+     const long long row_id = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
+     if (page >= 0) q4_store(is_v ? v_q4 : k_q4, (page * kv_heads + h) * page_size + (pos % page_size), b, th, d, byte);
+@@ -214,6 +225,22 @@ void need_256(const QsaShapes& s, const char* what) {
+ 
+ }  // namespace
+ 
++int kv4_f6_mask() {
++    static const int mask = [] {
++        const char* e = std::getenv("BASALT_QWEN4_KV_F6");
++        if (e == nullptr || *e == 0 || std::string(e) == "off") return 0;
++        const std::string v = e;
++        const int m = v == "k" ? 1 : v == "v" ? 2 : v == "kv" ? 3 : -1;
++        if (m < 0) {
++            basalt::log::error("basalt", "BASALT_QWEN4_KV_F6=%s: off, k, v or kv", e);
++            std::exit(1);
++        }
++        basalt::log::info("basalt kv", "Four Over Six writer on (BASALT_QWEN4_KV_F6=%s): K rows %s, V rows %s; the bytes keep the legacy layout", e,
++                          (m & 1) ? "f6" : "legacy", (m & 2) ? "f6" : "legacy");
++        return m;
++    }();
++    return mask;
++}
+ void fwht256_cuda(const float* src, float* dst, int64_t n_rows, void* stream) {
+     if (n_rows <= 0) return;
+     const int rows_per_block = 4;
+@@ -229,10 +256,22 @@ void kv_append_q4_step(uint8_t* k_q4, uint8_t* v_q4, const int32_t* page_table,
+     need_256(s, "kv_append_q4");
+     const dim3 grid((unsigned) s.n_head_kv, (unsigned) (s.head_dim / QK4_0), 2);
+     const KvHostPools h = host ? *host : KvHostPools{};
+-    if (fp4)
+-        kv_append_q4_kernel<true><<<grid, 32, 0, (cudaStream_t) stream>>>(
+-            k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
+-    else
++    if (fp4) {
++        const int f6 = kv4_f6_mask();
++        const cudaStream_t cs = (cudaStream_t) stream;
++        if (f6 == 0)
++            kv_append_q4_kernel<true><<<grid, 32, 0, cs>>>(
++                k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
++        else if (f6 == 1)
++            kv_append_q4_kernel<true, 1><<<grid, 32, 0, cs>>>(
++                k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
++        else if (f6 == 2)
++            kv_append_q4_kernel<true, 2><<<grid, 32, 0, cs>>>(
++                k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
++        else
++            kv_append_q4_kernel<true, 3><<<grid, 32, 0, cs>>>(
++                k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
++    } else
+         kv_append_q4_kernel<false><<<grid, 32, 0, (cudaStream_t) stream>>>(
+             k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
+     check("kv_append_q4 launch");
+@@ -247,7 +286,17 @@ void kv_append_q4(uint8_t* k_q4, uint8_t* v_q4, const int32_t* page_table, int64
+     cudaStream_t cs = (cudaStream_t) stream;
+     const KvHostPools h = host ? *host : KvHostPools{}, st = stage ? *stage : KvHostPools{};
+     for (int is_v = 0; is_v < 2; ++is_v) {
+-        if (fp4)
++        const int f6 = fp4 ? kv4_f6_mask() : 0;
++        if (fp4 && f6 == 1)
++            kv_append_q4_batch_kernel<true, 1><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
++                                                                    (int) s.head_dim, (int) s.page_size, is_v, h, st);
++        else if (fp4 && f6 == 2)
++            kv_append_q4_batch_kernel<true, 2><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
++                                                                    (int) s.head_dim, (int) s.page_size, is_v, h, st);
++        else if (fp4 && f6 == 3)
++            kv_append_q4_batch_kernel<true, 3><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
++                                                                    (int) s.head_dim, (int) s.page_size, is_v, h, st);
++        else if (fp4)
+             kv_append_q4_batch_kernel<true><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
+                                                                  (int) s.head_dim, (int) s.page_size, is_v, h, st);
+         else
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_fused.cu b/src/models/qwen4exp/kernels/qsa_dec_fused.cu
+index f6c4f73..29efa76 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_fused.cu
++++ b/src/models/qwen4exp/kernels/qsa_dec_fused.cu
+@@ -8,6 +8,7 @@
+ #include "basalt/kernels/f16_bits.hpp"
+ #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
+ #include "basalt/kernels/kv_fp4.cuh"
++#include "basalt/kernels/kv_f6.hpp"
+ #include "basalt/kernels/kv_k8v5.cuh"
+ #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
+ #include "basalt/models/qwen4exp/kernels/mrope.hpp"
+@@ -54,14 +55,22 @@ bool qsa_dec_fused_supported(const QsaShapes& s) {
+         default: return q4_flash::qsa_dec_fused_supported(s);
+     }
+ }
+-void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream) {
++// The Four Over Six mask (kv_q4.cu, BASALT_QWEN4_KV_F6) rides in a copy of the call's arguments; 0 (the default) leaves the rows' bytes as they were.
++static QsaDecKvPost with_f6(const QsaDecKvPost& a) {
++    QsaDecKvPost b = a;
++    b.kv_f6 = a.kv_fp4 ? (uint8_t) kv4_f6_mask() : (uint8_t) 0;
++    return b;
++}
++void qsa_dec_kv_post(const QsaDecKvPost& a0, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream) {
++    const QsaDecKvPost a = with_f6(a0);
+     switch (shape_index()) {
+         case kMoeShape: q4_moe::qsa_dec_kv_post(a, n, s, scaling, stream); break;
+         case kA3bShape: q4_flash::qsa_dec_kv_post(a, n, s, scaling, stream); break;
+         default: q4_flash::qsa_dec_kv_post(a, n, s, scaling, stream);
+     }
+ }
+-void qsa_dec_kv_post_seg(const QsaDecKvPost& a, const QsaSegTable& t, int n, const QsaShapes& s, const RopeScaling& scaling, bool int8, void* stream) {
++void qsa_dec_kv_post_seg(const QsaDecKvPost& a0, const QsaSegTable& t, int n, const QsaShapes& s, const RopeScaling& scaling, bool int8, void* stream) {
++    const QsaDecKvPost a = with_f6(a0);
+     switch (shape_index()) {
+         case kMoeShape: q4_moe::qsa_dec_kv_post_seg(a, t, n, s, scaling, int8, stream); break;
+         case kA3bShape: q4_flash::qsa_dec_kv_post_seg(a, t, n, s, scaling, int8, stream); break;
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc b/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
+index 89cda94..d540850 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
+@@ -175,13 +175,13 @@ __device__ __forceinline__ void fwht_row(float (&value)[N], float* scratch, int
+ // pool. The codes are quantized against the UNROUNDED scale and only the stored fp16 scale is rounded, exactly as
+ // that kernel does; ties in |x| resolve to the larger value, so every lane agrees on the scale.
+ __device__ __forceinline__ void append_q4_row(float x, int d, long long pos, int h, int n_kv_heads, int page_size,
+-                                              const int32_t* table, uint8_t* pool, uint8_t* host_pool, bool fp4) {
++                                              const int32_t* table, uint8_t* pool, uint8_t* host_pool, bool fp4, bool f6 = false) {
+     const int lane = d & 31, b = d >> 5;
+     uint8_t byte;
+     uint16_t sbits;
+     if (fp4) {
+         const float amax = kv4_amax16(x);
+-        const uint32_t sc_byte = kv4_group_scale(amax);
++        const uint32_t sc_byte = f6 ? kv4_f6_group_scale(x, amax) : kv4_group_scale(amax);   // f6: the same for every lane of the block
+         const float s = kv4_e4m3_value(sc_byte);
+         const uint32_t qc = kv4_group_code(x, s);
+         const uint32_t qhi = __shfl_down_sync(0xffffffffu, qc, 16);
+@@ -261,8 +261,8 @@ __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_
+             float kv[] = {y, v};
+             fwht_row(kv, row, d);
+             kp[d] = kv[0];
+-            append_q4_row(kv[0], d, pos, h, n_kv, page_size, a.page_table, a.k_q4, a.host.k_q4, a.kv_fp4);
+-            append_q4_row(kv[1], d, pos, h, n_kv, page_size, a.page_table, a.v_q4, a.host.v_q4, a.kv_fp4);
++            append_q4_row(kv[0], d, pos, h, n_kv, page_size, a.page_table, a.k_q4, a.host.k_q4, a.kv_fp4, (a.kv_f6 & 1) != 0);
++            append_q4_row(kv[1], d, pos, h, n_kv, page_size, a.page_table, a.v_q4, a.host.v_q4, a.kv_fp4, (a.kv_f6 & 2) != 0);
+         } else if (KV8) {
+             kp[d] = y;
+             append_q8_row(y, d, pos, h, n_kv, page_size, a.page_table, a.k_q, a.k_scale, a.host.k_q,

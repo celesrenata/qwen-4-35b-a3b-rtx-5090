@@ -1,0 +1,143 @@
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index 6d38ccd..5fbea70 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -41,6 +41,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstdint>
++#include <string>
+ #include <functional>
+ #include <string>
+ #include <vector>
+@@ -281,6 +282,10 @@ struct QsaState {
+ /// state that borrows it; `share_rope` points `st` at another state's table instead of building a copy (the session
+ /// builds it once, in the first QSA layer).
+ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, int64_t ring_cells = 0);
++/// The terms `qsa_state_bytes` sums, as one `name=bytes` line (log only; same arguments, same flags).  `total` is `qsa_state_bytes` itself and
++/// `pad` the difference to the listed terms (the 16-byte alignment and the 256 trailer).  An elastic state's pools, pooled keys and rope
++/// tables are in their own arenas: they are listed under `elastic_*` and are not in `total`.
++std::string qsa_state_components(const ModelGeometry& g, int64_t max_cells, bool with_rope = true, int64_t ring_cells = 0);
+ /// KV streaming: keep `cells` cells of each QSA layer in VRAM and the rest in pinned host memory (0: all in VRAM,
+ /// the default). Set before sizing and initializing the session; a context that fits in `cells` is not streamed.
+ /// Also puts the MTP drafter's K/V in a ring of its window (`ring_cells` of qsa_state_bytes/init; -1 forces a fully
+diff --git a/include/basalt/models/qwen4exp/decode/session.hpp b/include/basalt/models/qwen4exp/decode/session.hpp
+index 2cf0210..c343638 100644
+--- a/include/basalt/models/qwen4exp/decode/session.hpp
++++ b/include/basalt/models/qwen4exp/decode/session.hpp
+@@ -99,6 +99,10 @@ struct SessionState {
+ /// is allocated, which is how the layer-split search prices a placement.
+ uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo = 0,
+                        int64_t layer_hi = -1);
++/// The terms `session_bytes` sums, as one `name=bytes` line (log only): the per-layer GDN scratch and state, the QSA states (the first, which
++/// owns the rope tables, and each of the others, split by `qsa_state_components`), the QSA, MoE and block buffers, the PLE history, the pad.
++std::string session_components(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo = 0,
++                               int64_t layer_hi = -1);
+ /// Carves `base` (DEVICE memory) into `s`.  Returns the bytes used.  Same range convention as `session_bytes`.
+ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
+                       int64_t layer_lo = 0, int64_t layer_hi = -1);
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 570d6eb..76e9f0a 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -514,6 +514,36 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
+     n += (uint64_t) s.n_head * 4;                                              // pos_dev
+     return align_up16(n) + 256;
+ }
++// The same terms as qsa_state_bytes, one by one, for the `basalt kv` component line (log only).
++std::string qsa_state_components(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells) {
++    const QsaShapes s = qsa_shapes(g);
++    const KvPlan p = kv_plan(s, max_cells, ring_cells);
++    const bool elastic = kv_elastic_state(s, p);
++    const uint64_t pool = kv_pool_bytes(s, p.slots, g_kv_k8v5 && ring_cells <= 0, g_kv_hybrid && ring_cells <= 0,
++                                        g_kv_int8 || g_kv_hybrid) + 4 * 16;
++    const uint64_t page_table = (uint64_t) p.pages * 4;
++    const uint64_t stream_map = p.mode == 1 ? basalt::kernels::kv_stream_map_bytes(p.slots) + 6 * 16 : 0;
++    const uint64_t idx_tail = (uint64_t) (s.idx_block - 1) * s.idx_dim * 4, idx_dead = (uint64_t) s.idx_dim * 4;
++    const uint64_t idx_pooled = (uint64_t) p.pooled_rows * s.idx_dim * 4;
++    const uint64_t rope = with_rope ? (uint64_t) max_cells * (s.n_rot / 2) * 4 * 2 : 0;
++    const uint64_t step_pos = 16 + basalt::kernels::qsa_step_bytes() + (uint64_t) s.n_head * 4;   // block_pos, counts, pos_dev
++    const uint64_t total = qsa_state_bytes(g, max_cells, with_rope, ring_cells);
++    const uint64_t listed = (elastic ? 0 : pool + idx_pooled + rope) + page_table + stream_map + idx_tail + idx_dead + step_pos;
++    char buf[640];
++    std::snprintf(buf, sizeof buf,
++                  "kv_pool=%llu page_table=%llu stream_map=%llu idx_tail=%llu idx_dead=%llu idx_pooled=%llu rope=%llu step_pos=%llu pad=%llu total=%llu elastic=%d",
++                  (unsigned long long) (elastic ? 0 : pool), (unsigned long long) page_table, (unsigned long long) stream_map,
++                  (unsigned long long) idx_tail, (unsigned long long) idx_dead, (unsigned long long) (elastic ? 0 : idx_pooled),
++                  (unsigned long long) (elastic ? 0 : rope), (unsigned long long) step_pos, (unsigned long long) (total - listed),
++                  (unsigned long long) total, elastic ? 1 : 0);
++    std::string out = buf;
++    if (elastic) {
++        std::snprintf(buf, sizeof buf, " elastic_kv_pool=%llu elastic_idx_pooled=%llu elastic_rope=%llu", (unsigned long long) pool,
++                      (unsigned long long) idx_pooled, (unsigned long long) rope);
++        out += buf;
++    }
++    return out;
++}
+ 
+ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
+                         const QsaState* share_rope, int64_t ring_cells) {
+diff --git a/src/models/qwen4exp/decode/mtp/load.cpp b/src/models/qwen4exp/decode/mtp/load.cpp
+index 49e8232..2230426 100644
+--- a/src/models/qwen4exp/decode/mtp/load.cpp
++++ b/src/models/qwen4exp/decode/mtp/load.cpp
+@@ -158,6 +158,8 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
+         // store per batch slot copies whole pools
+         if (n_stores_ > 0) qsa_set_kv_elastic(0);
+         sb = qsa_state_bytes(g, max_cells, false, ring);
++        basalt::log::info("basalt kv", "components draft cuda%d tokens=%lld %s", device_, (long long) max_cells,
++                          qsa_state_components(g, max_cells, false, ring).c_str());
+         if (cudaMalloc(&state_arena_, sb) != cudaSuccess) {
+             state_arena_ = nullptr;
+             err = "mtp: the K/V state does not fit";
+diff --git a/src/models/qwen4exp/decode/session.cpp b/src/models/qwen4exp/decode/session.cpp
+index 1517e93..91bfc0d 100644
+--- a/src/models/qwen4exp/decode/session.cpp
++++ b/src/models/qwen4exp/decode/session.cpp
+@@ -68,6 +68,33 @@ uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int
+     return align_up(n, SESSION_STATE_ALIGN) + 4096;
+ }
+ 
++std::string session_components(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo, int64_t layer_hi) {
++    if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
++    if (layer_lo < 0) layer_lo = 0;
++    const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
++    const int64_t q_lo = layer_lo / I, q_hi = layer_hi / I;
++    const int64_t q_n = std::max<int64_t>(q_hi - q_lo, g.n_qsa_layers() > 0 ? 1 : 0);
++    const int64_t gdn_n = std::max<int64_t>((layer_hi - layer_lo) - std::max<int64_t>(q_hi - q_lo, 0), 0);
++    const uint64_t gdn_scratch = gdn_buffers_bytes(g), gdn_state = (uint64_t) gdn_n * gdn_state_floats(g) * 4;
++    const uint64_t first = g.n_qsa_layers() > 0 ? qsa_state_bytes(g, max_cells, true) : 0;
++    const uint64_t rest = g.n_qsa_layers() > 0 ? qsa_state_bytes(g, max_cells, false) : 0;
++    const uint64_t qsa_states = g.n_qsa_layers() > 0 ? first + (uint64_t) (q_n - 1) * rest : 0;
++    const uint64_t qsa_bufs = qsa_buffers_bytes(g, max_cells), cell_scores = (uint64_t) max_cells * 4;
++    const uint64_t moe = moe_buffers_bytes(g, k), block = block_buffers_bytes(g), ple = ple_hist_bytes();
++    const uint64_t total = session_bytes(g, max_cells, k, layer_lo, layer_hi);
++    const uint64_t listed = gdn_scratch + gdn_state + qsa_states + qsa_bufs + moe + block + ple;
++    char buf[1024];
++    std::snprintf(buf, sizeof buf,
++                  "gdn_scratch=%llu gdn_state=%llu (gdn_layers=%lld) qsa_states=%llu (qsa_layers=%lld) qsa_buffers=%llu (cell_scores=%llu) "
++                  "moe_buffers=%llu block_buffers=%llu ple_hist=%llu pad=%llu total=%llu | qsa_first{",
++                  (unsigned long long) gdn_scratch, (unsigned long long) gdn_state, (long long) gdn_n, (unsigned long long) qsa_states,
++                  (long long) q_n, (unsigned long long) qsa_bufs, (unsigned long long) cell_scores, (unsigned long long) moe,
++                  (unsigned long long) block, (unsigned long long) ple, (unsigned long long) (total - listed), (unsigned long long) total);
++    std::string out = buf;
++    if (g.n_qsa_layers() > 0) out += qsa_state_components(g, max_cells, true) + "} qsa_rest{" + qsa_state_components(g, max_cells, false) + "}";
++    else out += "}";
++    return out;
++}
+ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
+                       int64_t layer_lo, int64_t layer_hi) {
+     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
+diff --git a/src/models/qwen4exp/load/sessions.cpp b/src/models/qwen4exp/load/sessions.cpp
+index 64f9960..fefb1ae 100644
+--- a/src/models/qwen4exp/load/sessions.cpp
++++ b/src/models/qwen4exp/load/sessions.cpp
+@@ -201,6 +201,8 @@ int sessions(Context& context) {
+             return 1;
+         }
+         solo_kv_bytes = basalt::core::session_bytes(g, o.max_context, K, 0, hi0);
++        basalt::log::info("basalt kv", "components cuda0 tokens=%lld %s", (long long) o.max_context,
++                          basalt::core::session_components(g, o.max_context, K, 0, hi0).c_str());
+         if (basalt::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0) == 0) {
+             basalt::log::error("basalt generate", "session_init failed");
+             return 1;
