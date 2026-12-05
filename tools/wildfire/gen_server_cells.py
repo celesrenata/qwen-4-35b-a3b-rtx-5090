@@ -4,7 +4,7 @@ nothing here starts a server or an engine).
   gen_server_cells.py [--check]    write, or with --check exit 1 when the committed file differs
 Serve cells run tools/wildfire/server_regress.py (run mode) with the server as its child: `run ... -- SERVER_COMMAND`. Each compares to a
 reference directory written by a reference cell of the SAME engine and flags (`srv-ref-*`, one fresh server per request, --fresh request):
-a numerics difference between engines (token index 20, docs/UPSTREAM_DIVERGENCE.md) would otherwise read as a state bug.
+a possible numerics difference between engines (token index 20, docs/UPSTREAM_DIVERGENCE.md) would otherwise read as a state bug.
 Scenario names equal the gate-cells.json ids (results/wildfire/upstream/gate-cells.json), plus reused-slot-ple-1349 (PR 1349),
 spec-rejection-forced (--spec-corrupt) and ghostwire-mixed-residency (patch 0005).
 GHOSTWIRE mixed residency, from the source (flags read, not guessed): the prefill D2H copy is guarded by n_cpu > 0 (patch 0005), and
