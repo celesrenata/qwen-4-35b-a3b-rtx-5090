@@ -66,3 +66,16 @@ def test_committed_lock_and_real_checkpoint():
     if real is None:
         pytest.skip("work/dflash2 not downloaded")
     assert dv.verify(real, lock, do_hash=False) == []
+def test_json_output_records_hashes(tmp_path):
+    lock = make(tmp_path)
+    lockfile = tmp_path / "lock"
+    lockfile.write_text("\n".join(f"{k}={v}" for k, v in lock.items()))
+    out = tmp_path / "v.json"
+    assert dv.main(["verify", str(tmp_path), "--lock", str(lockfile), "--json", str(out)]) == 0
+    rec = json.loads(out.read_text())
+    assert rec["verdict"] == "VERIFIED" and rec["model_safetensors_sha256"] == lock["model_safetensors_sha256"] and rec["errors"] == []
+def test_committed_verify_record():
+    rec = json.loads((ROOT / "results" / "wildfire" / "overdrive2" / "dflash2-verify.json").read_text())
+    lock = dv.parse_lock((ROOT / "pins" / "dflash2.lock").read_text())
+    assert rec["verdict"] == "VERIFIED" and rec["tensors"] == 81 and rec["params"] == 395158784 and rec["hashed"]
+    assert rec["model_safetensors_sha256"] == lock["model_safetensors_sha256"] and rec["config_json_sha256"] == lock["config_json_sha256"]
