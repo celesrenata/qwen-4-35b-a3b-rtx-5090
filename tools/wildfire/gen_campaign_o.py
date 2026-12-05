@@ -197,7 +197,7 @@ def plan_o03() -> tuple[dict, list[str]]:
              ncu_step(eid, "ncu_hc8", "coding_8K", eargs(8192, new=64), 64, HC_REGEX, 300, 24, True)]
     s = spec(eid, "Nsight Compute on the decode hyper-connection kernels hc8_down, hc8_up and hc8_norm (control engine, --spec 2, 8K coding prompt, 64 new tokens): "
              "a fail-fast probe (one launch, one metric) first, then 24 launches (8 reads) after the first 300 matching launches, kernel replay, "
-             "--clock-control none, --cache-control all. Needs root: the unit runs as root by the owner's decision (FL_USER=root; no profiling permission or driver change)",
+             "--clock-control none, --cache-control all. Needs root: the unit would run as root, requested of the owner and not yet approved (FL_USER=root; no profiling permission or driver change)",
              steps, ["ncu_probe exits 0; otherwise the plan ends there (permission failure, ERR_NVGPUCTRPERM) and the reason is recorded",
                      "ncu_hc8 leaves a .ncu-rep whose requested metrics are classified present / not_collected / not_applicable per kernel (tools/wildfire/nsight/report.py ncu)",
                      "the first 64 generated ids of ncu_hc8 equal the first 64 ids of Campaign R cr-03 base_8K_a (profiling did not mutate recurrent state); a difference stops all state-sensitive conclusions",
@@ -370,7 +370,7 @@ def stage_scripts() -> dict[str, str]:
     need = " ".join(sorted({v for v in EXTRA_HOST_VARS if v.endswith(("BIN_GW", "BIN_UP", "NCU_BIN"))} | {"FOXFIRE_ENGINE_BIN_135"}))
     win = ("#!/usr/bin/env bash\n# OVERDRIVE Campaign O, part C: ONE maintenance window, absolute deadline T0 + 2,700 s. Stops inkling2-rtx once, runs the frozen plans in manifest order\n"
            "# through the controller (full-budget admission, 210 s restoration reserve), restores and verifies production on any end. Refuses before anything is stopped unless\n"
-           "# every identity below matches. FL_USER=root is the owner's decision for Nsight Compute (RmProfilingAdminOnly=1): it changes the execution identity of the transient\n"
+           "# every identity below matches. FL_USER=root is requested of the owner (not yet approved) for Nsight Compute (RmProfilingAdminOnly=1): it changes the execution identity of the transient\n"
            "# unit only (FL_SANDBOX stays 1); no profiling permission, driver or NixOS setting changes. tools/deploy/qwen4-window.sh is not edited.\n"
            "set -euo pipefail\nON_FAIL=\"nothing was changed\"\nM=/var/lib/foxfire/stage/co-host-frozen-plans.json\nR=/var/lib/foxfire/repo\n" + common +
            f"for v in {need}; do grep -q \"^$v=\" /var/lib/foxfire/stage/campaign.env || fail \"campaign.env lacks $v\"; done\n"
