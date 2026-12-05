@@ -42,6 +42,8 @@
         narHash = "sha256-T8N85GB/e2BlQEZ/Q9Vut3Cn7yV1wCUn7HwV5cUuDAA=";
       };
       engineUpstream = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; pname = "basalt-qwen4-upstream-assimilation"; };
+      # OVERDRIVE FEAT-003 GHOSTWIRE: control series + 0005 (prefill cpu_download after cpu_select, only when n_cpu > 0); no flag or env, a source change
+      engineGhostwire = mk { patches = seriesPatches ./patches/basalt/series.ghostwire; pname = "basalt-qwen4-ghostwire-candidate"; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -64,6 +66,7 @@
         basalt-fp4-candidate = engineFp4;
         basalt-spectre-candidate = engineSpectre;
         basalt-upstream-assimilation = engineUpstream;
+        basalt-ghostwire-candidate = engineGhostwire;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
           pname = "fp4-microbench"; version = "1";
