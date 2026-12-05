@@ -28,6 +28,8 @@ PLANS = M["plans"]
 SPECS = {p["experiment_id"]: yaml.safe_load((REPO / p["spec_path"]).read_text()) for p in PLANS}
 BY_GATE = {p["gate"]: p for p in PLANS}
 BASE = "25d361b"
+FREEZE = "b87b441"          # the commit that froze results/wildfire/campaign-f/frozen-plans.json; Campaign F ran after it (f945ad3) and appended to the ledger
+LEDGER = "docs/QUANTIZATION_EXECUTION_LEDGER.md"
 def git_show(path, rev=BASE):
     r = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=REPO, capture_output=True)
     if r.returncode:
@@ -43,6 +45,14 @@ def engine_args(argv):
     return None, []
 def test_committed_manifest_specs_stage_scripts_and_request_equal_generated(tmp_path):
     fresh = gf.make(out_dir=tmp_path)
+    # ledger_untouched records the ledger at the freeze; the generator reads the ledger as it is now (append-only, grown by the Campaign F windows), so that one
+    # field is compared with the freeze-commit ledger and with the current one separately; every other byte of the manifest must still be regenerated exactly
+    frozen_ledger = git_show(LEDGER, FREEZE)
+    now = (REPO / LEDGER).read_bytes()
+    assert M["ledger_untouched"]["sha256"] == hashlib.sha256(frozen_ledger).hexdigest() and M["ledger_untouched"]["bytes"] == len(frozen_ledger)
+    assert fresh["ledger_untouched"]["sha256"] == hashlib.sha256(now).hexdigest() and fresh["ledger_untouched"]["bytes"] == len(now) and now.startswith(frozen_ledger)
+    assert fresh["ledger_untouched"]["note"] == M["ledger_untouched"]["note"]
+    fresh = dict(fresh, ledger_untouched=M["ledger_untouched"])
     assert json.loads(json.dumps(fresh, sort_keys=True)) == M
     for p in PLANS:
         assert (tmp_path / pathlib.Path(p["spec_path"]).name).read_text().split("\n", 2)[2] == (REPO / p["spec_path"]).read_text().split("\n", 2)[2]
@@ -109,19 +119,37 @@ def test_controller_wrapper_window_script_and_campaign_q_outputs_are_unchanged_a
     old = git_show("docs/QUANTIZATION_EXECUTION_LEDGER.md")
     now = (REPO / "docs/QUANTIZATION_EXECUTION_LEDGER.md").read_bytes()
     assert now.startswith(old), "the ledger was rewritten, not appended to"
-    assert M["ledger_untouched"]["sha256"] == hashlib.sha256(now).hexdigest() and M["ledger_untouched"]["bytes"] == len(now)
+    frozen = git_show(LEDGER, FREEZE)
+    assert M["ledger_untouched"]["sha256"] == hashlib.sha256(frozen).hexdigest() and M["ledger_untouched"]["bytes"] == len(frozen)
+    assert frozen.startswith(old) and now.startswith(frozen), "the ledger at the freeze is a byte prefix of the current ledger (append-only since the freeze)"
     assert not list((REPO / "recipes/foxfire/wildfire/campaign-q").glob("f-*"))
-def test_superseded_v1_authorizations_stay_unusable_and_no_f_plan_matches_any_ledger_authorization():
+def test_superseded_v1_authorizations_stay_unusable_and_no_f_plan_matches_any_ledger_authorization(tmp_path):
     from foxfire_quantize import ledger
     entries = ledger.read_entries(REPO / "docs/QUANTIZATION_EXECUTION_LEDGER.md")
     auths = [e for e in entries if e.get("kind") == "authorization"]
     v1 = [e for e in auths if str(e.get("auth_id", "")).startswith(("aa1a64b5", "d70391e4"))]
     assert {e["auth_id"][:8] for e in v1} == {"aa1a64b5", "d70391e4"}
-    used = {e.get("auth_id") for e in entries if e.get("kind") == "consumption"} | {e.get("authorization") for e in entries if e.get("kind") == "consumption"}
+    cons = [e for e in entries if e.get("kind") == "consumption"]
+    used = {e.get(k) for e in cons for k in ("auth_id", "authorization", "authorization_id")}
     assert not any(e["auth_id"] in used for e in v1), "the superseded authorizations were never consumed and bind no runnable plan"
+    frozen_path = tmp_path / "ledger-at-freeze.md"
+    frozen_path.write_bytes(git_show(LEDGER, FREEZE))
+    frozen_ids = {json.dumps(e, sort_keys=True) for e in ledger.read_entries(frozen_path)}
+    n_frozen = len(ledger.read_entries(frozen_path))
+    assert [json.dumps(e, sort_keys=True) for e in entries[:n_frozen]] == [json.dumps(e, sort_keys=True) for e in ledger.read_entries(frozen_path)]
+    f_ids = {p["experiment_id"] for p in PLANS}
     for p in PLANS:
-        for e in auths:
-            assert e.get("experiment_id") != p["experiment_id"] and e.get("step") != p["authorization_step"] and e.get("plan_sha256") not in (p["plan_sha256_precomputed"], p["spec_sha256"]), (p["experiment_id"], e["auth_id"])
+        for i, e in enumerate(entries):
+            if e.get("kind") != "authorization":
+                continue
+            matches = e.get("experiment_id") == p["experiment_id"] or e.get("step") == p["authorization_step"] or e.get("plan_sha256") in (p["plan_sha256_precomputed"], p["spec_sha256"])
+            if not matches:
+                continue
+            # an authorization matching an F plan exists only because Campaign F ran: it must be recorded after the freeze, bind that plan exactly, and be used at most once
+            assert i >= n_frozen and json.dumps(e, sort_keys=True) not in frozen_ids, (p["experiment_id"], e["auth_id"], "recorded before the freeze")
+            assert e["experiment_id"] == p["experiment_id"] and e["step"] == p["authorization_step"] and e.get("single_use") is True, (p["experiment_id"], e["auth_id"])
+            assert sum(1 for c in cons if c.get("authorization_id") == e["auth_id"]) <= 1, (p["experiment_id"], e["auth_id"], "consumed more than once")
+    assert all(e.get("experiment_id") not in f_ids for e in entries[:n_frozen] if e.get("kind") == "authorization")
     assert M["superseded_v1_authorizations"]["ids"] == ["aa1a64b5", "d70391e4"]
 def test_every_plan_passes_the_cli_conformance_gate_and_the_engine_rules_in_the_facts():
     specs = {p["experiment_id"]: SPECS[p["experiment_id"]] for p in PLANS}

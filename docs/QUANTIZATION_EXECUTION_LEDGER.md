@@ -9117,3 +9117,30 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-05T21:46:29Z"
 }
 ```
+
+## Entry 2026-12-05T22:52:47Z (run)
+
+```json
+{
+  "command": "test-invariant correction (CPU only, no GPU, no engine): tests/wildfire/test_campaign_f.py pre-execution ledger invariants restated for the post-Campaign-F ledger, approved by the owner (2026-12-05)",
+  "duration_s": 0.0,
+  "inputs": {
+    "base_commit_of_change": "56e4141",
+    "freeze_commit": "b87b441",
+    "test_file": {
+      "path": "tests/wildfire/test_campaign_f.py",
+      "sha256": "a533ab3c2563e29678a78c605bf8561f9881b2f6b643f1aa1d841abf763ca42b"
+    }
+  },
+  "kind": "run",
+  "outcome": "test-invariant correction",
+  "outputs": {
+    "change": "three tests asserted the ledger as of the Campaign F freeze (manifest ledger_untouched equal to the current ledger; no ledger authorization matching an F plan). f945ad3 appended the Campaign F windows' authorizations, consumptions and runs, so they failed on d526533. Now: the ledger at b87b441 equals the manifest's ledger_untouched and is a byte prefix of the current ledger (its entries unchanged and first); every authorization matching an F plan is recorded after the freeze, binds that plan's experiment id and step, is single_use, and is consumed at most once; no pre-freeze authorization names an F plan. Every other invariant is unchanged; the v1-unused check now also reads consumption.authorization_id. No existing ledger entry was edited.",
+    "verification": "bash tools/wildfire/run_checks.sh exit 0 before this entry (pytest exit 0, deploy 18/18)"
+  },
+  "revisions": {
+    "python": "3.14 (.venv)"
+  },
+  "timestamp": "2026-12-05T22:52:47Z"
+}
+```
