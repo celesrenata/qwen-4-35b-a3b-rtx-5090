@@ -68,6 +68,11 @@ def parse_stderr(text):
     m = re.search(r"token graph hit path: (\d+) resident experts", text)
     if m:
         r["resident_experts"] = int(m.group(1))
+    m = re.search(r"verify: warning: the device-planned MoE tail is off: (.*)$", text, re.M)
+    r["device_planned_tail_off"] = m.group(1) if m else None
+    launches = {int(t): int(n) for t, n in re.findall(r"captured the (\d+)-token window .*?, (\d+) programmatic dependent launches", text)}
+    if launches:
+        r["window_launches"] = launches
     return r
 
 
@@ -133,7 +138,7 @@ def compare(a, b, a_err=None, b_err=None):
                               if ia is not None else "identical outputs: acceptance is like-for-like")
     if a_err is not None and b_err is not None:
         out["dispatch"] = {k: [a_err.get(k), b_err.get(k)] for k in ("decode_path", "prefill_path", "prefill_chunks", "expert_cache_slots",
-                                                                       "resident_experts", "experts_on_cpu")}
+                                                                       "resident_experts", "experts_on_cpu", "device_planned_tail_off", "window_launches")}
         out["placement_equal"] = all(a_err.get(k) == b_err.get(k) for k in ("prefill_chunks", "expert_cache_slots", "resident_experts", "experts_on_cpu"))
         out["decode_path_equal"] = a_err.get("decode_path") == b_err.get("decode_path")
     return out
@@ -155,6 +160,14 @@ PAIRS = (("corr_ctrl_8K_c256", "corr_up_8K_c256", "control A (53aa09a6) vs UP (b
          ("corr_ctrl_8K_c1024", "corr_gw_8K_c1024", "control A vs GW (patch 0005), 8K prompt, c1024, first 32 tokens"))
 
 
+def forced_stream(directory, name="corr_ctrl_8K_c256"):
+    """The teacher-forcing input of the correctness cells: the run's prompt ids followed by its generated ids (comma separated, as the
+    engine's --tokens-file and the vendored tools read them), and the score position N (the prompt's last index)."""
+    run, _, _ = load_run(directory, name)
+    ids = run["prompt_ids"] + run["output_ids"]
+    return ",".join(str(i) for i in ids), len(run["prompt_ids"]) - 1, len(run["output_ids"])
+
+
 def analyze(directory):
     res = {"schema": 1, "evidence": str(directory), "classes": {
         "first_divergence_index": "measured numerical correctness", "windows": "engine-log claim", "round_bounds": "source-derived"}, "pairs": []}
@@ -169,7 +182,13 @@ def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("evidence_dir")
     ap.add_argument("--out", default=str(ROOT / "results" / "wildfire" / "overdrive2" / "divergence-existing.json"))
+    ap.add_argument("--write-forced", help="write the teacher-forcing ids (control c256 prompt + its 128 generated ids) to this file and print their SHA-256")
     a = ap.parse_args(argv)
+    if a.write_forced:
+        text, score_from, n_new = forced_stream(a.evidence_dir)
+        pathlib.Path(a.write_forced).write_text(text + "\n")
+        print(json.dumps({"file": a.write_forced, "sha256": sha256(a.write_forced), "score_from": score_from, "generated_ids": n_new}))
+        return 0
     res = analyze(a.evidence_dir)
     pathlib.Path(a.out).write_text(json.dumps(res, indent=1) + "\n")
     print(json.dumps({p["label"]: p["first_divergence_index"] for p in res["pairs"]}, indent=1))

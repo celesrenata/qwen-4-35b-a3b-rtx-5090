@@ -4,6 +4,7 @@
                                           revision (pins/upstream.lock head) in scratch git-archive extracts; print the matrix
   upstream_gate.py cells                  write results/wildfire/upstream/gate-cells.json
   upstream_gate.py table                  print the defect table as JSON
+  upstream_gate.py phase2 [--clone DIR]   write results/wildfire/overdrive2/upstream-gate-phase2.json (D1-D7 status, ancestor check, D5 mask source reading)
 `fix-located-api-differs` = fixing commit located and a CPU test for the fix fails to build (or fails) on the old pin and passes on the fixed revision; the defect itself is NOT reproduced (no behavioural failure of the old code). A defect would be verified only if a CPU test fails on the old pin (compile error because the fixed API is absent, or a runtime
 failure) and passes on the fixed revision. `gpu-cell` = fixing commits located (or not) but no CPU reproduction; qualified only by a
 GPU cell. `not-reproducible-cpu` = no fix located and no CPU test."""
@@ -58,6 +59,54 @@ CELLS = [
     {"id": "long-retrieval", "desc": "needle retrieval at 8K/32K context after other sessions ran", "metric": "needle recovered; token-exact vs solo"},
     {"id": "eos", "desc": "EOS inside a speculative window, and --max-new cut; committed vs delivered counters", "metric": "spec_counters reconciliation passes"},
 ]
+
+
+# ---- OVERDRIVE phase 2 (FEAT-001 step 6): D1-D7 resolution. DEFECTS above stays as the phase 1 record; this table adds the phase 2 verdict. ----
+# resolved      = fixing commit(s) in bd262913 AND a CPU test passes on bd262913 for the part that can run on a CPU (never "defect fixed on the GPU")
+# fix-located   = fixing commit(s) located in bd262913; no CPU test reproduces the failure or covers the fix
+# gpu-cell      = qualified only by a GPU cell (cells are FEAT-002 server cells and the FEAT-001 correctness cells)
+# Every status is an evidence label, not a claim that the defect is absent on the GPU.
+PHASE2 = {
+    "D1-checkpoint-restore": {"status": "resolved-cpu", "evidence_class": "compiled + CPU-tested", "cells": ["cache-reuse", "seq-long-then-short"],
+                              "note": "fixing commit 51303567 is an ancestor of bd262913; prompt_parts_test (fixed API) passes on bd262913 (phase 1 matrix) and runs in basalt-upstream-cpu-tests; the GPU restore path is covered by cache-reuse"},
+    "D2-shared-prefix-reuse": {"status": "resolved-cpu", "evidence_class": "compiled + CPU-tested", "cells": ["cache-reuse"],
+                               "note": "fixing commit c97d9d66 is an ancestor of bd262913; same CPU test; a reuse/latency defect, not corruption"},
+    "D4-kv-differing-lengths": {"status": "gpu-cell", "evidence_class": "source-derived", "cells": ["seq-long-then-short", "seq-short-then-long", "six-sessions", "cancel-slot-reuse", "reused-slot-ple-1349"],
+                                "note": "all four candidate commits are ancestors of bd262913; 5fddcd97 is PR 1349 (PLE window cleared in zero_slot before solo_leave), whose scenario (solo decode then batched prefill on a reused slot, PLE state token-exact against a fresh slot) is added as cell reused-slot-ple-1349 for FEAT-002"},
+    "D5-windowed-causal-mask": {"status": "fix-located", "evidence_class": "source-derived", "cells": ["long-retrieval", "seq-long-then-short"],
+                                "note": "phase 1 found nothing by message. Reading gqa_attn.cu: the kernels' row_lo/row_hi are unchanged since 53aa09a6 and implement [max(min_pos, pos0+t-window+1), pos0+t+1) for causal rows; the host gqa_window_attn_segs changed from causal = 0 to causal = g.causal (and block = g.block && !g.causal) in b2c8e9e5/b26f3a34, which only the DFlash 2 drafter sets (src/models/qwen4exp/decode/dflash2.cpp). A numpy reference (mask_reference.py) shows what causal = 0 does to a window of T>1 rows. The MTP path used in every FOXFIRE cell does not call it"},
+    "D6-verify-rows-over-8": {"status": "gpu-cell", "evidence_class": "source-derived", "cells": ["verify-rows-gt8", "spec-rejection", "six-sessions"],
+                              "note": "fixing/related commits all in bd262913; PR 1293 raises the device-planned batch window to 16 rows (dm_rows), but the device-planned tail is off when all experts are resident (engine log), so it needs a not-all-resident cell too"},
+    "D7-indexer-contamination": {"status": "gpu-cell", "evidence_class": "source-derived", "cells": ["six-sessions", "verify-rows-gt8", "long-retrieval"],
+                                 "note": "f16feaf7, 9c970028, 22d2323f, 9c51e137 all in bd262913; qsa_seg_parity and dec_commit_parity are GPU tests (basalt-upstream-cpu-tests only builds them)"},
+}
+
+
+def in_pin(clone, commits, rev=None):
+    """{commit: bool} whether each commit is an ancestor of the pin."""
+    rev = rev or ud.parse_lock((ROOT / "pins" / "upstream.lock").read_text())["head"]
+    return {c: subprocess.run(["git", "-C", str(clone), "merge-base", "--is-ancestor", c, rev], capture_output=True).returncode == 0 for c in commits}
+
+
+def mask_source_facts(clone, rev):
+    """The D5 index math as written at `rev` (source reading): row_hi/row_lo bodies and the host causal/block assignments."""
+    import re
+    text = subprocess.run(["git", "-C", str(clone), "show", f"{rev}:src/kernels/cuda/gqa_attn.cu"], capture_output=True, text=True, check=True).stdout
+    hi = re.search(r"int64_t row_hi\(const Range& r, int t\) \{\s*return (.*?);", text, re.S).group(1)
+    lo = re.search(r"int64_t row_lo\(const Range& r, int t\) \{\s*return (.*?);", text, re.S).group(1)
+    return {"row_hi": " ".join(hi.split()), "row_lo": " ".join(lo.split()),
+            "host_causal": re.findall(r"r\.causal = (.*?);", text), "host_block": re.findall(r"r\.block = (.*?);", text)}
+
+
+def phase2_table(clone):
+    pin = ud.parse_lock((ROOT / "pins" / "upstream.lock").read_text())["head"]
+    rows = []
+    for d in DEFECTS:
+        p2 = PHASE2[d["id"]]
+        rows.append({"id": d["id"], "phase1_status": d["status"], "commits": d["commits"], "in_bd262913": in_pin(clone, d["commits"], pin),
+                     **p2})
+    return {"pin": pin, "evidence": "git merge-base --is-ancestor in the upstream clone; statuses defined at PHASE2", "defects": rows,
+            "d5_source": {"control_53aa09a6": mask_source_facts(clone, "53aa09a6"), "pin_bd262913": mask_source_facts(clone, pin)}}
 
 
 def main_clone():
@@ -121,6 +170,14 @@ def main(argv):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(cells_json(), indent=1) + "\n")
         print(p)
+        return 0
+    if cmd == "phase2":
+        clone = pathlib.Path(argv[argv.index("--clone") + 1]) if "--clone" in argv else main_clone()
+        t = phase2_table(clone)
+        out = ROOT / "results" / "wildfire" / "overdrive2" / "upstream-gate-phase2.json"
+        out.write_text(json.dumps(t, indent=1) + "\n")
+        for r in t["defects"]:
+            print(f"{r['id']:<28}{r['status']:<14}{'all in pin' if all(r['in_bd262913'].values()) else 'NOT all in pin'}  cells: {', '.join(r['cells'])}")
         return 0
     if cmd == "matrix":
         clone = pathlib.Path(argv[argv.index("--clone") + 1]) if "--clone" in argv else main_clone()
