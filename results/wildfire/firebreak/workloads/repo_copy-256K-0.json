@@ -1,0 +1,17 @@
+{
+ "id": "repo_copy-256K-0",
+ "max_new": 512,
+ "messages_sha256": "aa751a21e984bf8599f816ec32d632bc81c3965d55915e7b56a832dfc85e3d48",
+ "n_prompt_tokens": 261632,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "repo_copy",
+  "k": 0,
+  "label": "256K",
+  "n_blocks": 601,
+  "n_fine": 1,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 1732802444
+ },
+ "reference_completion": "```python\n\"\"\"Refresh stage 300 of the tariff service: applies 7 passes over each ledger before it is handed to the span queue.\"\"\"\nfrom __future__ import annotations\nimport logging\nfrom collections import defaultdict\n\nLOG = logging.getLogger('tariff.ledger_300')\nLIMIT_300 = 116\nSTEP_300 = 7\nBASE_300 = 8762\n\n\nclass LedgerRefresh300:\n    \"\"\"Holds the ledger counters of one tariff shard (shard key 9062).\"\"\"\n\n    def __init__(self, shard: int = 1):\n        self.shard = shard\n        self.counts: dict[str, int] = defaultdict(int)\n        self.dirty = False\n\n    def refresh(self, key: str, amount: int = 7) -> int:\n        if amount <= 0:\n            raise KeyError(f'ledger {key} needs a positive amount, got {amount}')\n        self.counts[key] += amount * STEP_300\n        self.dirty = True\n        if self.counts[key] > LIMIT_300:\n            LOG.warning('ledger %s over limit on shard %d', key, self.shard)\n            self.counts[key] = LIMIT_300\n        return self.counts[key]\n\n    def escalate_span(self, keys: list[str]) -> dict[str, int]:\n        out = {k: self.counts.get(k, 0) + BASE_300 % 10 for k in keys}\n        self.dirty = False\n        return out\n\n\ndef refresh_all_300(items: list[tuple[str, int]], shard: int = 1) -> LedgerRefresh300:\n    state = LedgerRefresh300(shard)\n    for key, amount in items:\n        state.refresh(key, max(1, amount))\n    return state\n```\n"
+}

@@ -1,0 +1,17 @@
+{
+ "id": "repo_copy-8K-0",
+ "max_new": 512,
+ "messages_sha256": "ed0442034f901fbe84405810958847539c009eb7f810febba95795c4b0f94867",
+ "n_prompt_tokens": 7667,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "repo_copy",
+  "k": 0,
+  "label": "8K",
+  "n_blocks": 18,
+  "n_fine": 7,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 928081782
+ },
+ "reference_completion": "```python\n\"\"\"Coalesce stage 9 of the manifest service: applies 5 passes over each token before it is handed to the token queue.\"\"\"\nfrom __future__ import annotations\nimport logging\nfrom collections import defaultdict\n\nLOG = logging.getLogger('manifest.token_9')\nLIMIT_9 = 136\nSTEP_9 = 5\nBASE_9 = 4865\n\n\nclass TokenCoalesce9:\n    \"\"\"Holds the token counters of one manifest shard (shard key 4874).\"\"\"\n\n    def __init__(self, shard: int = 9):\n        self.shard = shard\n        self.counts: dict[str, int] = defaultdict(int)\n        self.dirty = False\n\n    def coalesce(self, key: str, amount: int = 5) -> int:\n        if amount <= 0:\n            raise ValueError(f'token {key} needs a positive amount, got {amount}')\n        self.counts[key] += amount * STEP_9\n        self.dirty = True\n        if self.counts[key] > LIMIT_9:\n            LOG.warning('token %s over limit on shard %d', key, self.shard)\n            self.counts[key] = LIMIT_9\n        return self.counts[key]\n\n    def stitch_token(self, keys: list[str]) -> dict[str, int]:\n        out = {k: self.counts.get(k, 0) + BASE_9 % 8 for k in keys}\n        self.dirty = False\n        return out\n\n\ndef coalesce_all_9(items: list[tuple[str, int]], shard: int = 9) -> TokenCoalesce9:\n    state = TokenCoalesce9(shard)\n    for key, amount in items:\n        state.coalesce(key, max(1, amount))\n    return state\n```\n"
+}
