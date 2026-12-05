@@ -73,3 +73,6 @@ Per request (server log): short prompts 300 t/s at spec 0 and 395–453 t/s with
 2. Speculation is worth 1.8–2.0x committed tokens per GPU ms in upstream server mode on this mixed workload; deeper MTP (4, 8) adds only 3–8% over depth 2. Width cost is shallow up to 4 (+37% over width 1) and doubles by 8.
 3. DFlash2 is blocked on its 1.7% acceptance and the missing BF16 arm; fix the integration on the CPU side first.
 4. A non-copy-heavy long-context speculation workload is still missing.
+
+## Correction (FIREBREAK, from source; see docs/FIREBREAK_DFLASH2_RECOVERY.md)
+Section 4 is superseded in two points. (1) The Campaign Q DFlash2 arms **never drafted with DFlash2**: `basalt generate`'s speculation loop is MTP-only and fills the block-drafter slots with token 0, so the 25 accepted proposals were prompt lookup's (0 of 1,386 non-lookup proposals accepted). The 1.7% is therefore not a DFlash2 acceptance rate, and no conclusion about the drafter, the pack or feature extraction follows from it. (2) The "BF16" arm ran NVFP4 because the engine default of `--dflash2-weights` is `nvfp4` (`options.hpp:87`, upstream `a904ebd2`), not `bf16` as docs/DFLASH2_INTEGRATION.md stated, and that cell passed no flag. The R0D drafter section is byte-equal to the pinned checkpoint (81/81 tensors).
