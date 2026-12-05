@@ -50,6 +50,11 @@
       engineUpstream135 = mk { cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; pname = "basalt-qwen4-upstream-assimilation-cuda135"; };
       # OVERDRIVE phase 2 FEAT-001: UP + patch 0011 (opt-in BASALT_QWEN4_DIAG_DISABLE=hc,mid, unset: dispatches as UP) for the token-20 localization cells
       engineUpstreamDiag = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-diag; pname = "basalt-qwen4-upstream-diag"; };
+      # OVERDRIVE phase 2 FEAT-007: HAWKEYE allocation report (0006), Four Over Six KV writer (0010, opt-in BASALT_QWEN4_KV_F6=off|k|v|kv) and both together
+      # (the interaction build). Each is UP's source plus its own series file; unset env dispatches as UP. Compiled on gremlin-1, never run on a GPU.
+      engineUpstreamKvReport = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-kvreport; pname = "basalt-qwen4-upstream-kvreport"; jobs = fastJobs; };
+      engineUpstreamF6 = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-f6; pname = "basalt-qwen4-upstream-f6"; jobs = fastJobs; };
+      engineUpstreamKv = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-kv; pname = "basalt-qwen4-upstream-kv"; jobs = fastJobs; };
       # OVERDRIVE phase 2 FEAT-001 step 6: the upstream tree with its tests (builds the parity programs, runs `ctest -L cpu` in the check phase; no GPU)
       engineUpstreamCpuTests = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; withTests = true; pname = "basalt-qwen4-upstream-cpu-tests"; };
       # OVERDRIVE phase 2 FEAT-006 (step 3): the isolated real-shape kernel replay programs for Nsight Compute (docs/NCU_REDESIGN.md). The upstream tree with
@@ -94,6 +99,9 @@
         basalt-upstream-cuda135 = engineUpstream135;
         basalt-upstream-diag = engineUpstreamDiag;
         basalt-upstream-cpu-tests = engineUpstreamCpuTests;
+        basalt-upstream-kvreport = engineUpstreamKvReport;
+        basalt-upstream-f6 = engineUpstreamF6;
+        basalt-upstream-kv = engineUpstreamKv;
         basalt-ncu-replay = engineNcuReplay;
         basalt-ghostwire-candidate = engineGhostwire;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
