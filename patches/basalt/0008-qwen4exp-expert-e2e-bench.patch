@@ -1,8 +1,8 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 0d280e9..3ba1923 100644
+index 0d280e9..55541cb 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -1559,6 +1559,11 @@ add_executable(hc8_parity tests/models/qwen4exp/kernels/hc8_parity.cpp)
+@@ -1559,6 +1559,13 @@ add_executable(hc8_parity tests/models/qwen4exp/kernels/hc8_parity.cpp)
  target_include_directories(hc8_parity PRIVATE ${_gpu_include_directories})
  target_link_libraries(hc8_parity PRIVATE model_qwen4exp_prefill model_qwen4exp_kernels ${_gpu_runtime_target})
  basalt_gpu_test(NAME hc8_parity COMMAND hc8_parity)
@@ -10,6 +10,8 @@ index 0d280e9..3ba1923 100644
 +# GPU, reads the R0 pack's experts section; not a ctest: it is run by hand in an authorized window, see docs/TENSORFIRE_E2E_PLAN.md)
 +add_executable(qwen4exp_expert_e2e_bench tests/models/qwen4exp/prefill/expert_e2e_bench.cu)
 +target_include_directories(qwen4exp_expert_e2e_bench PRIVATE ${_gpu_include_directories})
++# arm 4 issues mma.kind::mxf4nvf4.block_scale: sm_120a only (as prefill_fp4 and window_gemm)
++set_target_properties(qwen4exp_expert_e2e_bench PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
 +target_link_libraries(qwen4exp_expert_e2e_bench PRIVATE model_qwen4exp_prefill model_qwen4exp_kernels ${_gpu_runtime_target})
  # native_expert_grouped's group stride and fused SwiGLU + q8_1, bitwise vs the separate launches (GPU, synthetic,
  # no model; --bench adds timings of a window's calls in a graph)
