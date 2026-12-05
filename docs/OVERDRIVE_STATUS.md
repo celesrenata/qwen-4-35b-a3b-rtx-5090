@@ -21,7 +21,7 @@ Branch `overdrive` of worktree `.worktrees/overdrive`, base `174cb7e`. Evidence 
 
 ## Amendment 01 reporting items
 - **Upstream delta and patch reconciliation:** `docs/UPSTREAM_ASSIMILATION.md` (178 commits in `53aa09a6..bd262913`, 87 in qwen4exp/spec/serve). 0001 superseded, 0002 conflicts (upstream renders the Qwen4 encoder), 0003 and 0004 apply cleanly.
-- **Verified defects:** D1 and D2 verified-fixed at API level only. D4, D6, D7 are GPU cells; D5 not reproducible on CPU. Cells in `results/wildfire/upstream/gate-cells.json`, not run.
+- **Fixing commits located; no defect reproduced on the old pin:** D1 and D2 (API differs on the old pin, no behavioural failure shown). D4, D6, D7 are GPU cells; D5 not reproducible on CPU. Cells in `results/wildfire/upstream/gate-cells.json`, not run.
 - **Superseded implementations:** 0001 (F32 PLE scale), 0002 in intent, the custom HC-2 port.
 - **Remaining optimizations:** ghostwire (patch 0005), spectre counters (0004), native FP4 prefill threshold (0003), chunk size choice, round-boundary idle, TENSORFIRE decode experts.
 - **Build identity:** see return 11.

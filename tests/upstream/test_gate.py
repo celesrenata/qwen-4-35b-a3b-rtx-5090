@@ -1,4 +1,4 @@
-"""Correctness gate: the defect table is consistent, and every verified-fixed defect is distinguished (old pin vs fixed revision)
+"""Correctness gate: the defect table is consistent, and every fix-located-api-differs defect (fixing commit located, API differs on old pin, defect not reproduced) is distinguished (old pin vs fixed revision)
 by a CPU test that fails on the old pin and passes on the fixed one. Needs the local upstream clone and a C++ compiler."""
 import json
 import pathlib
@@ -18,8 +18,8 @@ needs_clone = pytest.mark.skipif(not (CLONE / ".git").exists() or not shutil.whi
 
 def test_every_defect_has_status_and_evidence():
     for d in ug.DEFECTS:
-        assert d["status"] in ("verified-fixed", "not-reproducible-cpu", "gpu-cell"), d["id"]
-        if d["status"] == "verified-fixed":
+        assert d["status"] in ("fix-located-api-differs", "not-reproducible-cpu", "gpu-cell"), d["id"]
+        if d["status"] == "fix-located-api-differs":
             assert d["commits"] and d["cpu_test"] in ug.CPU_TESTS, d["id"]
         else:
             assert d["cpu_test"] is None and d.get("cells"), d["id"]
@@ -45,7 +45,7 @@ def test_committed_gate_cells_equal_generated():
 def test_old_pin_fails_and_fixed_passes_for_every_verified_fixed_defect():
     m = ug.matrix(CLONE)
     for d in ug.DEFECTS:
-        if d["status"] == "verified-fixed":
+        if d["status"] == "fix-located-api-differs":
             r = m[d["cpu_test"]]
             assert r["old"] in ("compile-fail", "fail"), (d["id"], r)
             assert r["fixed"] == "pass", (d["id"], r)
