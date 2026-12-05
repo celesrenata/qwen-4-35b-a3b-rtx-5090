@@ -13,7 +13,7 @@ Cell families (every one is a comparison cell and declares the PR 1337 controls)
          the vendored PR 1292 forced_score_agreement metrics): "spec off" = windows of 1 token (ppl_t=1), "spec on" = windows of 4 (ppl_t=4,
          the speculation window width). Within an engine the two must agree within the noise bound (window width invariance).
   pf-*   prefill-only state: the distribution after the identical prompt (first generated token's top-20) at both chunk sizes.
-  sw-*   UPDIAG (series.upstream-diag, BASALT_QWEN4_DIAG_DISABLE) with the fused hyper-connection read and/or the mid chain turned off, same
+  *-updiag-*   UPDIAG (series.upstream-diag, BASALT_QWEN4_DIAG_DISABLE) with the fused hyper-connection read and/or the mid chain turned off, same
          inputs: bisects which UP-only fused path moves the first differing index."""
 import argparse
 import json
