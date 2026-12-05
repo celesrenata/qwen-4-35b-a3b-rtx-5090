@@ -546,8 +546,9 @@ def render_request(m: dict, manifest_sha: str) -> str:
     for w in wins:
         o.append(f"Window {w['index']} (`{', '.join(w['plans'])}`) at its full worst case needs {w['core_worst_case_admission_s']:,} s of the {w['cap_s']:,} s cap (slack {w['core_slack_s']:,} s); run root `{w['run_root']}`; expected about {w['expected_s']:,} s. "
                  "A plan whose full admission budget no longer fits is not started and its authorization stays unconsumed.")
-    o += ["", f"Step model: {b['estimate']}. Every step carries workload-identity assertions (prompt ids hash and token count, requested and generated tokens, end reason, speculation configuration, verify width where applicable); "
-          "a cell whose run does not match its declared workload is `invalid_workload` and excluded from every performance number. Every comparison cell names its same-window control and the four PR 1337 controls "
+    o += ["", f"Step model: {b['estimate']}. Every step carries workload-identity declarations (prompt ids hash and token count, requested and generated tokens, end reason, speculation configuration, verify width where applicable). "
+          "Enforcement differs by mode: `server_regress` cells compare the declaration with the observed output in the run and fail with exit 3; generate-mode cells have no in-run comparison, and are invalidated after the window by `spectre_reconcile --declare-json`. "
+          "A cell whose run does not match its declared workload is `invalid_workload` and excluded from every performance number. Every comparison cell names its same-window control and the four PR 1337 controls "
           "(expert placement, cache residency, prefill chunking, conversation restore).", "", "### What each plan decides", ""]
     for p in plans:
         o.append(f"- `{p['experiment_id']}` ({p['feat']}): {p['control']}")
