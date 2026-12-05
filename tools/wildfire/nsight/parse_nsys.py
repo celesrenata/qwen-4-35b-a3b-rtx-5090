@@ -88,6 +88,21 @@ def apportion(kernels, key=lambda k: k.name) -> dict[str, float]:
             active.discard(i)
         prev = t
     return out
+def window(tr: Trace, t0: int, t1: int) -> Trace:
+    """The part of a trace whose GPU work (kernels, copies) starts in [t0, t1) and whose host spans (syncs, runtime, NVTX, graph launches) overlap it.
+    Used by gridlock_trace.py to cut one scheduler iteration; nothing is clipped, so a span is attributed whole to the iteration it starts in."""
+    def ov(s):
+        return s.start < t1 and s.end > t0
+    return Trace(kernels=[k for k in tr.kernels if t0 <= k.start < t1], copies=[c for c in tr.copies if t0 <= c.start < t1],
+                 syncs=[s for s in tr.syncs if ov(s)], runtime=[s for s in tr.runtime if ov(s)], nvtx=[s for s in tr.nvtx if ov(s)],
+                 graph_launches=[s for s in tr.graph_launches if t0 <= s.start < t1], missing=list(tr.missing))
+def copy_ns_by_kind(copies) -> dict[str, dict]:
+    """{kind: {bytes, union_ns, n}} of the copies (union of their intervals per kind: overlapping copies are not summed)."""
+    out: dict[str, dict] = {}
+    for kind in sorted({c.kind for c in copies}):
+        cs = [c for c in copies if c.kind == kind]
+        out[kind] = {"bytes": sum(c.bytes for c in cs), "union_ns": union_ns((c.start, c.end) for c in cs), "n": len(cs)}
+    return out
 def gaps(kernels, min_ns: int = 0) -> list[tuple[int, int]]:
     """Idle intervals of the GPU between the first kernel start and the last kernel end (all streams considered)."""
     m = merge((k.start, k.end) for k in kernels)

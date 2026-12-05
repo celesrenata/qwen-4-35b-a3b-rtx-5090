@@ -1,0 +1,107 @@
+{
+ "campaign": "F",
+ "cells": [
+  {
+   "acceptance": [
+    "dump and proposal log are the offline replay input (`dflash2_oracle.py attach-target`, `compare`, `replay-defs`, `shift-scan`; `proposal_analysis.py`); the earliest divergent stage and the proposal-versus-verification class are decided on the CPU, not here"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/f02-dump-short-updf",
+    "--tasks",
+    "co-fizz",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPDF}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--no-capture",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/f02-dump-short-updf/f02-dump-short-updf.draft.log"
+   ],
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "dump directory holds call-0..call-3 each with meta.json, taps_engine.npy and stages_engine/*.npy (patch 0014)",
+    "proposals.jsonl has one JSON line per verified window with source dflash2 (prompt lookup is off: every proposal is the drafter's)"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "same server flags except the stated variable",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPDF",
+   "env": {
+    "BASALT_QWEN4_DFLASH2_DUMP": "${FOXFIRE_RUN_ROOT}/f02-dump-short-updf/dump",
+    "BASALT_QWEN4_DFLASH2_DUMP_DRAFTS": "4",
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/f02-dump-short-updf/proposals.jsonl"
+   },
+   "est_s": 50,
+   "evidence_class": "measured numerical correctness",
+   "feat": "FIREBREAK-F-02",
+   "id": "f02-dump-short-updf",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "feature-capture",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/f02-dump-short-updf/dump"
+   ],
+   "mode": "serve",
+   "plan": "F-02",
+   "server_log": "${RUN}/server",
+   "workload": {
+    "dflash2_weights": "bf16",
+    "drafter": "dflash2",
+    "dump_drafts": 4,
+    "kv": "fp16",
+    "max_context": 8192,
+    "no_capture": true,
+    "prompt_lookup": false,
+    "spec": 8,
+    "task": "co-fizz"
+   },
+   "worst_s": 100
+  }
+ ],
+ "expect": [
+  "--no-capture without --no-pool"
+ ],
+ "failure": "F-02 passed --no-capture without --no-pool; the engine refused and no taps, stages or proposals were written",
+ "kind": "cells",
+ "source": "docs/FIREBREAK_CAMPAIGN_F_RESULTS.md section 2, Repair 2"
+}

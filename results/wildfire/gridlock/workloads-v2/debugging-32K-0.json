@@ -1,0 +1,17 @@
+{
+ "id": "debugging-32K-0",
+ "max_new": 384,
+ "messages_sha256": "2e31a40872c4656db03941903759c7b94c6a68bb233f633969689912a2ad7381",
+ "n_prompt_tokens": 32238,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "debugging",
+  "k": 0,
+  "label": "32K",
+  "n_blocks": 75,
+  "n_fine": 19,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 2639521351
+ },
+ "reference_completion": "A sample whose timestamp falls at or after `hours * 3600` indexes past the end of the list, so `rollup_hourly` raises IndexError instead of ignoring the late sample as the second test expects. The loop never checks the bucket against `hours`, and a negative timestamp would silently wrap to the end of the list in the same way, which is a second hazard in the same line.\n\nFix:\n```python\n    bucket = ts // 3600\n    if 0 <= bucket < hours:\n        out[bucket] += value\n```\n\nRegression test:\n```python\ndef test_regression_rollup_boundary():\n    first = rollup_hourly([(10799, 1), (10800, 1)], 3)\n    assert first == [0, 0, 1]\n    assert sum(first) == 1\n    again = rollup_hourly([], 3)\n    assert again == [0, 0, 0]\n```\n"
+}

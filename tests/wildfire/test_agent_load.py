@@ -99,3 +99,54 @@ def test_cli_writes_report_and_requests(tmp_path):
     rep = json.loads((tmp_path / "report.json").read_text())
     assert rep["cell_status"] == "non_speculative_arm" and rep["agents"] == 6 and rep["aggregate_tok_s"] > 0
     assert json.loads((tmp_path / "requests.json").read_text())
+# ---- GRIDLOCK: server done lines, separated metrics, decode-saturation bursts ----------------------------------------------------------------
+F06_DONE = (pathlib.Path(__file__).parent / "fixtures" / "f06-mtp2-server-done.stdout").read_text()     # Campaign F window 6, f06-agents6-mtp2-up (real lines)
+def test_server_done_lines_parse_with_and_without_the_prefill_rate():
+    d = al.server_done(F06_DONE)
+    assert len(d) == 10
+    assert d[0] == {"slot": 5, "prompt": 15702, "cached": 0, "prefill_s": 4.1, "prefill_tok_s": 3873.0, "generated": 26, "decode_tok_s": 5.2, "acc_pct": 83,
+                    "tokens_per_window": 2.0, "ttft_s": 11.1, "end": "stop"}
+    assert d[2]["prefill_tok_s"] is None and d[2]["generated"] == 363 and d[2]["decode_tok_s"] == 14.9
+    assert al.server_done("[server] s1 done  pp=84/0c 11.3s  tg=105 868.5t/s acc=93% dl=6.6  ttft=11.4s  end=stop\n")[0]["decode_tok_s"] == 868.5
+def test_union_never_sums_overlapping_intervals():
+    assert al.union_s([(0, 10), (5, 15), (20, 25)]) == 20 and al.union_s([]) == 0 and al.union_s([(3, 3)]) == 0
+def rq(agent, t0, t1, stamps, ctok, ptok, key):
+    return dict(mk(agent, t0, t1, stamps, ctok, key=key), prompt_tokens=ptok)
+def test_separated_metrics_keep_wall_decode_active_input_and_server_rates_apart():
+    recs = [rq(0, 10.0, 20.0, [12.0 + i for i in range(8)], 80, 1000, "a"), rq(1, 10.0, 20.0, [12.0 + i for i in range(8)], 80, 2000, "b")]
+    done = [{"slot": 1, "prompt": 2000, "cached": 500, "prefill_s": 1.0, "prefill_tok_s": None, "generated": 80, "decode_tok_s": 9.0, "acc_pct": None,
+             "tokens_per_window": None, "ttft_s": 2.5, "end": "stop"},
+            {"slot": 0, "prompt": 1000, "cached": 0, "prefill_s": 0.5, "prefill_tok_s": None, "generated": 80, "decode_tok_s": 11.0, "acc_pct": None,
+             "tokens_per_window": None, "ttft_s": 1.0, "end": "stop"}]
+    m = al.separated_metrics(recs, done, 10.0, 30.0, 2, {"windows": 10, "mean_ms": {"pre_ms": 2.0}})
+    assert m["output_tokens"] == 160 and m["output_tok_per_wall_s"] == pytest.approx(8.0)
+    assert m["decode_active_s"] == pytest.approx(8.0) and m["output_tok_per_decode_active_s"] == pytest.approx(20.0)     # the two requests overlap: 8 s, not 16 s
+    assert m["input_tokens"] == 2500 and m["input_tok_s"] == pytest.approx(125.0) and m["combined_tok_s"] == pytest.approx(133.0)
+    assert m["server_decode_tok_s"]["n"] == 2 and m["server_decode_tok_s"]["p50"] == 9.0
+    assert sorted([m["queueing_s"]["p50"], m["queueing_s"]["p95"]]) == [0.5, 1.5]
+    assert m["no_request_in_flight_s"] == pytest.approx(10.0) and m["done_unmatched"] == 0 and m["drafting_s"] == pytest.approx(0.02)
+    assert m["prefill_gpu_s"] is None and "nsys" in m["gpu_time_source"]
+    assert al.separated_metrics(recs, [], 10.0, 30.0, 2)["done_unmatched"] == 2
+def test_saturation_window_is_last_first_token_to_first_completion():
+    burst = [rq(0, 0.0, 10.0, [1.0, 5.0, 9.0], 30, 50, "x"), rq(1, 0.0, 8.0, [3.0, 6.0, 7.5], 30, 50, "y")]
+    assert al.saturation_window(burst) == (3.0, 8.0)
+    b = al.burst_metrics(burst, [], 2)
+    assert b["saturation_window_s"] == 5.0 and b["overlap"] == pytest.approx(5.0 / 9.0) and b["done_matched"] == 0
+    assert al.saturation_window([rq(0, 0.0, 2.0, [1.0], 5, 5, "x"), rq(1, 0.0, 9.0, [3.0], 5, 5, "y")]) is None      # one finished before the other started
+def test_burst_requests_are_short_prompt_decode_or_the_f06_mix():
+    d = al.burst_requests("decode", 4, 0, 20260101)
+    assert len(d) == 4 and all(mx == al.DECODE_MAX_NEW and len(m) == 1 for _, m, mx in d)
+    a = al.burst_requests("arrival", 6, 1, 20260101)
+    assert [x[0] for x in a] == [al.agent_schedule(20260101, i)[1]["item"] for i in range(6)]
+    with pytest.raises(ValueError):
+        al.burst_requests("bogus", 1, 0, 1)
+def test_burst_cli_against_the_stub(tmp_path):
+    stub = ChatStub(token_delay=0.001, slots=6)
+    url = stub.start()
+    try:
+        rc = al.main(["--base-url", url, "--out", str(tmp_path), "--burst", "decode", "--levels", "1,2", "--repeats", "1"])
+    finally:
+        stub.stop()
+    rep = json.loads((tmp_path / "report.json").read_text())
+    assert rc == 0 and [b["level"] for b in rep["bursts"]] == [1, 2] and rep["separated"]["output_tokens"] > 0
+    assert len(json.loads((tmp_path / "requests.json").read_text())) == 3

@@ -1,0 +1,17 @@
+{
+ "id": "multi_file_edit-128K-0",
+ "max_new": 384,
+ "messages_sha256": "6542f7cf64aeba754239f9331fa481d474da68ad07524e79f68b8b63b2f3c067",
+ "n_prompt_tokens": 130540,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "multi_file_edit",
+  "k": 0,
+  "label": "128K",
+  "n_blocks": 300,
+  "n_fine": 19,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 2779508007
+ },
+ "reference_completion": "FILE billing/ledger.py\ndef convert_rows(rows, rate):\n    return [LedgerEntry(r.ref, round(r.amount * rate, 2), r.note) for r in rows]\n\n\ndef largest_row(rows):\n    best = None\n    for r in rows:\n        if best is None or r.amount > best.amount:\n            best = r\n    return best\n\n\ndef spread(rows):\n    if len(rows) < 2:\n        return 0.0\n    lo = hi = rows[0].amount\n    for r in rows[1:]:\n        lo = min(lo, r.amount)\n        hi = max(hi, r.amount)\n    return float(hi - lo)\n\n\ndef bucketize(rows, width):\n    counts = {}\n    for r in rows:\n        slot = int(r.amount // width)\n        counts[slot] = counts.get(slot, 0) + 1\n    return {key: counts[key] for key in sorted(counts)}\n\nFILE billing/invoice.py\nfrom billing.ledger import convert_rows\n\n\ndef render_converted(rows, rate, label):\n    moved = convert_rows(rows, rate)\n    parts = [f'{m.ref} -> {m.amount:.2f} {label}' for m in moved]\n    parts.append(f'{len(moved)} rows in {label}')\n    return '; '.join(parts)\n\nFILE billing/export.py\nimport json\n\n\ndef rows_to_json(rows):\n    payload = [{'ref': r.ref, 'amount': r.amount, 'note': r.note} for r in rows]\n    return json.dumps(payload, sort_keys=True)\n"
+}

@@ -277,7 +277,9 @@ def recoverability(prompt_ids: list[int], completion_ids: list[int], n: int, pro
                 covered[j] = True
     return sum(covered) / len(covered)
 # ---------------------------------------------------------------- item list and build
-def item_list() -> list[dict]:
+def item_list(slack: int = 0) -> list[dict]:
+    """slack: the server's CTX_SLACK (tools/wildfire/preflight.py derives it from the engine source). 0 reproduces the FIREBREAK v1 targets (ctx - RESERVE), which left
+    no room for the server's reserve; the corrected v2 items use ctx - RESERVE - slack so that prompt + max_new + slack <= ctx."""
     items = []
     for label in CONTEXTS:
         for cls in CLASSES:
@@ -285,7 +287,7 @@ def item_list() -> list[dict]:
                 continue
             for k in range(VARIANTS[label]):
                 items.append({"id": f"{cls}-{label}-{k}", "cls": cls, "label": label, "k": k, "max_context": CONTEXTS[label], "copy_heavy": cls in COPY_HEAVY,
-                              "scheduled": label != "256K", "max_new": MAX_NEW[cls], "target_tokens": CONTEXTS[label] - RESERVE})
+                              "scheduled": label != "256K", "max_new": MAX_NEW[cls], "target_tokens": CONTEXTS[label] - RESERVE - slack})
     return items
 def fit_blocks(render, target: int, max_iter: int = 10) -> tuple[int, list[int]]:
     """Largest padding n whose prompt has at most `target` tokens, within 0.5 % where the block size allows (proportional steps, then single steps)."""
@@ -332,10 +334,10 @@ def make_encoder(pack, checkpoint, tools_dir):
         def tokenize_segment(self, text, allow_special=False):
             return tok.encode(text, parse_special=allow_special)
     return tok, enc_mod.Qwen4ChatEncoder(Seg()), meta
-def build_all(pack, checkpoint, tools_dir, only=None):
-    tok, enc, meta = make_encoder(pack, checkpoint, tools_dir)
+def build_all(pack, checkpoint, tools_dir, only=None, slack=0, encoder=None):
+    tok, enc, meta = encoder or make_encoder(pack, checkpoint, tools_dir)
     index, ids_out, docs, forced_out = {}, {}, {}, {}
-    for it in item_list():
+    for it in item_list(slack):
         if only and it["id"] not in only:
             continue
         cls, label, k = it["cls"], it["label"], it["k"]
@@ -376,6 +378,32 @@ def write_all(top, ids_out, docs, forced_out, out: pathlib.Path) -> None:
     for iid, forced in forced_out.items():
         (out / top["items"][iid]["forced"]["file"]).write_text(",".join(map(str, forced)) + "\n")
     (out / "workloads.json").write_text(json.dumps(top, indent=1, sort_keys=True) + "\n")
+def over_context(top: dict, slack: int) -> list[str]:
+    """Items whose prompt + max_new + slack exceed their context (the Campaign F F-05a/F-05c failures)."""
+    return sorted(i for i, e in top["items"].items() if e["n_prompt_tokens"] + e["max_new"] + slack > e["max_context"])
+def correct(src: pathlib.Path, out: pathlib.Path, slack: int, pack, checkpoint, tools_dir, encoder=None) -> dict:
+    """The corrected v2 set: every item that does not fit prompt + max_new + slack <= ctx is rebuilt from the same recipe seed and class (same task objective,
+    same reference completion generator) with the slack-aware target; every other item is copied byte-identical. The v1 directory is never written."""
+    import shutil
+    src, out = pathlib.Path(src), pathlib.Path(out)
+    v1 = json.loads((src / "workloads.json").read_text())
+    bad = over_context(v1, slack)
+    top, ids_out, docs, forced_out = build_all(pack, checkpoint, tools_dir, set(bad), slack, encoder) if bad else ({"items": {}}, {}, {}, {})
+    out.mkdir(parents=True, exist_ok=True)
+    for f in sorted(src.iterdir()):
+        stem = f.name.split(".", 1)[0]
+        if f.name != "workloads.json" and stem not in bad and f.is_file():
+            shutil.copyfile(f, out / f.name)
+    index = dict(v1["items"])
+    for iid in bad:
+        old = v1["items"][iid]
+        new = dict(top["items"][iid], corrected_from={"n_prompt_tokens": old["n_prompt_tokens"], "ids_sha256": old["ids_sha256"], "target_tokens": old["target_tokens"],
+                                                       "over_context_by": old["n_prompt_tokens"] + old["max_new"] + slack - old["max_context"]})
+        index[iid] = new
+    v2 = dict(v1, items=index, version=2, ctx_slack=slack, corrected=bad, source_v1=str(src.relative_to(ROOT)) if src.is_absolute() and ROOT in src.parents else str(src),
+              correction_rule="items over prompt + max_new + CTX_SLACK <= max_context are rebuilt with target ctx - reserve - CTX_SLACK from the same recipe seed; every other item is the v1 file unchanged")
+    write_all(v2, ids_out, docs, forced_out, out)
+    return v2
 def render_table(top: dict) -> str:
     """Markdown table of the committed index: one row per class and context, the variants folded into ranges."""
     rows = ["| class | group | context | requests | prompt tokens | max new | reference tokens | pre-run recoverability (4-gram) | 8-gram | scheduled |", "|---|---|---|---|---|---|---|---|---|---|"]
@@ -409,7 +437,18 @@ def main(argv=None) -> int:
     ap.add_argument("--tools", default=str(ROOT / "third_party" / "basalt" / "tools"))
     ap.add_argument("--out", required=True)
     ap.add_argument("--only", nargs="*")
+    ap.add_argument("--correct-from", help="write the corrected v2 set to --out from this v1 directory (only the over-context items are rebuilt)")
+    ap.add_argument("--ctx-slack", type=int, default=0, help="the server's CTX_SLACK (preflight.py slack); 0 is the v1 behaviour")
     a = ap.parse_args(argv)
+    if a.correct_from:
+        v2 = correct(pathlib.Path(a.correct_from), pathlib.Path(a.out), a.ctx_slack, pathlib.Path(a.pack), pathlib.Path(a.checkpoint), pathlib.Path(a.tools))
+        for iid in v2["corrected"]:
+            e = v2["items"][iid]
+            print(f"{iid:26s} {e['corrected_from']['n_prompt_tokens']:7d} -> {e['n_prompt_tokens']:7d} (max_new {e['max_new']}, ctx {e['max_context']})")
+        errs = gate_errors(v2) + [f"{i}: still over context" for i in over_context(v2, a.ctx_slack)]
+        for e in errs:
+            print("GATE:", e)
+        return 1 if errs else 0
     top, ids_out, docs, forced_out = build_all(pathlib.Path(a.pack), pathlib.Path(a.checkpoint), pathlib.Path(a.tools), set(a.only) if a.only else None)
     write_all(top, ids_out, docs, forced_out, pathlib.Path(a.out))
     print(f"{'id':26s} {'prompt':>7s} {'ref':>5s} {'rec4':>6s} {'rec8':>6s} copy sched")

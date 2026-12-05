@@ -1,0 +1,167 @@
+{
+ "campaign": "F",
+ "cells": [
+  {
+   "acceptance": [
+    "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+    "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+   ],
+   "aggregate_groups": {
+    "copy_heavy_table": [
+     "repo_copy"
+    ],
+    "general_coding_score": [
+     "novel_code",
+     "multi_file_edit",
+     "debugging",
+     "tool_selection",
+     "structured_json",
+     "reasoning"
+    ],
+    "rule": "the two groups are reported by separate tables and never share an aggregate (spec_report.build_report)"
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "mtp2",
+    "--label",
+    "32K",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/f05-32k-mtp2-up/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/f05-32k-mtp2-up/f05-32k-mtp2-up.draft.log",
+    "--items",
+    "debugging-32K-0,multi_file_edit-32K-0,novel_code-32K-0,reasoning-32K-0,repo_copy-32K-0,structured_json-32K-0,tool_selection-32K-0",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "mtp",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/f05-32k-mtp2-up/f05-32k-mtp2-up.draft.log"
+   ],
+   "arm": "mtp2",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+    "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+    "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+    "DONE lines matched to the requests in order (done_matched true for every request)",
+    "largest W in the draft log <= 4 (verify width cap from the flags)"
+   ],
+   "comparison": true,
+   "context": "32K",
+   "controls": {
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV fp16",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "est_s": 205,
+   "evidence_class": "qualified performance",
+   "feat": "FIREBREAK-F-05",
+   "id": "f05-32k-mtp2-up",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "measure": {
+    "decode": "completion tokens - 1 over the first-to-last content event span",
+    "gpu_seconds": "server process wall, the denominator of validated tasks per GPU-hour",
+    "ttft": "first content event minus submit"
+   },
+   "mode": "serve",
+   "plan": "F-05b",
+   "workload": {
+    "drafter": "mtp",
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-32K-0": 384,
+     "multi_file_edit-32K-0": 384,
+     "novel_code-32K-0": 512,
+     "reasoning-32K-0": 384,
+     "repo_copy-32K-0": 512,
+     "structured_json-32K-0": 512,
+     "tool_selection-32K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
+     "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
+     "novel_code-32K-0": "2d1aa80c1114ae85b3bcaa331a3bbae453ef506b267b40ff99d190b107e32171",
+     "reasoning-32K-0": "3067f2ea85054bcbc5418e22bf03fc4a9f2aafed19f44ec60f8704a82076b8d1",
+     "repo_copy-32K-0": "0fc4d2b835ffa1407f59a87dfeba7e7d8967c01858970a130349e8976bf7b1ae",
+     "structured_json-32K-0": "fd08946c4fa853492bfe9115c30d2395ba502fb16e1103d2c01d93c7eb707f60",
+     "tool_selection-32K-0": "fda84449c9b346b47d8603eba8ba30942262e91df1703b95f85b9c03f7025f0d"
+    },
+    "prompt_lookup": true,
+    "prompt_tokens": {
+     "debugging-32K-0": 32238,
+     "multi_file_edit-32K-0": 32244,
+     "novel_code-32K-0": 32233,
+     "reasoning-32K-0": 32245,
+     "repo_copy-32K-0": 32246,
+     "structured_json-32K-0": 32241,
+     "tool_selection-32K-0": 32254
+    },
+    "requests": [
+     "debugging-32K-0",
+     "multi_file_edit-32K-0",
+     "novel_code-32K-0",
+     "reasoning-32K-0",
+     "repo_copy-32K-0",
+     "structured_json-32K-0",
+     "tool_selection-32K-0"
+    ],
+    "spec": 2
+   },
+   "worst_s": 410
+  }
+ ],
+ "expect": [
+  "decode rate source",
+  "output token counting not declared"
+ ],
+ "failure": "the benchmark client's decode rate (completion tokens over the first-to-last content event span) reads about 2x high; the server's done lines are the rate",
+ "kind": "cells",
+ "source": "docs/FIREBREAK_CAMPAIGN_F_RESULTS.md section 3"
+}

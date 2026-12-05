@@ -1,0 +1,17 @@
+{
+ "id": "multi_file_edit-8K-1",
+ "max_new": 384,
+ "messages_sha256": "f81fceae7a941220a48f45a24957552df03a47fa3a0529e57d07446f3ab1b27f",
+ "n_prompt_tokens": 7675,
+ "note": "messages are rebuilt with gen_spec_workloads.messages_for(recipe)",
+ "recipe": {
+  "cls": "multi_file_edit",
+  "k": 1,
+  "label": "8K",
+  "n_blocks": 17,
+  "n_fine": 4,
+  "namespace": "firebreak-heldout-v1",
+  "seed": 4021556476
+ },
+ "reference_completion": "FILE stockroom/lots.py\ndef convert_rows(rows, rate):\n    return [StockLot(r.ref, round(r.weight * rate, 2), r.note) for r in rows]\n\n\ndef largest_row(rows):\n    best = None\n    for r in rows:\n        if best is None or r.weight > best.weight:\n            best = r\n    return best\n\n\ndef spread(rows):\n    if len(rows) < 2:\n        return 0.0\n    lo = hi = rows[0].weight\n    for r in rows[1:]:\n        lo = min(lo, r.weight)\n        hi = max(hi, r.weight)\n    return float(hi - lo)\n\n\ndef bucketize(rows, width):\n    counts = {}\n    for r in rows:\n        slot = int(r.weight // width)\n        counts[slot] = counts.get(slot, 0) + 1\n    return {key: counts[key] for key in sorted(counts)}\n\nFILE stockroom/invoice.py\nfrom stockroom.lots import convert_rows\n\n\ndef render_converted(rows, rate, label):\n    moved = convert_rows(rows, rate)\n    parts = [f'{m.ref} -> {m.weight:.2f} {label}' for m in moved]\n    parts.append(f'{len(moved)} rows in {label}')\n    return '; '.join(parts)\n\nFILE stockroom/export.py\nimport json\n\n\ndef rows_to_json(rows):\n    payload = [{'ref': r.ref, 'weight': r.weight, 'note': r.note} for r in rows]\n    return json.dumps(payload, sort_keys=True)\n"
+}

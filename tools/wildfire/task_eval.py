@@ -173,9 +173,11 @@ def _lcg(seed: int):
     while True:
         s = (1103515245 * s + 12345) & 0x7FFFFFFF
         yield s >> 8
-def haystack(approx_tokens: int, depth: float, needle: str, seed: int) -> str:
-    """Deterministic filler sentences (about 12 tokens each) with the needle sentence inserted at `depth` (0..1) of the sentence list."""
-    n = max(1, approx_tokens // 12)
+def haystack(approx_tokens: int, depth: float, needle: str, seed: int, sentences: int | None = None) -> str:
+    """Deterministic filler sentences with the needle sentence inserted at `depth` (0..1) of the sentence list. v1 assumed about 12 tokens a sentence
+    (`approx_tokens // 12` sentences); the real encoder gives about 24, so v1's "32K" prompts are 64.8K tokens. `sentences` (the v2 tasks) is the count fitted with the
+    authoritative encoder (fit_sentences); the filler of the first n sentences is the same for any n with one seed."""
+    n = sentences if sentences is not None else max(1, approx_tokens // 12)
     g = _lcg(seed)
     sents = [f"Note {i}: the {_WORDS[next(g) % 16]} {_WORDS[next(g) % 16]} log recorded {next(g) % 900 + 100} readings near the {_WORDS[next(g) % 16]} station." for i in range(n)]
     sents.insert(min(n, int(n * depth)), needle)
@@ -229,11 +231,47 @@ def retrieval_tasks() -> list[dict]:
         out.append({"id": tid, "kind": "retrieval", "approx_prompt_tokens": toks, "depth": depth, "seed": seed, "answer": code,
                     "haystack_sha256_input": f"{toks}:{depth}:{seed}", "needle": needle, "station": station})
     return out
+# FOXFIRE v2 retrieval: the same needles, answers and depths as v1 (seed, depth), with the haystack fitted so the label is the true encoded prompt size:
+# (id, label tokens, depth, seed, sentences); sentences = fit_sentences(authoritative encoder count, label - MAX_NEW["retrieval"] - CTX_SLACK 8) for that seed and depth.
+# tests/wildfire/test_task_eval.py re-derives the counts with the encoder; tools/wildfire/preflight.py checks every request of every cell that uses them.
+RETRIEVAL_SPECS_V2 = [("rt-8k-d25-v2", 8192, 0.25, 1, 352), ("rt-8k-d75-v2", 8192, 0.75, 2, 354), ("rt-32k-d25-v2", 32768, 0.25, 3, 1399), ("rt-32k-d75-v2", 32768, 0.75, 4, 1398)]
+RETRIEVAL_V2_RESERVE = 64 + 8          # MAX_NEW["retrieval"] + CTX_SLACK: the prompt leaves room for the answer and the server's reserve inside the label
+def _retrieval_task(tid, toks, depth, seed, sentences=None):
+    station = _WORDS[seed % 16].capitalize() + f"-{seed + 6}"
+    code = f"{'QRSTV'[seed % 5]}{'XYZWK'[seed % 5]}-{(seed * 7919) % 9000 + 1000}"
+    needle = f"The vault code for station {station} is {code}."
+    t = {"id": tid, "kind": "retrieval", "approx_prompt_tokens": toks, "depth": depth, "seed": seed, "answer": code,
+         "haystack_sha256_input": f"{toks}:{depth}:{seed}" + (f":{sentences}" if sentences is not None else ""), "needle": needle, "station": station}
+    if sentences is not None:
+        t["sentences"] = sentences
+        t["label_tokens"] = toks
+    return t
+def retrieval_tasks_v2() -> list[dict]:
+    return [_retrieval_task(*spec) for spec in RETRIEVAL_SPECS_V2]
+def fit_sentences(count, tid: str, toks: int, depth: float, seed: int, reserve: int = RETRIEVAL_V2_RESERVE) -> tuple[int, int]:
+    """(sentences, prompt tokens): the largest haystack whose rendered chat prompt (count(messages) with the authoritative encoder) is at most toks - reserve."""
+    target = toks - reserve
+    def n_tok(n):
+        return count(messages(_retrieval_task(tid, toks, depth, seed, n)))
+    lo, hi = 1, max(2, target // 8)
+    while n_tok(hi) <= target:
+        hi *= 2
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if n_tok(mid) <= target:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo, n_tok(lo)
 def all_tasks() -> list[dict]:
+    """The 14 graded tasks of FIREBREAK (F-06's agent mix and F-07b are defined over exactly these; never extended)."""
     return STRUCTURED + TOOL_CALLS + CODING + retrieval_tasks()
+def task_by_id(tid: str) -> dict | None:
+    """Any task, v1 or the corrected v2 retrieval tasks."""
+    return next((t for t in all_tasks() + retrieval_tasks_v2() if t["id"] == tid), None)
 def messages(task: dict) -> list[dict]:
     if task["kind"] == "retrieval":
-        body = haystack(task["approx_prompt_tokens"], task["depth"], task["needle"], task["seed"])
+        body = haystack(task["approx_prompt_tokens"], task["depth"], task["needle"], task["seed"], task.get("sentences"))
         q = f"Answer with only the code.\n\n{body}\n\nQuestion: what is the vault code for station {task['station']}?"
         return [{"role": "user", "content": q}]
     if task["kind"] == "tool_call":
@@ -319,7 +357,7 @@ def stream_gaps(base_url: str, msgs: list[dict], max_tokens: int, stop: threadin
         c.close()
     return {"events": len(st), "stamps": st, **latency_stats(gaps(st))}
 def run(base_url: str, out: pathlib.Path, ids: list[str] | None, concurrent: int, settle_s: float = 5.0) -> dict:
-    tasks = [t for t in all_tasks() if not ids or t["id"] in ids]
+    tasks = [t for t in all_tasks() if not ids or t["id"] in ids] + [t for t in retrieval_tasks_v2() if ids and t["id"] in ids]
     out.mkdir(parents=True, exist_ok=True)
     stop, results, bg = threading.Event(), [], []
     for i in range(concurrent):

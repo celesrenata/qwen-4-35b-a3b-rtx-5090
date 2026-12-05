@@ -1,0 +1,107 @@
+{
+ "campaign": "Q",
+ "cells": [
+  {
+   "acceptance": [
+    "decode seconds, committed tokens per round and round duration recorded for validated-tasks-per-GPU-hour inputs; output ids recorded for the coding 8K prompt",
+    "greedy ids compared with df2-r0d-s0-coding8K-up (the same engine's non-speculative output): equal ids = target sampling equivalence holds on this prompt; a first difference is classified by the teacher-forced pair df2-tf-* (numerics) versus a state error, never assumed"
+   ],
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "8",
+    "--drafter",
+    "dflash2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/df2-r0d-d8-coding8K-up/df2-r0d-d8-coding8K-up.draft.log",
+    "--max-new",
+    "256"
+   ],
+   "arm": "d8",
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration): an invalid_workload cell is excluded from every performance number",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "stderr has NO 'basalt mtp: draft layer loaded' line (the engine loads one drafter only: qfn_run.cpp) and the draft log has T > 1 windows",
+    "largest W in the draft log <= 8 (verify width cap from the flags)"
+   ],
+   "comparison": true,
+   "context": "8K",
+   "controls": {
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+   },
+   "drafter": "dflash2",
+   "engine_key": "UP",
+   "est_s": 28.2,
+   "evidence_class": "qualified performance",
+   "feat": "FEAT-003",
+   "group": "depth-coding-8K",
+   "hardware_step_scale": "one cell = one fresh engine process",
+   "id": "df2-r0d-d8-coding8K-up",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "kind": "dflash2-arm",
+   "kv": "fp16",
+   "measure": {
+    "committed_per_round": "accepted + 1 per window (spec_counters), also the `speculation` line tokens per round",
+    "decode": "stdout `decode` seconds and generated ids (baseline_harness parse)",
+    "drafting_latency": "draft log pre_ms (the drafter runs before the window); no engine line prints Dflash2Drafter::ms_draft (report.cpp prints the MTP only): pre_ms is the only runtime figure",
+    "gpu_seconds": "wall of the engine process, the denominator of validated tasks per GPU-hour",
+    "round_duration_ms": "draft log W lines: pre + window + post ms per round (spec_counters.parse_draft_log)",
+    "throughput_requirement": {
+     "committed_per_round_for_412_tok_s": 2.068,
+     "committed_per_round_for_600_tok_s": 3.012,
+     "note": "throughput requirements (owner amendment), not predictions: tokens/s = committed per round / round seconds",
+     "round_ms": 5.02
+    },
+    "verify_width_cost": "window ms by W from the draft log (the window cost at widths 2..8)",
+    "vram": "nvidia-smi memory.used at 1 Hz (the .gpu.jsonl sampler of Campaign O) and the engine's load VRAM lines (experts, drafter, KV)"
+   },
+   "mode": "generate",
+   "pack": "r0d",
+   "prompt_lookup": true,
+   "verify_width_cap": 8,
+   "workload": {
+    "drafter": "dflash2",
+    "end": "length",
+    "generated_tokens": 256,
+    "max_tokens": 256,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_lookup": true,
+    "prompt_tokens": 7663,
+    "spec": 8
+   },
+   "workload_class": "coding",
+   "worst_s": 110
+  }
+ ],
+ "expect": [
+  "must name --dflash2-weights",
+  "generate mode never drafts with DFlash2"
+ ],
+ "failure": "the 'BF16' DFlash2 arm named no --dflash2-weights (the engine default is nvfp4) and ran in generate mode, which never drafts with the block drafter",
+ "kind": "cells",
+ "source": "docs/FIREBREAK_DFLASH2_RECOVERY.md section 1; docs/OVERDRIVE_CAMPAIGN_Q2_RESULTS.md (superseding note)"
+}

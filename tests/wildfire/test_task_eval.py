@@ -207,3 +207,37 @@ def test_run_posts_chat_requests_grades_them_and_measures_concurrent_stream_gaps
     assert rep["grade"]["passed"] == rep["grade"]["n"] == 4
     assert [s["events"] for s in rep["concurrent_decode"]["latency_ms"]] == [3, 3]
     assert (tmp_path / "outputs.json").exists() and json.loads((tmp_path / "report.json").read_text())["grade"]["n"] == 4
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+# ---- FOXFIRE v2 retrieval: true size labels, same needles, answers and depths; the 14-task set and F-06 mix are unchanged -------------------------------------
+def test_v2_retrieval_keeps_needle_answer_and_depth_and_is_not_in_the_frozen_task_set():
+    v1 = {t["id"]: t for t in te.retrieval_tasks()}
+    v2 = te.retrieval_tasks_v2()
+    assert [t["id"] for t in v2] == [f"{i}-v2" for i in v1] and len(te.all_tasks()) == 14
+    for t in v2:
+        o = v1[t["id"][:-3]]
+        assert (t["answer"], t["needle"], t["depth"], t["seed"], t["station"]) == (o["answer"], o["needle"], o["depth"], o["seed"], o["station"])
+        body = te.haystack(t["approx_prompt_tokens"], t["depth"], t["needle"], t["seed"], t["sentences"])
+        lines = body.split("\n")
+        assert len(lines) == t["sentences"] + 1 and lines.count(t["needle"]) == 1 and body.count(t["answer"]) == 1
+        assert abs(lines.index(t["needle"]) / len(lines) - t["depth"]) < 0.01
+        assert te.check_retrieval(f"The vault code is {t['answer']}.", t)["pass"] and te.task_by_id(t["id"]) == t
+    assert te.task_by_id("rt-32k-d25") == v1["rt-32k-d25"] and te.task_by_id("nope") is None
+def test_fit_sentences_returns_the_largest_haystack_under_the_target():
+    count = lambda msgs: 30 + 24 * msgs[0]["content"].count("\n")          # a toy encoder: 24 tokens a line
+    n, tok = te.fit_sentences(count, "rt-x", 8192, 0.25, 1)
+    assert tok <= 8192 - te.RETRIEVAL_V2_RESERVE < tok + 24
+def test_run_accepts_v2_ids():
+    assert [t["id"] for t in te.all_tasks() if t["id"] in ("rt-8k-d25-v2",)] == []
+    ids = ["rt-8k-d25-v2", "st-person"]
+    picked = [t for t in te.all_tasks() if t["id"] in ids] + [t for t in te.retrieval_tasks_v2() if t["id"] in ids]
+    assert [t["id"] for t in picked] == ["st-person", "rt-8k-d25-v2"]
+@pytest.mark.skipif(not (ROOT / "work" / "packs" / "qwen4-radixark-nvfp4-text.basalt").exists(), reason="pack absent")
+def test_v2_sentence_counts_are_the_fit_with_the_authoritative_encoder():
+    import preflight as pf
+    if not pf.encoder_available():
+        pytest.skip("encoder absent")
+    enc = pf.default_encoder()
+    sub = json.loads((ROOT / "results" / "wildfire" / "gridlock" / "task-subset-v2.json").read_text())
+    for tid, toks, depth, seed, sentences in te.RETRIEVAL_SPECS_V2:
+        n, tok = te.fit_sentences(enc.count, tid, toks, depth, seed)
+        assert n == sentences and tok == sub["prompt_tokens"][tid] and tok + 64 + 8 <= toks

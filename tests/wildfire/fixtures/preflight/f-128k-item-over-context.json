@@ -1,0 +1,143 @@
+{
+ "campaign": "F",
+ "cells": [
+  {
+   "acceptance": [
+    "per-request decode tok/s, TTFT and committed tokens recorded for every request; spec_report.py builds the general coding score from the novel classes only (mean of per-class medians) and reports repo_copy in its own table; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged",
+    "tokens identical to the s0 arm of the same context are NOT required (near-ties); task-level checks are F-07"
+   ],
+   "aggregate_groups": {
+    "copy_heavy_table": [
+     "repo_copy"
+    ],
+    "general_coding_score": [
+     "novel_code",
+     "multi_file_edit",
+     "debugging",
+     "tool_selection",
+     "structured_json",
+     "reasoning"
+    ],
+    "rule": "the two groups are reported by separate tables and never share an aggregate (spec_report.build_report)"
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "s0",
+    "--label",
+    "128K",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/f05-128k-s0-up/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/f05-128k-s0-up/f05-128k-s0-up.draft.log",
+    "--items",
+    "debugging-128K-0,novel_code-128K-0,repo_copy-128K-0",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "131072",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid: usage prompt and completion tokens present, status 200 (a request without usage is excluded from every aggregate, never estimated)",
+    "actual prompt tokens within 3 % of the workload's n_prompt_tokens (else the context label is wrong and the request is excluded)",
+    "workload identity (prompt ids SHA-256, prompt tokens, max tokens, spec configuration, effective verify width) valid for every request: an invalid_workload cell is excluded from every performance number",
+    "DONE lines matched to the requests in order (done_matched true for every request)",
+    "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+   ],
+   "comparison": true,
+   "context": "128K",
+   "controls": {
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "est_s": 260,
+   "evidence_class": "qualified performance",
+   "feat": "FIREBREAK-F-05",
+   "id": "f05-128k-s0-up",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-128K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-128K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-128K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "nvfp4",
+   "measure": {
+    "decode": "completion tokens - 1 over the first-to-last content event span",
+    "gpu_seconds": "server process wall, the denominator of validated tasks per GPU-hour",
+    "ttft": "first content event minus submit"
+   },
+   "mode": "serve",
+   "plan": "F-05c",
+   "workload": {
+    "drafter": null,
+    "kv": "nvfp4",
+    "max_context": 131072,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-128K-0": 384,
+     "novel_code-128K-0": 512,
+     "repo_copy-128K-0": 512
+    },
+    "prompt_ids_sha256": {
+     "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+     "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+     "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
+    },
+    "prompt_lookup": true,
+    "prompt_tokens": {
+     "debugging-128K-0": 130528,
+     "novel_code-128K-0": 130559,
+     "repo_copy-128K-0": 130535
+    },
+    "requests": [
+     "debugging-128K-0",
+     "novel_code-128K-0",
+     "repo_copy-128K-0"
+    ],
+    "spec": 0
+   },
+   "worst_s": 520
+  }
+ ],
+ "expect": [
+  "novel_code-128K-0: over context",
+  "(by 7)"
+ ],
+ "failure": "F-05c: novel_code-128K-0 130,559 + 512 > 131,072 - 8",
+ "kind": "cells",
+ "source": "docs/FIREBREAK_CAMPAIGN_F_RESULTS.md section 3"
+}
