@@ -1,0 +1,906 @@
+{
+ "schema": 1,
+ "feat": "FEAT-006",
+ "run": "never run by this tool; each cell is an independently authorized GPU experiment staged by FEAT-009. No GPU use on this host.",
+ "chain": [
+  "o2-ncu-graph-probe",
+  "o2-ncu-eager-count",
+  "o2-ncu-eager-probe",
+  "o2-ncu-replay-*"
+ ],
+ "decision_rule": "A passes -> B localizes kernels inside the graph; A fails -> go to B. B profiles only the kernels the eager path launches; hc_fused / k_mid / mid-chain helpers are NOT in it (source) so they are always profiled by C. C is the expansion and the preferred final method.",
+ "window_ceiling_s": 2700,
+ "max_step_share": 0.05,
+ "max_plan_share": 0.25,
+ "measured": {
+  "source": "results/overdrive/raw/co-w1-r1 (gitignored; SHA-256 of the files named in docs/NCU_REDESIGN.md): executor-*/result.json step walls, o-03/o-04 engine stderr",
+  "unprofiled_cold_step_wall_s": 18.7,
+  "unprofiled_warm_step_wall_s": 7.88,
+  "ncu_prefill_tok_per_s": 231.5,
+  "ncu_prefill_8K_tok_per_s": 279.1,
+  "o03_killed_after_s": 80.0,
+  "o04_killed_after_s": 170.0,
+  "decode_round_period_us_median": 4555.7,
+  "decode_rounds_in_window": 19
+ },
+ "stated_not_measured": {
+  "ncu_per_launch_upper_s": 3.0,
+  "ncu_fixed_upper_s": 20.0,
+  "parity_program_upper_s": 30.0,
+  "graph_launch_upper_s": 3.0
+ },
+ "cells": [
+  {
+   "id": "o2-ncu-graph-probe",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-graph-probe",
+   "chain_order": 1,
+   "engine_key": "UP",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "none",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-graph-probe/graph_probe",
+    "--graph-profiling",
+    "graph",
+    "--launch-count",
+    "1",
+    "--metrics",
+    "gpu__time_duration.sum",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_1K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--max-new",
+    "2"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_1K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 16.7,
+   "worst_s": 50,
+   "limit_derivation": {
+    "limit_s": 50,
+    "start_s": 18.7,
+    "prefill_under_ncu_s": 3.1,
+    "per_launch_s": 3.0,
+    "launches": 1,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "unprofiled_cold_step_wall_s",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "runtime dispatch",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "the report has at least one profiled workload whose name is a graph (ncu_graph_probe.ncu-rep, tools/wildfire/nsight/parse_ncu.py)",
+    "unprofiled first-token ids equal the same run without ncu (profiling must not change them)"
+   ],
+   "acceptance": [
+    "PASS: a graph workload with gpu__time_duration.sum is reported. Then the chain goes to B only to localize kernels inside the graph; cache-control is none because a graph is one workload (no per-kernel flush)",
+    "FAIL (limit hit or zero workloads): graph profiling does not work for this graph (PDL / persistent kernels / side streams): record it and continue with B",
+    "ncu durations are instrumented, never production timings"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-graph-probe/graph_probe.ncu-rep"
+   ],
+   "profiled_launches": 1,
+   "cache_control": "none",
+   "graph_profiling": "graph"
+  },
+  {
+   "id": "o2-ncu-eager-count",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-eager-probe",
+   "chain_order": 2,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "${FOXFIRE_NSYS_BIN}",
+    "profile",
+    "--trace=cuda,nvtx",
+    "--sample=none",
+    "--cpuctxsw=none",
+    "--duration=60",
+    "--force-overwrite=true",
+    "--export=sqlite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-eager-count/eager_count",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_1K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--no-capture",
+    "--no-pool",
+    "--max-new",
+    "2"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_1K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 36.7,
+   "worst_s": 110,
+   "limit_derivation": {
+    "limit_s": 110,
+    "start_s": 18.7,
+    "prefill_under_ncu_s": 3.1,
+    "per_launch_s": 3.0,
+    "launches": 0,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s) then x1.5 + 30 s for nsys",
+    "inputs": {
+     "measured": [
+      "unprofiled_cold_step_wall_s",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "runtime dispatch",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "the sqlite is parsed by tools/wildfire/nsight/parse_nsys.py: kernel names and launch order of the eager path, and whether NVTX rows exist (domain basalt)",
+    "kernel names are compared with the UP graph trace results/overdrive/nsys/nsys_up_dec8K.json; hc_fused_kernel and k_mid are expected ABSENT (source: only the verify and draft graphs call hc_fused_read / mid_chain)"
+   ],
+   "acceptance": [
+    "the output of this cell sets o2-ncu-eager-probe's selector: NVTX rows present -> --nvtx-include basalt@decode_window]; absent -> --launch-skip N computed from the first matching launch order",
+    "--no-capture needs --no-pool (the engine refuses otherwise): the run omits the routed experts, so it is a different model and a GPU-only floor, not the production decode; no numerical or performance claim about the production path follows from it"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-eager-count/eager_count.sqlite"
+   ],
+   "supplies": "NCU_EAGER_SELECTOR"
+  },
+  {
+   "id": "o2-ncu-eager-probe",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-eager-probe",
+   "chain_order": 3,
+   "engine_key": "UP",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-eager-probe/eager_probe",
+    "--nvtx",
+    "--nvtx-include",
+    "basalt@decode_window]",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_1K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--no-capture",
+    "--no-pool",
+    "--max-new",
+    "2"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_1K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 18.7,
+    "prefill_under_ncu_s": 3.1,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "unprofiled_cold_step_wall_s",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "runtime dispatch",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches, kernel names listed and classified present / not_collected / not_applicable (parse_ncu)",
+    "the profiled kernel names are a subset of the names of o2-ncu-eager-count"
+   ],
+   "acceptance": [
+    "PASS only for the kernels the eager path launches; kernels absent from the eager path are reported 'needs C', never inferred",
+    "if o2-ncu-eager-count shows no NVTX rows the staging step replaces --nvtx/--nvtx-include by --launch-skip N (a counted value) before freezing",
+    "cache-control all: weights are cold per layer in decode"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-eager-probe/eager_probe.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "selector_pending": "NCU_EAGER_SELECTOR"
+  },
+  {
+   "id": "o2-ncu-replay-hc_fused",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-kernel-replay",
+   "chain_order": 4,
+   "engine_key": "NCUREPLAY",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/hc_fused",
+    "--kernel-name",
+    "regex:hc_fused_kernel",
+    "--kernel-name-base",
+    "function",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_ROOT_NCUREPLAY}/bin/ncu_replay_hc_fused_parity",
+    "3",
+    "1",
+    "8",
+    "--check-only"
+   ],
+   "inputs": [],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 30.0,
+    "prefill_under_ncu_s": 0.0,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "none (no process of this kind was ever run)",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s",
+      "parity_program_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "compiled",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+    "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+   ],
+   "acceptance": [
+    "target: hc_fused_kernel<2,false>: 81 launches per round",
+    "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+    "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/hc_fused.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "needs_engine_state": false
+  },
+  {
+   "id": "o2-ncu-replay-k_mid",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-kernel-replay",
+   "chain_order": 5,
+   "engine_key": "NCUREPLAY",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/k_mid",
+    "--kernel-name",
+    "regex:k_mid",
+    "--kernel-name-base",
+    "function",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_ROOT_NCUREPLAY}/bin/ncu_replay_mid_chain_parity",
+    "3"
+   ],
+   "inputs": [],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 30.0,
+    "prefill_under_ncu_s": 0.0,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "none (no process of this kind was ever run)",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s",
+      "parity_program_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "compiled",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+    "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+   ],
+   "acceptance": [
+    "target: mkmid_a3b::k_mid<2,14,14,14>: 30 launches per round",
+    "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+    "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/k_mid.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "needs_engine_state": false
+  },
+  {
+   "id": "o2-ncu-replay-native_grouped",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-kernel-replay",
+   "chain_order": 6,
+   "engine_key": "NCUREPLAY",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/native_grouped",
+    "--kernel-name",
+    "regex:native_gu_multi_kernel|native_down_sub8_kernel",
+    "--kernel-name-base",
+    "function",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_ROOT_NCUREPLAY}/bin/ncu_replay_native_grouped_parity",
+    "--bench"
+   ],
+   "inputs": [],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 30.0,
+    "prefill_under_ncu_s": 0.0,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "none (no process of this kind was ever run)",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s",
+      "parity_program_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "compiled",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+    "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+   ],
+   "acceptance": [
+    "target: native_gu_multi_kernel<40>, native_down_sub8_kernel<40>: 40 launches per round each",
+    "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+    "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/native_grouped.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "needs_engine_state": false
+  },
+  {
+   "id": "o2-ncu-replay-dense_tc",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-kernel-replay",
+   "chain_order": 7,
+   "engine_key": "NCUREPLAY",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/dense_tc",
+    "--kernel-name",
+    "regex:dense_tc_one_kernel|dense_tc_tile_kernel",
+    "--kernel-name-base",
+    "function",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_ROOT_NCUREPLAY}/bin/ncu_replay_dense_tc_parity",
+    "--bench-only"
+   ],
+   "inputs": [],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 30.0,
+    "prefill_under_ncu_s": 0.0,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "none (no process of this kind was ever run)",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s",
+      "parity_program_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "compiled",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+    "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+   ],
+   "acceptance": [
+    "target: dense_tc_one_kernel: 30 per round",
+    "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+    "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/dense_tc.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "needs_engine_state": false
+  },
+  {
+   "id": "o2-ncu-replay-hc8",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-kernel-replay",
+   "chain_order": 8,
+   "engine_key": "NCUREPLAY",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/hc8",
+    "--kernel-name",
+    "regex:hc8_(down|up)_kernel",
+    "--kernel-name-base",
+    "function",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_ROOT_NCUREPLAY}/bin/ncu_replay_hc8_parity",
+    "--a3b"
+   ],
+   "inputs": [],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 30.0,
+    "prefill_under_ncu_s": 0.0,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "none (no process of this kind was ever run)",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s",
+      "parity_program_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "compiled",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+    "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+   ],
+   "acceptance": [
+    "target: hc8_down/up: outside the graphs",
+    "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+    "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/hc8.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "needs_engine_state": false
+  },
+  {
+   "id": "o2-ncu-replay-dec_commit",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-kernel-replay",
+   "chain_order": 9,
+   "engine_key": "NCUREPLAY",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/dec_commit",
+    "--kernel-name",
+    "regex:gdn_commit_layers_dyn_kernel",
+    "--kernel-name-base",
+    "function",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_ROOT_NCUREPLAY}/bin/ncu_replay_dec_commit_parity"
+   ],
+   "inputs": [],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 30.0,
+    "prefill_under_ncu_s": 0.0,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "none (no process of this kind was ever run)",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s",
+      "parity_program_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "compiled",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+    "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+   ],
+   "acceptance": [
+    "target: gdn_commit_layers_dyn_kernel: 1 per round",
+    "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+    "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/dec_commit.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "needs_engine_state": false
+  },
+  {
+   "id": "o2-ncu-replay-output_head_q80",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-kernel-replay",
+   "chain_order": 10,
+   "engine_key": "NCUREPLAY",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/output_head_q80",
+    "--kernel-name",
+    "regex:native_small_q80_kernel|native_mmvq_multi_kernel",
+    "--kernel-name-base",
+    "function",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_ROOT_NCUREPLAY}/bin/ncu_replay_q80_vhead_parity",
+    "248320",
+    "3"
+   ],
+   "inputs": [],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 30.0,
+    "prefill_under_ncu_s": 0.0,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "none (no process of this kind was ever run)",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s",
+      "parity_program_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "compiled",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+    "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+   ],
+   "acceptance": [
+    "target: output head (Q8_0)",
+    "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+    "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/output_head_q80.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "needs_engine_state": false
+  },
+  {
+   "id": "o2-ncu-replay-output_head_q6k",
+   "feat": "FEAT-006",
+   "plan": "o2-ncu-kernel-replay",
+   "chain_order": 11,
+   "engine_key": "NCUREPLAY",
+   "mode": "ncu",
+   "argv": [
+    "${FOXFIRE_NCU_BIN}",
+    "--replay-mode",
+    "kernel",
+    "--clock-control",
+    "none",
+    "--cache-control",
+    "all",
+    "--target-processes",
+    "all",
+    "--force-overwrite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/output_head_q6k",
+    "--kernel-name",
+    "regex:native_mmvq_multi_kernel|native_q6_k_mmvq_kernel",
+    "--kernel-name-base",
+    "function",
+    "--launch-count",
+    "3",
+    "--metrics",
+    "gpu__time_duration.sum,dram__throughput.avg.pct_of_peak_sustained_elapsed,dram__bytes_op_read.sum,dram__bytes_op_write.sum,lts__throughput.avg.pct_of_peak_sustained_elapsed,l1tex__throughput.avg.pct_of_peak_sustained_elapsed,sm__warps_active.avg.pct_of_peak_sustained_active,smsp__average_warp_latency_issue_stalled_long_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_short_scoreboard.ratio,smsp__average_warp_latency_issue_stalled_barrier.ratio,smsp__average_warp_latency_issue_stalled_math_pipe_throttle.ratio,smsp__average_warp_latency_issue_stalled_wait.ratio,smsp__average_warp_latency_issue_stalled_membar.ratio",
+    "${FOXFIRE_ENGINE_ROOT_NCUREPLAY}/bin/ncu_replay_q6k_head_parity",
+    "248320",
+    "3"
+   ],
+   "inputs": [],
+   "est_s": 20.0,
+   "worst_s": 60,
+   "limit_derivation": {
+    "limit_s": 60,
+    "start_s": 30.0,
+    "prefill_under_ncu_s": 0.0,
+    "per_launch_s": 3.0,
+    "launches": 3,
+    "fixed_s": 20.0,
+    "formula": "ceil10(start + prompt_tokens / ncu_prefill_tok_per_s + per_launch_s * launches + fixed_s)",
+    "inputs": {
+     "measured": [
+      "none (no process of this kind was ever run)",
+      "ncu_prefill_tok_per_s"
+     ],
+     "stated_upper_bound_not_measured": [
+      "ncu_per_launch_upper_s",
+      "ncu_fixed_upper_s",
+      "parity_program_upper_s"
+     ]
+    }
+   },
+   "evidence_class": "compiled",
+   "privileged": "only the profiled process (ncu), nothing persistent: no profiling permission, driver, sysctl or unit change; if the unit itself must be root, the approved secret-masking drop-in pattern b09c5dd9 is the fallback and needs a new owner approval",
+   "fail_fast": "a nonzero exit, a step limit hit, or zero profiled launches ends the chain: later cells of the plan do not run",
+   "assertions": [
+    "exit 0 within the derived limit",
+    "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+    "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+   ],
+   "acceptance": [
+    "target: output head (Q6_K)",
+    "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+    "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+   ],
+   "expected_outputs": [
+    "${FOXFIRE_RUN_ROOT}/o2-ncu-kernel-replay/output_head_q6k.ncu-rep"
+   ],
+   "profiled_launches": 3,
+   "cache_control": "all",
+   "needs_engine_state": false
+  }
+ ]
+}
