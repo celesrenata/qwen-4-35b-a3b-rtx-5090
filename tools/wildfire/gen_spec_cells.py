@@ -252,7 +252,7 @@ def long_server_cells():
         rw = int(round(rw + long_n / 1000 + 3 * MAX_NEW / 50, -1))
         re_ = rw // 2
         ctl = gs.controls(gs.ALL_RESIDENT["expert_placement"], gs.ALL_RESIDENT["cache_residency"])
-        ctl["prefill_chunking"] = "--prefill 256 on the server of the reference and every arm; --kv %s and --max-context %d on every side; --batch %d" % (kv, ctx, SERVER_BATCH)
+        ctl["prefill_chunking"] = "--prefill 256 on the server of the reference and every arm; --kv %s and --max-context %d on every side; --max-running %d" % (kv, ctx, SERVER_BATCH)
         out.append(cell(ref_id, "spec-server-reference", "UP", "serve", srv_ref_argv(ref_id, names, 0, ctx, SERVER_BATCH, kv, cli), gs.CODE, re_, rw, "measured numerical correctness",
                         ["every request status 200", "reference.json and MANIFEST.sha256 written",
                          f"the long request's prompt token count within 3% of {long_n} and its prompt ids SHA-256 recorded per request (/tokenize)"],

@@ -2,7 +2,7 @@
 """OVERDRIVE Campaign Q (phase 2): the next GPU campaign, generated from the cells of FEAT-001..008 in the owner's priority order (AMENDMENT-01 section 9
 and the progressive-qualification direction). Deterministic; CPU only; records no authorization and runs nothing.
 Writes recipes/foxfire/wildfire/campaign-q/<id>.yaml, results/wildfire/campaign-q/frozen-plans.json, the identity-binding stage scripts
-results/wildfire/campaign-q/stage/cq-authorize.sh and cq-window.sh, and docs/OVERDRIVE_CAMPAIGN_Q_REQUEST.md. The plan schema is Campaign O's (gen_campaign_o,
+results/wildfire/campaign-q/stage/cq2-authorize.sh and cq2-window.sh, and docs/OVERDRIVE_CAMPAIGN_Q2_REQUEST.md. The plan schema is Campaign O's (gen_campaign_o,
 whose helpers this imports unchanged); tools/wildfire/campaign.py, qwen4-window.sh and the committed campaign-o outputs are not touched.
 Order: q-01 upstream correctness (FEAT-001), q-02 DFlash2 (003), q-03 long-context speculation (004), q-04 multi-sequence state and cache (002), q-05 upstream
 CUDA 13.5 (005), q-05b prefill quality (005), q-06 allocation (007), q-07 Four Over Six (007), q-08a/b/c targeted ncu chain A, B, C (006), q-09 expert benchmark (008).
@@ -23,6 +23,8 @@ import yaml
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 import gen_campaign_o as go  # noqa: E402  (puts tools, tools/firstlight, tools/wildfire and tools/wildfire/nsight on sys.path)
 import campaign as cp  # noqa: E402
+import cli_conformance as cc  # noqa: E402
+import cq_cell_fixes as fixes  # noqa: E402
 import gen_campaign_r as gcr  # noqa: E402
 import gen_campaign_specs as gcs  # noqa: E402
 import gen_server_cells as gsc  # noqa: E402
@@ -30,12 +32,12 @@ import gen_specs as gs  # noqa: E402
 import o2_cells  # noqa: E402
 import partition as part  # noqa: E402
 from server_regress.workload import hash_ids, spec_config_from_argv  # noqa: E402
-CAMPAIGN_ID = "overdrive-q-v1"
+CAMPAIGN_ID = "overdrive-q-v2"
 OUT_DIR = ROOT / "recipes" / "foxfire" / "wildfire" / "campaign-q"
 MANIFEST = ROOT / "results" / "wildfire" / "campaign-q" / "frozen-plans.json"
 STAGE_DIR = ROOT / "results" / "wildfire" / "campaign-q" / "stage"
-REQUEST_DOC = ROOT / "docs" / "OVERDRIVE_CAMPAIGN_Q_REQUEST.md"
-STAGED = ROOT / "results" / "wildfire" / "campaign-q" / "staged-identities.json"   # written at staging (host freeze); absent before it
+REQUEST_DOC = ROOT / "docs" / "OVERDRIVE_CAMPAIGN_Q2_REQUEST.md"
+STAGED = ROOT / "results" / "wildfire" / "campaign-q" / "staged-identities-v2.json"   # written at staging (host freeze); absent before it
 CAP_S = go.CAP_S
 START_MARGIN_S = go.START_MARGIN_S
 FREEZE_S, RELEASE_S = gcr.FREEZE_S, gcr.RELEASE_S
@@ -94,27 +96,25 @@ def load_cells() -> dict[str, dict]:
         cells[c["id"]] = c
     return cells
 CELLS = load_cells()
-ERRORS = o2_cells.validate_all(list(CELLS.values()), set(IDENT["engines"]))
-assert not ERRORS, ERRORS
 # ---------------------------------------------------------------- plans (data)
 PLAN_DEFS = [
-    {"id": "q-01-upstream-correctness", "feat": "FEAT-001", "priority": "core",
+    {"id": "q-01-upstream-correctness-v2", "feat": "FEAT-001", "priority": "core",
      "cells": ["gen-up-c256-s0", "gen-up-c256-s2", "tf-a-c256-t1", "tf-up-c256-t1", "tf-up-c256-t4", "tf-updiag-nohc-c256-t1", "tf-updiag-nomid-c256-t1",
                "tf-updiag-nohcmid-c256-t1", "gen-updiag-unset-c256-s2"],
-     "desc": "Upstream (UP) correctness and the token-20 divergence: UP free-running ids with speculation off and on first (spec0 equal to spec2 removes speculation as the cause, "
+     "desc": "Upstream (UP) correctness and the token-20 divergence: UP free-running ids with speculation off (the engine's own `--serve --spec 0` protocol through serve_stdin: generate mode refuses --spec < 2) and on (generate --spec 2) first (spec0 equal to spec2 removes speculation as the cause, "
              "both different from the control at index 20 means numerics), then teacher-forced scoring of the control's 128 ids through the verify path (control A as reference "
              "TSV, UP at window 1 and 4) and the two single-change switches of UPDIAG (fused hyper-connection read off, fused GDN mid chain off), each alone and then both off (only after the single-change cells), plus UPDIAG with the switch unset (dispatch must equal UP). Layer dump and the "
              "single-layer float64 oracle are not defined (FEAT-001).",
      "control": "control engine A teacher-forced ppl_t=1 (tf-a-c256-t1) is the reference of every teacher-forced cell and runs in the same window; the within-engine window-1/window-4 "
                 "pair is the control of speculative errors; UPDIAG hc-off and mid-off are single-change controls against UP, never both at once.",
-     "acceptance": ["every step exits 0; tools/wildfire/divergence.py computes the first differing index of gen-up-c256-s0 and gen-up-c256-s2 against the control ids of Campaign O (corr_ctrl_8K_c256)",
+     "acceptance": ["every step exits 0 (serve_stdin steps fail on a cancelled request or an empty output); the first differing index of gen-up-c256-s0 (its ids.txt: the `T <id>` lines of the serve request) and gen-up-c256-s2 (generate output line) against the control ids of Campaign O (corr_ctrl_8K_c256) is computed from the two id lists (tools/wildfire/divergence.py for the generate side)",
                     "tf rows: tools/wildfire/agreement_parse.forced_score_compare against the tf-a TSV: max |dNLL| below 0.05 nats and zero top-1 flips is acceptable numerical variation; error growing with position or any row >= 1 nat is state corruption",
                     "window width 1 versus 4 inside UP agree within the noise bound (speculative verify width invariance)",
                     "UPDIAG hc-off and mid-off each give their own tf row set; the one that moves the rows toward the control is the cause, else neither is localized (reported, not assumed)"]},
-    {"id": "q-02-dflash2", "feat": "FEAT-003", "priority": "core",
+    {"id": "q-02-dflash2-v2", "feat": "FEAT-003", "priority": "core",
      "cells": ["df2-tf-up-c256-t1", "df2-tf-up-c256-t8", "df2-r0d-s0-coding8K-up", "df2-r0d-mtp2-coding8K-up", "df2-r0d-d8-coding8K-up", "df2-r0d-d8w4-coding8K-up", "df2-r0-mtp2-coding8K-up"],
      "desc": "DFlash2 on the independently hashed R0D pack (R0 plus the dflash2 section, target-equivalence proven): teacher-forced rows through the DFlash2 verify width, then "
-             "the 8K coding arms no speculation, upstream MTP (explicit --drafter mtp), DFlash2 depth 8 with BF16 projections and DFlash2 depth 8 with PR 1341 NVFP4 projections "
+             "the 8K coding arms no speculation (server protocol `--serve --spec 0`, as generate mode refuses --spec < 2), upstream MTP (explicit --drafter mtp), DFlash2 depth 8 with BF16 projections and DFlash2 depth 8 with PR 1341 NVFP4 projections "
              "(identical target weights: the four arms load FOXFIRE_PACK_DFLASH2), and upstream MTP on the original R0 pack as the pack-neutrality control. Every arm declares its workload identity; committed tokens per round and complete round latency "
              "come from the draft log, not from acceptance alone.",
      "control": "df2-r0d-s0 (no speculation) and df2-r0d-mtp2 (upstream MTP) on the same pack and prompt are the controls of the DFlash2 arms; the BF16 DFlash2 arm is the control of the NVFP4-projection arm.",
@@ -122,7 +122,7 @@ PLAN_DEFS = [
                     "committed tokens per round, complete round latency, accepted tokens by source and verify width are computed from the draft log (spec_counters.py); 412 tok/s needs 2.07 committed per 5.02 ms round, 600 tok/s needs 3.01",
                     "load VRAM of the NVFP4-projection arm versus BF16 gives the actual saving (claimed 306 MiB net, weights-only 351.6 MiB derived)",
                     "teacher-forced t8 rows agree with t1 within the noise bound, else DFlash2 verification is not numerically equivalent"]},
-    {"id": "q-03-longctx-speculation-8k", "feat": "FEAT-004", "priority": "core",
+    {"id": "q-03-longctx-speculation-8k-v2", "feat": "FEAT-004", "priority": "core",
      "cells": ["spec-srv-ref-8k-up", "spec-srv-long-8k-s0-up", "spec-srv-long-8k-d2-up", "spec-srv-long-8k-d4-up", "spec-srv-long-8k-d8-up"],
      "desc": "Server-mode speculation with a real 8K prompt (7,680 tokens, 256 new): a fresh-server --spec 0 reference, then --spec 0, depth 2, 4 and 8 with prompt lookup on. "
              "The O-02 server comparison used a 33-token prompt and 54 generated tokens; every cell here asserts prompt tokens within 3% of 7,680 and completion tokens >= 64, and an "
@@ -131,7 +131,7 @@ PLAN_DEFS = [
      "acceptance": ["every step exits 0; each run cell is token-exact to the reference (text, completion count, finish reason) or the first difference is reported",
                     "committed tokens per GPU millisecond per depth from the draft log (spec_counters.py --done-log), not acceptance alone; serve and generate numbers are never mixed",
                     "load VRAM recorded against the allocation fit (8K fp16 fits with 8,948 MiB headroom, derived)"]},
-    {"id": "q-04-multisequence-state-cache", "feat": "FEAT-002", "priority": "core",
+    {"id": "q-04-multisequence-state-cache-v2", "feat": "FEAT-002", "priority": "core",
      "cells": ["q04-srv-ref-UP", "q04-six-sessions", "q04-reused-slot-ple-1349"],
      "desc": "Multi-sequence state and cache on UP: a fresh-server reference of six concurrent sessions and the PR 1349 reused-slot case (a solo decode, then a batched prefill into "
              "the same slot, PLE state compared with a fresh slot), then the two run cells. Cancel/slot reuse, long-then-short, cache reuse, EOS, rejection and >8-row cells are "
@@ -140,28 +140,28 @@ PLAN_DEFS = [
      "acceptance": ["every step exits 0; every request of both run cells is token-exact to the reference; any difference is a state bug candidate (same-engine reference, so not numerics)",
                     "workload identity valid for every request (prompt tokens, requested/generated tokens, end reason, speculation configuration)",
                     "the cached-token count of every request is recorded from usage.prompt_tokens_details.cached_tokens"]},
-    {"id": "q-05-upstream-cuda133-vs-135", "feat": "FEAT-005", "priority": "reserve",
+    {"id": "q-05-upstream-cuda133-vs-135-v2", "feat": "FEAT-005", "priority": "reserve",
      "cells": ["c135-dec8K-A1", "c135-dec8K-B1", "c135-dec8K-B2", "c135-dec8K-A2", "c135-pf32K-A1", "c135-pf32K-B1", "c135-pf32K-B2", "c135-pf32K-A2"],
      "desc": "Upstream CUDA 13.3 (UP, control) versus CUDA 13.5 (UP135) ABBA with identical pack, prompt ids, flags and measurement boundaries: 8K decode at chunk 256 and 32K prefill at chunk 4096. "
              "Whether the original engine's 9% prefill gain transfers to upstream is the question; nothing else changes between the arms.",
      "control": "UP (CUDA 13.3) is the control: the A arms bracket the B arms in each workload.",
      "acceptance": ["every step exits 0; generated ids of A1, B1, B2, A2 identical per workload (ab_compare.py) or the difference is a finding",
                     "decode tok/s, prefill tok/s and time to first token per arm with ABBA means; 13.5 is retained only if performance and correctness both pass"]},
-    {"id": "q-05b-prefill-quality", "feat": "FEAT-005", "priority": "reserve",
+    {"id": "q-05b-prefill-quality-v2", "feat": "FEAT-005", "priority": "reserve",
      "cells": ["pq-q-c256-up", "pq-q-c4096-up", "pq-lat-c4096-up", "pq-alloc-auto-up"],
      "desc": "Prefill chunk qualification by task quality (structured output, tool-call validity, coding by execution, retrieval at 8K/32K) at chunk 256 and 4096, concurrent-decode latency at 4096 "
              "and the automatic chunk allocation. Token identity is a diagnostic only and is not scheduled.",
      "control": "chunk 256 (the current default) is the control of chunk 4096; both run on UP with identical server flags except --prefill.",
      "acceptance": ["every step exits 0; task graders (tools/wildfire/task_eval.py) report per-task pass/fail; no pass is inferred from token identity",
                     "P50/P95/P99 decode latency of a concurrent stream during a long prefill at chunk 4096 versus the chunk-256 control"]},
-    {"id": "q-06-kv-allocation-components", "feat": "FEAT-007", "priority": "reserve",
+    {"id": "q-06-kv-allocation-components-v2", "feat": "FEAT-007", "priority": "reserve",
      "cells": ["kvr-alloc-8K-upkvreport", "kvr-alloc-32K-upkvreport", "kvr-alloc-64K-upkvreport", "kvr-alloc-32K-fp16-upkvreport", "kvr-base-8K-up"],
      "desc": "Allocation component report (UPKVREPORT, patch 0006: log-only `basalt kv: components` lines) at 8K, 32K and 64K NVFP4 and 32K fp16, with UP at 8K as the control (identical load). "
              "The FP8 indexer cells are not scheduled: patch 0009 was not reached (blocked cells in kv-cells.json).",
      "control": "kvr-base-8K-up (UP, no patch 0006) must load with the same allocation as kvr-alloc-8K-upkvreport: the report patch changes only log lines.",
      "acceptance": ["every step exits 0; alloc_breakdown.py reproduces 73,575,424 + 7,310 x positions (main) from the component lines and attributes 5,760 / 1,280 / 270 bytes per position",
                     "no FP8 indexer claim: storage precision is unchanged in these cells"]},
-    {"id": "q-07-four-over-six-numerical", "feat": "FEAT-007", "priority": "reserve",
+    {"id": "q-07-four-over-six-numerical-v2", "feat": "FEAT-007", "priority": "reserve",
      "cells": ["kvf6-ids-up", "kvf6-ids-upf6-unset", "kvf6-ids-upf6-off", "kvf6-ids-upf6-k", "kvf6-ids-upf6-v", "kvf6-ids-upf6-kv", "kvf6-rb-on-upf6-kv", "kvf6-rb-forced-3-upf6-kv"],
      "desc": "Four Over Six NVFP4 KV writer on the upstream layout (UPF6, patch 0010, BASALT_QWEN4_KV_F6=off|k|v|kv): UP versus UPF6 with the flag unset (default-path equivalence), off, K only, V only "
              "and K+V generated ids, then the speculative rollback check with the writer on. Independent K-only, V-only and combined variants.",
@@ -169,27 +169,27 @@ PLAN_DEFS = [
      "acceptance": ["every step exits 0; kvf6-ids-upf6-unset and -off equal kvf6-ids-up token for token, else the default path changed",
                     "k, v, kv ids are compared with the control and the first differing index reported; no quality claim from token identity",
                     "rollback steps: rollback_check.py reports state after rollback equal to state before the rejected window"]},
-    {"id": "q-08a-ncu-graph-probe", "feat": "FEAT-006", "priority": "reserve",
+    {"id": "q-08a-ncu-graph-probe-v2", "feat": "FEAT-006", "priority": "reserve",
      "cells": ["o2-ncu-graph-probe"],
      "desc": "Nsight Compute chain A: one graph-granularity profile of the decode window on UP (fail-fast probe, 50 s limit derived from measured startup). Pass means B only localizes kernels inside the graph.",
      "control": "the same engine and prompt unprofiled (the first-token ids of q-01's UP cell) is the control of the ids check.",
      "acceptance": ["exit 0 within the limit and a report with at least one graph workload carrying gpu__time_duration.sum, or a recorded failure",
                     "ncu durations are instrumented, never production timings"]},
-    {"id": "q-08b-ncu-eager-probe", "feat": "FEAT-006", "priority": "reserve",
+    {"id": "q-08b-ncu-eager-probe-v2", "feat": "FEAT-006", "priority": "reserve",
      "cells": ["o2-ncu-eager-count", "o2-ncu-eager-probe"],
      "desc": "Nsight Compute chain B: an nsys launch count of the eager (--no-capture --no-pool) decode, then an NVTX-selected ncu probe of three decode_window launches. A different model "
              "from the production graph (a GPU-only floor); hc_fused and k_mid are not reachable here (graph-capture paths only).",
      "control": "the nsys count of the same eager run supplies the launch-skip/NVTX selector; chain A's result decides whether this plan is needed.",
      "acceptance": ["the count step exits 0 and its sqlite shows the NVTX range or a counted launch-skip is substituted at staging",
                     "the probe exits 0 within 60 s with three profiled launches, or the failure is recorded"]},
-    {"id": "q-08c-ncu-kernel-replay", "feat": "FEAT-006", "priority": "reserve",
+    {"id": "q-08c-ncu-kernel-replay-v2", "feat": "FEAT-006", "priority": "reserve",
      "cells": ["o2-ncu-replay-hc_fused", "o2-ncu-replay-k_mid", "o2-ncu-replay-native_grouped", "o2-ncu-replay-dense_tc"],
      "desc": "Nsight Compute chain C (the expansion and preferred final method): isolated real-shape replay of the UP parity programs (NCUREPLAY, synthetic real-shape inputs, not the pack's weights) "
              "for hc_fused, mid chain, native grouped experts and dense_tc. Each program is launched for three profiled kernels and ends.",
      "control": "each replay program's --check-only result (bitwise parity with its reference) must pass in the same run: a profile of a program that fails its parity check is discarded.",
      "acceptance": ["every step exits 0 within 60 s with a report of three profiled launches; the first step is the fail-fast probe of the chain",
                     "memory-bound or compute-bound classification from the requested metrics per kernel; ncu durations are instrumented, never production timings"]},
-    {"id": "q-09-expert-e2e-benchmark", "feat": "FEAT-008", "priority": "reserve",
+    {"id": "q-09-expert-e2e-benchmark-v2", "feat": "FEAT-008", "priority": "reserve",
      "cells": ["o2-expert-e2e"],
      "desc": "End-to-end expert benchmark (Option A, four arms) on one layer of the pack, 21 routing cases (M 1..64 x uniform, zipf, profile order), graph timing, outputs compared with a float64 "
              "reference on the CPU. The pack is read-only (sha 6dd4272a before and after). Arm 4 (tensor-core small-M kernels) is unvalidated on a GPU: numerics may fail on first run.",
@@ -197,6 +197,20 @@ PLAN_DEFS = [
      "acceptance": ["exit 0 and expert_e2e.json written with per-arm per-case timings and per-arm x files; `python -m expert_e2e report` computes error versus float64 and the crossover table",
                     "the routing sources uniform, zipf and profile_rank are ASSUMED distributions (the profile file holds no frequencies); no conclusion on real occupancy"]},
 ]
+# ---------------------------------------------------------------- repairs of the scheduled cells (cq-w1-r1 defects)
+def repair_scheduled_cells() -> list[dict]:
+    """A scheduled generate cell the engine refuses (--spec < 2) is repaired by its recorded decision (cq_cell_fixes.DECISIONS); the records go into the manifest."""
+    done = []
+    for cid in dict.fromkeys(c for d in PLAN_DEFS for c in d["cells"]):
+        cell = CELLS[cid]
+        fixed, rec = fixes.fix_cell(cell, set(cc.load_table(cell["engine_key"])["engine_flags"]), hash_ids, spec_config_from_argv)
+        if rec:
+            CELLS[cid] = fixed
+            done.append(rec)
+    return done
+GENERATOR_DECISIONS = repair_scheduled_cells()
+ERRORS = o2_cells.validate_all(list(CELLS.values()), set(IDENT["engines"]))
+assert not ERRORS, ERRORS
 # ---------------------------------------------------------------- steps
 def sub(a: str, cid: str) -> str:
     return a.replace("${RUN}", f"{gs.RUN}/{cid}").replace("${CELL}", cid)
@@ -221,7 +235,7 @@ def workload_of(cell: dict) -> dict:
         w["scenarios"] = a[a.index("--scenarios") + 1].split(",")
     elif "tools/wildfire/task_eval.py" in a:
         w = {"harness": "tools/wildfire/task_eval.py", "chunk": cell.get("chunk"), "tasks": cell.get("tasks"),
-             "concurrent_decode": int(a[a.index("--concurrent-decode") + 1]) if "--concurrent-decode" in a else None, "batch": int(a[a.index("--batch") + 1]) if "--batch" in a else None}
+             "concurrent_decode": int(a[a.index("--concurrent-decode") + 1]) if "--concurrent-decode" in a else None, "max_running": int(a[a.index("--max-running") + 1]) if "--max-running" in a else None}
     elif cell["mode"] == "ncu":
         w = {"launch_count": int(a[a.index("--launch-count") + 1]) if "--launch-count" in a else None, "metrics": a[a.index("--metrics") + 1].split(",")[0] if "--metrics" in a else None}
     elif cell["mode"] == "bench":
@@ -233,10 +247,17 @@ def cell_command(cell: dict, run: str) -> tuple[list[str], dict]:
     env = dict(gs.SERVE_ENV if cell["mode"] == "serve" else gs.ENV)
     env.update(cell.get("env") or {})
     if cell["mode"] == "serve" and argv[0] == "--serve":
-        t = cell["teacher_forced_input"]
-        m = re.match(r"^(GEN 1 [^<]*?)\s*<", cell["stdin"])
-        gen = m.group(1)
-        return ["${FOXFIRE_PY}", "tools/wildfire/serve_stdin.py", "--gen", gen, "--ids-file", t["file"], "--out-dir", run, "--timeout", str(max(30, cell["worst_s"] - 10)), "--", binvar(key)] + argv, env
+        feed = cell.get("stdin_feed")
+        if feed is None:                                                       # a teacher-forced cell: the GEN line is its declared stdin
+            m = re.match(r"^(GEN 1 [^<]*?)\s*<", cell["stdin"])
+            feed = {"gen": m.group(1), "ids_file": cell["teacher_forced_input"]["file"]}
+        guard = ["--require-done"]                                             # an empty output must not exit 0 (cq-w1-r1: 0-byte rows, exit 0)
+        if "--ppl-out" in argv:
+            guard += ["--require-file", argv[argv.index("--ppl-out") + 1]]
+        if feed.get("require_ids"):
+            guard += ["--require-ids", str(feed["require_ids"])]
+        return ["${FOXFIRE_PY}", "tools/wildfire/serve_stdin.py", "--gen", feed["gen"], "--ids-file", feed["ids_file"], "--out-dir", run, "--timeout", str(max(30, cell["worst_s"] - 10)),
+                *guard, "--", binvar(key)] + argv, env
     if argv[0].startswith("--"):
         return list(cell.get("wrapper") or []) + [binvar(key)] + argv, env
     return argv, env
@@ -348,7 +369,7 @@ def cell_record(step: dict, cell: dict | None, meta: dict) -> dict:
     return r
 # ---------------------------------------------------------------- manifest
 def run_root(window: int) -> str:
-    return f"{gcs.HOST_RUNS}/cq-w{window}-r1"
+    return f"{gcs.HOST_RUNS}/cq2-w{window}-r1"
 def precompute(spec_: dict, rr: str) -> str:
     saved = dict(gcs.HOST_VARS)
     gcs.HOST_VARS.update(EXTRA_HOST_VARS_Q)
@@ -388,10 +409,11 @@ def assign_windows(plans: list[dict]) -> None:
         if p["window"] is None:
             closed = True
 def make(out_dir: pathlib.Path = OUT_DIR) -> dict:
+    plans = built_plans()
+    conformance = cc.gate({p["spec"]["id"]: p["spec"] for p in plans}, {v: k for k, v in SUFFIX.items()}, IDENT)   # raises before anything is written: no freeze on an unknown flag
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("*.yaml"):
         old.unlink()
-    plans = built_plans()
     assign_windows(plans)
     records = []
     for order, p in enumerate(plans, 1):
@@ -432,6 +454,9 @@ def make(out_dir: pathlib.Path = OUT_DIR) -> dict:
                                 "closure_manifest": CLOSURE[k], "requested": k in used_engines, "nar_hash": IDENT["engines"][k].get("nar_hash") or "filled at staging (nix path-info on esnixi vs the closure manifest)"}
                             for k in sorted(SUFFIX) if k in IDENT["engines"] and k not in ("B", "GW", "UPCPU")}}
     return {"schema": 1, "campaign_id": CAMPAIGN_ID, "base_commit": "427b198", "precomputed": True, "host_frozen": False, "host": gcr.HOST, "measured_basis": gcr.MEASURED,
+            "cli_conformance": {"gate": "tools/wildfire/cli_conformance.py: every engine and server argv of every plan validated against the option tables of results/wildfire/cli-options "
+                                        "(engine binary strings + the revision's C++ parser + the server's argparse; CPU only, no binary executed); the freeze fails on any unknown or invalid flag", **conformance},
+            "generator_decisions": GENERATOR_DECISIONS,
             "cap": {"default_s": CAP_S, "used_s": CAP_S, "owner_may_change": True, "basis": "Campaign O maximum outage 2,700 s, two windows"},
             "budgets": {"stop_s": b.stop_s, "gpu_free_s": b.gpu_free_s, "kill_grace_s": b.kill_grace_s, "restore_s": b.restore_s, "overhead_s": b.overhead_s, "freeze_s": FREEZE_S,
                         "plan_release_s": RELEASE_S, "max_window_s": part.MAX_WINDOW_S, "exec_allowance_s": cp.EXEC_ALLOWANCE_S,
@@ -484,9 +509,9 @@ SMI_SHA={SMI_SHA}
 PACK_R0=/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt; PACK_R0_SHA_PREFIX={IDENT['pack']['r0']['sha256'][:8]}; PACK_R0_BYTES={IDENT['pack']['r0']['bytes']}
 PACK_R0D={PACK_DFLASH2_HOST}; PACK_R0D_SHA_PREFIX={IDENT['pack']['r0_dflash2']['sha256'][:8]}; PACK_R0D_BYTES={IDENT['pack']['r0_dflash2']['bytes']}
 {_engine_lines(keys)}
-fail() {{ echo "cq: $*; $ON_FAIL"; exit 1; }}
+fail() {{ echo "cq2: $*; $ON_FAIL"; exit 1; }}
 h() {{ sha256sum "$1" | cut -c1-64; }}
-case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA" in *@*) fail "stage script identities are not bound (replace the three @...@ placeholders after the host freeze; docs/OVERDRIVE_CAMPAIGN_Q_REQUEST.md)";; esac
+case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA" in *@*) fail "stage script identities are not bound (replace the three @...@ placeholders after the host freeze; docs/OVERDRIVE_CAMPAIGN_Q2_REQUEST.md)";; esac
 [ "$(h $M)" = $MANIFEST_SHA ] || fail "host manifest changed"
 [ "$(cat $R/.foxfire-archive-sha256)" = $ARCHIVE_SHA ] || fail "repository is not archive $ARCHIVE_SHA"
 [ "$(cd $R && find . -type f ! -path ./docs/QUANTIZATION_EXECUTION_LEDGER.md ! -name .foxfire-archive-sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)" = $TREE_SHA ] || fail "repository tree differs from archive $ARCHIVE_SHA"
@@ -504,24 +529,24 @@ ID="manifest=$MANIFEST_SHA archive=$ARCHIVE_SHA controller=$CONTROLLER_SHA packs
     auth = ("#!/usr/bin/env bash\n# OVERDRIVE Campaign Q: records one single-use authorization per requested frozen plan (windows 1 and 2), each scoped to (gpu:<id>, <id>, host plan_sha256)\n"
             "# from the host manifest. Refuses unless the manifest, repository archive and tree, controller, wrapper, the requested engine binaries, both packs' sizes and nvidia-smi are the\n"
             "# identities below (the three @...@ values are bound after the host freeze). Touches nothing but the ledger. Reserve plans are not in the host manifest and are never recorded.\n"
-            "set -euo pipefail\nname=${1:?usage: cq-authorize.sh \"<owner name>\" \"<note>\"}; note=${2:?note}\nON_FAIL=\"nothing recorded\"\n"
-            "M=/var/lib/foxfire/stage/cq-host-frozen-plans.json\nR=/var/lib/foxfire/repo\n" + common +
+            "set -euo pipefail\nname=${1:?usage: cq2-authorize.sh \"<owner name>\" \"<note>\"}; note=${2:?note}\nON_FAIL=\"nothing recorded\"\n"
+            "M=/var/lib/foxfire/stage/cq2-host-frozen-plans.json\nR=/var/lib/foxfire/repo\n" + common +
             "cd $R\nexec runuser -u vllm -- env -i PATH=/run/current-system/sw/bin PYTHONDONTWRITEBYTECODE=1 " + gcs.HOST_VARS["FOXFIRE_PY"] + " -c '\n"
             "import json, sys; sys.path.insert(0, \"tools\"); import foxfire_env; from foxfire_quantize import ledger\nm = json.load(open(sys.argv[3]))\n"
             "for p in m[\"plans\"]:\n    e = ledger.record_authorization(p[\"authorization_step\"], sys.argv[1], note=sys.argv[2], experiment_id=p[\"experiment_id\"], plan_sha256=p[\"plan_sha256\"])\n"
             "    print(\"recorded\", e[\"auth_id\"], p[\"experiment_id\"], e[\"plan_sha256\"])' \"$name\" \"$note; $ID\" \"$M\"\n")
-    win = ("#!/usr/bin/env bash\n# OVERDRIVE Campaign Q: ONE maintenance window per run, `cq-window.sh 1` or `cq-window.sh 2`, each with the absolute deadline T0 + 2,700 s. Stops inkling2-rtx once,\n"
+    win = ("#!/usr/bin/env bash\n# OVERDRIVE Campaign Q: ONE maintenance window per run, `cq2-window.sh 1` or `cq2-window.sh 2`, each with the absolute deadline T0 + 2,700 s. Stops inkling2-rtx once,\n"
            "# runs that window's frozen plans in manifest order through the controller (full-budget admission, 210 s restoration reserve), restores and verifies production on any end.\n"
            "# Refuses before anything is stopped unless every identity below matches. No plan of windows 1 and 2 profiles with Nsight Compute, so the unit keeps its normal user\n"
            "# (no root unit here); the reserve ncu plans are a separate request. tools/deploy/qwen4-window.sh is not edited.\n"
-           "set -euo pipefail\nON_FAIL=\"nothing was changed\"\nW=${1:?usage: cq-window.sh 1|2}\ncase \"$W\" in 1|2) ;; *) echo \"cq: window must be 1 or 2\"; exit 1;; esac\n"
-           "M=/var/lib/foxfire/stage/cq-host-frozen-plans.json\nR=/var/lib/foxfire/repo\n" + common +
+           "set -euo pipefail\nON_FAIL=\"nothing was changed\"\nW=${1:?usage: cq2-window.sh 1|2}\ncase \"$W\" in 1|2) ;; *) echo \"cq2: window must be 1 or 2\"; exit 1;; esac\n"
+           "M=/var/lib/foxfire/stage/cq2-host-frozen-plans.json\nR=/var/lib/foxfire/repo\n" + common +
            f"for v in {need}; do grep -q \"^$v=\" /var/lib/foxfire/stage/campaign.env || fail \"campaign.env lacks $v\"; done\n"
            "export WINDOW_SH=/nix/store/wgjhrs59vrmba78mp0xd56j7m64qq2v2-qwen4-window/bin/qwen4-window\n"
            "export CAMPAIGN_ENV_FILE=/var/lib/foxfire/stage/campaign.env REPO_ROOT=$R\n"
            "export FOXFIRE_PY=" + gcs.HOST_VARS["FOXFIRE_PY"] + " PYTHONDONTWRITEBYTECODE=1\n"
            "export FL_SANDBOX=1\ncd $R\nexec bash tools/deploy/qwen4-campaign.sh run \"$M\" \"$W\" " + str(CAP_S) + "\n")
-    return {"cq-authorize.sh": auth, "cq-window.sh": win}
+    return {"cq2-authorize.sh": auth, "cq2-window.sh": win}
 # ---------------------------------------------------------------- owner request
 def fmt_s(x) -> str:
     return f"{round(x):,} s"
@@ -532,13 +557,13 @@ def render_request(m: dict, manifest_sha: str, staged: dict | None = None) -> st
     plans, reserve, wins, b, ids = m["plans"], m["reserve_plans"], m["windows"], m["budgets"], m["identity"]
     o = [f"# OVERDRIVE Campaign Q: owner authorization request (NOT AUTHORIZED, NOT RECORDED, {'HOST-FROZEN' if st else 'NOT HOST-FROZEN'})", "",
          f"Generated by `tools/wildfire/gen_campaign_q.py` from `results/wildfire/campaign-q/frozen-plans.json` (SHA-256 `{manifest_sha}`); a test fails if they disagree. Nothing here is a GPU authorization. "
-         + ("Staged and host-frozen on esnixi (identities in `results/wildfire/campaign-q/staged-identities.json`, `docs/OVERDRIVE_CAMPAIGN_Q_STAGED_IDENTITIES.md`): the plan table shows the CPU-side precomputed hashes (drift check only), the identity table the authorizable host hashes." if st else
+         + ("Staged and host-frozen on esnixi (identities in `results/wildfire/campaign-q/staged-identities-v2.json`, `docs/OVERDRIVE_CAMPAIGN_Q2_STAGED_IDENTITIES.md`): the plan table shows the CPU-side precomputed hashes (drift check only), the identity table the authorizable host hashes." if st else
           "Hashes below are the CPU-side precomputed ones (drift check only); the authorizable hashes and the three bound stage-script values exist after the host freeze and read **filled at staging** until then."), "",
          "## What is asked", "",
          f"Two maintenance windows on esnixi, each with an **absolute maximum outage of {wins[0]['cap_s']:,} s** (deadline fixed at T0). Each stops `inkling2-rtx.service` once, runs its plans in order under the "
          "unchanged campaign controller (full-budget admission, 210 s restoration reserve) and restores and verifies production on any end. The order is the owner's priority order (upstream correctness first). "
          "Decisions asked:", "",
-         "1. Approve the exact identities below for the host-frozen plans of window 1 (`cq-window.sh 1`) and, separately, window 2 (`cq-window.sh 2`); one authorization per plan, single use.",
+         "1. Approve the exact identities below for the host-frozen plans of window 1 (`cq2-window.sh 1`) and, separately, window 2 (`cq2-window.sh 2`); one authorization per plan, single use.",
          "2. **Root-unit and masking question:** none of the requested plans uses a profiler, so the unit runs as its normal user with the sandbox on (`FL_USER` is not changed) and the secret-masking drop-in "
          "(`results/wildfire/campaign-o/stage/foxfire-fl-no-secrets.conf`, b09c5dd9) is **not needed and not requested**. The Nsight Compute plans (reserve, below) prefer **isolated privileged profiling**: only `ncu` "
          "started as root on the short replay programs, never the whole inference unit as root. The unit-as-root fallback with the approved masking pattern would need its own approval at that time. "
@@ -569,11 +594,11 @@ def render_request(m: dict, manifest_sha: str, staged: dict | None = None) -> st
     o += [f"| Pack R0 (all plans) | `/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt`, SHA-256 `{ids['pack_sha256'][:8]}...`, {ids['pack_bytes']:,} B (unchanged) |",
           f"| Pack R0D (q-02) | `{ids['pack_dflash2_host_path']}`, SHA-256 `{ids['pack_dflash2_sha256'][:8]}...`, {ids['pack_dflash2_bytes']:,} B; copied from the Mac and hash-verified on esnixi: " + (f"`{st['pack_dflash2_sha256_on_host']}` (equal to the manifest value) |" if st else "**filled at staging** |"),
           "| Controller | `tools/wildfire/campaign.py`, `qwen4-campaign.sh` and `qwen4-window.sh` are byte-identical to Campaign R (`174cb7e`); a test asserts it |",
-          f"| Manifest | `{m['campaign_id']}`, SHA-256 of the committed precomputed manifest `{manifest_sha[:16]}...`; host manifest `/var/lib/foxfire/stage/cq-host-frozen-plans.json` SHA-256 " + (f"`{st['host_manifest_sha256']}`" if st else "**filled at staging**") + " |",
+          f"| Manifest | `{m['campaign_id']}`, SHA-256 of the committed precomputed manifest `{manifest_sha[:16]}...`; host manifest `/var/lib/foxfire/stage/cq2-host-frozen-plans.json` SHA-256 " + (f"`{st['host_manifest_sha256']}`" if st else "**filled at staging**") + " |",
           ("| Repository archive and tree digest | `git archive` of `" + st["archive_commit"] + "`, SHA-256 `" + st["archive_sha256"] + "`; tree digest (stage-script rule) `" + st["tree_digest"] + "` |" if st else "| Repository archive and tree digest | **filled at staging** |"),
           ("| Host plan_sha256 of every requested plan | " + "; ".join(f"`{k}` `{v}`" for k, v in st["host_plan_sha256"].items()) + " (`campaign.py freeze` as vllm on esnixi) |" if st else "| Host plan_sha256 of every requested plan | **filled at staging** (`campaign.py freeze` on esnixi) |"),
           "| Host | esnixi, driver 620.85.02, RTX 5090 `GPU-e01f787f` (only NVIDIA GPU) |",
-          "| Stage scripts | `results/wildfire/campaign-q/stage/cq-authorize.sh`, `cq-window.sh`: refuse unless every identity matches; three `@...@` placeholders are bound after the host freeze |", "",
+          "| Stage scripts | `results/wildfire/campaign-q/stage/cq2-authorize.sh`, `cq2-window.sh`: refuse unless every identity matches; three `@...@` placeholders are bound after the host freeze |", "",
           "## Steps before the windows (CPU, production keeps running)", "",
           "1. Copy the closures of the requested engines (A, UP, UPDIAG) to esnixi's store with `nix copy`, run `nix path-info -r --json` there and `tools/wildfire/closure_manifest.py check` against the committed manifest; copy the R0D pack and hash it.",
           "2. Install the repository archive, write the new `FOXFIRE_*_UPDIAG` and `FOXFIRE_PACK_DFLASH2` lines into `campaign.env`, run `campaign.py freeze` for the requested plans as `vllm`, bind the three placeholders, re-read this request with the real hashes.",
