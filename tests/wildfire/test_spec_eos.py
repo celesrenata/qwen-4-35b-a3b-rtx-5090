@@ -5,6 +5,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "wildfire"))
+import spec_counters as sc  # noqa: E402
 import spectre_matrix as sm  # noqa: E402
 import spectre_reconcile as sr  # noqa: E402
 
@@ -87,3 +88,37 @@ def test_control_matrix_is_frozen_and_labels_the_not_true_arm():
     assert by["sp-g-default"]["verifier_width_cap"] == 4 and by["sp-g-spec8"]["verifier_width_cap"] == 8 and by["sp-g-spec4-nolookup"]["verifier_width_cap"] == 4
     assert by["sp-g-lookup-off"]["args"][-2:] == ["--max-new", "256"] and "--suffix-draft" in by["sp-g-lookup-off"]["args"]
     assert "--suffix-draft" not in by["sp-g-default"]["args"]
+# ---------------------------------------------------------------- FEAT-004: server-mode EOS accounting (DONE lines, windows column) and O-02 fixtures
+def test_done_lines_parse_with_and_without_the_windows_column():
+    recs = sc.parse_done_lines((FX / "server_done_sample.txt").read_text())
+    assert [r["finish"] for r in recs] == ["stop", "stop", "length", "stop"]
+    assert recs[0]["generated"] == 54 and recs[0]["drafts_accepted"] == 27 and recs[0]["drafts_offered"] == 32 and recs[0]["windows"] == 29
+    assert "windows" not in recs[3]
+    d = sc.derive_done(recs, verify_width_cap=4)
+    assert d["unreconciled"] == [3] and d["violations"] == []
+    assert [r.get("undelivered") for r in d["per_request"]] == [2, 2, 1, None]
+    assert d["totals"]["windows"] == 29 + 29 + 25 and d["by_finish"] == {"length": 1, "stop": 3}
+def test_done_accounting_flags_inconsistent_lines():
+    bad = sc.parse_done_lines("DONE 10 5 1.0 1.0 stop 3 4 0 0 0 0 0 0.0 5 0 2\nDONE 3 5 1.0 1.0 maybe 1 2 0 0 0 0 0 0.0 5 0 3\nDONE 4 5 1.0 1.0 stop 5 4 0 0 0 0 0 0.0 5 0 4\n")
+    v = sc.derive_done(bad)["violations"]
+    assert any("generated 10 exceeds committed 5" in x for x in v) and any("neither stop nor length" in x for x in v) and any("accepted 5 > offered 4" in x for x in v)
+def test_o02_server_evidence_reconciles_with_the_done_identity():
+    # O-02 sp-s-on: 58 windows, 54 drafts accepted over two requests, 108 tokens delivered, 112 committed (two requests ended end=stop, 2 tokens cut each)
+    log = sc.parse_draft_log((FX / "o02_sp_s_on.draft.log").read_text())
+    acc = log["lookup"]["drafts_accepted"] + log["drafter"]["drafts_accepted"]
+    assert log["windows"] == 58 and acc == 54 and log["windows"] + acc == 112 and 112 - 2 * 54 == 4
+    assert log["width_hist"] == {1: 3, 2: 51, 4: 4} and log["lookup"]["windows"] == 4
+    assert sc.parse_draft_log((FX / "o02_sp_s_off.draft.log").read_text())["width_hist"] == {1: 110}
+def test_o02_lookup_off_generate_fixture_reconciles_through_the_report_parser():
+    p = sc.parse_report((FX / "o02_lookup_off_8K.stdout").read_text())
+    assert (p["rounds"], p["drafts_accepted"], p["drafts_offered"]) == (144, 113, 134) and p["window_hist"] == {1: 10, 2: 134} and p["accepted_hist"] == {0: 31, 1: 113}
+    assert 144 + 113 == 257 and p["decode_tokens"] == 256                # committed 257, delivered 256: one token cut by --max-new
+    assert p["draft_ms_per_round"] == 0.584 and p["draft_rounds"] == 143
+def test_cli_done_log_option_and_exit_code(tmp_path):
+    out = tmp_path / "s.stdout"
+    out.write_text((FX / "cr03_base_8K_a.stdout").read_text())
+    done = tmp_path / "done.txt"
+    done.write_text("DONE 54 33 1.0 1.0 stop 27 32 0 0 0 0 0 0.0 33 0 29\n")
+    assert sc.main([str(out), "--done-log", str(done)]) == 0
+    done.write_text("DONE 99 33 1.0 1.0 stop 27 32 0 0 0 0 0 0.0 33 0 29\n")
+    assert sc.main([str(out), "--done-log", str(done)]) == 1
