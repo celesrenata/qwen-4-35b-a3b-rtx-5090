@@ -6,11 +6,14 @@ Inputs
                          lines (src/models/qwen4exp/cli/report.cpp print_speculation, load/decode.cpp); with patch 0004 also `spectre counters`
   server /metrics text   basalt_draft_tokens_total, basalt_draft_tokens_accepted_total, basalt_generation_tokens_total (serve/prometheus.py:202-205)
   server --draft-log     `W <T> <accepted> <from_lookup> <pre_ms> <window_ms> <post_ms> [confidences]` (program/serve/session_engine.cpp:1016-1020)
+  server `DONE` lines    `DONE <generated> <prompt> <prompt ms> <decode ms> <finish> <accepted> <offered> <reused> [hits] [lookups] [ram blobs]
+                         [file blobs] [file MB] [read] [offloaded] [windows]` (program/serve/request_finish.cpp:115; `windows` is the last field,
+                         absent on an older server). finish is stop for an EOS end and length for a --max-tokens end.
 Definitions (all from load/decode.cpp, read in docs/SPECTRE_COUNTERS.md)
   a window of width T carries T-1 drafts; the verifier always yields one more token (the bonus), so a window commits a+1 tokens;
   engine committed = drafts_accepted + rounds; delivered = the `output  :` ids; the difference is the tokens of the last window
   that were not delivered because the run stopped inside it (EOS or --max-new).
-    python3 tools/wildfire/spec_counters.py STDOUT [--metrics FILE] [--draft-log FILE] [--json]
+    python3 tools/wildfire/spec_counters.py STDOUT [--metrics FILE] [--draft-log FILE] [--done-log FILE] [--json]
 """
 from __future__ import annotations
 import argparse
@@ -96,6 +99,51 @@ def parse_draft_log(text: str) -> dict:
     return out
 
 
+DONE_FIELDS = ("generated", "prompt", "prompt_ms", "decode_ms", "finish", "drafts_accepted", "drafts_offered", "reused", "hits", "lookups",
+               "ram_blobs", "file_blobs", "file_mb", "read", "offloaded", "windows")
+def parse_done_lines(text: str) -> list[dict]:
+    """The server's `DONE` lines (stdout), one dict per request. Trailing optional fields that are absent are absent keys, never zeros."""
+    out = []
+    for line in text.splitlines():
+        p = line.split()
+        if len(p) < 7 or p[0] != "DONE":
+            continue
+        rec: dict = {}
+        for name, tok in zip(DONE_FIELDS, p[1:]):
+            rec[name] = tok if name == "finish" else (float(tok) if name in ("prompt_ms", "decode_ms", "file_mb") else int(tok))
+        out.append(rec)
+    return out
+def derive_done(recs: list[dict], verify_width_cap: int | None = None) -> dict:
+    """Server-mode committed/delivered accounting from DONE lines. committed = drafts accepted + windows (every window commits accepted + 1);
+    the surplus over `generated` is what the last window of a request committed past EOS or past --max-tokens. A request without a `windows`
+    field cannot be reconciled and is listed in `unreconciled`, never guessed."""
+    out: dict = {"requests": len(recs), "per_request": [], "unreconciled": []}
+    v: list[str] = []
+    tot = {"generated": 0, "committed": 0, "windows": 0, "accepted": 0, "offered": 0}
+    for i, r in enumerate(recs):
+        row = {"generated": r["generated"], "finish": r["finish"], "drafts_accepted": r["drafts_accepted"], "drafts_offered": r["drafts_offered"], "windows": r.get("windows")}
+        if r["drafts_accepted"] > r["drafts_offered"]:
+            v.append(f"request {i}: accepted {r['drafts_accepted']} > offered {r['drafts_offered']}")
+        if r.get("windows") is None:
+            out["unreconciled"].append(i)
+        else:
+            row["committed"] = r["drafts_accepted"] + r["windows"]
+            row["undelivered"] = row["committed"] - r["generated"]
+            if row["undelivered"] < 0:
+                v.append(f"request {i}: generated {r['generated']} exceeds committed {row['committed']} (accepted {r['drafts_accepted']} + windows {r['windows']})")
+            elif verify_width_cap is not None and row["undelivered"] > verify_width_cap - 1:
+                v.append(f"request {i}: {row['undelivered']} undelivered tokens exceed the {verify_width_cap - 1} a window can cut")
+            if r["windows"] > 0 and r["drafts_offered"] > r["windows"] * ((verify_width_cap or 8) - 1):
+                v.append(f"request {i}: {r['drafts_offered']} drafts offered in {r['windows']} windows is wider than the verifier")
+            if r["finish"] not in ("stop", "length"):
+                v.append(f"request {i}: finish {r['finish']!r} is neither stop nor length")
+            for k, key in (("generated", "generated"), ("committed", "committed"), ("windows", "windows"), ("accepted", "drafts_accepted"), ("offered", "drafts_offered")):
+                tot[k] += row[k] if k == "committed" else r[key]
+        out["per_request"].append(row)
+    out["totals"] = tot
+    out["by_finish"] = {f: sum(1 for r in recs if r["finish"] == f) for f in sorted({r["finish"] for r in recs})}
+    out["violations"] = v
+    return out
 def derive(r: dict) -> dict:
     """The twelve requested counters (docs/SPECTRE_COUNTERS.md) from a parsed report, with every inconsistency listed in `violations`."""
     c: dict = {}
@@ -172,12 +220,15 @@ def main(argv=None) -> int:
     ap.add_argument("stdout")
     ap.add_argument("--metrics")
     ap.add_argument("--draft-log")
+    ap.add_argument("--done-log", help="server stdout with `DONE` lines (request accounting with the windows column)")
     a = ap.parse_args(argv)
     res = {"report": derive(parse_report(open(a.stdout).read()))}
     if a.metrics:
         res["metrics"] = derive_metrics(parse_metrics(open(a.metrics).read()))
     if a.draft_log:
         res["draft_log"] = parse_draft_log(open(a.draft_log).read())
+    if a.done_log:
+        res["done"] = derive_done(parse_done_lines(open(a.done_log).read()))
     print(json.dumps(res, indent=1, sort_keys=True))
     return 1 if any(x.get("violations") for x in res.values() if isinstance(x, dict)) else 0
 
