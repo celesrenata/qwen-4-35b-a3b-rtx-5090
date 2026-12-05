@@ -1,0 +1,79 @@
+diff --git a/src/models/qwen4exp/prefill/routing.cpp b/src/models/qwen4exp/prefill/routing.cpp
+index 4272a4a..ab87702 100644
+--- a/src/models/qwen4exp/prefill/routing.cpp
++++ b/src/models/qwen4exp/prefill/routing.cpp
+@@ -9,11 +9,61 @@
+ #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+ #include "basalt/log.hpp"
+ #include <algorithm>
++#include <cstdint>
++#include <cstdlib>
+ #include <string>
++#include <utility>
+ #include <vector>
+ 
+ namespace basalt::prefill {
+ using namespace detail;
++namespace {
++// BASALT_QWEN4_ROUTE_OCC: unset or 0 = off (route_occ_mode() is the only code that runs; nothing is read back); 1 = one log line per layer and
++// chunk (rows routed, experts hit, the largest row count, a histogram of rows per expert, the top experts); 2 = also every expert's count.
++// A debug read-back: it copies the chunk's routed ids to the host and waits for the stream, so a chunk's timing changes while it is on.
++int route_occ_mode() {
++    static const int mode = [] {
++        const char* e = std::getenv("BASALT_QWEN4_ROUTE_OCC");
++        return (e != nullptr && e[0] >= '1' && e[0] <= '2' && e[1] == '\0') ? e[0] - '0' : 0;
++    }();
++    return mode;
++}
++void report_route_occ(const int32_t* ids, int64_t rows, int64_t n_expert, int64_t layer, int64_t p0, int64_t T, int64_t K, int mode) {
++    std::vector<int32_t> cnt((size_t) n_expert, 0);
++    int64_t bad = 0;
++    for (int64_t i = 0; i < rows; ++i) {
++        const int32_t e = ids[i];
++        if (e >= 0 && e < n_expert) ++cnt[(size_t) e]; else ++bad;
++    }
++    // bins of rows per expert: 0, 1, 2, 3-4, 5-8, 9-16, 17-32, 33-64, 65-128, 129+
++    int64_t bins[10] = {};
++    int64_t hit = 0, mx = 0;
++    for (const int32_t c : cnt) {
++        const int b = c <= 2 ? c : c <= 4 ? 3 : c <= 8 ? 4 : c <= 16 ? 5 : c <= 32 ? 6 : c <= 64 ? 7 : c <= 128 ? 8 : 9;
++        ++bins[b];
++        if (c > 0) ++hit;
++        mx = std::max<int64_t>(mx, c);
++    }
++    std::vector<std::pair<int32_t, int32_t>> top;
++    for (int32_t e = 0; e < (int32_t) n_expert; ++e) if (cnt[(size_t) e] > 0) top.push_back({cnt[(size_t) e], e});
++    const size_t nt = std::min<size_t>(8, top.size());
++    std::partial_sort(top.begin(), top.begin() + (std::ptrdiff_t) nt, top.end(),
++                      [](const auto& a, const auto& b) { return a.first != b.first ? a.first > b.first : a.second < b.second; });
++    std::string tops;
++    for (size_t i = 0; i < nt; ++i) tops += (i ? "," : "") + std::to_string(top[i].second) + ":" + std::to_string(top[i].first);
++    std::string hist;
++    for (int b = 0; b < 10; ++b) hist += (b ? "," : "") + std::to_string(bins[b]);
++    basalt::log::info("basalt prefill", "route occupancy: layer %lld p0 %lld T %lld K %lld rows %lld experts_hit %lld/%lld max_rows %lld bad_ids %lld "
++                      "hist[0,1,2,3-4,5-8,9-16,17-32,33-64,65-128,129+] %s top %s",
++                      (long long) layer, (long long) p0, (long long) T, (long long) K, (long long) rows, (long long) hit, (long long) n_expert,
++                      (long long) mx, (long long) bad, hist.c_str(), tops.c_str());
++    if (mode >= 2) {
++        std::string all;
++        for (int64_t e = 0; e < n_expert; ++e) all += (e ? "," : "") + std::to_string(cnt[(size_t) e]);
++        basalt::log::info("basalt prefill", "route occupancy counts: layer %lld p0 %lld %s", (long long) layer, (long long) p0, all.c_str());
++    }
++}
++}  // namespace
+ 
+ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
+     if (g.dense()) {
+@@ -36,6 +86,12 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
+     if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err)) return false;
+     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
+     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
++    if (const int occ = route_occ_mode(); occ > 0) {
++        std::vector<int32_t> occ_ids((size_t) (T * K));
++        cudaMemcpyAsync(occ_ids.data(), m.ids, (size_t) (T * K) * 4, cudaMemcpyDeviceToHost, m.cs);
++        cudaStreamSynchronize(m.cs);
++        report_route_occ(occ_ids.data(), T * K, m.g->n_expert, l, p0, T, K, occ);
++    }
+     if (!publish_route(l)) return false;
+     if (ahead_n > 0 && l + 1 < LE) {   // the next layer's routing guessed (the logits are free again)
+         const core::LayerView vn(*m.wt, l + 1);

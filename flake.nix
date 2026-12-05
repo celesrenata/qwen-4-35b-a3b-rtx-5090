@@ -82,6 +82,18 @@
           done
         '';
       });
+      # OVERDRIVE phase 2 FEAT-008 step 1: UP + patch 0007 (opt-in BASALT_QWEN4_ROUTE_OCC=1|2: per-layer, per-chunk expert row counts on stderr; unset: dispatches as UP)
+      engineUpstreamOccupancy = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-occupancy; pname = "basalt-qwen4-upstream-occupancy"; jobs = fastJobs; };
+      # OVERDRIVE phase 2 FEAT-008 step 4: the end-to-end expert benchmark (patch 0008, Option A: it links the engine's own kernel translation units). UP source with tests and no
+      # check phase; bin/qwen4exp_expert_e2e_bench is the harness (compiled only, never run by the build: it needs a GPU and the pack). bin/basalt is UP's source, not a candidate.
+      engineExpertE2e = (mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-e2e; withTests = true; pname = "basalt-qwen4-expert-e2e"; jobs = fastJobs; }).overrideAttrs (old: {
+        doCheck = false;
+        installPhase = old.installPhase + ''
+          f=$(find . -maxdepth 4 -type f -executable -name qwen4exp_expert_e2e_bench | head -n 1)
+          if [ -z "$f" ]; then echo "expert-e2e: qwen4exp_expert_e2e_bench was not built" >&2; exit 1; fi
+          cp "$f" $out/bin/qwen4exp_expert_e2e_bench
+        '';
+      });
       # OVERDRIVE FEAT-003 GHOSTWIRE: control series + 0005 (prefill cpu_download after cpu_select, only when n_cpu > 0); no flag or env, a source change
       engineGhostwire = mk { patches = seriesPatches ./patches/basalt/series.ghostwire; pname = "basalt-qwen4-ghostwire-candidate"; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
@@ -113,6 +125,8 @@
         basalt-upstream-f6 = engineUpstreamF6;
         basalt-upstream-kv = engineUpstreamKv;
         basalt-ncu-replay = engineNcuReplay;
+        basalt-upstream-occupancy = engineUpstreamOccupancy;
+        basalt-expert-e2e = engineExpertE2e;
         basalt-ghostwire-candidate = engineGhostwire;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
