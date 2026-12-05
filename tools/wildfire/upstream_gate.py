@@ -68,9 +68,9 @@ CELLS = [
 # Every status is an evidence label, not a claim that the defect is absent on the GPU.
 PHASE2 = {
     "D1-checkpoint-restore": {"status": "resolved-cpu", "evidence_class": "compiled + CPU-tested", "cells": ["cache-reuse", "seq-long-then-short"],
-                              "note": "fixing commit 51303567 is an ancestor of bd262913; prompt_parts_test (fixed API) passes on bd262913 (phase 1 matrix) and runs in basalt-upstream-cpu-tests; the GPU restore path is covered by cache-reuse"},
+                              "note": "fixing commit 51303567 is an ancestor of bd262913; prompt_parts_test (fixed API) passes on bd262913 (phase 1 matrix) and runs in basalt-upstream-cpu-tests; the GPU restore path is covered by cache-reuse. Label scope: resolved-cpu means ancestor check plus CPU unit test only, with no GPU restore-path evidence, and no Q plan schedules the cells"},
     "D2-shared-prefix-reuse": {"status": "resolved-cpu", "evidence_class": "compiled + CPU-tested", "cells": ["cache-reuse"],
-                               "note": "fixing commit c97d9d66 is an ancestor of bd262913; same CPU test; a reuse/latency defect, not corruption"},
+                               "note": "fixing commit c97d9d66 is an ancestor of bd262913; same CPU test; a reuse/latency defect, not corruption. Label scope: resolved-cpu means ancestor check plus CPU unit test only, with no GPU restore-path evidence, and no Q plan schedules the cells"},
     "D4-kv-differing-lengths": {"status": "gpu-cell", "evidence_class": "source-derived", "cells": ["seq-long-then-short", "seq-short-then-long", "six-sessions", "cancel-slot-reuse", "reused-slot-ple-1349"],
                                 "note": "all four candidate commits are ancestors of bd262913; 5fddcd97 is PR 1349 (PLE window cleared in zero_slot before solo_leave), whose scenario (solo decode then batched prefill on a reused slot, PLE state token-exact against a fresh slot) is added as cell reused-slot-ple-1349 for FEAT-002"},
     "D5-windowed-causal-mask": {"status": "fix-located", "evidence_class": "source-derived", "cells": ["long-retrieval", "seq-long-then-short"],
