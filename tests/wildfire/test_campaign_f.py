@@ -198,7 +198,7 @@ def test_every_cell_has_assertions_acceptance_controls_workload_identity_and_a_k
                 assert set(r["controls"]) >= set(o2_cells.CONTROL_KEYS) and all(v.strip() for v in r["controls"].values())
 def test_engines_and_packs_are_bound_to_identities_and_the_updf_candidate_has_sm120_evidence_and_no_new_pack():
     eng = M["identity"]["engines"]
-    assert set(eng) == {"UP", "UPDIAG", "UPDF"} and M["identity"]["new_pack"] is None
+    assert set(eng) == {"A", "UP", "UPDIAG", "UPDF"} and M["identity"]["new_pack"] is None
     fb = json.loads((REPO / "results/wildfire/firebreak/identities.json").read_text())["engines"]["UPDF"]
     for k, v in eng.items():
         assert v["out"] == gf.IDENT["engines"][k]["store_path"] and v["bin_sha256"] == gf.IDENT["engines"][k]["bin_sha256"]
