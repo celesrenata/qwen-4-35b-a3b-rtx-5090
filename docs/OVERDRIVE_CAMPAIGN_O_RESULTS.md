@@ -55,6 +55,8 @@ Identical flags per pair: 8K coding, `--kv fp16 --spec 2 --prefill 256`, 128 new
 
 Speculation is worth **+47% committed tokens per GPU millisecond** on this workload. Latency against width, measured: width 1 4.40 ms, width 2 5.20 ms (+18%) for 1.86 committed tokens, width 4 6.53 ms (+48%) for 3.50 committed tokens (the four width-4 windows were lookup proposals). "GPU ms" here is the draft log's verify plus draft time per window; the server's own overheads are outside it.
 
+> **Correction, 2026-12-04 (OVERDRIVE phase 2 FEAT-002).** The server-mode rows above are the `tools/firstlight/serve_probe_v2.py` workload: prompt `greedy_short` from `results/firstlight/prompts.json`, 33 prompt tokens, `--max-tokens 64`, 54 tokens generated, `end=stop`, so most windows are width 2 and the 8K context, 256-token and long-decode behaviour is not represented. The +47% committed tokens per GPU millisecond holds for that workload only; it is not a statement about 8K coding with 256 new tokens, which is what the O-02 request text (line 28 of `docs/WILDFIRE_OVERDRIVE_CAMPAIGN_O_REQUEST.md`) described. The generate-mode table below is the 8K/256 workload (and shows prompt lookup lowering committed tokens per ms there). The original text is kept unchanged. Evidence class: engine-log claim (draft log) plus measured throughput for the 33-token workload.
+
 ### Generate mode, 8K coding, 256 tokens, prompt lookup on versus off
 | Arm | Rounds | Window max | Drafts accepted | Committed per round | ms per round | Committed tokens per ms | Decode tok/s |
 |---|---:|---:|---|---:|---:|---:|---:|
