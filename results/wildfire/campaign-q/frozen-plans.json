@@ -1,0 +1,3718 @@
+{
+ "base_commit": "427b198",
+ "budgets": {
+  "estimate": "step timeout = the cell's worst_s (FEAT-001..008 cell models: load 45 s + prompt/1000 tok/s + new/50 tok/s, nsys 3x + 30 s, ncu derived from measured startup, server reference 65 s per request); plan = steps + freeze + release; est_s = half of worst_s is an ASSUMPTION until a window measures it",
+  "exec_allowance_s": 60,
+  "expected": "sum of the cells' est_s + 27 s freeze + 5 s release per plan",
+  "freeze_s": 60,
+  "gpu_free_s": 60,
+  "kill_grace_s": 30,
+  "max_window_s": 7200,
+  "overhead_s": 330,
+  "plan_release_s": 30,
+  "restore_s": 180,
+  "stop_s": 60
+ },
+ "campaign_id": "overdrive-q-v1",
+ "cap": {
+  "basis": "Campaign O maximum outage 2,700 s, two windows",
+  "default_s": 2700,
+  "owner_may_change": true,
+  "used_s": 2700
+ },
+ "conditional": {
+  "q-01": "gen-up-c256-s0 first: s0 equal to s2 removes speculation as the cause of the token-20 divergence",
+  "q-08a/b/c": "chain A -> B -> C (docs/NCU_REDESIGN.md decision rule); each is its own plan, a failed plan does not stop the next; every plan opens with a fail-fast probe step bounded at 5% of the window"
+ },
+ "host": {
+  "booted_nixos_generation": 487,
+  "booted_system": "/nix/store/5456gnsknnsmda803sbymkzn0mzvb2ij-nixos-system-esnixi-27.05.20261201.c555305",
+  "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
+  "hostname": "esnixi",
+  "kernel": "7.3.7",
+  "nvidia_driver": "620.85.02",
+  "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline: driver 620.85.02), then into 487 at 13:40 (same driver and kernel); plan hashes do not depend on the generation, the window records production identity at T0"
+ },
+ "host_frozen": false,
+ "host_python": "3.14.10",
+ "host_vars": {
+  "FOXFIRE_CLOSURE_MANIFEST_135": "/var/lib/foxfire/repo/results/wildfire/closure/cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_E2E": "/var/lib/foxfire/repo/results/wildfire/closure/expert-e2e-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_GW": "/var/lib/foxfire/repo/results/wildfire/closure/ghostwire-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_NCUREPLAY": "/var/lib/foxfire/repo/results/wildfire/closure/ncu-replay-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_OCC": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-occupancy-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP135": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDIAG": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-diag-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPF6": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-f6-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPKV": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-kv-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPKVREPORT": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-kvreport-closure-manifest.txt",
+  "FOXFIRE_E2E_BIN": "/nix/store/vm01f9yigxq5lqk1avqn418ng649gq72-basalt-qwen4-expert-e2e-0.6.2/bin/qwen4exp_expert_e2e_bench",
+  "FOXFIRE_ENCODER_DIR": "/var/lib/foxfire/checkpoint/qwen4",
+  "FOXFIRE_ENGINE_BIN_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_E2E": "/nix/store/vm01f9yigxq5lqk1avqn418ng649gq72-basalt-qwen4-expert-e2e-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_NCUREPLAY": "/nix/store/f9ff4x7b3y24jkia5yvmb78mrhmlkxdv-basalt-qwen4-ncu-replay-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_OCC": "/nix/store/6mdciwwf9pfsrmgmdmywrdp7jyykivj8-basalt-qwen4-upstream-occupancy-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPF6": "/nix/store/3vjwi1013bdahzrydiqal6zqkqmhzgpv-basalt-qwen4-upstream-f6-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPKV": "/nix/store/s65wg58sypdbwhqhw8d6x4q0zpw5my2d-basalt-qwen4-upstream-kv-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPKVREPORT": "/nix/store/1155khrcpwnkp8pg0rwx8s2dixa3vb5l-basalt-qwen4-upstream-kvreport-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_ROOT_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_E2E": "/nix/store/vm01f9yigxq5lqk1avqn418ng649gq72-basalt-qwen4-expert-e2e-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_NCUREPLAY": "/nix/store/f9ff4x7b3y24jkia5yvmb78mrhmlkxdv-basalt-qwen4-ncu-replay-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_OCC": "/nix/store/6mdciwwf9pfsrmgmdmywrdp7jyykivj8-basalt-qwen4-upstream-occupancy-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPF6": "/nix/store/3vjwi1013bdahzrydiqal6zqkqmhzgpv-basalt-qwen4-upstream-f6-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPKV": "/nix/store/s65wg58sypdbwhqhw8d6x4q0zpw5my2d-basalt-qwen4-upstream-kv-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPKVREPORT": "/nix/store/1155khrcpwnkp8pg0rwx8s2dixa3vb5l-basalt-qwen4-upstream-kvreport-0.6.2",
+  "FOXFIRE_NCU_BIN": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5/bin/ncu",
+  "FOXFIRE_NCU_ROOT": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5",
+  "FOXFIRE_NSYS_BIN": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+  "FOXFIRE_NSYS_ROOT": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+  "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+  "FOXFIRE_PACK_DFLASH2": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+  "FOXFIRE_REPO_ROOT": "/var/lib/foxfire/repo",
+  "FOXFIRE_SERVE_PY": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env"
+ },
+ "identity": {
+  "engines": {
+   "A": {
+    "bin_sha256": "2a4a5a79920ab250a1896b358d7673bc927714f86364044af5f1db070e2a8c7a",
+    "closure_manifest": "results/firstlight/closure-manifest.txt",
+    "nar_hash": "filled at staging (nix path-info on esnixi vs the closure manifest)",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "requested": true,
+    "variable_suffix": "",
+    "what": "control, CUDA 13.3"
+   },
+   "E2E": {
+    "bin_sha256": "2d3cfe6229d9531dae2900f04d870604c27d2bdd5149d8533017aaa2c65a493b",
+    "closure_manifest": "results/wildfire/closure/expert-e2e-closure-manifest.txt",
+    "nar_hash": "sha256-7c5OYt0h5vOPw2vT1GxOoEHmu7M2+RY6WWnLqPocb0A=",
+    "out": "/nix/store/vm01f9yigxq5lqk1avqn418ng649gq72-basalt-qwen4-expert-e2e-0.6.2",
+    "requested": false,
+    "variable_suffix": "_E2E",
+    "what": "UP source with the end-to-end expert benchmark program"
+   },
+   "NCUREPLAY": {
+    "bin_sha256": "b2cbeebdf4f82658f49cb11f4f62e646f9ad690c5c2e1a421f9048627d5d35fe",
+    "closure_manifest": "results/wildfire/closure/ncu-replay-closure-manifest.txt",
+    "nar_hash": "sha256-1DS9/bAXjXVlaokgVUE1NL6BImbmfLq59Tkuk5GQAII=",
+    "out": "/nix/store/f9ff4x7b3y24jkia5yvmb78mrhmlkxdv-basalt-qwen4-ncu-replay-0.6.2",
+    "requested": false,
+    "variable_suffix": "_NCUREPLAY",
+    "what": "UP source with the GPU parity programs (isolated ncu replay)"
+   },
+   "OCC": {
+    "bin_sha256": "38e9dd565748ce46665637c91a5461ab728640f7ebaa9132606558017893a3ba",
+    "closure_manifest": "results/wildfire/closure/upstream-occupancy-closure-manifest.txt",
+    "nar_hash": "sha256-MBpJIjmnD0KUGC4kdWerDWznBdiqc3h4Nd7rENXauxw=",
+    "out": "/nix/store/6mdciwwf9pfsrmgmdmywrdp7jyykivj8-basalt-qwen4-upstream-occupancy-0.6.2",
+    "requested": false,
+    "variable_suffix": "_OCC",
+    "what": "UP + patch 0007 (routing occupancy log, opt-in)"
+   },
+   "UP": {
+    "bin_sha256": "91d60ed11deef05c25f1241d3b792dcdbb13ec00155fab7f1769d5dda8e4f90b",
+    "closure_manifest": "results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+    "nar_hash": "sha256-aJsZN/M0Q9M348UwSak7XED2d3dyguRshkl/C2x69VM=",
+    "out": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UP",
+    "what": "upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate"
+   },
+   "UP135": {
+    "bin_sha256": "e631ccfc2bc4c582756eba25134b059956dcdbfc5cf1c6838f3dd4159c470e79",
+    "closure_manifest": "results/wildfire/closure/upstream-cuda135-closure-manifest.txt",
+    "nar_hash": "sha256-i2xJVU/M46YueVLiu7A69ViwGzYTTf7WRY/Y5NZOqvM=",
+    "out": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2",
+    "requested": false,
+    "variable_suffix": "_UP135",
+    "what": "UP built with CUDA 13.5"
+   },
+   "UPDIAG": {
+    "bin_sha256": "3c730a72e780b01ea154b8f99180c57fee0c3dfedb6b7b1cc68a83abb3c59230",
+    "closure_manifest": "results/wildfire/closure/upstream-diag-closure-manifest.txt",
+    "nar_hash": "filled at staging (nix path-info on esnixi vs the closure manifest)",
+    "out": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UPDIAG",
+    "what": "UP + patch 0011 (opt-in fused-hc / mid-chain disable switch)"
+   },
+   "UPF6": {
+    "bin_sha256": "48634215a609ebba4fba730d72a6048967b1fead01f907952eac044bfa4bd40a",
+    "closure_manifest": "results/wildfire/closure/upstream-f6-closure-manifest.txt",
+    "nar_hash": "filled at staging (nix path-info on esnixi vs the closure manifest)",
+    "out": "/nix/store/3vjwi1013bdahzrydiqal6zqkqmhzgpv-basalt-qwen4-upstream-f6-0.6.2",
+    "requested": false,
+    "variable_suffix": "_UPF6",
+    "what": "UP + patch 0010 (Four Over Six KV writer, opt-in)"
+   },
+   "UPKV": {
+    "bin_sha256": "506e2bb1c655a5b5cb724482c213356fb9c448c7f9dd7f6725a74c19d79d55f0",
+    "closure_manifest": "results/wildfire/closure/upstream-kv-closure-manifest.txt",
+    "nar_hash": "filled at staging (nix path-info on esnixi vs the closure manifest)",
+    "out": "/nix/store/s65wg58sypdbwhqhw8d6x4q0zpw5my2d-basalt-qwen4-upstream-kv-0.6.2",
+    "requested": false,
+    "variable_suffix": "_UPKV",
+    "what": "UP + 0006 + 0010"
+   },
+   "UPKVREPORT": {
+    "bin_sha256": "7124ced26e117b87acad649075847fe509bc4aa6a20a8075248df644856acadf",
+    "closure_manifest": "results/wildfire/closure/upstream-kvreport-closure-manifest.txt",
+    "nar_hash": "filled at staging (nix path-info on esnixi vs the closure manifest)",
+    "out": "/nix/store/1155khrcpwnkp8pg0rwx8s2dixa3vb5l-basalt-qwen4-upstream-kvreport-0.6.2",
+    "requested": false,
+    "variable_suffix": "_UPKVREPORT",
+    "what": "UP + patch 0006 (KV component report, log only)"
+   }
+  },
+  "pack_bytes": 44442523556,
+  "pack_dflash2_bytes": 45241546237,
+  "pack_dflash2_host_path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "pack_dflash2_sha256": "7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141",
+  "pack_sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+ },
+ "measured_basis": {
+  "decode_tok_s": [
+   258,
+   251
+  ],
+  "first_use_prefill_ms": 11780,
+  "freeze_s_approx": 27,
+  "outage_s": [
+   12,
+   54,
+   67
+  ],
+  "restore_verify_s": [
+   3,
+   3,
+   6
+  ],
+  "source": "results/firstlight/fl-01-r2/window/outage-*.txt, docs/FL01_RESULTS.md",
+  "stop_s": [
+   6,
+   3,
+   4
+  ],
+  "warm_load_step_s": 17.8
+ },
+ "omitted": [
+  {
+   "id": "q-01/full-matrix",
+   "reason": "the 38 correctness cells are preserved; scheduled are the 7 that decide the token-20 question first (UP s0/s2, control and UP teacher-forced, UPDIAG hc-off and mid-off alone); chunk 1024, prefill-state (pf-*), both-off and unset cells wait for the answer"
+  },
+  {
+   "id": "q-01/layer-dump",
+   "reason": "layer dump and the single-layer float64 oracle are not defined (FEAT-001: needs device-to-host copies inside captured verify graphs)"
+  },
+  {
+   "id": "q-02/other-arms",
+   "reason": "the other 79 DFlash2 cells (depths 6/4/2, no-lookup, 32K, 128K NVFP4 KV, other workloads, allocation, server cells, PR 1303 community benchmark at 2,400 s each) do not fit two windows; preserved"
+  },
+  {
+   "id": "q-03/32K-128K",
+   "reason": "32K and 128K server cells fit the allocation model but their references alone are 390 s and 480 s worst case; preserved in spec-cells.json"
+  },
+  {
+   "id": "q-04/other-scenarios",
+   "reason": "seq-long-then-short, seq-short-then-long, cancel-slot-reuse, cache-reuse, eos, long-retrieval, verify-rows-gt8 (and -mixed) are preserved: the same-engine reference restarts the server per request"
+  },
+  {
+   "id": "q-06/fp8-indexer",
+   "reason": "patch 0009 (FP8 indexer) was not reached in FEAT-007; its cells are blocked in kv-cells.json; q-06 carries the allocation component report only"
+  },
+  {
+   "id": "all/reserve",
+   "reason": "plans after q-04 are generated and hashed but not requested: the two windows are full at their worst case"
+  },
+  {
+   "id": "all/ghostwire-mixed-residency",
+   "reason": "gw-mixed-* and ghostwire-mixed-residency cells (patch 0005 at --expert-cache 4096) are preserved; GHOSTWIRE is not a primary target (amendment 01 section 8)"
+  }
+ ],
+ "plans": [
+  {
+   "acceptance": [
+    "every step exits 0; tools/wildfire/divergence.py computes the first differing index of gen-up-c256-s0 and gen-up-c256-s2 against the control ids of Campaign O (corr_ctrl_8K_c256)",
+    "tf rows: tools/wildfire/agreement_parse.forced_score_compare against the tf-a TSV: max |dNLL| below 0.05 nats and zero top-1 flips is acceptable numerical variation; error growing with position or any row >= 1 nat is state corruption",
+    "window width 1 versus 4 inside UP agree within the noise bound (speculative verify width invariance)",
+    "UPDIAG hc-off and mid-off each give their own tf row set; the one that moves the rows toward the control is the cause, else neither is localized (reported, not assumed)"
+   ],
+   "admission_total_s": 1421.0,
+   "also_uses_engines": [
+    "UP",
+    "UPDIAG"
+   ],
+   "authorization_step": "gpu:q-01-upstream-correctness",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "A",
+     "kind": "version",
+     "step": "version_A",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPDIAG",
+     "kind": "version",
+     "step": "version_UPDIAG",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "spec 0: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+      "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+      "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+     ],
+     "assertions": [
+      "exit 0",
+      "output line carries 128 generated ids",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+     ],
+     "cell": "gen-up-c256-s0",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UP",
+     "est_s": 31.28,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "generate",
+     "step": "gen-up-c256-s0",
+     "timeout_s": 188,
+     "workload": {
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 0
+     },
+     "worst_s": 188
+    },
+    {
+     "acceptance": [
+      "spec 2: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+      "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+      "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+     ],
+     "assertions": [
+      "exit 0",
+      "output line carries 128 generated ids",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+     ],
+     "cell": "gen-up-c256-s2",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UP",
+     "est_s": 31.28,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "generate",
+     "step": "gen-up-c256-s2",
+     "timeout_s": 188,
+     "workload": {
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 188
+    },
+    {
+     "acceptance": [
+      "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+      "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+      "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+     ],
+     "assertions": [
+      "exit 0 after QUIT",
+      "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+      "stderr: all experts resident, prefill chunks equal for both engines"
+     ],
+     "cell": "tf-a-c256-t1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "A",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "tf-a-c256-t1",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+      "forced_ids_sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+      "ppl_t": 1,
+      "rows": 128,
+      "score_from": 7662
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+      "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+      "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+     ],
+     "assertions": [
+      "exit 0 after QUIT",
+      "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+      "stderr: all experts resident, prefill chunks equal for both engines"
+     ],
+     "cell": "tf-up-c256-t1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UP",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "tf-up-c256-t1",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+      "forced_ids_sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+      "ppl_t": 1,
+      "rows": 128,
+      "score_from": 7662
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+      "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+      "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+     ],
+     "assertions": [
+      "exit 0 after QUIT",
+      "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+      "stderr: all experts resident, prefill chunks equal for both engines"
+     ],
+     "cell": "tf-up-c256-t4",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UP",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "tf-up-c256-t4",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+      "forced_ids_sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+      "ppl_t": 4,
+      "rows": 128,
+      "score_from": 7662
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+      "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+      "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+     ],
+     "assertions": [
+      "exit 0 after QUIT",
+      "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+      "stderr: all experts resident, prefill chunks equal for both engines"
+     ],
+     "cell": "tf-updiag-nohc-c256-t1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UPDIAG",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "tf-updiag-nohc-c256-t1",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+      "forced_ids_sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+      "ppl_t": 1,
+      "rows": 128,
+      "score_from": 7662
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+      "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+      "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+     ],
+     "assertions": [
+      "exit 0 after QUIT",
+      "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+      "stderr: all experts resident, prefill chunks equal for both engines"
+     ],
+     "cell": "tf-updiag-nomid-c256-t1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UPDIAG",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "tf-updiag-nomid-c256-t1",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+      "forced_ids_sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+      "ppl_t": 1,
+      "rows": 128,
+      "score_from": 7662
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+      "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+      "within an engine, ppl_t=1 and ppl_t=4 rows agree within the noise bound (window width invariance, the speculation verify width)"
+     ],
+     "assertions": [
+      "exit 0 after QUIT",
+      "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+      "stderr: all experts resident, prefill chunks equal for both engines"
+     ],
+     "cell": "tf-updiag-nohcmid-c256-t1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UPDIAG",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "tf-updiag-nohcmid-c256-t1",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+      "forced_ids_sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+      "ppl_t": 1,
+      "rows": 128,
+      "score_from": 7662
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "spec 2: the 128 generated ids are recorded; first differing index versus the same engine's other spec value and versus the control spec 0 run are computed by tools/wildfire/divergence.py",
+      "within-engine spec 0 and spec 2 ids identical (else: speculative sampling error, not numerics)",
+      "state corruption signature: first differing index at a window boundary with the following ids unrelated; numeric variation signature: near-tie flip with the ids after it still plausible and the teacher-forced |dNLL| below the noise bound"
+     ],
+     "assertions": [
+      "exit 0",
+      "output line carries 128 generated ids",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped"
+     ],
+     "cell": "gen-updiag-unset-c256-s2",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UPDIAG",
+     "est_s": 31.28,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-001",
+     "kind": "correctness",
+     "mode": "generate",
+     "step": "gen-updiag-unset-c256-s2",
+     "timeout_s": 188,
+     "workload": {
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 188
+    }
+   ],
+   "control": "control engine A teacher-forced ppl_t=1 (tf-a-c256-t1) is the reference of every teacher-forced cell and runs in the same window; the within-engine window-1/window-4 pair is the control of speculative errors; UPDIAG hc-off and mid-off are single-change controls against UP, never both at once.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1254,
+   "expected_s": 368.8,
+   "experiment_id": "q-01-upstream-correctness",
+   "feat": "FEAT-001",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 1,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "16cc9468fbdc656b09339d5fbcbabf7ba604869cc9864419e0be51d92854ede4",
+   "ports": [],
+   "priority": "core",
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "gen-up-c256-s0",
+     "measure": "gen-up-c256-s0"
+    },
+    {
+     "command": "gen-up-c256-s2",
+     "measure": "gen-up-c256-s2"
+    },
+    {
+     "command": "tf-a-c256-t1",
+     "measure": "tf-a-c256-t1"
+    },
+    {
+     "command": "tf-up-c256-t1",
+     "measure": "tf-up-c256-t1"
+    },
+    {
+     "command": "tf-up-c256-t4",
+     "measure": "tf-up-c256-t4"
+    },
+    {
+     "command": "tf-updiag-nohc-c256-t1",
+     "measure": "tf-updiag-nohc-c256-t1"
+    },
+    {
+     "command": "tf-updiag-nomid-c256-t1",
+     "measure": "tf-updiag-nomid-c256-t1"
+    },
+    {
+     "command": "tf-updiag-nohcmid-c256-t1",
+     "measure": "tf-updiag-nohcmid-c256-t1"
+    },
+    {
+     "command": "gen-updiag-unset-c256-s2",
+     "measure": "gen-updiag-unset-c256-s2"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w1-r1/executor-q-01-upstream-correctness",
+   "run_root": "/var/lib/foxfire/runs/cq-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-01-upstream-correctness.yaml",
+   "spec_sha256": "1bdbb1819dea6e5ae73914cfaedbca64ab29d55e7b38881059a004bdb2a87bcd",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env",
+    "stage the UP + patch 0011 (opt-in fused-hc / mid-chain disable switch) engine (UPDIAG): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-diag-closure-manifest.txt, write FOXFIRE_*_UPDIAG into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "gen-up-c256-s0": 188,
+    "gen-up-c256-s2": 188,
+    "gen-updiag-unset-c256-s2": 188,
+    "tf-a-c256-t1": 90,
+    "tf-up-c256-t1": 90,
+    "tf-up-c256-t4": 90,
+    "tf-updiag-nohc-c256-t1": 90,
+    "tf-updiag-nohcmid-c256-t1": 90,
+    "tf-updiag-nomid-c256-t1": 90,
+    "version_A": 20,
+    "version_UP": 20,
+    "version_UPDIAG": 20
+   },
+   "steps": [
+    "version_A",
+    "version_UP",
+    "version_UPDIAG",
+    "gen-up-c256-s0",
+    "gen-up-c256-s2",
+    "tf-a-c256-t1",
+    "tf-up-c256-t1",
+    "tf-up-c256-t4",
+    "tf-updiag-nohc-c256-t1",
+    "tf-updiag-nomid-c256-t1",
+    "tf-updiag-nohcmid-c256-t1",
+    "gen-updiag-unset-c256-s2"
+   ],
+   "window": 1
+  },
+  {
+   "acceptance": [
+    "every step exits 0; the four performance arms report the same prompt ids SHA-256 and generated-token count (workload identity), otherwise invalid_workload",
+    "committed tokens per round, complete round latency, accepted tokens by source and verify width are computed from the draft log (spec_counters.py); 412 tok/s needs 2.07 committed per 5.02 ms round, 600 tok/s needs 3.01",
+    "load VRAM of the NVFP4-projection arm versus BF16 gives the actual saving (claimed 306 MiB net, weights-only 351.6 MiB derived)",
+    "teacher-forced t8 rows agree with t1 within the noise bound, else DFlash2 verification is not numerically equivalent"
+   ],
+   "admission_total_s": 1007.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:q-02-dflash2",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+      "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+      "within an engine, ppl_t=1 and ppl_t=8 rows agree within the noise bound (window width invariance, the speculation verify width)"
+     ],
+     "assertions": [
+      "exit 0 after QUIT",
+      "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+      "stderr: all experts resident, prefill chunks equal for both engines",
+      "engine load: MTP head loaded"
+     ],
+     "cell": "df2-tf-up-c256-t1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UP",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-003",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "df2-tf-up-c256-t1",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+      "forced_ids_sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+      "ppl_t": 1,
+      "rows": 128,
+      "score_from": 7662
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "rows are compared to the control (engine A) ppl_t=1 TSV of the same chunk with tools/wildfire/agreement_parse.forced_score_compare: max |dNLL| below the noise bound and zero top-1 flips = acceptable numerical variation",
+      "error growing with position (state_corruption_growth) or any row >= 1 nat = state corruption",
+      "within an engine, ppl_t=1 and ppl_t=8 rows agree within the noise bound (window width invariance, the speculation verify width)"
+     ],
+     "assertions": [
+      "exit 0 after QUIT",
+      "the TSV has 128 rows (positions 7662..7789), each with 256 id:logprob pairs",
+      "stderr: all experts resident, prefill chunks equal for both engines",
+      "engine load: no MTP head line (DFlash 2 selected)"
+     ],
+     "cell": "df2-tf-up-c256-t8",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm from the preceding cell, 0.31 GiB RAM complement with 0 adaptive swaps (assert 'adaptive tier 0 experts swapped')",
+      "conversation_restore": "fresh process per cell, slot 0, no prompt-cache root and no conversation checkpoint restore; solo request",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "prefill_chunking": "--prefill 256 (30 chunks) or --prefill 1024 (8 chunks) exactly as the cell names it; the two sides of a comparison use the same value"
+     },
+     "engine": "UP",
+     "est_s": 40,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-003",
+     "kind": "correctness",
+     "mode": "serve",
+     "step": "df2-tf-up-c256-t8",
+     "timeout_s": 90,
+     "workload": {
+      "forced_ids_file": "results/wildfire/overdrive2/forced_ctrl_8K_c256_128.txt",
+      "forced_ids_sha256": "d93155b90e78fb6d0adf43ad453ee0f7ebe65389ff67524ae109c1236dd24c1e",
+      "ppl_t": 8,
+      "rows": 128,
+      "score_from": 7662
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "decode seconds, committed tokens per round and round duration recorded for validated-tasks-per-GPU-hour inputs; output ids recorded for the coding 8K prompt"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration): an invalid_workload cell is excluded from every performance number",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "no drafter is loaded (--spec 0)"
+     ],
+     "cell": "df2-r0d-s0-coding8K-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UP",
+     "est_s": 29.0,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-003",
+     "kind": "dflash2-arm",
+     "mode": "generate",
+     "step": "df2-r0d-s0-coding8K-up",
+     "timeout_s": 110,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 256,
+      "max_tokens": 256,
+      "max_verify_width": 1,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 0
+     },
+     "worst_s": 110
+    },
+    {
+     "acceptance": [
+      "decode seconds, committed tokens per round and round duration recorded for validated-tasks-per-GPU-hour inputs; output ids recorded for the coding 8K prompt"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration): an invalid_workload cell is excluded from every performance number",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "stderr has 'basalt mtp: draft layer loaded' (the MTP head is the active drafter)",
+      "largest W in the draft log <= 4 (verify width cap from the flags)"
+     ],
+     "cell": "df2-r0d-mtp2-coding8K-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UP",
+     "est_s": 28.2,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-003",
+     "kind": "dflash2-arm",
+     "mode": "generate",
+     "step": "df2-r0d-mtp2-coding8K-up",
+     "timeout_s": 110,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 256,
+      "max_tokens": 256,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 110
+    },
+    {
+     "acceptance": [
+      "decode seconds, committed tokens per round and round duration recorded for validated-tasks-per-GPU-hour inputs; output ids recorded for the coding 8K prompt",
+      "greedy ids compared with df2-r0d-s0-coding8K-up (the same engine's non-speculative output): equal ids = target sampling equivalence holds on this prompt; a first difference is classified by the teacher-forced pair df2-tf-* (numerics) versus a state error, never assumed"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration): an invalid_workload cell is excluded from every performance number",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "stderr has NO 'basalt mtp: draft layer loaded' line (the engine loads one drafter only: qfn_run.cpp) and the draft log has T > 1 windows",
+      "largest W in the draft log <= 8 (verify width cap from the flags)"
+     ],
+     "cell": "df2-r0d-d8-coding8K-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UP",
+     "est_s": 28.2,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-003",
+     "kind": "dflash2-arm",
+     "mode": "generate",
+     "step": "df2-r0d-d8-coding8K-up",
+     "timeout_s": 110,
+     "workload": {
+      "drafter": "dflash2",
+      "end": "length",
+      "generated_tokens": 256,
+      "max_tokens": 256,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 8
+     },
+     "worst_s": 110
+    },
+    {
+     "acceptance": [
+      "decode seconds, committed tokens per round and round duration recorded for validated-tasks-per-GPU-hour inputs; output ids recorded for the coding 8K prompt",
+      "greedy ids compared with df2-r0d-s0-coding8K-up (the same engine's non-speculative output): equal ids = target sampling equivalence holds on this prompt; a first difference is classified by the teacher-forced pair df2-tf-* (numerics) versus a state error, never assumed",
+      "output compared with df2-r0d-d8-coding8K (BF16 DFlash2): the rounding changes drafts only, the target verifies each one; VRAM difference recorded against the d8 cell"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration): an invalid_workload cell is excluded from every performance number",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "stderr has NO 'basalt mtp: draft layer loaded' line (the engine loads one drafter only: qfn_run.cpp) and the draft log has T > 1 windows",
+      "stderr has 'dflash2: projections rounded at load to NVFP4 (fc and convolutions Q8)'",
+      "largest W in the draft log <= 8 (verify width cap from the flags)"
+     ],
+     "cell": "df2-r0d-d8w4-coding8K-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UP",
+     "est_s": 28.2,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-003",
+     "kind": "dflash2-pr1341",
+     "mode": "generate",
+     "step": "df2-r0d-d8w4-coding8K-up",
+     "timeout_s": 110,
+     "workload": {
+      "drafter": "dflash2",
+      "end": "length",
+      "generated_tokens": 256,
+      "max_tokens": 256,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 8
+     },
+     "worst_s": 110
+    },
+    {
+     "acceptance": [
+      "decode seconds, committed tokens per round and round duration recorded for validated-tasks-per-GPU-hour inputs; output ids recorded for the coding 8K prompt",
+      "token-identical to df2-r0d-mtp2-coding8K-up (same engine, same flags; the pack differs only by the unread dflash2 section and meta.dflash2): a difference would mean the added section changes target behavior"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration): an invalid_workload cell is excluded from every performance number",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "stderr has 'basalt mtp: draft layer loaded' (the MTP head is the active drafter)",
+      "largest W in the draft log <= 4 (verify width cap from the flags)"
+     ],
+     "cell": "df2-r0-mtp2-coding8K-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UP",
+     "est_s": 28.2,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-003",
+     "kind": "dflash2-pack-neutrality",
+     "mode": "generate",
+     "step": "df2-r0-mtp2-coding8K-up",
+     "timeout_s": 110,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 256,
+      "max_tokens": 256,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 110
+    }
+   ],
+   "control": "df2-r0d-s0 (no speculation) and df2-r0d-mtp2 (upstream MTP) on the same pack and prompt are the controls of the DFlash2 arms; the BF16 DFlash2 arm is the control of the NVFP4-projection arm.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 840,
+   "expected_s": 254.8,
+   "experiment_id": "q-02-dflash2",
+   "feat": "FEAT-003",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 2,
+   "pack_variables": [
+    "FOXFIRE_PACK",
+    "FOXFIRE_PACK_DFLASH2"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "a066ac05ac4c895327573296197a203fe3b6549f7eea64b9ea3f955ab4405301",
+   "ports": [],
+   "priority": "core",
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "df2-tf-up-c256-t1",
+     "measure": "df2-tf-up-c256-t1"
+    },
+    {
+     "command": "df2-tf-up-c256-t8",
+     "measure": "df2-tf-up-c256-t8"
+    },
+    {
+     "command": "df2-r0d-s0-coding8K-up",
+     "measure": "df2-r0d-s0-coding8K-up"
+    },
+    {
+     "command": "df2-r0d-mtp2-coding8K-up",
+     "measure": "df2-r0d-mtp2-coding8K-up"
+    },
+    {
+     "command": "df2-r0d-d8-coding8K-up",
+     "measure": "df2-r0d-d8-coding8K-up"
+    },
+    {
+     "command": "df2-r0d-d8w4-coding8K-up",
+     "measure": "df2-r0d-d8w4-coding8K-up"
+    },
+    {
+     "command": "df2-r0-mtp2-coding8K-up",
+     "measure": "df2-r0-mtp2-coding8K-up"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w1-r1/executor-q-02-dflash2",
+   "run_root": "/var/lib/foxfire/runs/cq-w1-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-02-dflash2.yaml",
+   "spec_sha256": "ea259f2fccb742ff8ea1a201c6cadf3b11f44f914ffb88d2fb9e44694154fbd8",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "df2-r0-mtp2-coding8K-up": 110,
+    "df2-r0d-d8-coding8K-up": 110,
+    "df2-r0d-d8w4-coding8K-up": 110,
+    "df2-r0d-mtp2-coding8K-up": 110,
+    "df2-r0d-s0-coding8K-up": 110,
+    "df2-tf-up-c256-t1": 90,
+    "df2-tf-up-c256-t8": 90,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "df2-tf-up-c256-t1",
+    "df2-tf-up-c256-t8",
+    "df2-r0d-s0-coding8K-up",
+    "df2-r0d-mtp2-coding8K-up",
+    "df2-r0d-d8-coding8K-up",
+    "df2-r0d-d8w4-coding8K-up",
+    "df2-r0-mtp2-coding8K-up"
+   ],
+   "window": 1
+  },
+  {
+   "acceptance": [
+    "every step exits 0; each run cell is token-exact to the reference (text, completion count, finish reason) or the first difference is reported",
+    "committed tokens per GPU millisecond per depth from the draft log (spec_counters.py --done-log), not acceptance alone; serve and generate numbers are never mixed",
+    "load VRAM recorded against the allocation fit (8K fp16 fits with 8,948 MiB headroom, derived)"
+   ],
+   "admission_total_s": 1118.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:q-03-longctx-speculation-8k",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "non-speculative same-engine reference at 8K: fresh server per request, the long prompt issued once"
+     ],
+     "assertions": [
+      "every request status 200",
+      "reference.json and MANIFEST.sha256 written",
+      "the long request's prompt token count within 3% of 7680 and its prompt ids SHA-256 recorded per request (/tokenize)"
+     ],
+     "cell": "spec-srv-ref-8k-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm after the first load, 0 adaptive swaps",
+      "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024), identical argv for the reference and the run except --draft-log and --spec where the cell says so",
+      "prefill_chunking": "--prefill 256 on the server of the reference and every arm; --kv fp16 and --max-context 8192 on every side; --batch 2"
+     },
+     "engine": "UP",
+     "est_s": 180,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-004",
+     "kind": "spec-server-reference",
+     "mode": "serve",
+     "step": "spec-srv-ref-8k-up",
+     "timeout_s": 360,
+     "workload": {
+      "scenarios": [
+       "seq-short-then-long"
+      ],
+      "spec": 0
+     },
+     "worst_s": 360
+    },
+    {
+     "acceptance": [
+      "server-mode speculation at 8K: committed tokens per GPU ms from the draft log (window ms + pre + post) against the --spec 0 arm of this context; token-exact to spec-srv-ref-8k-up",
+      "decode tok/s of the first long request (cold conversation cache) and of the repeat (cached_tokens recorded): a repeat with a cache hit is a different workload and is reported apart",
+      "acceptance and window-width histograms at this context (draft log), compared with the 8K arm: does acceptance or width cost change with context"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in run.json)",
+      "scenario json status pass (exit 0); invalid_workload is exit 3 and excluded from performance numbers",
+      "workload identity (prompt tokens, requested and generated tokens, end reason, speculation configuration) valid for every request",
+      "MANIFEST.sha256 written for the output directory",
+      "the long prompt (about 7680 tokens) is real: prompt_tokens within 3% of 7680 and the prompt ids SHA-256 equal to the one recorded by spec-srv-ref-8k-up",
+      "the long request generates real text: completion_tokens >= 64 with finish_reason recorded (length or stop); a run that stops earlier is a stop-reason finding and is excluded from the throughput comparison",
+      "engine log: --kv fp16, --max-context 8192, all experts resident (placement control), load VRAM recorded against the allocation fit",
+      "--spec 0: the drafter is not loaded; every draft-log window is width 1"
+     ],
+     "cell": "spec-srv-long-8k-s0-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm after the first load, 0 adaptive swaps",
+      "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024), identical argv for the reference and the run except --draft-log and --spec where the cell says so",
+      "prefill_chunking": "--prefill 256 on the server of the reference and every arm; --kv fp16 and --max-context 8192 on every side; --batch 2"
+     },
+     "engine": "UP",
+     "est_s": 60,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-004",
+     "kind": "spec-server-long",
+     "mode": "serve",
+     "reference_cell": "spec-srv-ref-8k-up",
+     "step": "spec-srv-long-8k-s0-up",
+     "timeout_s": 120,
+     "workload": {
+      "scenarios": [
+       "seq-short-then-long"
+      ],
+      "spec": 0
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "server-mode speculation at 8K: committed tokens per GPU ms from the draft log (window ms + pre + post) against the --spec 0 arm of this context; token-exact to spec-srv-ref-8k-up",
+      "decode tok/s of the first long request (cold conversation cache) and of the repeat (cached_tokens recorded): a repeat with a cache hit is a different workload and is reported apart",
+      "acceptance and window-width histograms at this context (draft log), compared with the 8K arm: does acceptance or width cost change with context"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in run.json)",
+      "scenario json status pass (exit 0); invalid_workload is exit 3 and excluded from performance numbers",
+      "workload identity (prompt tokens, requested and generated tokens, end reason, speculation configuration) valid for every request",
+      "MANIFEST.sha256 written for the output directory",
+      "the long prompt (about 7680 tokens) is real: prompt_tokens within 3% of 7680 and the prompt ids SHA-256 equal to the one recorded by spec-srv-ref-8k-up",
+      "the long request generates real text: completion_tokens >= 64 with finish_reason recorded (length or stop); a run that stops earlier is a stop-reason finding and is excluded from the throughput comparison",
+      "engine log: --kv fp16, --max-context 8192, all experts resident (placement control), load VRAM recorded against the allocation fit",
+      "draft log W lines present; largest W <= 4"
+     ],
+     "cell": "spec-srv-long-8k-d2-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm after the first load, 0 adaptive swaps",
+      "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024), identical argv for the reference and the run except --draft-log and --spec where the cell says so",
+      "prefill_chunking": "--prefill 256 on the server of the reference and every arm; --kv fp16 and --max-context 8192 on every side; --batch 2"
+     },
+     "engine": "UP",
+     "est_s": 60,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-004",
+     "kind": "spec-server-long",
+     "mode": "serve",
+     "reference_cell": "spec-srv-ref-8k-up",
+     "step": "spec-srv-long-8k-d2-up",
+     "timeout_s": 120,
+     "workload": {
+      "prompt_lookup": true,
+      "scenarios": [
+       "seq-short-then-long"
+      ],
+      "spec": 2
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "server-mode speculation at 8K: committed tokens per GPU ms from the draft log (window ms + pre + post) against the --spec 0 arm of this context; token-exact to spec-srv-ref-8k-up",
+      "decode tok/s of the first long request (cold conversation cache) and of the repeat (cached_tokens recorded): a repeat with a cache hit is a different workload and is reported apart",
+      "acceptance and window-width histograms at this context (draft log), compared with the 8K arm: does acceptance or width cost change with context"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in run.json)",
+      "scenario json status pass (exit 0); invalid_workload is exit 3 and excluded from performance numbers",
+      "workload identity (prompt tokens, requested and generated tokens, end reason, speculation configuration) valid for every request",
+      "MANIFEST.sha256 written for the output directory",
+      "the long prompt (about 7680 tokens) is real: prompt_tokens within 3% of 7680 and the prompt ids SHA-256 equal to the one recorded by spec-srv-ref-8k-up",
+      "the long request generates real text: completion_tokens >= 64 with finish_reason recorded (length or stop); a run that stops earlier is a stop-reason finding and is excluded from the throughput comparison",
+      "engine log: --kv fp16, --max-context 8192, all experts resident (placement control), load VRAM recorded against the allocation fit",
+      "draft log W lines present; largest W <= 6"
+     ],
+     "cell": "spec-srv-long-8k-d4-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm after the first load, 0 adaptive swaps",
+      "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024), identical argv for the reference and the run except --draft-log and --spec where the cell says so",
+      "prefill_chunking": "--prefill 256 on the server of the reference and every arm; --kv fp16 and --max-context 8192 on every side; --batch 2"
+     },
+     "engine": "UP",
+     "est_s": 60,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-004",
+     "kind": "spec-server-long",
+     "mode": "serve",
+     "reference_cell": "spec-srv-ref-8k-up",
+     "step": "spec-srv-long-8k-d4-up",
+     "timeout_s": 120,
+     "workload": {
+      "prompt_lookup": true,
+      "scenarios": [
+       "seq-short-then-long"
+      ],
+      "spec": 4
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "server-mode speculation at 8K: committed tokens per GPU ms from the draft log (window ms + pre + post) against the --spec 0 arm of this context; token-exact to spec-srv-ref-8k-up",
+      "decode tok/s of the first long request (cold conversation cache) and of the repeat (cached_tokens recorded): a repeat with a cache hit is a different workload and is reported apart",
+      "acceptance and window-width histograms at this context (draft log), compared with the 8K arm: does acceptance or width cost change with context"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in run.json)",
+      "scenario json status pass (exit 0); invalid_workload is exit 3 and excluded from performance numbers",
+      "workload identity (prompt tokens, requested and generated tokens, end reason, speculation configuration) valid for every request",
+      "MANIFEST.sha256 written for the output directory",
+      "the long prompt (about 7680 tokens) is real: prompt_tokens within 3% of 7680 and the prompt ids SHA-256 equal to the one recorded by spec-srv-ref-8k-up",
+      "the long request generates real text: completion_tokens >= 64 with finish_reason recorded (length or stop); a run that stops earlier is a stop-reason finding and is excluded from the throughput comparison",
+      "engine log: --kv fp16, --max-context 8192, all experts resident (placement control), load VRAM recorded against the allocation fit",
+      "draft log W lines present; largest W <= 8"
+     ],
+     "cell": "spec-srv-long-8k-d8-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm after the first load, 0 adaptive swaps",
+      "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024), identical argv for the reference and the run except --draft-log and --spec where the cell says so",
+      "prefill_chunking": "--prefill 256 on the server of the reference and every arm; --kv fp16 and --max-context 8192 on every side; --batch 2"
+     },
+     "engine": "UP",
+     "est_s": 60,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-004",
+     "kind": "spec-server-long",
+     "mode": "serve",
+     "reference_cell": "spec-srv-ref-8k-up",
+     "step": "spec-srv-long-8k-d8-up",
+     "timeout_s": 120,
+     "workload": {
+      "prompt_lookup": true,
+      "scenarios": [
+       "seq-short-then-long"
+      ],
+      "spec": 8
+     },
+     "worst_s": 120
+    }
+   ],
+   "control": "spec-srv-ref-8k-up (UP, --spec 0, one fresh server per request) is the token-exact reference and spec-srv-long-8k-s0-up the same-flags no-speculation run; same engine, same placement, same chunking.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 950,
+   "expected_s": 453.0,
+   "experiment_id": "q-03-longctx-speculation-8k",
+   "feat": "FEAT-004",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 3,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "7ef0b50789fa159f77b11afbb69fcfbfc1dac2bcad81e5007bf24790790e25e1",
+   "ports": [
+    18190
+   ],
+   "priority": "core",
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "spec-srv-ref-8k-up",
+     "measure": "spec-srv-ref-8k-up"
+    },
+    {
+     "command": "spec-srv-long-8k-s0-up",
+     "measure": "spec-srv-long-8k-s0-up"
+    },
+    {
+     "command": "spec-srv-long-8k-d2-up",
+     "measure": "spec-srv-long-8k-d2-up"
+    },
+    {
+     "command": "spec-srv-long-8k-d4-up",
+     "measure": "spec-srv-long-8k-d4-up"
+    },
+    {
+     "command": "spec-srv-long-8k-d8-up",
+     "measure": "spec-srv-long-8k-d8-up"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w2-r1/executor-q-03-longctx-speculation-8k",
+   "run_root": "/var/lib/foxfire/runs/cq-w2-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-03-longctx-speculation-8k.yaml",
+   "spec_sha256": "a2b3566f14fa122fd80ac31b84e67d020bae509a18a41da5a2249c99df9049ac",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "spec-srv-long-8k-d2-up": 120,
+    "spec-srv-long-8k-d4-up": 120,
+    "spec-srv-long-8k-d8-up": 120,
+    "spec-srv-long-8k-s0-up": 120,
+    "spec-srv-ref-8k-up": 360,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "spec-srv-ref-8k-up",
+    "spec-srv-long-8k-s0-up",
+    "spec-srv-long-8k-d2-up",
+    "spec-srv-long-8k-d4-up",
+    "spec-srv-long-8k-d8-up"
+   ],
+   "window": 2
+  },
+  {
+   "acceptance": [
+    "every step exits 0; every request of both run cells is token-exact to the reference; any difference is a state bug candidate (same-engine reference, so not numerics)",
+    "workload identity valid for every request (prompt tokens, requested/generated tokens, end reason, speculation configuration)",
+    "the cached-token count of every request is recorded from usage.prompt_tokens_details.cached_tokens"
+   ],
+   "admission_total_s": 1218.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:q-04-multisequence-state-cache",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "same-engine fresh-server reference for six-sessions and ple-reused-slot (UP, spec 2, all experts resident)",
+      "each request ran alone on a freshly started server (server restarted before every request); identical requests issued once"
+     ],
+     "assertions": [
+      "every request status 200",
+      "reference.json and MANIFEST.sha256 written",
+      "requests_with_cache_hits recorded (a nonzero count marks a request that was not fresh)"
+     ],
+     "cell": "q04-srv-ref-UP",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm after the first load, 0 adaptive swaps",
+      "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024), identical argv for the reference and the run except --draft-log and --spec where the cell says so",
+      "prefill_chunking": "--prefill 256 on the server of both the reference and the run (the prompt lengths differ from cell to cell, the chunk size does not)"
+     },
+     "engine": "UP",
+     "est_s": 370,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-009 (derived from FEAT-002 builders)",
+     "kind": "server-reference",
+     "mode": "serve",
+     "step": "q04-srv-ref-UP",
+     "timeout_s": 740,
+     "workload": {
+      "scenarios": [
+       "six-sessions",
+       "ple-reused-slot"
+      ],
+      "spec": 2
+     },
+     "worst_s": 740
+    },
+    {
+     "acceptance": [
+      "six simultaneous agent sessions with distinct prompts; each output compared to its solo run (greedy_identity --slots style)",
+      "every request token-exact (text, completion count, finish reason) to the same-engine fresh-server reference q04-srv-ref-UP"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in run.json)",
+      "six-sessions.json status pass (exit 0); invalid_workload is exit 3 and excluded from performance numbers",
+      "workload identity (prompt tokens, requested and generated tokens, end reason, speculation configuration, effective verify width) valid for every request",
+      "MANIFEST.sha256 written for the output directory"
+     ],
+     "cell": "q04-six-sessions",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm after the first load, 0 adaptive swaps",
+      "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024), identical argv for the reference and the run except --draft-log and --spec where the cell says so",
+      "prefill_chunking": "--prefill 256 on the server of both the reference and the run (the prompt lengths differ from cell to cell, the chunk size does not)"
+     },
+     "engine": "UP",
+     "est_s": 55,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-009 (derived from FEAT-002 builders)",
+     "kind": "server-regression",
+     "mode": "serve",
+     "reference_cell": "q04-srv-ref-UP",
+     "step": "q04-six-sessions",
+     "timeout_s": 110,
+     "workload": {
+      "scenarios": [
+       "six-sessions"
+      ],
+      "spec": 2
+     },
+     "worst_s": 110
+    },
+    {
+     "acceptance": [
+      "PR 1349 (5fddcd97): a conversation slot used by a solo decode, then reused by a batched prefill, gives the fresh-run output (PLE state not leaked)",
+      "every request token-exact (text, completion count, finish reason) to the same-engine fresh-server reference q04-srv-ref-UP"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in run.json)",
+      "ple-reused-slot.json status pass (exit 0); invalid_workload is exit 3 and excluded from performance numbers",
+      "workload identity (prompt tokens, requested and generated tokens, end reason, speculation configuration, effective verify width) valid for every request",
+      "MANIFEST.sha256 written for the output directory"
+     ],
+     "cell": "q04-reused-slot-ple-1349",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file, page cache warm after the first load, 0 adaptive swaps",
+      "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024), identical argv for the reference and the run except --draft-log and --spec where the cell says so",
+      "prefill_chunking": "--prefill 256 on the server of both the reference and the run (the prompt lengths differ from cell to cell, the chunk size does not)"
+     },
+     "engine": "UP",
+     "est_s": 45,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-009 (derived from FEAT-002 builders)",
+     "kind": "server-regression",
+     "mode": "serve",
+     "reference_cell": "q04-srv-ref-UP",
+     "step": "q04-reused-slot-ple-1349",
+     "timeout_s": 90,
+     "workload": {
+      "scenarios": [
+       "ple-reused-slot"
+      ],
+      "spec": 2
+     },
+     "worst_s": 90
+    }
+   ],
+   "control": "q04-srv-ref-UP (same engine and flags, one fresh server per request, no conversation restore possible) is the reference of both run cells.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1050,
+   "expected_s": 503.0,
+   "experiment_id": "q-04-multisequence-state-cache",
+   "feat": "FEAT-002",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 4,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "d4f05407462a02139c6ecf75a29c9b0acfbf016046312c7798fa2481ff52a72e",
+   "ports": [
+    18190
+   ],
+   "priority": "core",
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "q04-srv-ref-UP",
+     "measure": "q04-srv-ref-UP"
+    },
+    {
+     "command": "q04-six-sessions",
+     "measure": "q04-six-sessions"
+    },
+    {
+     "command": "q04-reused-slot-ple-1349",
+     "measure": "q04-reused-slot-ple-1349"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w2-r1/executor-q-04-multisequence-state-cache",
+   "run_root": "/var/lib/foxfire/runs/cq-w2-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-04-multisequence-state-cache.yaml",
+   "spec_sha256": "54b27e07fbb757d7aba7662d934b11c2326ea36acaa72f26d8749990539038fb",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "q04-reused-slot-ple-1349": 90,
+    "q04-six-sessions": 110,
+    "q04-srv-ref-UP": 740,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "q04-srv-ref-UP",
+    "q04-six-sessions",
+    "q04-reused-slot-ple-1349"
+   ],
+   "window": 2
+  }
+ ],
+ "precomputed": true,
+ "precomputed_assumptions": [
+  "FOXFIRE_ENCODER_DIR (host path of the checkpoint directory holding encoding_qwen4.py is not known to this repository)",
+  "closure manifests of the new engines are committed (nix path-info on gremlin-1); their NAR hashes on esnixi are compared at staging",
+  "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt is where staging places the R0D pack (copied from the Mac, hash-verified on esnixi)"
+ ],
+ "preserved_matrices": {
+  "correctness-cells.json": {
+   "cells": 38,
+   "preserved_not_scheduled": 29,
+   "scheduled": [
+    "gen-up-c256-s0",
+    "gen-up-c256-s2",
+    "gen-updiag-unset-c256-s2",
+    "tf-a-c256-t1",
+    "tf-up-c256-t1",
+    "tf-up-c256-t4",
+    "tf-updiag-nohc-c256-t1",
+    "tf-updiag-nohcmid-c256-t1",
+    "tf-updiag-nomid-c256-t1"
+   ]
+  },
+  "cuda135-cells.json": {
+   "cells": 15,
+   "preserved_not_scheduled": 7,
+   "scheduled": [
+    "c135-dec8K-A1",
+    "c135-dec8K-A2",
+    "c135-dec8K-B1",
+    "c135-dec8K-B2",
+    "c135-pf32K-A1",
+    "c135-pf32K-A2",
+    "c135-pf32K-B1",
+    "c135-pf32K-B2"
+   ]
+  },
+  "dflash2-cells.json": {
+   "cells": 85,
+   "preserved_not_scheduled": 78,
+   "scheduled": [
+    "df2-r0-mtp2-coding8K-up",
+    "df2-r0d-d8-coding8K-up",
+    "df2-r0d-d8w4-coding8K-up",
+    "df2-r0d-mtp2-coding8K-up",
+    "df2-r0d-s0-coding8K-up",
+    "df2-tf-up-c256-t1",
+    "df2-tf-up-c256-t8"
+   ]
+  },
+  "expert-cells.json": {
+   "cells": 1,
+   "preserved_not_scheduled": 0,
+   "scheduled": [
+    "o2-expert-e2e"
+   ]
+  },
+  "kv-cells.json": {
+   "cells": 23,
+   "preserved_not_scheduled": 10,
+   "scheduled": [
+    "kvf6-ids-up",
+    "kvf6-ids-upf6-k",
+    "kvf6-ids-upf6-kv",
+    "kvf6-ids-upf6-off",
+    "kvf6-ids-upf6-unset",
+    "kvf6-ids-upf6-v",
+    "kvf6-rb-forced-3-upf6-kv",
+    "kvf6-rb-on-upf6-kv",
+    "kvr-alloc-32K-fp16-upkvreport",
+    "kvr-alloc-32K-upkvreport",
+    "kvr-alloc-64K-upkvreport",
+    "kvr-alloc-8K-upkvreport",
+    "kvr-base-8K-up"
+   ]
+  },
+  "ncu-cells.json": {
+   "cells": 11,
+   "preserved_not_scheduled": 4,
+   "scheduled": [
+    "o2-ncu-eager-count",
+    "o2-ncu-eager-probe",
+    "o2-ncu-graph-probe",
+    "o2-ncu-replay-dense_tc",
+    "o2-ncu-replay-hc_fused",
+    "o2-ncu-replay-k_mid",
+    "o2-ncu-replay-native_grouped"
+   ]
+  },
+  "prefill-quality-cells.json": {
+   "cells": 25,
+   "preserved_not_scheduled": 21,
+   "scheduled": [
+    "pq-alloc-auto-up",
+    "pq-lat-c4096-up",
+    "pq-q-c256-up",
+    "pq-q-c4096-up"
+   ]
+  },
+  "server-cells.json": {
+   "cells": 24,
+   "preserved_not_scheduled": 24,
+   "scheduled": []
+  },
+  "spec-cells.json": {
+   "cells": 141,
+   "preserved_not_scheduled": 136,
+   "scheduled": [
+    "spec-srv-long-8k-d2-up",
+    "spec-srv-long-8k-d4-up",
+    "spec-srv-long-8k-d8-up",
+    "spec-srv-long-8k-s0-up",
+    "spec-srv-ref-8k-up"
+   ]
+  }
+ },
+ "reserve_plans": [
+  {
+   "acceptance": [
+    "every step exits 0; generated ids of A1, B1, B2, A2 identical per workload (ab_compare.py) or the difference is a finding",
+    "decode tok/s, prefill tok/s and time to first token per arm with ABBA means; 13.5 is retained only if performance and correctness both pass"
+   ],
+   "admission_total_s": 1217.0,
+   "also_uses_engines": [
+    "UP",
+    "UP135"
+   ],
+   "authorization_step": "gpu:q-05-upstream-cuda133-vs-135",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP135",
+     "kind": "version",
+     "step": "version_UP135",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+      "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+      "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+     ],
+     "cell": "c135-dec8K-A1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on both sides of every comparison"
+     },
+     "engine": "UP",
+     "est_s": 27.6,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "toolchain-abba",
+     "mode": "generate",
+     "step": "c135-dec8K-A1",
+     "timeout_s": 100,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 128,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+      "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+      "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+     ],
+     "cell": "c135-dec8K-B1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on both sides of every comparison"
+     },
+     "engine": "UP135",
+     "est_s": 27.6,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "toolchain-abba",
+     "mode": "generate",
+     "step": "c135-dec8K-B1",
+     "timeout_s": 100,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 128,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+      "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+      "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+     ],
+     "cell": "c135-dec8K-B2",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on both sides of every comparison"
+     },
+     "engine": "UP135",
+     "est_s": 27.6,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "toolchain-abba",
+     "mode": "generate",
+     "step": "c135-dec8K-B2",
+     "timeout_s": 100,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 128,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+      "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+      "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+     ],
+     "cell": "c135-dec8K-A2",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on both sides of every comparison"
+     },
+     "engine": "UP",
+     "est_s": 27.6,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "toolchain-abba",
+     "mode": "generate",
+     "step": "c135-dec8K-A2",
+     "timeout_s": 100,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 128,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_lookup": true,
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+      "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+      "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+     ],
+     "cell": "c135-pf32K-A1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 4096 on both sides of every comparison"
+     },
+     "engine": "UP",
+     "est_s": 33.4,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "toolchain-abba",
+     "mode": "generate",
+     "step": "c135-pf32K-A1",
+     "timeout_s": 130,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 64,
+      "max_tokens": 64,
+      "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+      "prompt_lookup": true,
+      "prompt_tokens": 32250,
+      "spec": 2
+     },
+     "worst_s": 130
+    },
+    {
+     "acceptance": [
+      "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+      "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+      "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+     ],
+     "cell": "c135-pf32K-B1",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 4096 on both sides of every comparison"
+     },
+     "engine": "UP135",
+     "est_s": 33.4,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "toolchain-abba",
+     "mode": "generate",
+     "step": "c135-pf32K-B1",
+     "timeout_s": 130,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 64,
+      "max_tokens": 64,
+      "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+      "prompt_lookup": true,
+      "prompt_tokens": 32250,
+      "spec": 2
+     },
+     "worst_s": 130
+    },
+    {
+     "acceptance": [
+      "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+      "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+      "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+     ],
+     "cell": "c135-pf32K-B2",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 4096 on both sides of every comparison"
+     },
+     "engine": "UP135",
+     "est_s": 33.4,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "toolchain-abba",
+     "mode": "generate",
+     "step": "c135-pf32K-B2",
+     "timeout_s": 130,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 64,
+      "max_tokens": 64,
+      "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+      "prompt_lookup": true,
+      "prompt_tokens": 32250,
+      "spec": 2
+     },
+     "worst_s": 130
+    },
+    {
+     "acceptance": [
+      "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+      "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+      "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+     ],
+     "cell": "c135-pf32K-A2",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 4096 on both sides of every comparison"
+     },
+     "engine": "UP",
+     "est_s": 33.4,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "toolchain-abba",
+     "mode": "generate",
+     "step": "c135-pf32K-A2",
+     "timeout_s": 130,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 64,
+      "max_tokens": 64,
+      "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+      "prompt_lookup": true,
+      "prompt_tokens": 32250,
+      "spec": 2
+     },
+     "worst_s": 130
+    }
+   ],
+   "control": "UP (CUDA 13.3) is the control: the A arms bracket the B arms in each workload.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1050,
+   "expected_s": 278.0,
+   "experiment_id": "q-05-upstream-cuda133-vs-135",
+   "feat": "FEAT-005",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 5,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "73c1fbec11f70cecadaee835c22488850f883f35dde27bed1dd37c2ca7fb910d",
+   "ports": [],
+   "priority": "reserve",
+   "requested": false,
+   "required_evidence": [
+    {
+     "command": "c135-dec8K-A1",
+     "measure": "c135-dec8K-A1"
+    },
+    {
+     "command": "c135-dec8K-B1",
+     "measure": "c135-dec8K-B1"
+    },
+    {
+     "command": "c135-dec8K-B2",
+     "measure": "c135-dec8K-B2"
+    },
+    {
+     "command": "c135-dec8K-A2",
+     "measure": "c135-dec8K-A2"
+    },
+    {
+     "command": "c135-pf32K-A1",
+     "measure": "c135-pf32K-A1"
+    },
+    {
+     "command": "c135-pf32K-B1",
+     "measure": "c135-pf32K-B1"
+    },
+    {
+     "command": "c135-pf32K-B2",
+     "measure": "c135-pf32K-B2"
+    },
+    {
+     "command": "c135-pf32K-A2",
+     "measure": "c135-pf32K-A2"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w3-r1/executor-q-05-upstream-cuda133-vs-135",
+   "run_root": "/var/lib/foxfire/runs/cq-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-05-upstream-cuda133-vs-135.yaml",
+   "spec_sha256": "af257478dd9e2c01e9952013e8618c3c056289db0d56f6e062f3f02f118ac8f5",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env",
+    "stage the UP built with CUDA 13.5 engine (UP135): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-cuda135-closure-manifest.txt, write FOXFIRE_*_UP135 into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "c135-dec8K-A1": 100,
+    "c135-dec8K-A2": 100,
+    "c135-dec8K-B1": 100,
+    "c135-dec8K-B2": 100,
+    "c135-pf32K-A1": 130,
+    "c135-pf32K-A2": 130,
+    "c135-pf32K-B1": 130,
+    "c135-pf32K-B2": 130,
+    "version_UP": 20,
+    "version_UP135": 20
+   },
+   "steps": [
+    "version_UP",
+    "version_UP135",
+    "c135-dec8K-A1",
+    "c135-dec8K-B1",
+    "c135-dec8K-B2",
+    "c135-dec8K-A2",
+    "c135-pf32K-A1",
+    "c135-pf32K-B1",
+    "c135-pf32K-B2",
+    "c135-pf32K-A2"
+   ],
+   "window": null
+  },
+  {
+   "acceptance": [
+    "every step exits 0; task graders (tools/wildfire/task_eval.py) report per-task pass/fail; no pass is inferred from token identity",
+    "P50/P95/P99 decode latency of a concurrent stream during a long prefill at chunk 4096 versus the chunk-256 control"
+   ],
+   "admission_total_s": 1188.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:q-05b-prefill-quality",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "tools/wildfire/task_eval.py grade: pass rate per kind (structured, tool_call, coding, retrieval) at this chunk; the same 14 tasks at every chunk, temperature 0",
+      "a chunk qualifies for a quality claim only if no kind is below the c256 rate; the generated token ids are NOT the criterion (c4096 changed greedy tokens at token 5-8 on held-out prompts)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "outputs.json and report.json written; every task has a recorded status 200 and usage",
+      "engine log 'prompt chunk auto: N tokens' recorded when the chunk is auto (the auto value is derived from the lendable expert slots, not a constant)"
+     ],
+     "cell": "pq-q-c256-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on both sides of every comparison"
+     },
+     "engine": "UP",
+     "est_s": 145,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "quality",
+     "mode": "serve",
+     "step": "pq-q-c256-up",
+     "timeout_s": 290,
+     "workload": {
+      "batch": 4,
+      "chunk": "256",
+      "harness": "tools/wildfire/task_eval.py",
+      "tasks": [
+       "st-person",
+       "st-invoice",
+       "st-ticket",
+       "tc-weather",
+       "tc-stock",
+       "tc-event",
+       "co-fizz",
+       "co-merge",
+       "co-roman",
+       "co-wordfreq",
+       "rt-8k-d25",
+       "rt-8k-d75",
+       "rt-32k-d25",
+       "rt-32k-d75"
+      ]
+     },
+     "worst_s": 290
+    },
+    {
+     "acceptance": [
+      "tools/wildfire/task_eval.py grade: pass rate per kind (structured, tool_call, coding, retrieval) at this chunk; the same 14 tasks at every chunk, temperature 0",
+      "a chunk qualifies for a quality claim only if no kind is below the c256 rate; the generated token ids are NOT the criterion (c4096 changed greedy tokens at token 5-8 on held-out prompts)"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "outputs.json and report.json written; every task has a recorded status 200 and usage",
+      "engine log 'prompt chunk auto: N tokens' recorded when the chunk is auto (the auto value is derived from the lendable expert slots, not a constant)"
+     ],
+     "cell": "pq-q-c4096-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 4096 on both sides of every comparison"
+     },
+     "engine": "UP",
+     "est_s": 145,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "quality",
+     "mode": "serve",
+     "step": "pq-q-c4096-up",
+     "timeout_s": 290,
+     "workload": {
+      "batch": 4,
+      "chunk": "4096",
+      "harness": "tools/wildfire/task_eval.py",
+      "tasks": [
+       "st-person",
+       "st-invoice",
+       "st-ticket",
+       "tc-weather",
+       "tc-stock",
+       "tc-event",
+       "co-fizz",
+       "co-merge",
+       "co-roman",
+       "co-wordfreq",
+       "rt-8k-d25",
+       "rt-8k-d75",
+       "rt-32k-d25",
+       "rt-32k-d75"
+      ]
+     },
+     "worst_s": 290
+    },
+    {
+     "acceptance": [
+      "inter-token gap P50, P95, P99 and max (ms) of the 2 concurrent streaming decodes while two ~32K prompts are prefilled at this chunk (task_eval latency_stats); a larger chunk is expected to raise the tail: the P99 is the cost side of the chunk's prefill gain",
+      "the FEAT-002 harness (server_regress client and ServerProc) starts and stops the server; this cell is its latency counterpart"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0",
+      "2 background streams delivered content events before the first long prompt (settle 5 s)"
+     ],
+     "cell": "pq-lat-c4096-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 4096 on both sides of every comparison"
+     },
+     "engine": "UP",
+     "est_s": 100,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-005",
+     "kind": "latency",
+     "mode": "serve",
+     "step": "pq-lat-c4096-up",
+     "timeout_s": 200,
+     "workload": {
+      "batch": 4,
+      "chunk": "4096",
+      "concurrent_decode": 2,
+      "harness": "tools/wildfire/task_eval.py",
+      "tasks": [
+       "rt-32k-d25",
+       "rt-32k-d75"
+      ]
+     },
+     "worst_s": 200
+    },
+    {
+     "acceptance": [
+      "prefill workspace per chunk = peak VRAM during the 32K prefill minus the plateau after load. PR 1227 (in the pin): the fp4_fused MoE scratch no longer sizes the MMQ fallback for chunks above FP4_MIN_TOKENS (about 410 MiB claimed): read the delta between chunks and against the control cell"
+     ],
+     "assertions": [
+      "exit 0",
+      "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+      "engine log load lines and 'prompt chunk auto: N tokens' when auto",
+      "nvidia-smi memory.used at 1 Hz, plateau after load and peak during the prefill"
+     ],
+     "cell": "pq-alloc-auto-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill auto on both sides of every comparison"
+     },
+     "engine": "UP",
+     "est_s": 33.1,
+     "evidence_class": "runtime dispatch",
+     "feat": "FEAT-005",
+     "kind": "prefill-alloc",
+     "mode": "generate",
+     "step": "pq-alloc-auto-up",
+     "timeout_s": 130,
+     "workload": {
+      "drafter": "mtp",
+      "end": "length",
+      "generated_tokens": 1,
+      "max_tokens": 1,
+      "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+      "prompt_lookup": true,
+      "prompt_tokens": 32250,
+      "spec": 0
+     },
+     "worst_s": 130
+    }
+   ],
+   "control": "chunk 256 (the current default) is the control of chunk 4096; both run on UP with identical server flags except --prefill.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1020,
+   "expected_s": 456.1,
+   "experiment_id": "q-05b-prefill-quality",
+   "feat": "FEAT-005",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 6,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "d3d425d2fdd9bb55687a47bfc4a7af365b88482250b9f9adc75bf9894e6231e6",
+   "ports": [
+    18190
+   ],
+   "priority": "reserve",
+   "requested": false,
+   "required_evidence": [
+    {
+     "command": "pq-q-c256-up",
+     "measure": "pq-q-c256-up"
+    },
+    {
+     "command": "pq-q-c4096-up",
+     "measure": "pq-q-c4096-up"
+    },
+    {
+     "command": "pq-lat-c4096-up",
+     "measure": "pq-lat-c4096-up"
+    },
+    {
+     "command": "pq-alloc-auto-up",
+     "measure": "pq-alloc-auto-up"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w3-r1/executor-q-05b-prefill-quality",
+   "run_root": "/var/lib/foxfire/runs/cq-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-05b-prefill-quality.yaml",
+   "spec_sha256": "04c381341ac309df29508bfb270d890b65a581b5cdfd517f267ba49eaa2d2982",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "pq-alloc-auto-up": 130,
+    "pq-lat-c4096-up": 200,
+    "pq-q-c256-up": 290,
+    "pq-q-c4096-up": 290,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "pq-q-c256-up",
+    "pq-q-c4096-up",
+    "pq-lat-c4096-up",
+    "pq-alloc-auto-up"
+   ],
+   "window": null
+  },
+  {
+   "acceptance": [
+    "every step exits 0; alloc_breakdown.py reproduces 73,575,424 + 7,310 x positions (main) from the component lines and attributes 5,760 / 1,280 / 270 bytes per position",
+    "no FP8 indexer claim: storage precision is unchanged in these cells"
+   ],
+   "admission_total_s": 887.0,
+   "also_uses_engines": [
+    "UP",
+    "UPKVREPORT"
+   ],
+   "authorization_step": "gpu:q-06-kv-allocation-components",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPKVREPORT",
+     "kind": "version",
+     "step": "version_UPKVREPORT",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "the engine's own split of the allocation (indexer keys `idx_pooled`, K/V pool, RoPE, GDN state, scratch) replaces the inferred one: compare every term with `alloc_breakdown.py table` (docs/HAWKEYE_ALLOCATION.md); a term that differs is a finding",
+      "answers whether `kv cuda0` contains the indexer keys (source says yes)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has `basalt kv: components cuda0 tokens=8192 ...` and `basalt kv: components draft cuda0 tokens=8192 ...`",
+      "`total=` of the cuda0 components line equals the second field of `basalt load: kv cuda0` and every term of tools/wildfire/alloc_breakdown.py (session) at 8192 tokens",
+      "`total=` of the draft components line equals `basalt load: kv draft cuda0`"
+     ],
+     "cell": "kvr-alloc-8K-upkvreport",
+     "comparison": false,
+     "engine": "UPKVREPORT",
+     "est_s": 27.0,
+     "evidence_class": "engine-log claim",
+     "feat": "FEAT-007",
+     "kind": "kv-alloc-report",
+     "mode": "generate",
+     "step": "kvr-alloc-8K-upkvreport",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 16,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "the engine's own split of the allocation (indexer keys `idx_pooled`, K/V pool, RoPE, GDN state, scratch) replaces the inferred one: compare every term with `alloc_breakdown.py table` (docs/HAWKEYE_ALLOCATION.md); a term that differs is a finding",
+      "answers whether `kv cuda0` contains the indexer keys (source says yes)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has `basalt kv: components cuda0 tokens=32768 ...` and `basalt kv: components draft cuda0 tokens=32768 ...`",
+      "`total=` of the cuda0 components line equals the second field of `basalt load: kv cuda0` and every term of tools/wildfire/alloc_breakdown.py (session) at 32768 tokens",
+      "`total=` of the draft components line equals `basalt load: kv draft cuda0`"
+     ],
+     "cell": "kvr-alloc-32K-upkvreport",
+     "comparison": false,
+     "engine": "UPKVREPORT",
+     "est_s": 33.1,
+     "evidence_class": "engine-log claim",
+     "feat": "FEAT-007",
+     "kind": "kv-alloc-report",
+     "mode": "generate",
+     "step": "kvr-alloc-32K-upkvreport",
+     "timeout_s": 130,
+     "workload": {
+      "max_context": 32768,
+      "max_tokens": 16,
+      "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+      "prompt_tokens": 32250,
+      "spec": 2
+     },
+     "worst_s": 130
+    },
+    {
+     "acceptance": [
+      "the engine's own split of the allocation (indexer keys `idx_pooled`, K/V pool, RoPE, GDN state, scratch) replaces the inferred one: compare every term with `alloc_breakdown.py table` (docs/HAWKEYE_ALLOCATION.md); a term that differs is a finding",
+      "answers whether `kv cuda0` contains the indexer keys (source says yes)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has `basalt kv: components cuda0 tokens=65536 ...` and `basalt kv: components draft cuda0 tokens=65536 ...`",
+      "`total=` of the cuda0 components line equals the second field of `basalt load: kv cuda0` and every term of tools/wildfire/alloc_breakdown.py (session) at 65536 tokens",
+      "`total=` of the draft components line equals `basalt load: kv draft cuda0`"
+     ],
+     "cell": "kvr-alloc-64K-upkvreport",
+     "comparison": false,
+     "engine": "UPKVREPORT",
+     "est_s": 33.1,
+     "evidence_class": "engine-log claim",
+     "feat": "FEAT-007",
+     "kind": "kv-alloc-report",
+     "mode": "generate",
+     "step": "kvr-alloc-64K-upkvreport",
+     "timeout_s": 130,
+     "workload": {
+      "max_context": 65536,
+      "max_tokens": 16,
+      "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+      "prompt_tokens": 32250,
+      "spec": 2
+     },
+     "worst_s": 130
+    },
+    {
+     "acceptance": [
+      "the engine's own split of the allocation (indexer keys `idx_pooled`, K/V pool, RoPE, GDN state, scratch) replaces the inferred one: compare every term with `alloc_breakdown.py table` (docs/HAWKEYE_ALLOCATION.md); a term that differs is a finding",
+      "answers whether `kv cuda0` contains the indexer keys (source says yes)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has `basalt kv: components cuda0 tokens=32768 ...` and `basalt kv: components draft cuda0 tokens=32768 ...`",
+      "`total=` of the cuda0 components line equals the second field of `basalt load: kv cuda0` and every term of tools/wildfire/alloc_breakdown.py (session) at 32768 tokens",
+      "`total=` of the draft components line equals `basalt load: kv draft cuda0`"
+     ],
+     "cell": "kvr-alloc-32K-fp16-upkvreport",
+     "comparison": false,
+     "engine": "UPKVREPORT",
+     "est_s": 33.1,
+     "evidence_class": "engine-log claim",
+     "feat": "FEAT-007",
+     "kind": "kv-alloc-report",
+     "mode": "generate",
+     "step": "kvr-alloc-32K-fp16-upkvreport",
+     "timeout_s": 130,
+     "workload": {
+      "max_context": 32768,
+      "max_tokens": 16,
+      "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+      "prompt_tokens": 32250,
+      "spec": 2
+     },
+     "worst_s": 130
+    },
+    {
+     "acceptance": [
+      "every stderr line of kvr-alloc-8K-upkvreport except the two `basalt kv: components` lines is equal to this cell's (after removing timings and pids), and the generated ids are identical"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "the stderr and stdout of UP at the same argv, the baseline of kvr-alloc-8K-upkvreport"
+     ],
+     "cell": "kvr-base-8K-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UP",
+     "est_s": 27.0,
+     "evidence_class": "engine-log claim",
+     "feat": "FEAT-007",
+     "kind": "kv-alloc-report",
+     "mode": "generate",
+     "step": "kvr-base-8K-up",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 16,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 100
+    }
+   ],
+   "control": "kvr-base-8K-up (UP, no patch 0006) must load with the same allocation as kvr-alloc-8K-upkvreport: the report patch changes only log lines.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 720,
+   "expected_s": 187.3,
+   "experiment_id": "q-06-kv-allocation-components",
+   "feat": "FEAT-007",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 7,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "256202fd993a0d51e9c11d81bc7ef8e4e900414827cbb5ae244142830cee54b7",
+   "ports": [],
+   "priority": "reserve",
+   "requested": false,
+   "required_evidence": [
+    {
+     "command": "kvr-alloc-8K-upkvreport",
+     "measure": "kvr-alloc-8K-upkvreport"
+    },
+    {
+     "command": "kvr-alloc-32K-upkvreport",
+     "measure": "kvr-alloc-32K-upkvreport"
+    },
+    {
+     "command": "kvr-alloc-64K-upkvreport",
+     "measure": "kvr-alloc-64K-upkvreport"
+    },
+    {
+     "command": "kvr-alloc-32K-fp16-upkvreport",
+     "measure": "kvr-alloc-32K-fp16-upkvreport"
+    },
+    {
+     "command": "kvr-base-8K-up",
+     "measure": "kvr-base-8K-up"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w3-r1/executor-q-06-kv-allocation-components",
+   "run_root": "/var/lib/foxfire/runs/cq-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-06-kv-allocation-components.yaml",
+   "spec_sha256": "e4695398c67d125069f7264886adc5ea7211a1dc313d17f9795fb89a5d50db46",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env",
+    "stage the UP + patch 0006 (KV component report, log only) engine (UPKVREPORT): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-kvreport-closure-manifest.txt, write FOXFIRE_*_UPKVREPORT into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "kvr-alloc-32K-fp16-upkvreport": 130,
+    "kvr-alloc-32K-upkvreport": 130,
+    "kvr-alloc-64K-upkvreport": 130,
+    "kvr-alloc-8K-upkvreport": 100,
+    "kvr-base-8K-up": 100,
+    "version_UP": 20,
+    "version_UPKVREPORT": 20
+   },
+   "steps": [
+    "version_UPKVREPORT",
+    "version_UP",
+    "kvr-alloc-8K-upkvreport",
+    "kvr-alloc-32K-upkvreport",
+    "kvr-alloc-64K-upkvreport",
+    "kvr-alloc-32K-fp16-upkvreport",
+    "kvr-base-8K-up"
+   ],
+   "window": null
+  },
+  {
+   "acceptance": [
+    "every step exits 0; kvf6-ids-upf6-unset and -off equal kvf6-ids-up token for token, else the default path changed",
+    "k, v, kv ids are compared with the control and the first differing index reported; no quality claim from token identity",
+    "rollback steps: rollback_check.py reports state after rollback equal to state before the rejected window"
+   ],
+   "admission_total_s": 1097.0,
+   "also_uses_engines": [
+    "UP",
+    "UPF6"
+   ],
+   "authorization_step": "gpu:q-07-four-over-six-numerical",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPF6",
+     "kind": "version",
+     "step": "version_UPF6",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "the base arm: 128 greedy ids recorded"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+     ],
+     "cell": "kvf6-ids-up",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UP",
+     "est_s": 28.0,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-007",
+     "kind": "kv-f6-ids",
+     "mode": "generate",
+     "step": "kvf6-ids-up",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 0
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "the 128 generated ids equal the UP cell's (dispatch of an unset env is the base's)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has NO `Four Over Six writer on` line (the flag is off)"
+     ],
+     "cell": "kvf6-ids-upf6-unset",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UPF6",
+     "est_s": 28.0,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-007",
+     "kind": "kv-f6-ids",
+     "mode": "generate",
+     "step": "kvf6-ids-upf6-unset",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 0
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "the 128 generated ids equal the UP cell's (dispatch of an unset env is the base's)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has NO `Four Over Six writer on` line (the flag is off)"
+     ],
+     "cell": "kvf6-ids-upf6-off",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UPF6",
+     "est_s": 28.0,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-007",
+     "kind": "kv-f6-ids",
+     "mode": "generate",
+     "step": "kvf6-ids-upf6-off",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 0
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "first differing index of the 128 greedy ids versus kvf6-ids-up is reported (no pass/fail: the bytes of the cache differ by design; K = f6 rows, V = legacy rows take the f6 scale rule)",
+      "within-engine: the same arm with --spec 2 (kvf6-mtp-*) has the same ids as this one (speculation must not change greedy ids)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has `Four Over Six writer on (BASALT_QWEN4_KV_F6=k)` with K rows f6 and V rows legacy"
+     ],
+     "cell": "kvf6-ids-upf6-k",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UPF6",
+     "est_s": 28.0,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-007",
+     "kind": "kv-f6-ids",
+     "mode": "generate",
+     "step": "kvf6-ids-upf6-k",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 0
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "first differing index of the 128 greedy ids versus kvf6-ids-up is reported (no pass/fail: the bytes of the cache differ by design; K = legacy rows, V = f6 rows take the f6 scale rule)",
+      "within-engine: the same arm with --spec 2 (kvf6-mtp-*) has the same ids as this one (speculation must not change greedy ids)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has `Four Over Six writer on (BASALT_QWEN4_KV_F6=v)` with K rows legacy and V rows f6"
+     ],
+     "cell": "kvf6-ids-upf6-v",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UPF6",
+     "est_s": 28.0,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-007",
+     "kind": "kv-f6-ids",
+     "mode": "generate",
+     "step": "kvf6-ids-upf6-v",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 0
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "first differing index of the 128 greedy ids versus kvf6-ids-up is reported (no pass/fail: the bytes of the cache differ by design; K = f6 rows, V = f6 rows take the f6 scale rule)",
+      "within-engine: the same arm with --spec 2 (kvf6-mtp-*) has the same ids as this one (speculation must not change greedy ids)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+      "stderr has `Four Over Six writer on (BASALT_QWEN4_KV_F6=kv)` with K rows f6 and V rows f6"
+     ],
+     "cell": "kvf6-ids-upf6-kv",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UPF6",
+     "est_s": 28.0,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-007",
+     "kind": "kv-f6-ids",
+     "mode": "generate",
+     "step": "kvf6-ids-upf6-kv",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 128,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 0
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "rollback_check.py step `rb_on`: the staging step copies this cell's stdout as <dir>/rb_on.stdout and runs `tools/wildfire/rollback_check.py <dir>`; greedy ids with forced rejections equal the speculation-off reference (rollback leaves no rejected row in the f6-written cache: a rejected draft never shares a scale with a kept row)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+     ],
+     "cell": "kvf6-rb-on-upf6-kv",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UPF6",
+     "est_s": 27.2,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-007",
+     "kind": "kv-f6-rollback",
+     "mode": "generate",
+     "step": "kvf6-rb-on-upf6-kv",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 64,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 100
+    },
+    {
+     "acceptance": [
+      "rollback_check.py step `rb_forced_3`: the staging step copies this cell's stdout as <dir>/rb_forced_3.stdout and runs `tools/wildfire/rollback_check.py <dir>`; greedy ids with forced rejections equal the speculation-off reference (rollback leaves no rejected row in the f6-written cache: a rejected draft never shares a scale with a kept row)"
+     ],
+     "assertions": [
+      "exit 0",
+      "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+      "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+     ],
+     "cell": "kvf6-rb-forced-3-upf6-kv",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+      "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+      "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)"
+     },
+     "engine": "UPF6",
+     "est_s": 27.2,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FEAT-007",
+     "kind": "kv-f6-rollback",
+     "mode": "generate",
+     "step": "kvf6-rb-forced-3-upf6-kv",
+     "timeout_s": 100,
+     "workload": {
+      "max_context": 8192,
+      "max_tokens": 64,
+      "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+      "prompt_tokens": 7663,
+      "spec": 2
+     },
+     "worst_s": 100
+    }
+   ],
+   "control": "UP (unmodified) and UPF6 with the flag unset are the controls: unset must reproduce UP's ids exactly.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 930,
+   "expected_s": 256.4,
+   "experiment_id": "q-07-four-over-six-numerical",
+   "feat": "FEAT-007",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 8,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "cb95ba1f718c72d79377b887d06982a092600195b26c737ac094c3860dc59df8",
+   "ports": [],
+   "priority": "reserve",
+   "requested": false,
+   "required_evidence": [
+    {
+     "command": "kvf6-ids-up",
+     "measure": "kvf6-ids-up"
+    },
+    {
+     "command": "kvf6-ids-upf6-unset",
+     "measure": "kvf6-ids-upf6-unset"
+    },
+    {
+     "command": "kvf6-ids-upf6-off",
+     "measure": "kvf6-ids-upf6-off"
+    },
+    {
+     "command": "kvf6-ids-upf6-k",
+     "measure": "kvf6-ids-upf6-k"
+    },
+    {
+     "command": "kvf6-ids-upf6-v",
+     "measure": "kvf6-ids-upf6-v"
+    },
+    {
+     "command": "kvf6-ids-upf6-kv",
+     "measure": "kvf6-ids-upf6-kv"
+    },
+    {
+     "command": "kvf6-rb-on-upf6-kv",
+     "measure": "kvf6-rb-on-upf6-kv"
+    },
+    {
+     "command": "kvf6-rb-forced-3-upf6-kv",
+     "measure": "kvf6-rb-forced-3-upf6-kv"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w3-r1/executor-q-07-four-over-six-numerical",
+   "run_root": "/var/lib/foxfire/runs/cq-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-07-four-over-six-numerical.yaml",
+   "spec_sha256": "c55adfd136077336b0e1b1dd75be7d6409fb68552494e7b07ce9901f81383c0c",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env",
+    "stage the UP + patch 0010 (Four Over Six KV writer, opt-in) engine (UPF6): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-f6-closure-manifest.txt, write FOXFIRE_*_UPF6 into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "kvf6-ids-up": 100,
+    "kvf6-ids-upf6-k": 100,
+    "kvf6-ids-upf6-kv": 100,
+    "kvf6-ids-upf6-off": 100,
+    "kvf6-ids-upf6-unset": 100,
+    "kvf6-ids-upf6-v": 100,
+    "kvf6-rb-forced-3-upf6-kv": 100,
+    "kvf6-rb-on-upf6-kv": 100,
+    "version_UP": 20,
+    "version_UPF6": 20
+   },
+   "steps": [
+    "version_UP",
+    "version_UPF6",
+    "kvf6-ids-up",
+    "kvf6-ids-upf6-unset",
+    "kvf6-ids-upf6-off",
+    "kvf6-ids-upf6-k",
+    "kvf6-ids-upf6-v",
+    "kvf6-ids-upf6-kv",
+    "kvf6-rb-on-upf6-kv",
+    "kvf6-rb-forced-3-upf6-kv"
+   ],
+   "window": null
+  },
+  {
+   "acceptance": [
+    "exit 0 within the limit and a report with at least one graph workload carrying gpu__time_duration.sum, or a recorded failure",
+    "ncu durations are instrumented, never production timings"
+   ],
+   "admission_total_s": 327.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:q-08a-ncu-graph-probe",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "PASS: a graph workload with gpu__time_duration.sum is reported. Then the chain goes to B only to localize kernels inside the graph; cache-control is none because a graph is one workload (no per-kernel flush)",
+      "FAIL (limit hit or zero workloads): graph profiling does not work for this graph (PDL / persistent kernels / side streams): record it and continue with B",
+      "ncu durations are instrumented, never production timings"
+     ],
+     "assertions": [
+      "exit 0 within the derived limit",
+      "the report has at least one profiled workload whose name is a graph (ncu_graph_probe.ncu-rep, tools/wildfire/nsight/parse_ncu.py)",
+      "unprofiled first-token ids equal the same run without ncu (profiling must not change them)"
+     ],
+     "cell": "o2-ncu-graph-probe",
+     "comparison": false,
+     "engine": "UP",
+     "est_s": 16.7,
+     "evidence_class": "runtime dispatch",
+     "feat": "FEAT-006",
+     "kind": "ncu",
+     "mode": "ncu",
+     "profiler": {
+      "duration_s": null,
+      "fail_fast_probe": true,
+      "launch_count": 1,
+      "tool": "ncu"
+     },
+     "step": "o2-ncu-graph-probe",
+     "timeout_s": 50,
+     "workload": {
+      "max_tokens": 2,
+      "prompt_ids_sha256": "15e02dc821d2a0c0c69aab906619427a7cdb82cfc3c6841ccf243dffa89b3c13",
+      "prompt_lookup": true,
+      "prompt_tokens": 726,
+      "spec": 2
+     },
+     "worst_s": 50
+    }
+   ],
+   "control": "the same engine and prompt unprofiled (the first-token ids of q-01's UP cell) is the control of the ids check.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 160,
+   "expected_s": 49.7,
+   "experiment_id": "q-08a-ncu-graph-probe",
+   "feat": "FEAT-006",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 9,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "c39fb6e2e13f2e3989313f95a078cb29387e1da7ec361ecb08a943772fb84f7a",
+   "ports": [],
+   "priority": "reserve",
+   "requested": false,
+   "required_evidence": [
+    {
+     "command": "o2-ncu-graph-probe",
+     "measure": "o2-ncu-graph-probe"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w3-r1/executor-q-08a-ncu-graph-probe",
+   "run_root": "/var/lib/foxfire/runs/cq-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-08a-ncu-graph-probe.yaml",
+   "spec_sha256": "9d13607b2356f59e6d143c186a634219c1b290a278610c024f12202f46e3fd0c",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "o2-ncu-graph-probe": 50,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "o2-ncu-graph-probe"
+   ],
+   "window": null
+  },
+  {
+   "acceptance": [
+    "the count step exits 0 and its sqlite shows the NVTX range or a counted launch-skip is substituted at staging",
+    "the probe exits 0 within 60 s with three profiled launches, or the failure is recorded"
+   ],
+   "admission_total_s": 447.0,
+   "also_uses_engines": [
+    "UP"
+   ],
+   "authorization_step": "gpu:q-08b-ncu-eager-probe",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UP",
+     "kind": "version",
+     "step": "version_UP",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "the output of this cell sets o2-ncu-eager-probe's selector: NVTX rows present -> --nvtx-include basalt@decode_window]; absent -> --launch-skip N computed from the first matching launch order",
+      "--no-capture needs --no-pool (the engine refuses otherwise): the run omits the routed experts, so it is a different model and a GPU-only floor, not the production decode; no numerical or performance claim about the production path follows from it"
+     ],
+     "assertions": [
+      "exit 0 within the derived limit",
+      "the sqlite is parsed by tools/wildfire/nsight/parse_nsys.py: kernel names and launch order of the eager path, and whether NVTX rows exist (domain basalt)",
+      "kernel names are compared with the UP graph trace results/overdrive/nsys/nsys_up_dec8K.json; hc_fused_kernel and k_mid are expected ABSENT (source: only the verify and draft graphs call hc_fused_read / mid_chain)"
+     ],
+     "cell": "o2-ncu-eager-count",
+     "comparison": false,
+     "engine": "UP",
+     "est_s": 36.7,
+     "evidence_class": "runtime dispatch",
+     "feat": "FEAT-006",
+     "kind": "generate",
+     "mode": "generate",
+     "profiler": {
+      "duration_s": 60,
+      "fail_fast_probe": true,
+      "launch_count": null,
+      "tool": "nsys"
+     },
+     "step": "o2-ncu-eager-count",
+     "timeout_s": 110,
+     "workload": {
+      "max_tokens": 2,
+      "prompt_ids_sha256": "15e02dc821d2a0c0c69aab906619427a7cdb82cfc3c6841ccf243dffa89b3c13",
+      "prompt_lookup": true,
+      "prompt_tokens": 726,
+      "spec": 2
+     },
+     "worst_s": 110
+    },
+    {
+     "acceptance": [
+      "PASS only for the kernels the eager path launches; kernels absent from the eager path are reported 'needs C', never inferred",
+      "if o2-ncu-eager-count shows no NVTX rows the staging step replaces --nvtx/--nvtx-include by --launch-skip N (a counted value) before freezing",
+      "cache-control all: weights are cold per layer in decode"
+     ],
+     "assertions": [
+      "exit 0 within the derived limit",
+      "3 profiled launches, kernel names listed and classified present / not_collected / not_applicable (parse_ncu)",
+      "the profiled kernel names are a subset of the names of o2-ncu-eager-count"
+     ],
+     "cell": "o2-ncu-eager-probe",
+     "comparison": false,
+     "engine": "UP",
+     "est_s": 20.0,
+     "evidence_class": "runtime dispatch",
+     "feat": "FEAT-006",
+     "kind": "ncu",
+     "mode": "ncu",
+     "profiler": {
+      "duration_s": null,
+      "fail_fast_probe": true,
+      "launch_count": 3,
+      "tool": "ncu"
+     },
+     "step": "o2-ncu-eager-probe",
+     "timeout_s": 60,
+     "workload": {
+      "max_tokens": 2,
+      "prompt_ids_sha256": "15e02dc821d2a0c0c69aab906619427a7cdb82cfc3c6841ccf243dffa89b3c13",
+      "prompt_lookup": true,
+      "prompt_tokens": 726,
+      "spec": 2
+     },
+     "worst_s": 60
+    }
+   ],
+   "control": "the nsys count of the same eager run supplies the launch-skip/NVTX selector; chain A's result decides whether this plan is needed.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 280,
+   "expected_s": 89.7,
+   "experiment_id": "q-08b-ncu-eager-probe",
+   "feat": "FEAT-006",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 10,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "c412e62f2953bac20b47bfd0a955951b146bf7e159a700da2382e27b03f1ab28",
+   "ports": [],
+   "priority": "reserve",
+   "requested": false,
+   "required_evidence": [
+    {
+     "command": "o2-ncu-eager-count",
+     "measure": "o2-ncu-eager-count"
+    },
+    {
+     "command": "o2-ncu-eager-probe",
+     "measure": "o2-ncu-eager-probe"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w3-r1/executor-q-08b-ncu-eager-probe",
+   "run_root": "/var/lib/foxfire/runs/cq-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-08b-ncu-eager-probe.yaml",
+   "spec_sha256": "531935744ae02082d221d614a7af8dceec3afbbca911535c5182b80d7aa3cdf9",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the upstream assimilation (bd262913 + 0004), CUDA 13.3, primary candidate engine (UP): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/upstream-assimilation-closure-manifest.txt, write FOXFIRE_*_UP into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "o2-ncu-eager-count": 110,
+    "o2-ncu-eager-probe": 60,
+    "version_UP": 20
+   },
+   "steps": [
+    "version_UP",
+    "o2-ncu-eager-count",
+    "o2-ncu-eager-probe"
+   ],
+   "window": null
+  },
+  {
+   "acceptance": [
+    "every step exits 0 within 60 s with a report of three profiled launches; the first step is the fail-fast probe of the chain",
+    "memory-bound or compute-bound classification from the requested metrics per kernel; ncu durations are instrumented, never production timings"
+   ],
+   "admission_total_s": 517.0,
+   "also_uses_engines": [
+    "NCUREPLAY"
+   ],
+   "authorization_step": "gpu:q-08c-ncu-kernel-replay",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "NCUREPLAY",
+     "kind": "version",
+     "step": "version_NCUREPLAY",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "target: hc_fused_kernel<2,false>: 81 launches per round",
+      "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+      "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+     ],
+     "assertions": [
+      "exit 0 within the derived limit",
+      "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+      "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+     ],
+     "cell": "o2-ncu-replay-hc_fused",
+     "comparison": false,
+     "engine": "NCUREPLAY",
+     "est_s": 20.0,
+     "evidence_class": "compiled",
+     "feat": "FEAT-006",
+     "kind": "ncu",
+     "mode": "ncu",
+     "profiler": {
+      "duration_s": null,
+      "fail_fast_probe": true,
+      "launch_count": 3,
+      "tool": "ncu"
+     },
+     "step": "o2-ncu-replay-hc_fused",
+     "timeout_s": 60,
+     "workload": {
+      "launch_count": 3,
+      "metrics": "gpu__time_duration.sum"
+     },
+     "worst_s": 60
+    },
+    {
+     "acceptance": [
+      "target: mkmid_a3b::k_mid<2,14,14,14>: 30 launches per round",
+      "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+      "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+     ],
+     "assertions": [
+      "exit 0 within the derived limit",
+      "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+      "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+     ],
+     "cell": "o2-ncu-replay-k_mid",
+     "comparison": false,
+     "engine": "NCUREPLAY",
+     "est_s": 20.0,
+     "evidence_class": "compiled",
+     "feat": "FEAT-006",
+     "kind": "ncu",
+     "mode": "ncu",
+     "profiler": {
+      "duration_s": null,
+      "fail_fast_probe": true,
+      "launch_count": 3,
+      "tool": "ncu"
+     },
+     "step": "o2-ncu-replay-k_mid",
+     "timeout_s": 60,
+     "workload": {
+      "launch_count": 3,
+      "metrics": "gpu__time_duration.sum"
+     },
+     "worst_s": 60
+    },
+    {
+     "acceptance": [
+      "target: native_gu_multi_kernel<40>, native_down_sub8_kernel<40>: 40 launches per round each",
+      "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+      "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+     ],
+     "assertions": [
+      "exit 0 within the derived limit",
+      "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+      "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+     ],
+     "cell": "o2-ncu-replay-native_grouped",
+     "comparison": false,
+     "engine": "NCUREPLAY",
+     "est_s": 20.0,
+     "evidence_class": "compiled",
+     "feat": "FEAT-006",
+     "kind": "ncu",
+     "mode": "ncu",
+     "profiler": {
+      "duration_s": null,
+      "fail_fast_probe": true,
+      "launch_count": 3,
+      "tool": "ncu"
+     },
+     "step": "o2-ncu-replay-native_grouped",
+     "timeout_s": 60,
+     "workload": {
+      "launch_count": 3,
+      "metrics": "gpu__time_duration.sum"
+     },
+     "worst_s": 60
+    },
+    {
+     "acceptance": [
+      "target: dense_tc_one_kernel: 30 per round",
+      "isolated process, seconds long, root only for this process; kernels need no Verifier object",
+      "the program's own parity checks run before the profiled launches; --launch-skip is not used because --kernel-name selects only the target family"
+     ],
+     "assertions": [
+      "exit 0 within the derived limit",
+      "3 profiled launches of the named kernel family (parse_ncu), none inferred",
+      "the program is the parity executable of flake output basalt-ncu-replay (bin SHA-256 in identities.json NCUREPLAY): synthetic real-shape inputs, not the pack's weights"
+     ],
+     "cell": "o2-ncu-replay-dense_tc",
+     "comparison": false,
+     "engine": "NCUREPLAY",
+     "est_s": 20.0,
+     "evidence_class": "compiled",
+     "feat": "FEAT-006",
+     "kind": "ncu",
+     "mode": "ncu",
+     "profiler": {
+      "duration_s": null,
+      "fail_fast_probe": true,
+      "launch_count": 3,
+      "tool": "ncu"
+     },
+     "step": "o2-ncu-replay-dense_tc",
+     "timeout_s": 60,
+     "workload": {
+      "launch_count": 3,
+      "metrics": "gpu__time_duration.sum"
+     },
+     "worst_s": 60
+    }
+   ],
+   "control": "each replay program's --check-only result (bitwise parity with its reference) must pass in the same run: a profile of a program that fails its parity check is discarded.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 350,
+   "expected_s": 113.0,
+   "experiment_id": "q-08c-ncu-kernel-replay",
+   "feat": "FEAT-006",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 11,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "827ac45654905b12bfcb1dec4dbdfd48d4428c427730c1dbb8cac391488fffcc",
+   "ports": [],
+   "priority": "reserve",
+   "requested": false,
+   "required_evidence": [
+    {
+     "command": "o2-ncu-replay-hc_fused",
+     "measure": "o2-ncu-replay-hc_fused"
+    },
+    {
+     "command": "o2-ncu-replay-k_mid",
+     "measure": "o2-ncu-replay-k_mid"
+    },
+    {
+     "command": "o2-ncu-replay-native_grouped",
+     "measure": "o2-ncu-replay-native_grouped"
+    },
+    {
+     "command": "o2-ncu-replay-dense_tc",
+     "measure": "o2-ncu-replay-dense_tc"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w3-r1/executor-q-08c-ncu-kernel-replay",
+   "run_root": "/var/lib/foxfire/runs/cq-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-08c-ncu-kernel-replay.yaml",
+   "spec_sha256": "2717055ec080c4e780a3fe2f1857fb7621dd47b713754be18c3c4ea84d39b8fd",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the UP source with the GPU parity programs (isolated ncu replay) engine (NCUREPLAY): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/ncu-replay-closure-manifest.txt, write FOXFIRE_*_NCUREPLAY into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "o2-ncu-replay-dense_tc": 60,
+    "o2-ncu-replay-hc_fused": 60,
+    "o2-ncu-replay-k_mid": 60,
+    "o2-ncu-replay-native_grouped": 60,
+    "version_NCUREPLAY": 20
+   },
+   "steps": [
+    "version_NCUREPLAY",
+    "o2-ncu-replay-hc_fused",
+    "o2-ncu-replay-k_mid",
+    "o2-ncu-replay-native_grouped",
+    "o2-ncu-replay-dense_tc"
+   ],
+   "window": null
+  },
+  {
+   "acceptance": [
+    "exit 0 and expert_e2e.json written with per-arm per-case timings and per-arm x files; `python -m expert_e2e report` computes error versus float64 and the crossover table",
+    "the routing sources uniform, zipf and profile_rank are ASSUMED distributions (the profile file holds no frequencies); no conclusion on real occupancy"
+   ],
+   "admission_total_s": 877.0,
+   "also_uses_engines": [
+    "E2E"
+   ],
+   "authorization_step": "gpu:q-09-expert-e2e-benchmark",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "E2E",
+     "kind": "version",
+     "step": "version_E2E",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "PASS: complete JSON, the crossover table (M versus whole-path latency per arm and per routing source) and per-arm error against float64 are produced",
+      "the small-batch candidate (arm 4) is a candidate only if its error against float64 is no worse than arm 3's at the same cases and it is faster than arm 1 at some M of the table",
+      "occupancy conclusions use the occupancy_log source only; uniform, zipf and profile_rank cases are assumptions and are reported as such"
+     ],
+     "assertions": [
+      "exit 0; the JSON validates against foxfire.expert_e2e.v1 (python -m expert_e2e report, tools/wildfire/expert_e2e/results.py)",
+      "every case has a latency_us median for each arm that ran; arm 2 is absent only if mmq_available is false",
+      "outputs of arms 1 to 4 are finite and compared with the float64 reference of the NVFP4 format (`report --pack --routing`); a non-finite output fails the arm",
+      "the pack file is opened read-only; its SHA-256 before and after is 6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+     ],
+     "cell": "o2-expert-e2e",
+     "comparison": false,
+     "engine": "E2E",
+     "est_s": 150,
+     "evidence_class": "qualified performance",
+     "feat": "FEAT-008",
+     "kind": "bench",
+     "mode": "bench",
+     "step": "o2-expert-e2e",
+     "timeout_s": 600,
+     "workload": {
+      "layer": 20,
+      "routing_file": "results/wildfire/overdrive2/expert-routing.txt"
+     },
+     "worst_s": 600
+    }
+   ],
+   "control": "arm 1 (the engine's native grouped path at plain buffers) is the control of arms 2 to 4; every arm is compared with the float64 reference.",
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 710,
+   "expected_s": 183.0,
+   "experiment_id": "q-09-expert-e2e-benchmark",
+   "feat": "FEAT-008",
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 12,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "0509173991c178db2f6db6e49822be64a83f61f35514d84c07b44b96afe195fa",
+   "ports": [],
+   "priority": "reserve",
+   "requested": false,
+   "required_evidence": [
+    {
+     "command": "o2-expert-e2e",
+     "measure": "o2-expert-e2e"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cq-w3-r1/executor-q-09-expert-e2e-benchmark",
+   "run_root": "/var/lib/foxfire/runs/cq-w3-r1",
+   "spec_path": "recipes/foxfire/wildfire/campaign-q/q-09-expert-e2e-benchmark.yaml",
+   "spec_sha256": "1f9c779adac8228a6737c01ac789ac6f3e71c208664ea1524db8ecf23732b93b",
+   "split_from": null,
+   "staging_prerequisites": [
+    "stage the UP source with the end-to-end expert benchmark program engine (E2E): nix copy to esnixi, compare NAR hashes with results/wildfire/closure/expert-e2e-closure-manifest.txt, write FOXFIRE_*_E2E into campaign.env"
+   ],
+   "step_timeouts_s": {
+    "o2-expert-e2e": 600,
+    "version_E2E": 20
+   },
+   "steps": [
+    "version_E2E",
+    "o2-expert-e2e"
+   ],
+   "window": null
+  }
+ ],
+ "schema": 1,
+ "templates": [],
+ "window_order_rule": "plans are filled in the owner's priority order; window 1 holds the first plans that fit, window 2 the next; the first plan that fits neither window and every later plan are `reserve_plans` (not requested)",
+ "windows": [
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "q-01-upstream-correctness",
+    "q-02-dflash2"
+   ],
+   "core_slack_s": 32.0,
+   "core_worst_case_admission_s": 2668.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 638.6,
+   "index": 1,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 2094,
+   "plans": [
+    "q-01-upstream-correctness",
+    "q-02-dflash2"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cq-w1-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fits are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  },
+  {
+   "cap_s": 2700,
+   "core_plans": [
+    "q-03-longctx-speculation-8k",
+    "q-04-multisequence-state-cache"
+   ],
+   "core_slack_s": 124.0,
+   "core_worst_case_admission_s": 2576.0,
+   "exceeds_cap": false,
+   "exceeds_max_window": false,
+   "expected_s": 971.0,
+   "index": 2,
+   "max_outage_s": 2700,
+   "overhead_s": 330,
+   "plan_s": 2000,
+   "plans": [
+    "q-03-longctx-speculation-8k",
+    "q-04-multisequence-state-cache"
+   ],
+   "required_cap_s": null,
+   "run_root": "/var/lib/foxfire/runs/cq-w2-r1",
+   "semantics": "total_s is the absolute outage cap; plans whose full admission budget no longer fits are not started (deferred, authorization unconsumed)",
+   "total_s": 2700
+  }
+ ]
+}
