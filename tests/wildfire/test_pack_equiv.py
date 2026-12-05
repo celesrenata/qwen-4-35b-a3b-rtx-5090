@@ -74,3 +74,76 @@ def test_cli_exit_codes(tmp_path):
     assert pe.main(["compare", str(a), str(a)]) == 0
     assert pe.main(["compare", str(a), str(b)]) == 1
     assert pe.main(["table", str(a)]) == 0
+# ---- target-equiv (FEAT-003): B is A plus the dflash2 section and meta.dflash2
+import json  # noqa: E402
+META_A = {"gguf_kv": {"general.architecture": "qwen4exp"}, "sources": [{"path": "x"}], "conversions": []}
+def meta_b(**over):
+    m = dict(META_A, dflash2={"section": "dflash2"}, sources=META_A["sources"] + [{"path": "model.safetensors"}])
+    m.update(over)
+    return m
+def meta_bytes(m):
+    return json.dumps(m).encode()
+BASE = [("dense", b"D" * 10), ("experts", b"E" * 100), ("experts.layout", b"L" * 7), ("mtp/experts", b"M" * 33)]
+def pair(tmp_path, b_sections=None, b_meta=None, a_meta=META_A, a_sections=BASE):
+    a = write_pack(tmp_path / "a", a_sections + [("meta", meta_bytes(a_meta))])
+    bs = b_sections if b_sections is not None else BASE + [("dflash2", b"F" * 20)]
+    b = write_pack(tmp_path / "b", bs + [("meta", meta_bytes(b_meta if b_meta is not None else meta_b()))])
+    return a, b
+def test_target_equiv_equal_plus_dflash2(tmp_path):
+    a, b = pair(tmp_path)
+    ok, rep = pe.target_equiv(a, b, verify=True)
+    assert ok, rep
+    assert rep["sections"]["dflash2"] == "added" and rep["meta"] == {"dflash2": "added-allowed", "sources": "extended-allowed"}
+    assert all(v == "equal" for k, v in rep["sections"].items() if k != "dflash2")
+    assert pe.main(["target-equiv", str(a), str(b), "--verify", "--json", str(tmp_path / "r.json")]) == 0
+    assert json.loads((tmp_path / "r.json").read_text())["ok"] is True
+def test_target_equiv_requantized_expert_section_fails(tmp_path):
+    a, b = pair(tmp_path, b_sections=[BASE[0], ("experts", b"E" * 99 + b"Q")] + BASE[2:] + [("dflash2", b"F" * 20)])
+    ok, rep = pe.target_equiv(a, b)
+    assert not ok and rep["sections"]["experts"] == "differs-hash"
+    assert pe.main(["target-equiv", str(a), str(b)]) == 1
+def test_target_equiv_changed_meta_fails(tmp_path):
+    changed = meta_b(gguf_kv={"general.architecture": "qwen4exp", "qwen4exp.expert_count": 128})
+    a, b = pair(tmp_path, b_meta=changed)
+    ok, rep = pe.target_equiv(a, b)
+    assert not ok and rep["meta"]["gguf_kv"] == "changed"
+def test_target_equiv_unexpected_meta_key_or_rewritten_sources_fail(tmp_path):
+    a, b = pair(tmp_path, b_meta=meta_b(extra_key=1))
+    assert not pe.target_equiv(a, b)[0]
+    a, b = pair(tmp_path, b_meta=meta_b(sources=[{"path": "other"}]))
+    ok, rep = pe.target_equiv(a, b)
+    assert not ok and rep["meta"]["sources"] == "changed"
+def test_target_equiv_missing_sections(tmp_path):
+    a, b = pair(tmp_path, b_sections=[BASE[0], BASE[1], BASE[2], ("dflash2", b"F")])        # mtp/experts gone from B
+    ok, rep = pe.target_equiv(a, b)
+    assert not ok and rep["sections"]["mtp/experts"] == "missing-in-B"
+    a, b = pair(tmp_path, b_sections=BASE)                                                  # dflash2 never added
+    ok, rep = pe.target_equiv(a, b)
+    assert not ok and rep["sections"]["dflash2"] == "missing-in-B"
+    a, b = pair(tmp_path, a_sections=BASE[:3] + [("other", b"o")])                          # section only in A / only in B
+    ok, rep = pe.target_equiv(a, b)
+    assert not ok and rep["sections"]["other"] == "missing-in-B" and rep["sections"]["mtp/experts"] == "missing-in-A"
+def test_target_equiv_dflash2_already_in_a_and_lying_table(tmp_path):
+    a, b = pair(tmp_path, a_sections=BASE + [("dflash2", b"F")])
+    assert pe.target_equiv(a, b)[1]["sections"]["dflash2"] == "present-in-A"
+    a = write_pack(tmp_path / "la", BASE + [("meta", meta_bytes(META_A))], lie_about="experts")
+    b = write_pack(tmp_path / "lb", BASE + [("dflash2", b"F"), ("meta", meta_bytes(meta_b()))], lie_about="experts")
+    assert pe.target_equiv(a, b)[0]
+    ok, rep = pe.target_equiv(a, b, verify=True)
+    assert not ok and rep["sections"]["experts"] == "stored-hash-mismatch"
+def test_committed_dflash2_pack_record_and_real_pair():
+    rec = json.loads((ROOT / "results" / "wildfire" / "overdrive2" / "dflash2-pack.json").read_text())
+    assert rec["original_pack"]["unchanged"] and rec["original_pack"]["sha256_before"].startswith("6dd4272a")
+    assert rec["target_equiv"]["ok"] and rec["dflash2_section"]["equals_checkpoint_sha256"]
+    assert all(v["verdict"] == "equal" for k, v in rec["target_equiv"]["sections"].items() if k not in ("dflash2", "meta"))
+    main_root = ROOT.parent.parent
+    a = next((p for p in (ROOT, main_root) if (p / "work" / "packs" / "qwen4-radixark-nvfp4-text.basalt").is_file()), None)
+    if a is None:
+        pytest.skip("work/packs not present")
+    pa = a / "work" / "packs" / "qwen4-radixark-nvfp4-text.basalt"
+    pb = a / "work" / "packs" / "qwen4-radixark-nvfp4-text-dflash2.basalt"
+    if not pb.is_file():
+        pytest.skip("dflash2 pack not built")
+    ok, rep = pe.target_equiv(pa, pb)          # tables and meta only; --verify (whole-file reads) ran when the record was made
+    assert ok, rep
+    assert rep["sections"]["dflash2"] == "added" and rep["info"]["moved_sections"] == []

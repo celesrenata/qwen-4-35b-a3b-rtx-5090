@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Verify the DFlash 2 drafter checkpoint against pins/dflash2.lock (CPU only; reads the safetensors header, hashes the file).
-  dflash2_verify.py verify <dir> [--lock pins/dflash2.lock] [--no-hash]
+  dflash2_verify.py verify <dir> [--lock pins/dflash2.lock] [--no-hash] [--json OUT]
 Checks: file sha256 and size equal the lock, 81 tensors, all BF16, 395,158,784 parameters, the 81 names are exactly those the upstream
 converter reads (tools/convert/dflash2_attach.py `wanted`), fc.weight shape, and the draft KV bytes per token."""
 import argparse
@@ -105,6 +105,7 @@ def main(argv):
     v.add_argument("dir")
     v.add_argument("--lock", default=str(ROOT / "pins" / "dflash2.lock"))
     v.add_argument("--no-hash", action="store_true")
+    v.add_argument("--json", metavar="OUT", help="write the verdict, counts and file hashes as JSON")
     a = ap.parse_args(argv)
     errs = verify(a.dir, parse_lock(pathlib.Path(a.lock).read_text()), do_hash=not a.no_hash)
     s = summarize(read_header(pathlib.Path(a.dir) / "model.safetensors"))
@@ -112,6 +113,15 @@ def main(argv):
     for e in errs:
         print("ERROR:", e)
     print("dflash2_verify:", "VERIFIED" if not errs else "FAILED")
+    if a.json:
+        d = pathlib.Path(a.dir)
+        rec = {"verdict": "VERIFIED" if not errs else "FAILED", "errors": errs, "hashed": not a.no_hash, **s,
+               "lock": str(pathlib.Path(a.lock).relative_to(ROOT)) if pathlib.Path(a.lock).is_absolute() and ROOT in pathlib.Path(a.lock).parents else a.lock,
+               "model_safetensors_bytes": (d / "model.safetensors").stat().st_size}
+        if not a.no_hash:
+            rec["model_safetensors_sha256"] = sha256_file(d / "model.safetensors")
+            rec["config_json_sha256"] = sha256_file(d / "config.json")
+        pathlib.Path(a.json).write_text(json.dumps(rec, indent=1, sort_keys=True) + "\n")
     return 0 if not errs else 1
 
 

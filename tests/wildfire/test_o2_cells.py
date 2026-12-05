@@ -122,6 +122,8 @@ def test_identities_seed_matches_known_prefixes():
     assert {k: v["bin_sha256"][:8] for k, v in eng.items()} == {"A": "2a4a5a79", "B": "86a4db34", "GW": "717facad", "UP": "91d60ed1", "UPDIAG": "3c730a72", "UPCPU": "05c08c48"}
     assert all(v["store_path"].startswith("/nix/store/") for v in eng.values())
     assert ident["pack"]["r0"]["sha256"].startswith("6dd4272a")
+    assert ident["pack"]["r0_dflash2"]["sha256"].startswith("7782d445") and ident["pack"]["r0_dflash2"]["derived_from"] == "r0"
+    assert ident["pack"]["r0_dflash2"]["dflash2_section_sha256"] == ident["dflash2"]["model_safetensors_sha256"]
     assert ident["dflash2"]["revision"] == "cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7"
     assert "UP2" not in eng
 
@@ -170,3 +172,58 @@ def test_forced_ids_file_matches_recorded_hash_and_shape():
     ids = [int(x) for x in path.read_text().strip().split(",")]
     prompt = [int(x) for x in (oc.ROOT / g.PROMPT_IDS).read_text().strip().replace("\n", ",").split(",")]
     assert ids[: len(prompt)] == prompt and len(ids) == len(prompt) + g.N_FORCED and g.SCORE_FROM == len(prompt) - 1
+# ---- FEAT-003: dflash2-cells.json
+def _flag_values(argv, flag):
+    return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == flag]
+def test_dflash2_cells_every_mtp_and_control_cell_passes_drafter_mtp_explicitly():
+    """Upstream's default drafter on a pack with both is dflash2 (qfn_run.cpp), so a cell that means MTP or no drafter must say so."""
+    doc = json.loads((oc.OVERDRIVE2 / "dflash2-cells.json").read_text())
+    cells = doc["cells"]
+    assert len(cells) > 50
+    seen_mtp = seen_dfl = 0
+    for c in cells:
+        drafters = _flag_values(c["argv"], "--drafter")
+        if c.get("drafter_selected_by_default"):
+            assert drafters == [] and c["kind"] == "dflash2-pr1303"
+            continue
+        assert len(drafters) == 1, c["id"]
+        if c.get("drafter") == "mtp" or c["id"].startswith(("df2-r0-", "df2-srv-ref", "df2-tf-up-c256-t1")) or "-s0-" in c["id"]:
+            assert drafters == ["mtp"], c["id"]
+            seen_mtp += 1
+        if c.get("drafter") == "dflash2":
+            assert drafters == ["dflash2"] and c["pack"] == "r0d", c["id"]
+            assert "${FOXFIRE_PACK_DFLASH2}" in c["argv"], c["id"]
+            seen_dfl += 1
+    assert seen_mtp > 20 and seen_dfl > 20
+def test_dflash2_cells_never_run_dflash2_on_the_r0_pack_and_spec0_loads_no_drafter():
+    for c in json.loads((oc.OVERDRIVE2 / "dflash2-cells.json").read_text())["cells"]:
+        if c["pack"] == "r0":
+            assert _flag_values(c["argv"], "--drafter") == ["mtp"] and "${FOXFIRE_PACK}" in c["argv"], c["id"]
+        if "--spec" in c["argv"] and _flag_values(c["argv"], "--spec")[0] in ("0", "1"):
+            assert "--draft-log" not in c["argv"], c["id"]
+def test_dflash2_cells_validate_declare_workload_and_carry_the_throughput_arithmetic():
+    cells = oc.load_all()
+    df = [c for c in cells if c["_file"] == "dflash2-cells.json"]
+    assert df and all(c["feat"] == "FEAT-003" for c in df)
+    arms = [c for c in df if c["kind"] in ("dflash2-arm", "dflash2-pr1341") and c["mode"] == "generate"]
+    for c in arms:
+        w = c["workload"]
+        assert len(w["prompt_ids_sha256"]) == 64 and w["prompt_tokens"] > 0 and w["max_tokens"] > 0 and w["spec"] is not None
+        if c["arm"] != "s0":
+            tr = c["measure"]["throughput_requirement"]
+            assert tr["committed_per_round_for_412_tok_s"] == 2.068 and tr["committed_per_round_for_600_tok_s"] == 3.012
+    doc = json.loads((oc.OVERDRIVE2 / "dflash2-cells.json").read_text())
+    assert doc["pending_engine_keys"] == ["UP135"] and doc["engine_keys"] == ["UP"]
+    assert doc["throughput_requirement"]["committed_per_round_for_412_tok_s"] == 2.068
+def test_dflash2_cells_cover_the_required_matrix():
+    ids = {c["id"] for c in json.loads((oc.OVERDRIVE2 / "dflash2-cells.json").read_text())["cells"]}
+    for arm in ("s0", "mtp2", "mtp8", "d8", "d6", "d4", "d2", "d8nl", "d4nl", "mtp2nl", "d8w4"):
+        assert f"df2-r0d-{arm}-coding8K-up" in ids
+    for wl in ("structured8K", "reasoning8K", "tools8K", "conversationshort", "coding32K"):
+        assert f"df2-r0d-d8-{wl}-up" in ids and f"df2-r0d-mtp8-{wl}-up" in ids
+    assert "df2-r0d-d8-coding128K-up-kvnvfp4" in ids and "df2-r0-mtp8-coding8K-up" in ids and "df2-tf-up-c256-t8" in ids
+    assert {"df2-srv-eos-up", "df2-srv-spec-rejection-up", "df2-srv-spec-rejection-forced-up", "df2-srv-ref-up-spec0", "df2-pr1303-community-up"} <= ids
+def test_dflash2_cells_generator_is_current():
+    import subprocess
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "wildfire" / "gen_dflash2_cells.py"), "--check"], capture_output=True)
+    assert r.returncode == 0
