@@ -42,6 +42,10 @@
         narHash = "sha256-T8N85GB/e2BlQEZ/Q9Vut3Cn7yV1wCUn7HwV5cUuDAA=";
       };
       engineUpstream = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; pname = "basalt-qwen4-upstream-assimilation"; };
+      # OVERDRIVE phase 2 FEAT-001: UP + patch 0011 (opt-in BASALT_QWEN4_DIAG_DISABLE=hc,mid, unset: dispatches as UP) for the token-20 localization cells
+      engineUpstreamDiag = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-diag; pname = "basalt-qwen4-upstream-diag"; };
+      # OVERDRIVE phase 2 FEAT-001 step 6: the upstream tree with its tests (builds the parity programs, runs `ctest -L cpu` in the check phase; no GPU)
+      engineUpstreamCpuTests = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; withTests = true; pname = "basalt-qwen4-upstream-cpu-tests"; };
       # OVERDRIVE FEAT-003 GHOSTWIRE: control series + 0005 (prefill cpu_download after cpu_select, only when n_cpu > 0); no flag or env, a source change
       engineGhostwire = mk { patches = seriesPatches ./patches/basalt/series.ghostwire; pname = "basalt-qwen4-ghostwire-candidate"; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
@@ -66,6 +70,8 @@
         basalt-fp4-candidate = engineFp4;
         basalt-spectre-candidate = engineSpectre;
         basalt-upstream-assimilation = engineUpstream;
+        basalt-upstream-diag = engineUpstreamDiag;
+        basalt-upstream-cpu-tests = engineUpstreamCpuTests;
         basalt-ghostwire-candidate = engineGhostwire;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
