@@ -1,0 +1,51 @@
+diff --git a/src/models/qwen4exp/decode/verify/record.hpp b/src/models/qwen4exp/decode/verify/record.hpp
+index 8f8146c..0519689 100644
+--- a/src/models/qwen4exp/decode/verify/record.hpp
++++ b/src/models/qwen4exp/decode/verify/record.hpp
+@@ -11,10 +11,24 @@
+ #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+ #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+ #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
++#include <cstdlib>
++#include <cstring>
+ #include <string>
+ #include <vector>
+ 
+ namespace basalt::core {
++// OVERDRIVE diagnostic, opt-in: BASALT_QWEN4_DIAG_DISABLE=hc,mid turns the named fused paths off so a window records the
++// unfused kernels (hc: the one-kernel hyper-connection read, falls back to fused_gr_read_multi / hc8_gr; mid: the persistent GDN
++// mid chain, falls back to the separate kernels).  Unset or empty: no change.  Read when a window is recorded, not per token.
++inline bool diag_disabled(const char* what) {
++    const char* e = std::getenv("BASALT_QWEN4_DIAG_DISABLE");
++    if (e == nullptr || *e == 0) return false;
++    const size_t n = std::strlen(what);
++    for (const char* p = e; (p = std::strstr(p, what)) != nullptr; p += n)
++        if ((p == e || p[-1] == ',') && (p[n] == 0 || p[n] == ',')) return true;
++    return false;
++}
++
+ 
+ struct Verifier::WindowRecorder {
+     WindowRecorder(Verifier& v, int T, cudaStream_t cs, std::string& err) : v_(v), T(T), cs(cs), err(err) {}
+@@ -57,7 +71,7 @@ struct Verifier::WindowRecorder {
+     // L2 at its end
+     // (the fused read is built for Flash-Next's widths only)
+     // the fused read: Flash-Next's widths, and the 2048-wide shape's build of it (no router there)
+-    const bool dec_hc = kernels::hc_fused_supported() && !g.dense() &&
++    const bool dec_hc = kernels::hc_fused_supported() && !g.dense() && !diag_disabled("hc") &&
+                         (basalt::models::qwen4exp::shape_is_flash() ||
+                          basalt::models::qwen4exp::shape_index() == basalt::models::qwen4exp::kA3bShape);
+     // the dense chain's kernels (pdl.hpp) may start during the previous kernel's tail.  Only where that previous kernel
+diff --git a/src/models/qwen4exp/decode/verify/record_layer.cpp b/src/models/qwen4exp/decode/verify/record_layer.cpp
+index c6fdde2..e93a03d 100644
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -162,7 +162,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+             ra.gate_act = g.gdn_gate_silu ? GdnGate::Silu : GdnGate::Sigmoid;
+             ma.bo = v_.bo_;
+             ma.out = mid_chain_out_exact(ma.type_o, ma.wo);
+-            mid_ok = mid_chain_supported(ma);
++            mid_ok = mid_chain_supported(ma) && !diag_disabled("mid");
+         }
+     }
+     {
