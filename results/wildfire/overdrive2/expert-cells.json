@@ -1,0 +1,58 @@
+{
+ "schema": 1,
+ "feat": "FEAT-008",
+ "run": "never run by this tool; one independently authorized GPU cell staged by FEAT-009. No GPU use on this host.",
+ "routing": {
+  "file": "results/wildfire/overdrive2/expert-routing.txt",
+  "sha256": "2c3cfe6348bd0331064301cf986928c45c9e36666ad37e2028825df05a154c52"
+ },
+ "cells": [
+  {
+   "id": "o2-expert-e2e",
+   "feat": "FEAT-008",
+   "engine_key": "E2E",
+   "mode": "bench",
+   "argv": [
+    "${FOXFIRE_E2E_BIN}",
+    "--pack",
+    "${FOXFIRE_PACK}",
+    "--routing",
+    "results/wildfire/overdrive2/expert-routing.txt",
+    "--out-json",
+    "${FOXFIRE_RUN_ROOT}/o2-expert-e2e/expert_e2e.json",
+    "--out-dir",
+    "${FOXFIRE_RUN_ROOT}/o2-expert-e2e",
+    "--layer",
+    "20",
+    "--reps",
+    "100",
+    "--warmup",
+    "20",
+    "--seed",
+    "1",
+    "--graph"
+   ],
+   "inputs": [
+    "results/wildfire/overdrive2/expert-routing.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 150,
+   "worst_s": 600,
+   "limit_derivation": "assumption, nothing was run: 21 cases x 4 arms x about 175 launches of the whole path (warmup 20, 100 timed, 50 staged, 1 output) at a few hundred microseconds to a few milliseconds each is under two minutes, plus reading 453 MB of one layer's blobs from the pack, the MMQ tile loads and the graph captures; worst_s allows 4x",
+   "evidence_class": "qualified performance",
+   "assertions": [
+    "exit 0; the JSON validates against foxfire.expert_e2e.v1 (python -m expert_e2e report, tools/wildfire/expert_e2e/results.py)",
+    "every case has a latency_us median for each arm that ran; arm 2 is absent only if mmq_available is false",
+    "outputs of arms 1 to 4 are finite and compared with the float64 reference of the NVFP4 format (`report --pack --routing`); a non-finite output fails the arm",
+    "the pack file is opened read-only; its SHA-256 before and after is 6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa"
+   ],
+   "acceptance": [
+    "PASS: complete JSON, the crossover table (M versus whole-path latency per arm and per routing source) and per-arm error against float64 are produced",
+    "the small-batch candidate (arm 4) is a candidate only if its error against float64 is no worse than arm 3's at the same cases and it is faster than arm 1 at some M of the table",
+    "occupancy conclusions use the occupancy_log source only; uniform, zipf and profile_rank cases are assumptions and are reported as such"
+   ],
+   "evidence_notes": "latency: qualified performance, a bench of isolated expert launches (not a decode or prefill rate of the engine); error against float64: measured numerical correctness; arm paths: engine kernels for arms 1 to 3, harness kernels for arm 4 and for the plan and accumulate steps",
+   "env_notes": "FOXFIRE_E2E_BIN is bin/qwen4exp_expert_e2e_bench of the E2E store path (identities.json engines.E2E); the cell runs on GPU 0 of a window under its own authorization"
+  }
+ ]
+}
