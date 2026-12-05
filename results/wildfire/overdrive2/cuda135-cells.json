@@ -1,0 +1,1317 @@
+{
+ "schema": 1,
+ "run": "never run by this tool; each cell is an independently authorized GPU experiment staged by FEAT-009. No GPU use on this host.",
+ "engine_keys": [
+  "UP",
+  "UP135"
+ ],
+ "toolchain_note": "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together",
+ "source_facts": {
+  "source": "work/upstream/basalt at bd262913 (pins/upstream.lock): read, not run",
+  "pr1293_device_planned_moe": {
+   "present_in_pin": true,
+   "merge": "4cbf9e366ab3f1c69f871bc42171f6820a70c4df",
+   "expert_width": "dec_moe_formats_ok(..., peer) takes whether a peer joins; with no peer any expert width the grouped kernels take is accepted, so 512-wide experts (2048 hidden, 256 experts, top-8) plan the MoE tail on the device",
+   "rows": "Verifier::dm_init (decode/verify/expert_resources.cpp): rows = peers ? kVerifyDmMaxT (12) : min(kVerifyDmMaxRows (16), kDmCap (128) / top-k) = 16 for top-8; dm_rows_ = min(max_t_, rows)",
+   "off_when": [
+    "the experts are not a native pack",
+    "every expert is resident",
+    "no host residency table",
+    "the window is too large (rows * k > kDmCap)",
+    "an expert format the kernels do not cover"
+   ],
+   "batch": "a batch window takes the tail only when R <= dm_rows_ (batch_execution.cpp:161); more rows plan on the host",
+   "switch": "none: there is no flag or environment variable that turns the tail off at the same placement",
+   "log": "off: 'basalt verify: the device-planned MoE tail is off: <reason>' (warn)"
+  },
+  "pr1284_cpu_stride": {
+   "present_in_pin": true,
+   "merge": "da89c7cab40175b7ca208cfc1c918ac482d77af6",
+   "change": "decode/expert_dispatch.cpp: the row stride of x_f and out is the model's width (lay.fmt[d.layers].n_embd)"
+  },
+  "pr1227_prefill": {
+   "present_in_pin": true,
+   "merge": "3536659f230b601e7029f7ba8b28268ccfe0c7a9",
+   "platform_independent": [
+    "include/basalt/prefill/chunk_plan.hpp one_card_chunks: a head chunk is used only when the balanced tail chunk is larger than it (the old `if (head >= want) head = 0` could leave a head chunk that the tail chunk did not exceed)",
+    "prefill/layout.cpp moe_bufs: the MMQ fallback scratch is sized for min(T, FP4_MIN_TOKENS - 1) rows instead of min(T, stream_all_min() - 1) (the ~410 MiB claim; measured by pq-alloc cells)"
+   ],
+   "windows_specific_synchronization": [
+    "prefill/run.hpp give_back: cudaStreamQuery(m.cs) before releasing slots",
+    "prefill/stream.cpp: cudaStreamQuery(m.copy) flushes every 16 copies and at job ends",
+    "prefill/expert_fp4.cpp: core::progress_beat() per fp4 batch (watchdog beat)"
+   ],
+   "decision": "all three are in the pin and active in UP; no patch was written. The flush calls are WDDM-motivated; they are not removed or isolated here (no evidence that they cost anything on this driver, and removing them would be a separate candidate)"
+  },
+  "prefill_chunk_option": {
+   "flag": "--prefill N | auto | auto:N (flags.cpp); not given = auto with fit and a 65536 ceiling (cli/options.cpp resolve_model_options)",
+   "auto_value": "not a constant: load/prefill.cpp plan_lend picks the largest chunk the lendable expert slots hold (ceiling 65536 for plain auto, 8192/16384/32768/65536 for auto:N), then request_chunk() shrinks it to what the prompt needs; logged as 'prompt chunk auto: N tokens'",
+   "without_profile": "auto with no --expert-profile falls back to a fixed 2048"
+  }
+ },
+ "cells": [
+  {
+   "id": "c135-dec8K-A1",
+   "feat": "FEAT-005",
+   "kind": "toolchain-abba",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-dec8K-A1/c135-dec8K-A1.draft.log",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+    "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+    "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "end": "length",
+    "generated_tokens": 128
+   },
+   "group": "c135-dec8K",
+   "abba_label": "A1",
+   "abba_order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+   ],
+   "arm": "A",
+   "ab_compare_stdout": "greedy_A1.stdout",
+   "context": "8K",
+   "toolchain": "13.3"
+  },
+  {
+   "id": "c135-dec8K-B1",
+   "feat": "FEAT-005",
+   "kind": "toolchain-abba",
+   "comparison": true,
+   "engine_key": "UP135",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-dec8K-B1/c135-dec8K-B1.draft.log",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+    "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+    "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "end": "length",
+    "generated_tokens": 128
+   },
+   "group": "c135-dec8K",
+   "abba_label": "B1",
+   "abba_order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+   ],
+   "arm": "B",
+   "ab_compare_stdout": "greedy_B1.stdout",
+   "context": "8K",
+   "toolchain": "13.5"
+  },
+  {
+   "id": "c135-dec8K-B2",
+   "feat": "FEAT-005",
+   "kind": "toolchain-abba",
+   "comparison": true,
+   "engine_key": "UP135",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-dec8K-B2/c135-dec8K-B2.draft.log",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+    "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+    "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "end": "length",
+    "generated_tokens": 128
+   },
+   "group": "c135-dec8K",
+   "abba_label": "B2",
+   "abba_order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+   ],
+   "arm": "B",
+   "ab_compare_stdout": "greedy_B2.stdout",
+   "context": "8K",
+   "toolchain": "13.5"
+  },
+  {
+   "id": "c135-dec8K-A2",
+   "feat": "FEAT-005",
+   "kind": "toolchain-abba",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-dec8K-A2/c135-dec8K-A2.draft.log",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+    "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+    "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "end": "length",
+    "generated_tokens": 128
+   },
+   "group": "c135-dec8K",
+   "abba_label": "A2",
+   "abba_order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+   ],
+   "arm": "A",
+   "ab_compare_stdout": "greedy_A2.stdout",
+   "context": "8K",
+   "toolchain": "13.3"
+  },
+  {
+   "id": "c135-pf32K-A1",
+   "feat": "FEAT-005",
+   "kind": "toolchain-abba",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-pf32K-A1/c135-pf32K-A1.draft.log",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.4,
+   "worst_s": 130,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+    "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+    "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "c135-pf32K",
+   "abba_label": "A1",
+   "abba_order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+   ],
+   "arm": "A",
+   "ab_compare_stdout": "greedy_A1.stdout",
+   "context": "32K",
+   "toolchain": "13.3"
+  },
+  {
+   "id": "c135-pf32K-B1",
+   "feat": "FEAT-005",
+   "kind": "toolchain-abba",
+   "comparison": true,
+   "engine_key": "UP135",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-pf32K-B1/c135-pf32K-B1.draft.log",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.4,
+   "worst_s": 130,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+    "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+    "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "c135-pf32K",
+   "abba_label": "B1",
+   "abba_order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+   ],
+   "arm": "B",
+   "ab_compare_stdout": "greedy_B1.stdout",
+   "context": "32K",
+   "toolchain": "13.5"
+  },
+  {
+   "id": "c135-pf32K-B2",
+   "feat": "FEAT-005",
+   "kind": "toolchain-abba",
+   "comparison": true,
+   "engine_key": "UP135",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-pf32K-B2/c135-pf32K-B2.draft.log",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.4,
+   "worst_s": 130,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+    "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+    "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "c135-pf32K",
+   "abba_label": "B2",
+   "abba_order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+   ],
+   "arm": "B",
+   "ab_compare_stdout": "greedy_B2.stdout",
+   "context": "32K",
+   "toolchain": "13.5"
+  },
+  {
+   "id": "c135-pf32K-A2",
+   "feat": "FEAT-005",
+   "kind": "toolchain-abba",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-pf32K-A2/c135-pf32K-A2.draft.log",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.4,
+   "worst_s": 130,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "stdout `decode` and `time to first token` lines parse (ab_compare.parse)",
+    "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. ABBA order A1, B1, B2, A2, fresh process each, one window; decode tok/s and prefill figures per arm with the ABBA means",
+    "tools/wildfire/ab_compare.py on the four stdout files (copied as greedy_A1/B1/B2/A2.stdout): identical generated ids are the correctness gate, throughput is never a pass criterion; a difference is a finding to localize (the control pair 2a4a5a79/86a4db34 was identical)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "c135-pf32K",
+   "abba_label": "A2",
+   "abba_order": [
+    "A1",
+    "B1",
+    "B2",
+    "A2"
+   ],
+   "arm": "A",
+   "ab_compare_stdout": "greedy_A2.stdout",
+   "context": "32K",
+   "toolchain": "13.3"
+  },
+  {
+   "id": "c135-nsys-dec8K-up",
+   "feat": "FEAT-005",
+   "kind": "toolchain-nsys",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-dec8K-up/c135-nsys-dec8K-up.draft.log",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 111.6,
+   "worst_s": 330,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "nsys-rep and sqlite written (150 s duration cap)",
+    "kernel names and per-family GPU time extracted by tools/wildfire/nsys_breakdown.py"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. Kernel-family decode timing of the pair: the control pair showed routed-expert kernels 6.5 % slower on 13.5; a family that is slower under 13.5 here is reported next to the ABBA figure, never inferred from the static register audit",
+    "kernel name sets of the two traces compared; a name present in one and absent in the other is reported (runtime dispatch, not a performance claim)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "wrapper": [
+    "${FOXFIRE_NSYS_BIN}",
+    "profile",
+    "--trace=cuda,nvtx,osrt",
+    "--cuda-graph-trace=node",
+    "--sample=none",
+    "--cpuctxsw=none",
+    "--duration=150",
+    "--force-overwrite=true",
+    "--export=sqlite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-dec8K-up/c135-nsys-dec8K-up",
+    "--"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-dec8K-up/c135-nsys-dec8K-up.nsys-rep",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-dec8K-up/c135-nsys-dec8K-up.sqlite"
+   ],
+   "group": "c135-nsys-dec8K",
+   "arm": "A",
+   "toolchain": "13.3",
+   "optional": "nsys pairs run when the window budget allows (step 2: 'if budget allows')"
+  },
+  {
+   "id": "c135-nsys-dec8K-up135",
+   "feat": "FEAT-005",
+   "kind": "toolchain-nsys",
+   "comparison": true,
+   "engine_key": "UP135",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-dec8K-up135/c135-nsys-dec8K-up135.draft.log",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 111.6,
+   "worst_s": 330,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "nsys-rep and sqlite written (150 s duration cap)",
+    "kernel names and per-family GPU time extracted by tools/wildfire/nsys_breakdown.py"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. Kernel-family decode timing of the pair: the control pair showed routed-expert kernels 6.5 % slower on 13.5; a family that is slower under 13.5 here is reported next to the ABBA figure, never inferred from the static register audit",
+    "kernel name sets of the two traces compared; a name present in one and absent in the other is reported (runtime dispatch, not a performance claim)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "wrapper": [
+    "${FOXFIRE_NSYS_BIN}",
+    "profile",
+    "--trace=cuda,nvtx,osrt",
+    "--cuda-graph-trace=node",
+    "--sample=none",
+    "--cpuctxsw=none",
+    "--duration=150",
+    "--force-overwrite=true",
+    "--export=sqlite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-dec8K-up135/c135-nsys-dec8K-up135",
+    "--"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-dec8K-up135/c135-nsys-dec8K-up135.nsys-rep",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-dec8K-up135/c135-nsys-dec8K-up135.sqlite"
+   ],
+   "group": "c135-nsys-dec8K",
+   "arm": "B",
+   "toolchain": "13.5",
+   "optional": "nsys pairs run when the window budget allows (step 2: 'if budget allows')"
+  },
+  {
+   "id": "c135-nsys-pf32K-up",
+   "feat": "FEAT-005",
+   "kind": "toolchain-nsys",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-pf32K-up/c135-nsys-pf32K-up.draft.log",
+    "--max-new",
+    "1"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 129.3,
+   "worst_s": 420,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "nsys-rep and sqlite written (150 s duration cap)",
+    "kernel names and per-family GPU time extracted by tools/wildfire/nsys_breakdown.py"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. Kernel-family prefill timing of the pair: the control pair showed routed-expert kernels 6.5 % slower on 13.5; a family that is slower under 13.5 here is reported next to the ABBA figure, never inferred from the static register audit",
+    "kernel name sets of the two traces compared; a name present in one and absent in the other is reported (runtime dispatch, not a performance claim)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 1,
+    "end": "length",
+    "generated_tokens": 1
+   },
+   "wrapper": [
+    "${FOXFIRE_NSYS_BIN}",
+    "profile",
+    "--trace=cuda,nvtx,osrt",
+    "--cuda-graph-trace=node",
+    "--sample=none",
+    "--cpuctxsw=none",
+    "--duration=150",
+    "--force-overwrite=true",
+    "--export=sqlite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-pf32K-up/c135-nsys-pf32K-up",
+    "--"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-pf32K-up/c135-nsys-pf32K-up.nsys-rep",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-pf32K-up/c135-nsys-pf32K-up.sqlite"
+   ],
+   "group": "c135-nsys-pf32K",
+   "arm": "A",
+   "toolchain": "13.3",
+   "optional": "nsys pairs run when the window budget allows (step 2: 'if budget allows')"
+  },
+  {
+   "id": "c135-nsys-pf32K-up135",
+   "feat": "FEAT-005",
+   "kind": "toolchain-nsys",
+   "comparison": true,
+   "engine_key": "UP135",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "4096",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-pf32K-up135/c135-nsys-pf32K-up135.draft.log",
+    "--max-new",
+    "1"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 129.3,
+   "worst_s": 420,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 4096 on both sides of every comparison",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "nsys-rep and sqlite written (150 s duration cap)",
+    "kernel names and per-family GPU time extracted by tools/wildfire/nsys_breakdown.py"
+   ],
+   "acceptance": [
+    "A = UP (CUDA 13.3), B = UP135 (CUDA 13.5): same upstream source bd262913, same series.upstream, same flags; nvcc, cuBLAS, CCCL, cudart and nvrtc differ together. Kernel-family prefill timing of the pair: the control pair showed routed-expert kernels 6.5 % slower on 13.5; a family that is slower under 13.5 here is reported next to the ABBA figure, never inferred from the static register audit",
+    "kernel name sets of the two traces compared; a name present in one and absent in the other is reported (runtime dispatch, not a performance claim)"
+   ],
+   "workload": {
+    "spec": 2,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 1,
+    "end": "length",
+    "generated_tokens": 1
+   },
+   "wrapper": [
+    "${FOXFIRE_NSYS_BIN}",
+    "profile",
+    "--trace=cuda,nvtx,osrt",
+    "--cuda-graph-trace=node",
+    "--sample=none",
+    "--cpuctxsw=none",
+    "--duration=150",
+    "--force-overwrite=true",
+    "--export=sqlite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-pf32K-up135/c135-nsys-pf32K-up135",
+    "--"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-pf32K-up135/c135-nsys-pf32K-up135.nsys-rep",
+    "${FOXFIRE_RUN_ROOT}/c135-nsys-pf32K-up135/c135-nsys-pf32K-up135.sqlite"
+   ],
+   "group": "c135-nsys-pf32K",
+   "arm": "B",
+   "toolchain": "13.5",
+   "optional": "nsys pairs run when the window budget allows (step 2: 'if budget allows')"
+  },
+  {
+   "id": "dplan-nsys-mixed-up",
+   "feat": "FEAT-005",
+   "kind": "dplan-dispatch",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "8",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/dplan-nsys-mixed-up/dplan-nsys-mixed-up.draft.log",
+    "--expert-cache",
+    "4096",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 111.6,
+   "worst_s": 330,
+   "evidence_class": "runtime dispatch",
+   "controls": {
+    "expert_placement": "--expert-cache 4096 on both sides: 4096 of 10240 expert slots in the GPU cache, the rest host-pinned by the profile order; the engine line must report 'on the CPU N' with N > 0 on both sides (PR 1337: CPU experts round differently, so GW and the control are compared at the SAME placement only)",
+    "cache_residency": "same pack file, page cache warm, RAM complement as the engine reports it at start; the same --expert-cache and profile on both sides",
+    "prefill_chunking": "--prefill 256 on the server of both the reference and the run (the prompt lengths differ from cell to cell, the chunk size does not)",
+    "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "engine log has no 'the device-planned MoE tail is off' line (that warning names the reason: every expert is resident, no host residency table, window too large, unsupported expert format)",
+    "engine log reports 'on the CPU N' with N > 0 (the placement is not all-resident)"
+   ],
+   "acceptance": [
+    "nsys kernel names include dm_route_kernel; dm_combine4_kernel; dm_vram_kernel or dm_vram_tma_kernel or dm_gu_kernel (CUDA0's own tier) and not dm_peer_kernel (the peer card's persistent kernel; there is no peer on one card) (source-derived expectation, runtime dispatch is what this cell proves)",
+    "512-wide experts and rows: source says dm_rows = min(16, kDmCap 128 / top-k 8) = 16 on one card (peers keep kVerifyDmMaxT 12); generate mode caps a window at 8 rows, so the 9..16-row windows are exercised by the server cell verify-rows-gt8-mixed (server-cells.json), not here",
+    "PR 1284 (CPU expert row stride from the model width, decode/expert_dispatch.cpp) is on the path of every CPU-computed expert of this cell: no hang, no NaN, ids recorded"
+   ],
+   "workload": {
+    "spec": 8,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "wrapper": [
+    "${FOXFIRE_NSYS_BIN}",
+    "profile",
+    "--trace=cuda,nvtx,osrt",
+    "--cuda-graph-trace=node",
+    "--sample=none",
+    "--cpuctxsw=none",
+    "--duration=150",
+    "--force-overwrite=true",
+    "--export=sqlite",
+    "-o",
+    "${FOXFIRE_RUN_ROOT}/dplan-nsys-mixed-up/dplan-nsys-mixed-up",
+    "--"
+   ],
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/dplan-nsys-mixed-up/dplan-nsys-mixed-up.nsys-rep",
+    "${FOXFIRE_RUN_ROOT}/dplan-nsys-mixed-up/dplan-nsys-mixed-up.sqlite"
+   ],
+   "group": "dplan",
+   "pr": [
+    "1293",
+    "1284"
+   ],
+   "spec_note": "--spec 8: lookup windows up to 8 rows"
+  },
+  {
+   "id": "dplan-round-mixed-up",
+   "feat": "FEAT-005",
+   "kind": "dplan-round",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "8",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/dplan-round-mixed-up/dplan-round-mixed-up.draft.log",
+    "--expert-cache",
+    "4096",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.2,
+   "worst_s": 100,
+   "evidence_class": "qualified performance",
+   "controls": {
+    "expert_placement": "--expert-cache 4096 on both sides: 4096 of 10240 expert slots in the GPU cache, the rest host-pinned by the profile order; the engine line must report 'on the CPU N' with N > 0 on both sides (PR 1337: CPU experts round differently, so GW and the control are compared at the SAME placement only)",
+    "cache_residency": "same pack file, page cache warm, RAM complement as the engine reports it at start; the same --expert-cache and profile on both sides",
+    "prefill_chunking": "--prefill 256 on the server of both the reference and the run (the prompt lengths differ from cell to cell, the chunk size does not)",
+    "conversation_restore": "reference: fresh server process per request (--fresh request), no restore possible; run: the conversation cache is what the cell tests, so its cached token count is read from the server (usage.prompt_tokens_details.cached_tokens) and recorded, not assumed"
+   },
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "draft log written: W lines carry pre/window/post ms",
+    "engine log reports 'on the CPU N' with N > 0"
+   ],
+   "acceptance": [
+    "round latency (pre + window + post ms) by verify width W from the draft log, mixed residency, no profiler. 1293's RTX 5080 gains are claims to measure here, not a transfer: there is no engine switch that turns the tail off at the same placement, so the cell has no like-for-like 'tail off' arm; a host-planned arm needs a patch (0013, not built, see findings)"
+   ],
+   "workload": {
+    "spec": 8,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "dplan",
+   "pr": [
+    "1293",
+    "1284"
+   ]
+  },
+  {
+   "id": "dplan-round-resident-up",
+   "feat": "FEAT-005",
+   "kind": "dplan-round",
+   "comparison": false,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "fp16",
+    "--spec",
+    "8",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/dplan-round-resident-up/dplan-round-resident-up.draft.log",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.2,
+   "worst_s": 100,
+   "evidence_class": "qualified performance",
+   "assertions": [
+    "exit 0",
+    "workload identity valid (declared prompt ids SHA-256, prompt tokens, max new, end reason, speculation configuration)",
+    "engine log has 'the device-planned MoE tail is off: every expert is resident'"
+   ],
+   "acceptance": [
+    "reference round latency with the tail OFF (all experts resident): NOT a like-for-like comparison with dplan-round-mixed-up (placement differs); it shows what the resident-expert path costs, nothing more"
+   ],
+   "workload": {
+    "spec": 8,
+    "drafter": "mtp",
+    "prompt_lookup": true,
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "end": "length",
+    "generated_tokens": 64
+   },
+   "group": "dplan",
+   "pr": [
+    "1293"
+   ]
+  }
+ ]
+}
