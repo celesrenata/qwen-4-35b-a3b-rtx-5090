@@ -1,0 +1,1973 @@
+{
+ "schema": 1,
+ "run": "never run by this tool; each cell is an independently authorized GPU experiment staged by FEAT-009. No GPU use on this host.",
+ "engine_keys": [
+  "UP",
+  "UPKVREPORT",
+  "UPF6",
+  "UPKV"
+ ],
+ "env": {
+  "BASALT_QWEN4_KV_F6": "off|k|v|kv (patch 0010; unset = off = UP dispatch)",
+  "BASALT_QWEN4_INDEXER_FP8": "off|row|g32 (patch 0009: NOT REACHED)"
+ },
+ "selectable_separately": {
+  "f6": "UPF6 engine, env BASALT_QWEN4_KV_F6 = k | v | kv (series.upstream-f6)",
+  "report": "UPKVREPORT engine (series.upstream-kvreport)",
+  "fp8_indexer": "blocked: patch 0009 not reached",
+  "interaction": "UPKV (series.upstream-kv: report + f6)"
+ },
+ "not_defined": [
+  {
+   "what": "attention_fidelity inputs from the engine (pre-quantization Q/K/V of the 10 attention layers)",
+   "reason": "no engine dump exists for Qwen4: it needs device-to-host copies inside captured verify graphs (the same reason FEAT-001 did not define BASALT_QWEN4_DUMP_LAYERS); tools/quantize/kv_profiles.py attention_fidelity runs on synthetic data on this host (tests/quantize), not on captures"
+  },
+  {
+   "what": "teacher-forced logit-level f6 error (docs/SPEC_FOUR_OVER_SIX.md: 'check logit-level error, not only block SSE')",
+   "reason": "needs the forced-score serve protocol of correctness-cells.json (tf-*) with a per-mode engine: a later step can add tf-f6-* cells after the id cells above show which modes differ"
+  }
+ ],
+ "limits": [
+  "est_s and worst_s are assumptions (nothing was run)",
+  "the id cells compare greedy ids at 8K (one prompt); retrieval and tool-call accuracy at 16K to 256K need cells of the planned size in a later step",
+  "numerics of the fused decode TU (built --use_fast_math) can differ from kv_q4.cu's by approximate division in the amax/6 and E2M1 steps; golden vectors cover the IEEE kv_q4.cu rule"
+ ],
+ "cells": [
+  {
+   "id": "kvr-alloc-8K-upkvreport",
+   "feat": "FEAT-007",
+   "kind": "kv-alloc-report",
+   "comparison": false,
+   "engine_key": "UPKVREPORT",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "16"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.0,
+   "worst_s": 100,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `basalt kv: components cuda0 tokens=8192 ...` and `basalt kv: components draft cuda0 tokens=8192 ...`",
+    "`total=` of the cuda0 components line equals the second field of `basalt load: kv cuda0` and every term of tools/wildfire/alloc_breakdown.py (session) at 8192 tokens",
+    "`total=` of the draft components line equals `basalt load: kv draft cuda0`"
+   ],
+   "acceptance": [
+    "the engine's own split of the allocation (indexer keys `idx_pooled`, K/V pool, RoPE, GDN state, scratch) replaces the inferred one: compare every term with `alloc_breakdown.py table` (docs/HAWKEYE_ALLOCATION.md); a term that differs is a finding",
+    "answers whether `kv cuda0` contains the indexer keys (source says yes)"
+   ],
+   "group": "kvr-alloc-8K",
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 16,
+    "max_context": 8192,
+    "spec": 2
+   },
+   "measure": {
+    "kv_line": "stderr `basalt load: kv cuda0` and the new `basalt kv: components` lines",
+    "model": "tools/wildfire/alloc_breakdown.py"
+   }
+  },
+  {
+   "id": "kvr-alloc-32K-upkvreport",
+   "feat": "FEAT-007",
+   "kind": "kv-alloc-report",
+   "comparison": false,
+   "engine_key": "UPKVREPORT",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "16"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.1,
+   "worst_s": 130,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `basalt kv: components cuda0 tokens=32768 ...` and `basalt kv: components draft cuda0 tokens=32768 ...`",
+    "`total=` of the cuda0 components line equals the second field of `basalt load: kv cuda0` and every term of tools/wildfire/alloc_breakdown.py (session) at 32768 tokens",
+    "`total=` of the draft components line equals `basalt load: kv draft cuda0`"
+   ],
+   "acceptance": [
+    "the engine's own split of the allocation (indexer keys `idx_pooled`, K/V pool, RoPE, GDN state, scratch) replaces the inferred one: compare every term with `alloc_breakdown.py table` (docs/HAWKEYE_ALLOCATION.md); a term that differs is a finding",
+    "answers whether `kv cuda0` contains the indexer keys (source says yes)"
+   ],
+   "group": "kvr-alloc-32K",
+   "workload": {
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 16,
+    "max_context": 32768,
+    "spec": 2
+   },
+   "measure": {
+    "kv_line": "stderr `basalt load: kv cuda0` and the new `basalt kv: components` lines",
+    "model": "tools/wildfire/alloc_breakdown.py"
+   }
+  },
+  {
+   "id": "kvr-alloc-64K-upkvreport",
+   "feat": "FEAT-007",
+   "kind": "kv-alloc-report",
+   "comparison": false,
+   "engine_key": "UPKVREPORT",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "65536",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "16"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.1,
+   "worst_s": 130,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `basalt kv: components cuda0 tokens=65536 ...` and `basalt kv: components draft cuda0 tokens=65536 ...`",
+    "`total=` of the cuda0 components line equals the second field of `basalt load: kv cuda0` and every term of tools/wildfire/alloc_breakdown.py (session) at 65536 tokens",
+    "`total=` of the draft components line equals `basalt load: kv draft cuda0`"
+   ],
+   "acceptance": [
+    "the engine's own split of the allocation (indexer keys `idx_pooled`, K/V pool, RoPE, GDN state, scratch) replaces the inferred one: compare every term with `alloc_breakdown.py table` (docs/HAWKEYE_ALLOCATION.md); a term that differs is a finding",
+    "answers whether `kv cuda0` contains the indexer keys (source says yes)"
+   ],
+   "group": "kvr-alloc-64K",
+   "workload": {
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 16,
+    "max_context": 65536,
+    "spec": 2
+   },
+   "measure": {
+    "kv_line": "stderr `basalt load: kv cuda0` and the new `basalt kv: components` lines",
+    "model": "tools/wildfire/alloc_breakdown.py"
+   }
+  },
+  {
+   "id": "kvr-alloc-32K-fp16-upkvreport",
+   "feat": "FEAT-007",
+   "kind": "kv-alloc-report",
+   "comparison": false,
+   "engine_key": "UPKVREPORT",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "fp16",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "16"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 33.1,
+   "worst_s": 130,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `basalt kv: components cuda0 tokens=32768 ...` and `basalt kv: components draft cuda0 tokens=32768 ...`",
+    "`total=` of the cuda0 components line equals the second field of `basalt load: kv cuda0` and every term of tools/wildfire/alloc_breakdown.py (session) at 32768 tokens",
+    "`total=` of the draft components line equals `basalt load: kv draft cuda0`"
+   ],
+   "acceptance": [
+    "the engine's own split of the allocation (indexer keys `idx_pooled`, K/V pool, RoPE, GDN state, scratch) replaces the inferred one: compare every term with `alloc_breakdown.py table` (docs/HAWKEYE_ALLOCATION.md); a term that differs is a finding",
+    "answers whether `kv cuda0` contains the indexer keys (source says yes)"
+   ],
+   "group": "kvr-alloc-32K-fp16",
+   "workload": {
+    "prompt_ids_sha256": "874295968f1788ce56ea169e8db2351f1c53bd13d2289796d3b617664ded0aa0",
+    "prompt_tokens": 32250,
+    "max_tokens": 16,
+    "max_context": 32768,
+    "spec": 2
+   },
+   "measure": {
+    "kv_line": "stderr `basalt load: kv cuda0` and the new `basalt kv: components` lines",
+    "model": "tools/wildfire/alloc_breakdown.py"
+   }
+  },
+  {
+   "id": "kvr-base-8K-up",
+   "feat": "FEAT-007",
+   "kind": "kv-alloc-report",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "16"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.0,
+   "worst_s": 100,
+   "evidence_class": "engine-log claim",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "the stderr and stdout of UP at the same argv, the baseline of kvr-alloc-8K-upkvreport"
+   ],
+   "acceptance": [
+    "every stderr line of kvr-alloc-8K-upkvreport except the two `basalt kv: components` lines is equal to this cell's (after removing timings and pids), and the generated ids are identical"
+   ],
+   "group": "kvr-alloc-8K",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 16,
+    "max_context": 8192,
+    "spec": 2
+   }
+  },
+  {
+   "id": "kvf6-ids-up",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-ids",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 28.0,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "the base arm: 128 greedy ids recorded"
+   ],
+   "group": "kvf6-ids",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 0
+   }
+  },
+  {
+   "id": "kvf6-ids-upf6-unset",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-ids",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 28.0,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has NO `Four Over Six writer on` line (the flag is off)"
+   ],
+   "acceptance": [
+    "the 128 generated ids equal the UP cell's (dispatch of an unset env is the base's)"
+   ],
+   "group": "kvf6-ids",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 0
+   },
+   "f6_rule": {
+    "K": "legacy",
+    "V": "legacy"
+   },
+   "measure": {
+    "decode": "stdout `decode` seconds",
+    "ids": "stdout `output` ids"
+   }
+  },
+  {
+   "id": "kvf6-ids-upf6-off",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-ids",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 28.0,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has NO `Four Over Six writer on` line (the flag is off)"
+   ],
+   "acceptance": [
+    "the 128 generated ids equal the UP cell's (dispatch of an unset env is the base's)"
+   ],
+   "group": "kvf6-ids",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "off"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 0
+   },
+   "f6_rule": {
+    "K": "legacy",
+    "V": "legacy"
+   },
+   "measure": {
+    "decode": "stdout `decode` seconds",
+    "ids": "stdout `output` ids"
+   }
+  },
+  {
+   "id": "kvf6-ids-upf6-k",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-ids",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 28.0,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `Four Over Six writer on (BASALT_QWEN4_KV_F6=k)` with K rows f6 and V rows legacy"
+   ],
+   "acceptance": [
+    "first differing index of the 128 greedy ids versus kvf6-ids-up is reported (no pass/fail: the bytes of the cache differ by design; K = f6 rows, V = legacy rows take the f6 scale rule)",
+    "within-engine: the same arm with --spec 2 (kvf6-mtp-*) has the same ids as this one (speculation must not change greedy ids)"
+   ],
+   "group": "kvf6-ids",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "k"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 0
+   },
+   "f6_rule": {
+    "K": "f6",
+    "V": "legacy"
+   },
+   "measure": {
+    "decode": "stdout `decode` seconds",
+    "ids": "stdout `output` ids"
+   }
+  },
+  {
+   "id": "kvf6-ids-upf6-v",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-ids",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 28.0,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `Four Over Six writer on (BASALT_QWEN4_KV_F6=v)` with K rows legacy and V rows f6"
+   ],
+   "acceptance": [
+    "first differing index of the 128 greedy ids versus kvf6-ids-up is reported (no pass/fail: the bytes of the cache differ by design; K = legacy rows, V = f6 rows take the f6 scale rule)",
+    "within-engine: the same arm with --spec 2 (kvf6-mtp-*) has the same ids as this one (speculation must not change greedy ids)"
+   ],
+   "group": "kvf6-ids",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "v"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 0
+   },
+   "f6_rule": {
+    "K": "legacy",
+    "V": "f6"
+   },
+   "measure": {
+    "decode": "stdout `decode` seconds",
+    "ids": "stdout `output` ids"
+   }
+  },
+  {
+   "id": "kvf6-ids-upf6-kv",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-ids",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 28.0,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `Four Over Six writer on (BASALT_QWEN4_KV_F6=kv)` with K rows f6 and V rows f6"
+   ],
+   "acceptance": [
+    "first differing index of the 128 greedy ids versus kvf6-ids-up is reported (no pass/fail: the bytes of the cache differ by design; K = f6 rows, V = f6 rows take the f6 scale rule)",
+    "within-engine: the same arm with --spec 2 (kvf6-mtp-*) has the same ids as this one (speculation must not change greedy ids)"
+   ],
+   "group": "kvf6-ids",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 0
+   },
+   "f6_rule": {
+    "K": "f6",
+    "V": "f6"
+   },
+   "measure": {
+    "decode": "stdout `decode` seconds",
+    "ids": "stdout `output` ids"
+   }
+  },
+  {
+   "id": "kvf6-mtp-up",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-mtp",
+   "comparison": true,
+   "engine_key": "UP",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "the base arm with speculation: ids, `speculation` accepted/drafted counts and tokens per round recorded"
+   ],
+   "group": "kvf6-mtp",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 2
+   }
+  },
+  {
+   "id": "kvf6-mtp-upf6-off",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-mtp",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `basalt mtp: draft layer loaded` (the MTP head drafts into the f6-written draft cache too: mtp/forward.cpp uses kv_append_q4_step)"
+   ],
+   "acceptance": [
+    "ids equal the same mode's spec 0 cell kvf6-ids-upf6-off (speculation parity), else the failure is rollback or verify-window, not numerics",
+    "acceptance (accepted of drafted, tokens per round) compared with kvf6-mtp-up: f6 is not promoted if acceptance is lower by more than the pre-set margin of docs/SPEC_FOUR_OVER_SIX.md"
+   ],
+   "group": "kvf6-mtp",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "off"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 2
+   }
+  },
+  {
+   "id": "kvf6-mtp-upf6-k",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-mtp",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `basalt mtp: draft layer loaded` (the MTP head drafts into the f6-written draft cache too: mtp/forward.cpp uses kv_append_q4_step)"
+   ],
+   "acceptance": [
+    "ids equal the same mode's spec 0 cell kvf6-ids-upf6-k (speculation parity), else the failure is rollback or verify-window, not numerics",
+    "acceptance (accepted of drafted, tokens per round) compared with kvf6-mtp-up: f6 is not promoted if acceptance is lower by more than the pre-set margin of docs/SPEC_FOUR_OVER_SIX.md"
+   ],
+   "group": "kvf6-mtp",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "k"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 2
+   }
+  },
+  {
+   "id": "kvf6-mtp-upf6-v",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-mtp",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `basalt mtp: draft layer loaded` (the MTP head drafts into the f6-written draft cache too: mtp/forward.cpp uses kv_append_q4_step)"
+   ],
+   "acceptance": [
+    "ids equal the same mode's spec 0 cell kvf6-ids-upf6-v (speculation parity), else the failure is rollback or verify-window, not numerics",
+    "acceptance (accepted of drafted, tokens per round) compared with kvf6-mtp-up: f6 is not promoted if acceptance is lower by more than the pre-set margin of docs/SPEC_FOUR_OVER_SIX.md"
+   ],
+   "group": "kvf6-mtp",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "v"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 2
+   }
+  },
+  {
+   "id": "kvf6-mtp-upf6-kv",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-mtp",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has `basalt mtp: draft layer loaded` (the MTP head drafts into the f6-written draft cache too: mtp/forward.cpp uses kv_append_q4_step)"
+   ],
+   "acceptance": [
+    "ids equal the same mode's spec 0 cell kvf6-ids-upf6-kv (speculation parity), else the failure is rollback or verify-window, not numerics",
+    "acceptance (accepted of drafted, tokens per round) compared with kvf6-mtp-up: f6 is not promoted if acceptance is lower by more than the pre-set margin of docs/SPEC_FOUR_OVER_SIX.md"
+   ],
+   "group": "kvf6-mtp",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 2
+   }
+  },
+  {
+   "id": "kvf6-rb-off-upf6-kv",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-rollback",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.4,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "rollback_check.py step `rb_off`: the staging step copies this cell's stdout as <dir>/rb_off.stdout and runs `tools/wildfire/rollback_check.py <dir>`; greedy ids with forced rejections equal the speculation-off reference (rollback leaves no rejected row in the f6-written cache: a rejected draft never shares a scale with a kept row)"
+   ],
+   "group": "kvf6-rollback",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "max_context": 8192,
+    "spec": 0
+   },
+   "rollback_step": "rb_off"
+  },
+  {
+   "id": "kvf6-rb-on-upf6-kv",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-rollback",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.2,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "rollback_check.py step `rb_on`: the staging step copies this cell's stdout as <dir>/rb_on.stdout and runs `tools/wildfire/rollback_check.py <dir>`; greedy ids with forced rejections equal the speculation-off reference (rollback leaves no rejected row in the f6-written cache: a rejected draft never shares a scale with a kept row)"
+   ],
+   "group": "kvf6-rollback",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "max_context": 8192,
+    "spec": 2
+   },
+   "rollback_step": "rb_on"
+  },
+  {
+   "id": "kvf6-rb-forced-3-upf6-kv",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-rollback",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--spec-corrupt",
+    "3",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.2,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "rollback_check.py step `rb_forced_3`: the staging step copies this cell's stdout as <dir>/rb_forced_3.stdout and runs `tools/wildfire/rollback_check.py <dir>`; greedy ids with forced rejections equal the speculation-off reference (rollback leaves no rejected row in the f6-written cache: a rejected draft never shares a scale with a kept row)"
+   ],
+   "group": "kvf6-rollback",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "max_context": 8192,
+    "spec": 2
+   },
+   "rollback_step": "rb_forced_3"
+  },
+  {
+   "id": "kvf6-rb-forced-1-upf6-kv",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-rollback",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--spec-corrupt",
+    "1",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.2,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "rollback_check.py step `rb_forced_1`: the staging step copies this cell's stdout as <dir>/rb_forced_1.stdout and runs `tools/wildfire/rollback_check.py <dir>`; greedy ids with forced rejections equal the speculation-off reference (rollback leaves no rejected row in the f6-written cache: a rejected draft never shares a scale with a kept row)"
+   ],
+   "group": "kvf6-rollback",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "max_context": 8192,
+    "spec": 2
+   },
+   "rollback_step": "rb_forced_1"
+  },
+  {
+   "id": "kvf6-rb-rerun-upf6-kv",
+   "feat": "FEAT-007",
+   "kind": "kv-f6-rollback",
+   "comparison": true,
+   "engine_key": "UPF6",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "64"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.2,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "rollback_check.py step `rb_rerun`: the staging step copies this cell's stdout as <dir>/rb_rerun.stdout and runs `tools/wildfire/rollback_check.py <dir>`; greedy ids with forced rejections equal the speculation-off reference (rollback leaves no rejected row in the f6-written cache: a rejected draft never shares a scale with a kept row)"
+   ],
+   "group": "kvf6-rollback",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 64,
+    "max_context": 8192,
+    "spec": 2
+   },
+   "rollback_step": "rb_rerun"
+  },
+  {
+   "id": "kvx-interaction-upkv-kv",
+   "feat": "FEAT-007",
+   "kind": "kv-interaction",
+   "comparison": true,
+   "engine_key": "UPKV",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison",
+    "stderr has the `basalt kv: components` lines (0006) and `Four Over Six writer on (BASALT_QWEN4_KV_F6=kv)` (0010)"
+   ],
+   "acceptance": [
+    "ids and speculation counts equal kvf6-mtp-upf6-kv (the report cannot change the output)",
+    "the components line is identical to kvr-alloc-8K-upkvreport's apart from timings: f6 does not change a byte count"
+   ],
+   "group": "kvx",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 2
+   },
+   "interaction": "0006 + 0010; the FP8 indexer (0009) is not part of this build, so the planned f6 x FP8 indexer interaction cell is blocked (see blocked_cells)"
+  },
+  {
+   "id": "kvx-interaction-upkv-unset",
+   "feat": "FEAT-007",
+   "kind": "kv-interaction",
+   "comparison": true,
+   "engine_key": "UPKV",
+   "mode": "generate",
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "pack": "r0",
+   "inputs": [
+    "results/wildfire/ids/coding_8K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "est_s": 27.6,
+   "worst_s": 100,
+   "evidence_class": "measured numerical correctness",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "ids and speculation counts equal kvf6-mtp-up (an unset env dispatches as UP in the combined build too)"
+   ],
+   "group": "kvx",
+   "controls": {
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024); assert 'on the CPU 0' and 'every expert is resident' in the engine log",
+    "cache_residency": "same pack file for the two sides of a comparison (R0D for every arm of a group), page cache warm from the preceding cell, 0 adaptive swaps",
+    "prefill_chunking": "--prefill 256 on every cell (the same chunk on both sides of every comparison)",
+    "conversation_restore": "fresh process per generate cell, slot 0, no prompt-cache root, no conversation checkpoint restore; serve cells: the harness records cached_tokens"
+   },
+   "workload": {
+    "prompt_ids_sha256": "ab174ed5952ad1553dd4da5b2372298a5568bf3f065fffbd02851e368924a513",
+    "prompt_tokens": 7663,
+    "max_tokens": 128,
+    "max_context": 8192,
+    "spec": 2
+   }
+  }
+ ],
+ "blocked_cells": [
+  {
+   "id": "kvidx-ids-32K-off",
+   "feat": "FEAT-007",
+   "engine_key": "UPFP8IDX (not built)",
+   "mode": "generate",
+   "env": {
+    "BASALT_QWEN4_INDEXER_FP8": "off"
+   },
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "evidence_class": "measured numerical correctness",
+   "paired_with": "kvidx-ids-32K-off",
+   "blocked_on": "patch 0009 not reached",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "the FP32 reference arm of the pair"
+   ]
+  },
+  {
+   "id": "kvidx-ids-32K-row",
+   "feat": "FEAT-007",
+   "engine_key": "UPFP8IDX (not built)",
+   "mode": "generate",
+   "env": {
+    "BASALT_QWEN4_INDEXER_FP8": "row"
+   },
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "evidence_class": "measured numerical correctness",
+   "paired_with": "kvidx-ids-32K-off",
+   "blocked_on": "patch 0009 not reached",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "block-set recall against the FP32 indexer is not measurable from ids: this cell records the greedy ids; the recall comes from the paired retrieval cell"
+   ]
+  },
+  {
+   "id": "kvidx-ids-32K-g32",
+   "feat": "FEAT-007",
+   "engine_key": "UPFP8IDX (not built)",
+   "mode": "generate",
+   "env": {
+    "BASALT_QWEN4_INDEXER_FP8": "g32"
+   },
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_32K.txt",
+    "--max-context",
+    "32768",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_32K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "evidence_class": "measured numerical correctness",
+   "paired_with": "kvidx-ids-32K-off",
+   "blocked_on": "patch 0009 not reached",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "block-set recall against the FP32 indexer is not measurable from ids: this cell records the greedy ids; the recall comes from the paired retrieval cell"
+   ]
+  },
+  {
+   "id": "kvidx-ids-128K-off",
+   "feat": "FEAT-007",
+   "engine_key": "UPFP8IDX (not built)",
+   "mode": "generate",
+   "env": {
+    "BASALT_QWEN4_INDEXER_FP8": "off"
+   },
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_128K.txt",
+    "--max-context",
+    "131072",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_128K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "evidence_class": "measured numerical correctness",
+   "paired_with": "kvidx-ids-128K-off",
+   "blocked_on": "patch 0009 not reached",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "the FP32 reference arm of the pair"
+   ]
+  },
+  {
+   "id": "kvidx-ids-128K-row",
+   "feat": "FEAT-007",
+   "engine_key": "UPFP8IDX (not built)",
+   "mode": "generate",
+   "env": {
+    "BASALT_QWEN4_INDEXER_FP8": "row"
+   },
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_128K.txt",
+    "--max-context",
+    "131072",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_128K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "evidence_class": "measured numerical correctness",
+   "paired_with": "kvidx-ids-128K-off",
+   "blocked_on": "patch 0009 not reached",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "block-set recall against the FP32 indexer is not measurable from ids: this cell records the greedy ids; the recall comes from the paired retrieval cell"
+   ]
+  },
+  {
+   "id": "kvidx-ids-128K-g32",
+   "feat": "FEAT-007",
+   "engine_key": "UPFP8IDX (not built)",
+   "mode": "generate",
+   "env": {
+    "BASALT_QWEN4_INDEXER_FP8": "g32"
+   },
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_128K.txt",
+    "--max-context",
+    "131072",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "128"
+   ],
+   "inputs": [
+    "results/wildfire/ids/coding_128K.txt",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "evidence_class": "measured numerical correctness",
+   "paired_with": "kvidx-ids-128K-off",
+   "blocked_on": "patch 0009 not reached",
+   "assertions": [
+    "exit 0",
+    "stderr: all experts resident, prefill 'on the CPU 0', adaptive tier 0 swapped",
+    "workload identity (prompt ids SHA-256, prompt tokens, max new) as declared; an invalid_workload cell is excluded from every comparison"
+   ],
+   "acceptance": [
+    "block-set recall against the FP32 indexer is not measurable from ids: this cell records the greedy ids; the recall comes from the paired retrieval cell"
+   ]
+  },
+  {
+   "id": "kvidx-alloc-8K",
+   "feat": "FEAT-007",
+   "engine_key": "UPFP8IDX (not built)",
+   "mode": "generate",
+   "env": {
+    "BASALT_QWEN4_INDEXER_FP8": "row"
+   },
+   "argv": [
+    "--model",
+    "${FOXFIRE_PACK}",
+    "--tokens-file",
+    "results/wildfire/ids/coding_8K.txt",
+    "--max-context",
+    "8192",
+    "--kv",
+    "nvfp4",
+    "--spec",
+    "2",
+    "--drafter",
+    "mtp",
+    "--prefill",
+    "256",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--stats",
+    "--max-new",
+    "16"
+   ],
+   "evidence_class": "engine-log claim",
+   "blocked_on": "patch 0009 not reached",
+   "acceptance": [
+    "`idx_pooled` of the 0006 components line drops from 1,280 B per position to 330 B (row) or 360 B (g32): the saving is read, not inferred; counted once"
+   ]
+  },
+  {
+   "id": "kvidx-retrieval-serve",
+   "feat": "FEAT-007",
+   "engine_key": "UPFP8IDX (not built)",
+   "mode": "serve",
+   "scenario": "long-retrieval",
+   "env": {
+    "BASALT_QWEN4_INDEXER_FP8": "row"
+   },
+   "paired_with": "the same scenario with the env unset on UP (server-cells.json `long-retrieval`)",
+   "blocked_on": "patch 0009 not reached",
+   "acceptance": [
+    "needle retrieved at 8192 and 32768 positions as in the FP32 arm; paired prompts, same engine flags"
+   ]
+  },
+  {
+   "id": "kvx-f6-x-fp8idx",
+   "feat": "FEAT-007",
+   "engine_key": "UPKV + 0009 (not built)",
+   "mode": "generate",
+   "env": {
+    "BASALT_QWEN4_KV_F6": "kv",
+    "BASALT_QWEN4_INDEXER_FP8": "row"
+   },
+   "blocked_on": "patch 0009 not reached",
+   "acceptance": [
+    "interaction of the two storage changes on one prompt: ids versus each alone"
+   ]
+  }
+ ]
+}
