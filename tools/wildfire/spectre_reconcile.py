@@ -20,12 +20,17 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import spec_counters as sc  # noqa: E402
+from server_regress import workload as wl  # noqa: E402
 
 
-def reconcile(text: str, max_new: int | None = None, stop_eos: bool = False, eos_ids: tuple[int, ...] = ()) -> dict:
+def reconcile(text: str, max_new: int | None = None, stop_eos: bool = False, eos_ids: tuple[int, ...] = (), declared: dict | None = None,
+              observed: dict | None = None) -> dict:
     r = sc.parse_report(text)
     c = sc.derive(r)
     out: dict = {"counters": c, "violations": list(c["violations"])}
+    if declared:   # amendment 3: a run that is not the declared workload is excluded (server_regress/workload.py, a pure function)
+        out["workload"] = wl.check_workload(declared, observed or {})
+        out["violations"] += [f"invalid_workload: {m}" for m in out["workload"]["mismatches"]]
     rounds, acc = r.get("rounds"), r.get("drafts_accepted")
     if rounds is None or "delivered" not in c:
         out["violations"].append("report lacks `speculation` or `output  :` lines")
@@ -92,9 +97,12 @@ def main(argv=None) -> int:
     ap.add_argument("--eos-ids", default="")
     ap.add_argument("--stop-eos", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--declare-json", help="declared workload (prompt_tokens, max_tokens, generated_tokens, end, spec, ...); needs --observe-json")
+    ap.add_argument("--observe-json", help="observed workload of the run (same keys)")
     a = ap.parse_args(argv)
+    decl, obs = (json.loads(a.declare_json) if a.declare_json else None), (json.loads(a.observe_json) if a.observe_json else None)
     eos = tuple(int(x) for x in a.eos_ids.split(",") if x)
-    rows = [(pathlib.Path(p).name, reconcile(pathlib.Path(p).read_text(), a.max_new, a.stop_eos, eos)) for p in a.stdout]
+    rows = [(pathlib.Path(p).name, reconcile(pathlib.Path(p).read_text(), a.max_new, a.stop_eos, eos, decl, obs)) for p in a.stdout]
     if a.json:
         print(json.dumps({n: o for n, o in rows}, indent=1, sort_keys=True))
     else:
