@@ -16,8 +16,10 @@ stdenv.mkDerivation {
     "-DBUILD_TESTING=${if withTests then "ON" else "OFF"}"
   ];
   enableParallelBuilding = true;
-  # Bound compile parallelism: this derivation may be built on the production host, where Inkling serves requests.
-  ninjaFlags = [ "-j${toString jobs}" ];
+  # Compile parallelism. The default 8 bounds a build on the production host, where Inkling serves requests, and keeps every
+  # existing derivation (control, candidates) byte-identical. New candidates should pass `jobs = null`: no -j is added here, so
+  # nixpkgs' ninja hook uses the building host's NIX_BUILD_CORES (gremlin-1: 16, esnixi: 12), or pass an explicit number.
+  ninjaFlags = lib.optional (jobs != null) "-j${toString jobs}";
   # Only the `cpu` label (no GPU or driver needed). platform_cpu_test and model_layering cannot run in the sandbox
   # (they read /sys/devices/system/cpu and `git ls-files`), the same two exclusions as the Inkling build.
   doCheck = withTests;
