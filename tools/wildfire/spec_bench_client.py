@@ -173,8 +173,8 @@ def main(argv=None) -> int:
     out = pathlib.Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     if cmd:
-        from server_regress.client import ServerProc
-        proc = ServerProc(cmd, a.base_url, str(out.parent / (out.stem + ".server")))
+        import proc_scope                           # FOXFIRE FLIGHTCHECK: owned process group, verified identity of the listener, bounded stop with scoped escalation
+        proc = proc_scope.OwnedServer(cmd, a.base_url, str(out.parent / (out.stem + ".server")))
         if not proc.start():
             print(json.dumps({"server": "did not become healthy", "stop": proc.stop()}))
             return 1

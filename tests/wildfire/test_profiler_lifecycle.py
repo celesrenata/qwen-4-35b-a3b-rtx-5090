@@ -157,3 +157,74 @@ def test_agent_load_runs_the_profiled_server_lifecycle_end_to_end(tmp_path, monk
     pr = rep["profiler_lifecycle"]
     assert pr["label"] == "qualified_eligible" and pr["states_reached"] == pl.STATES and not pr["throughput_qualified"]   # no matched control in this fixture
     assert rc == 1                                                                                                  # the dummy prints no server done lines: agent_load's own done gate fails
+
+
+# ------------------------------------------------------------------------------------------------------------------ FOXFIRE FLIGHTCHECK: the stub supervisor+child under the nsys shim
+sys.path.insert(0, str(ROOT / "tests" / "wildfire"))
+from flightcheck.conftest import sandbox  # noqa: E402,F401
+import flightcheck.plan_runner as fpr  # noqa: E402
+
+
+def stub_cell(sb, monkeypatch, kill="none", cfg=None, cell="trace-1", grace=10.0):
+    """The stub engine (supervisor + engine child, restart-on-death) under the nsys shim, one request, explicit stop. -> (proc, server_stop, lifecycle)."""
+    monkeypatch.setenv("FL_NVIDIA_SMI", sb.env["FL_NVIDIA_SMI"])
+    monkeypatch.setenv("PATH", sb.path)
+    monkeypatch.setenv("HOME", str(sb.tmp / "home"))
+    if cfg:
+        sb.write_engine_config(**cfg)
+    d = sb.run_root / cell
+    d.mkdir(parents=True)
+    eng = sb.env["FOXFIRE_ENGINE_BIN_UPGL"]
+    out = str(d / cell)
+    cmd = [sb.env["FOXFIRE_NSYS_BIN"], "profile", "--delay=1", "--duration=1", *([f"--kill={kill}"] if kill else []), "--force-overwrite=true", "--export=sqlite", "-o", out, "--",
+           eng, "serve", sb.env["FOXFIRE_PACK"], "--port", str(sb.port), "--spec", "0"]
+    proc = pl.ProfiledServerProc(cmd, f"http://127.0.0.1:{sb.port}", str(d / "server"), eng, delay_s=1, duration_s=1, ready_timeout=30, grace=grace, export_grace=10,
+                                 outputs=[out + ".nsys-rep", out + ".sqlite"], poll_s=0.1, term_grace=2.0, kill_grace=5.0, previous_wait=2)
+    assert proc.start(), proc.refused
+    fpr.chat(sb.port, "warm [stub:think=10] [stub:visible=10]")
+    time.sleep(2.6)                                                         # past the capture end
+    try:
+        fpr.chat(sb.port, "after [stub:think=10] [stub:visible=10]")
+    except Exception:                                                       # noqa: BLE001 - a profiler-terminated server is the case under test
+        pass
+    stop = proc.stop()
+    return proc, stop, proc.lifecycle
+
+
+def test_capture_termination_normal_shutdown_and_cleanup_are_three_facts_all_good(sandbox, monkeypatch):
+    proc, stop, lc = stub_cell(sandbox, monkeypatch)
+    assert lc["server_found_by"].startswith("listener") and lc["identity"]["identity_verified"]
+    assert lc["capture_termination"]["server_outlived_capture"] is True
+    assert lc["normal_shutdown"]["supervisor_exited_on_sigint"] is True and lc["normal_shutdown"]["escalation"] == "none" and lc["normal_shutdown"]["wrapper_returncode"] == 0
+    assert lc["cleanup"] == {"supervisor_exited": True, "group_empty": True, "leftover_pids": [], "port_free": True, "gpu_released": True}
+    assert all(lc["outputs"].values()) and stop["clean"]
+    assert len(lc["identity"]["owned_pgids"]) == 2, "the launcher's group and the application's own group (nsys starts it in a group of its own)"
+    assert sandbox.processes() == []
+
+
+def test_capture_termination_fails_alone_when_the_profiler_kills_the_server(sandbox, monkeypatch):
+    proc, stop, lc = stub_cell(sandbox, monkeypatch, kill=None)             # the default --kill=sigterm: the capture end signals the application's group
+    assert lc["capture_termination"]["server_outlived_capture"] is False and lc["capture_termination"]["first_dead_sample_t"] is not None
+    assert lc["cleanup"]["group_empty"] and lc["cleanup"]["port_free"] and lc["cleanup"]["gpu_released"], "cleanup is still verified on its own"
+    assert sandbox.processes() == []
+
+
+def test_normal_shutdown_fails_alone_when_the_server_ignores_sigint(sandbox, monkeypatch):
+    proc, stop, lc = stub_cell(sandbox, monkeypatch, cfg={"ignore_sigint": True}, grace=1.0)
+    assert lc["capture_termination"]["server_outlived_capture"] is True
+    assert lc["normal_shutdown"]["supervisor_exited_on_sigint"] is False and lc["normal_shutdown"]["escalation"] != "none" and stop["killed_after_grace"]
+    assert lc["cleanup"]["group_empty"] and lc["cleanup"]["port_free"], "the scoped escalation still cleaned up"
+    sandbox.write_engine_config(ignore_sigint=False)
+
+
+def test_cleanup_fails_alone_when_the_gpu_is_not_released():
+    """The cleanup fact reads the GPU compute apps independently of the process facts: a pid of the owned scope still listed by the driver fails it, nothing else."""
+    rows = []
+    srv = pl.proc_scope.OwnedServer(["/x/basalt"], "http://127.0.0.1:1", "/tmp/never/cell/server", guard=False,
+                                    facts=pl.proc_scope.Facts(ps_rows=lambda: rows, port_free=lambda p: True, gpu_compute_pids=lambda: [4242], listener_pids=lambda p: []))
+    srv.proc = type("P", (), {"pid": 4242, "poll": lambda self: 0, "wait": lambda self, timeout=None: 0})()
+    srv.pgid, srv.owned_pgids, srv.server_pid = 4242, {4242}, 4242
+    srv._write_registry = lambda **kw: None
+    rec = srv.stop()
+    assert rec["cleanup"]["supervisor_exited"] and rec["cleanup"]["group_empty"] and rec["cleanup"]["port_free"]
+    assert rec["cleanup"]["gpu_released"] is False and rec["clean"] is False

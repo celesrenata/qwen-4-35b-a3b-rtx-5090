@@ -35,7 +35,8 @@ FLAGS_VALUE = {"--python", "--port", "--max-context", "--spec", "--prefill", "--
 FLAGS_BOOL: set[str] = set()
 DEFAULTS = {"restart": True, "restart_delay_s": 0.2, "tok_s": 20000.0, "prefill_tok_s": 400000.0, "load_s": 1.0, "coalesce": 0, "think_budget": 240, "wrapup_tokens": 16,
             "output_cap": 512, "accept_p": 0.9, "fallback_p": 0.05, "ignore_sigint": False, "shutdown_delay_s": 0.0, "gpu_state": None, "call_log": None,
-            "gpu_total_mib": 32607, "gpu_base_mib": 600, "gpu_engine_mib": 24000, "tools_dir": None, "live_period_s": 0.5, "vram_free_report_mib": 9800}
+            "gpu_total_mib": 32607, "gpu_base_mib": 600, "gpu_engine_mib": 24000, "tools_dir": None, "live_period_s": 0.5, "vram_free_report_mib": 9800,
+            "stubborn_helper": False}       # negative tests: a descendant that ignores SIGINT and SIGTERM (only SIGKILL of the group ends it)
 EOS = 248046
 _WORDS = ("alpha", "bravo", "cedar", "delta", "ember", "fjord", "grove", "harbor", "iris", "jade", "kelp", "lumen", "mosaic", "nectar", "onyx", "prism")
 
@@ -428,7 +429,7 @@ class Child:
 
 # ---------------------------------------------------------------------------------------------------------------------------------- supervisor
 class QuietServer(ThreadingHTTPServer):
-    allow_reuse_address = False
+    allow_reuse_address = True                                   # as http.server and the real serve package: TIME_WAIT never blocks a restart, a live listener does
 
     def handle_error(self, request, client_address):          # a client that went away (a health probe, a killed benchmark) is not a server error
         pass
@@ -544,6 +545,9 @@ class Supervisor:
         self.say(f"[server] stub-engine ctx={f.get('--max-context', 8192)} prefill={f.get('--prefill', 256)} reserve={f.get('--vram-reserve-mib', 1024)}MiB kv={f.get('--kv', 'fp16')} "
                  f"drafter={f.get('--drafter', 'none')} spec={f.get('--spec', 0)} pid={os.getpid()}" + (f" cell={self.cell_id}" if self.cell_id else ""))
         self.spawn_child()
+        if self.cfg.get("stubborn_helper"):
+            subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)",
+                              "stub-stubborn-helper", self.engine])
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         if not self.child_ready.wait(60):
             self.say("[server] error: the engine did not become ready")
@@ -712,7 +716,10 @@ def serve_main(argv: list[str]) -> int:
     while not done.is_set():
         done.wait(0.1)
     sup.stop()
-    return 0
+    # exit as a native server does: no interpreter finalization (joining the HTTP and reader threads at shutdown could stall the exit under load; the stop above already ended the child)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 def child_main(argv: list[str]) -> int:
@@ -723,7 +730,9 @@ def child_main(argv: list[str]) -> int:
     if err:
         print(err, file=sys.stderr)
         return 2
-    return Child(flags, cfg).serve()
+    rc = Child(flags, cfg).serve()
+    sys.stdout.flush()
+    os._exit(rc)
 
 
 def main(argv: list[str]) -> int:

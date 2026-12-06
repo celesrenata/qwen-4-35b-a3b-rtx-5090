@@ -408,8 +408,8 @@ def main(argv=None) -> int:
         return 0
     proc = None
     if server_cmd:
-        from server_regress.client import ServerProc
-        proc = ServerProc(server_cmd, a.base_url, str(pathlib.Path(a.out) / "server"))
+        import proc_scope                           # FOXFIRE FLIGHTCHECK: owned process group, verified identity of the listener, bounded stop with scoped escalation
+        proc = proc_scope.OwnedServer(server_cmd, a.base_url, str(pathlib.Path(a.out) / "server"))
         if not proc.start():
             print(json.dumps({"server": "did not become healthy", "stop": proc.stop()}))
             return 1

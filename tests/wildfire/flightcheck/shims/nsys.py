@@ -1,6 +1,7 @@
 """SUBSTITUTE for Nsight Systems (hardware-dependent). `nsys profile [options] -o OUT -- TARGET ARGS`: honours --delay, --duration and --kill (default sigterm, as the real tool signals the
 application when the capture ends; `none` leaves it running), ignores SIGINT while the application runs (a SIGINT to the launcher leaves the application running with --kill=none),
-records the capture start and stop, and writes OUT.nsys-rep and OUT.sqlite only after the application exited (a launcher that is killed leaves no trace)."""
+records the capture start and stop, and writes OUT.nsys-rep and OUT.sqlite only after the application exited (a launcher that is killed leaves no trace). The application runs in a process
+group of its own, as measured on the pinned 2026.1.3.425 (tests/wildfire/fixtures/profiler/fake_nsys.py), and `--kill` signals that group."""
 import json
 import os
 import signal
@@ -28,7 +29,7 @@ def main(argv):
     delay, duration, kill = float(kv.get("--delay", 0)), float(kv.get("--duration", 0)), kv.get("--kill", "sigterm")
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     t0 = time.monotonic()
-    proc = subprocess.Popen(target)
+    proc = subprocess.Popen(target, start_new_session=True)
     events = []
     signal.signal(signal.SIGINT, signal.SIG_IGN)
 
@@ -39,7 +40,7 @@ def main(argv):
         events.append({"ev": "capture_stop", "t": round(time.monotonic() - t0, 3)})
         if kill != "none" and proc.poll() is None:
             events.append({"ev": "target_signalled", "signal": "SIGTERM", "t": round(time.monotonic() - t0, 3)})
-            proc.send_signal(signal.SIGTERM)
+            os.killpg(proc.pid, signal.SIGTERM)
     if duration or delay:
         threading.Thread(target=capture, daemon=True).start()
     rc = proc.wait()

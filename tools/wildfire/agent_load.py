@@ -319,7 +319,7 @@ def main(argv=None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     proc = None
     if cmd:
-        from server_regress.client import ServerProc
+        from server_regress.client import ServerProc  # noqa: F401  (kept importable for callers that patch it)
         if a.profiled_server_argv0:
             if a.capture_delay is None or a.capture_duration is None:
                 print("agent_load: --profiled-server-argv0 needs --capture-delay and --capture-duration", file=sys.stderr)
@@ -328,7 +328,8 @@ def main(argv=None) -> int:
             proc = plc.ProfiledServerProc(cmd, a.base_url, str(out / "server"), a.profiled_server_argv0, delay_s=a.capture_delay, duration_s=a.capture_duration,
                                           outputs=[x for x in a.trace_outputs.split(",") if x])
         else:
-            proc = ServerProc(cmd, a.base_url, str(out / "server"))
+            import proc_scope                       # FOXFIRE FLIGHTCHECK: the server runs in an owned process group; the next cell starts only when it is gone
+            proc = proc_scope.OwnedServer(cmd, a.base_url, str(out / "server"))
         if not proc.start():
             print(json.dumps({"server": "did not become healthy", "stop": proc.stop()}))
             return 1
