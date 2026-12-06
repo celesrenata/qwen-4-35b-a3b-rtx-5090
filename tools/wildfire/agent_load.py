@@ -129,9 +129,10 @@ def done_gate(recs: list[dict], done: list[dict], server_expected: bool, stdout_
     elif missing:
         why.append(f"{len(missing)} of {len(ok)} requests have no done line with equal prompt and generated token counts (missing line or server/client token accounting disagree): {missing[:6]}")
     return {"gate": "server-done-line", "result": "pass" if not why else "fail", "reasons": why, "requests": len(ok), "done_lines": len(done), "matched": len(m), "unmatched_keys": missing}
-def _accounts(recs: list[dict], done: list[dict]) -> list[dict]:
-    """throughput_accounting accounts of the ok requests, each with its matched server done line (server basis) or, unmatched, the stream basis."""
-    m = ta.match_done(recs, done)
+def _accounts(recs: list[dict], done: list[dict], matched: dict | None = None) -> list[dict]:
+    """throughput_accounting accounts of the ok requests, each with its matched server done line (server basis) or, unmatched, the stream basis.
+    `matched` is the cell's one-to-one match (ta.match_cell); without it the match is made over `done` as the whole cell."""
+    m = ta.match_done(recs, done) if matched is None else matched
     out = []
     for r in recs:
         if r.get("ok") and r.get("completion_tokens") is not None:
@@ -178,17 +179,42 @@ def saturation_window(burst: list[dict], done: list[dict] | None = None) -> tupl
     if len(ok) != len(burst) or not ok:
         return None
     return ta.saturation(_accounts(burst, done or []))
-def burst_metrics(burst: list[dict], done: list[dict], level: int) -> dict:
+def burst_metrics(burst: list[dict], done: list[dict], level: int, matched: dict | None = None, attribution: dict | None = None) -> dict:
     """Decode-saturation figures of one burst (throughput_accounting.burst_account): committed tokens inside the saturation window, its length, the per-request
-    server decode rates, and overlap = saturation window over the union of the decode intervals. `accounting_version` 2: the numerator and the interval are the same
-    stage (version 1 divided usage tokens, reasoning included, by an interval starting at the first content event: about twice the server rate)."""
-    rec = {"level": level, "requests": len(burst), "server_decode_tok_s_per_request": [], "done_matched": len(ta.match_done(burst, done)),
-           "saturation_window_s": None, "tokens_in_saturation_window": None, "aggregate_tok_s_in_saturation_window": None, "overlap": None, "accounting_version": 2}
+    server decode rates, and overlap = saturation window over the union of the decode intervals. `accounting_version` 3: the burst reads only the done lines of its own
+    requests. The caller matches the whole cell ONCE (`ta.match_cell`) and passes this burst's lines as `matched` and its cohort verdict as `attribution`
+    (cell["cohort_matches"][name], cell["cohorts"][name]). Without them `done` must be exactly this burst's lines (one per request): a longer list is the whole cell's,
+    and a burst cannot pick its lines out of it. An ambiguous or incomplete attribution gives null rates and the reasons (version 2 matched every burst against the
+    whole cell's list: equal-length bursts read the first burst's lines). `accounting_version` 2: numerator and interval are the same stage (version 1 divided usage
+    tokens by an interval starting at the first content event)."""
+    rec = {"level": level, "requests": len(burst), "server_decode_tok_s_per_request": [], "done_matched": 0, "attribution": "exact", "attribution_reasons": [], "within_burst_ties": 0,
+           "saturation_window_s": None, "tokens_in_saturation_window": None, "aggregate_tok_s_in_saturation_window": None, "overlap": None, "accounting_version": 3}
+    if attribution is None:
+        if done and len(done) != len(burst):
+            attribution = {"attribution": "ambiguous", "reasons": [f"{len(done)} done lines for {len(burst)} requests: the whole cell's list cannot be matched per burst; match the cell once (match_cell)"]}
+        else:
+            cell = ta.match_cell(burst, done)
+            names = {ta.cohort_name(r) for r in burst} - {None}
+            if len(names) == 1:
+                attribution, matched = cell["cohorts"][names.pop()], cell["matches"]
+            else:                                           # not one burst cohort: judged on its own request statuses
+                st = [cell["status"].get(r["key"]) for r in burst if r.get("ok")]
+                attribution = {"attribution": "ambiguous" if "ambiguous" in st else ("incomplete" if "missing" in st and done else ("no_server_evidence" if not done else "exact")),
+                               "reasons": sorted({x for v in cell["reasons"].values() for x in v})}
+                matched = cell["matches"]
+    elif matched is None:
+        matched = {}
+    att = attribution["attribution"]
+    rec.update(attribution=att, attribution_reasons=list(attribution.get("reasons", [])), within_burst_ties=attribution.get("within_burst_ties", 0))
+    if att in ("ambiguous", "incomplete"):
+        return rec                                          # fail closed: no rate rests on a guessed or absent line
+    m = matched if att == "exact" else {}
+    rec["done_matched"] = len(m)
     ok = [r for r in burst if r.get("ok") and r["stamps"]]
     if len(ok) != len(burst) or not ok:
-        rec["server_decode_tok_s_per_request"] = [d["decode_tok_s"] for d in (ta.match_done(burst, done)).values()]
+        rec["server_decode_tok_s_per_request"] = [d["decode_tok_s"] for d in m.values()]
         return rec
-    b = ta.burst_account(_accounts(burst, done), level)
+    b = ta.burst_account(_accounts(burst, done, m), level)
     rec.update(server_decode_tok_s_per_request=b["server_decode_tok_s_per_request"], saturation_window_s=b["saturation_window_s"], tokens_in_saturation_window=b["tokens_in_saturation_window"],
                aggregate_tok_s_in_saturation_window=b["aggregate_tok_s"], overlap=b["overlap"], bases=b["bases"], decode_union_s=b["decode_union_s"])
     return rec
@@ -351,8 +377,15 @@ def main(argv=None) -> int:
             stop = proc.stop() if proc else None
         so = out / "server.stdout"
         done = server_done(so.read_text(errors="replace")) if so.exists() else []
-        bursts = [dict(burst_metrics([r for r in recs if r["pattern"] == pat and r["level"] == L and r["burst"] == b], done, L), pattern=pat)
-                  for pat in patterns for L in levels for b in range(a.repeats)]
+        cell = ta.match_cell(recs, done)                    # once per cell, one to one; each burst reads only its own cohort's lines
+        bursts = []
+        for pat in patterns:
+            for L in levels:
+                for b in range(a.repeats):
+                    members = [r for r in recs if r["pattern"] == pat and r["level"] == L and r["burst"] == b]
+                    name = f"{pat}:{L}:{b}"
+                    bursts.append(dict(burst_metrics(members, done, L, matched=cell["cohort_matches"].get(name, {}),
+                                                     attribution=cell["cohorts"].get(name, {"attribution": "no_server_evidence", "reasons": ["no completed request"]})), pattern=pat, burst=b))
         w0 = min((r["t_submit"] for r in recs), default=t0)
         w1 = max((r["t_end"] for r in recs), default=t0)
         draft = None
@@ -361,7 +394,8 @@ def main(argv=None) -> int:
             draft = sc.parse_draft_log(pathlib.Path(a.draft_log).read_text(errors="replace"))
         dg = done_gate(recs, done, proc is not None, so.exists(), so.read_text(errors="replace") if so.exists() else None)
         rep = {"pattern": a.burst, "levels": levels, "repeats": a.repeats, "bursts": bursts, "separated": separated_metrics(recs, done, w0, w1 + 1e-9, max(levels), draft),
-               "server_stop": stop, "done_lines": len(done), "seed": a.seed, "done_gate": dg}
+               "server_stop": stop, "done_lines": len(done), "unmatched_done_lines": len(cell["unmatched_done"]), "seed": a.seed, "done_gate": dg,
+               "server_identity": ({k: proc.provenance.get(k) for k in ("cell", "cell_id", "identity_verified", "identity_issues", "refused", "supervisor_pid", "pgid")} if proc is not None else None)}
         norm = [{k: (round(v - t0, 4) if k in ("t_submit", "t_end") else ([round(x - t0, 4) for x in v] if k == "stamps" else v)) for k, v in r.items() if k != "text"} for r in recs]
         (out / "requests.json").write_text(json.dumps(norm, indent=1) + "\n")
         if a.profiled_server_argv0 and proc is not None:
