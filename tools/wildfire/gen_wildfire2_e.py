@@ -28,6 +28,7 @@ import gen_f_cells as gf  # noqa: E402
 import gen_gridlock_cells_h as ggh  # noqa: E402,F401  (registers UPGL)
 import gen_server_cells as gsc  # noqa: E402
 import gen_wildfire2_d as gd  # noqa: E402
+import gen_gridlock_cells as ggc  # noqa: E402
 import o2_cells  # noqa: E402
 OUT = ROOT / "results" / "wildfire" / "wildfire2" / "plan-e-cells.json"
 RUNROOT, PORT = gcf.RUNROOT, gcf.PORT
@@ -39,6 +40,8 @@ KV = "nvfp4"
 E2_CHUNKS = (4096, 8192)
 LAT_TASKS = ["rt-32k-d25", "rt-32k-d75"]
 TOKEN_PROMPTS = ("coding_32K", "structured_32K", "reasoning_32K", "tool_call_32K")
+WL = ggc.WL2                                     # the corrected workloads (Campaign H H-06/H-07): the 128K items fit 131,072 with CTX_SLACK
+GEN_SPEC = 2                                     # generate mode needs --spec >= 2 (the engine refuses less); Campaign R and O prefill cells ran generate --spec 2, prefill is not speculative
 HOST_FILES = ["tools/wildfire/spec_bench_client.py", "tools/wildfire/gen_spec_workloads.py", "tools/wildfire/spec_counters.py", "tools/wildfire/throughput_accounting.py"]
 def key_bin(key: str) -> str:
     return gcf.binvar(key)
@@ -53,12 +56,13 @@ def bench_cell(label: str, chunk: int, items: list[dict]) -> dict:
     ctx = LABELS[label]
     ids = [e["id"] for e in items]
     srv = gcf.server_cmd("UPGL", "${FOXFIRE_PACK}", 0, ["--kv", KV], None, ctx, 1, prefill=chunk)
-    argv = ["${FOXFIRE_PY}", "tools/wildfire/spec_bench_client.py", "--base-url", f"http://127.0.0.1:{PORT}", "--workloads", gf.WL, "--arm", "s0", "--label", label, "--items", ",".join(ids),
-            "--out", f"{RUNROOT}/{cid}/bench.json", "--"] + srv
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/spec_bench_client.py", "--base-url", f"http://127.0.0.1:{PORT}", "--workloads", WL, "--arm", "s0", "--label", label, "--items", ",".join(ids),
+            "--out", f"{RUNROOT}/{cid}/bench.json", "--done-log", f"{RUNROOT}/{cid}/bench.server.stdout", "--"] + srv
     est, worst = gf.bounds(gf.LOAD_S + gf.STOP_S + 30 + sum(gf.request_seconds(e["n_prompt_tokens"], e["max_new"]) + e["n_prompt_tokens"] / 1000 for e in items))
     return {"id": cid, "feat": "FOXFIRE-WILDFIRE2-E", "kind": "prefill-benchmark", "comparison": True, "engine_key": "UPGL", "mode": "serve", "plan": PLAN, "plan_id": PID,
             "stage": "E-A" if label == "32K" else "E-B", "argv": argv, "env": {}, "arm": "s0", "context": label, "kv": KV, "chunk": chunk, "server_log": "${RUN}/bench.server",
-            "inputs": HOST_FILES + [f"{gf.WL}/workloads.json", gsc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")] + [f"{gf.WL}/{i}.json" for i in ids], "est_s": est, "worst_s": worst,
+            "inputs": HOST_FILES + [f"{WL}/workloads.json", gsc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")] + [f"{WL}/{i}.json" for i in ids], "est_s": est, "worst_s": worst,
+            "preflight": dict(ggc.DECLARE, evidence=[f"{RUNROOT}/{cid}/bench.json", f"{RUNROOT}/{cid}/bench.server.stdout"]),
             "evidence_class": "qualified performance", "controls": controls(label, chunk),
             "assertions": ["server healthy, SIGINT exit 0 (server_stop in bench.json)", "every request counts_valid and done_matched; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
                            "no instrumentation variable in the environment (`env` is empty)", "usage.prompt_tokens_details.cached_tokens is 0 for every request (a cached prompt invalidates its TTFT)",
@@ -68,7 +72,7 @@ def bench_cell(label: str, chunk: int, items: list[dict]) -> dict:
                            "(equal to the c256 control within 3 %)",
                            f"prefill_select.py summarize turns bench.json into the summary the selector reads; chunk {chunk} is compared with c256 of the same context only"],
             "workload": {"spec": 0, "drafter": None, "kv": KV, "max_context": ctx, "max_running": 1, "chunk": chunk, "requests": ids,
-                         "prompt_ids_sha256": {e["id"]: e["ids_sha256"] for e in items}, "prompt_tokens": {e["id"]: e["n_prompt_tokens"] for e in items}, "max_tokens": {e["id"]: e["max_new"] for e in items}}}
+                         "prompt_ids_sha256": {e["id"]: e["ids_sha256"] for e in items}, "prompt_tokens": {e["id"]: e["n_prompt_tokens"] for e in items}, "max_tokens": {e["id"]: e["max_new"] for e in items}, "workloads": WL}}
 def with_engine(c: dict, key: str, cid: str, **more) -> dict:
     """A pq cell built for engine UP, rewritten for `key` with a new id (the pq builders hardcode UP)."""
     text = json.dumps(c).replace("_UP}", gcf.SUFFIX[key] + "}").replace(c["id"], cid)
@@ -95,7 +99,7 @@ def latency_cell(chunk: int) -> dict:
     return c
 def dispatch_cell(chunk: int) -> dict:
     w = gcg.ids_info("results/wildfire/ids/coding_16K.txt", 1)
-    c = gcg.gen_cell(f"wf2e-nsys-16k-c{chunk}-upgl", "FOXFIRE-WILDFIRE2-E", "prefill-dispatch", "UPGL", w, chunk, 0, 1, "runtime dispatch",
+    c = gcg.gen_cell(f"wf2e-nsys-16k-c{chunk}-upgl", "FOXFIRE-WILDFIRE2-E", "prefill-dispatch", "UPGL", w, chunk, GEN_SPEC, 1, "runtime dispatch",
                      ["nsys-rep and sqlite written (150 s duration cap; a generate run of one new token ends by itself, so the profiler never terminates a server)",
                       "kernel names and per-family GPU time extracted by tools/wildfire/nsys_breakdown.py"],
                      [f"native FP4 dispatch at chunk {chunk}: launches and GPU ms of `basalt::prefill::fp4::gemm_kernel` (SASS: OMMA E2M1) against `mul_mat_q` (SASS: IMMA S8); expected by the "
@@ -105,7 +109,7 @@ def dispatch_cell(chunk: int) -> dict:
     return c
 def token_cell(stem: str, chunk: int, new: int = 64) -> dict:
     w = gcg.ids_info(f"results/wildfire/ids/{stem}.txt", new)
-    return gcg.gen_cell(f"wf2e-tok-{stem.lower().replace('_', '-')}-c{chunk}-upgl", "FOXFIRE-WILDFIRE2-E", "prefill-token-diagnostic", "UPGL", w, chunk, 0, new, "measured numerical correctness",
+    return gcg.gen_cell(f"wf2e-tok-{stem.lower().replace('_', '-')}-c{chunk}-upgl", "FOXFIRE-WILDFIRE2-E", "prefill-token-diagnostic", "UPGL", w, chunk, GEN_SPEC, new, "measured numerical correctness",
                         [f"{new} generated ids recorded"],
                         ["DIAGNOSTIC ONLY: first differing id against the c256 run of the same prompt (task_eval.token_identity, ab_compare.py on the stdout). A difference is not a quality verdict "
                          "and an identity is not either: the verdicts are the wf2e-q cells (pass rate per kind)"],
@@ -117,7 +121,7 @@ def e2_cell(chunk: int, label: str, eng: str) -> dict:
     cid = f"wf2e-e2-c{chunk}-{label.lower()}-{eng.lower()}"
     ctl = controls("32K", chunk)
     ctl["engine_identity"] = f"{gcg.TOOLCHAIN_NOTE}; the chunk ({chunk}) is held constant across the four arms, so the toolchain is the only variable"
-    c = gcg.gen_cell(cid, "FOXFIRE-WILDFIRE2-E", "toolchain-abba", eng, w, chunk, 0, 64, "qualified performance",
+    c = gcg.gen_cell(cid, "FOXFIRE-WILDFIRE2-E", "toolchain-abba", eng, w, chunk, GEN_SPEC, 64, "qualified performance",
                      ["stdout `time to first token` and prefill lines parse (ab_compare.parse)", "closure manifest of the engine under test records its bin/basalt SHA-256 (identities.json)"],
                      [f"ABBA order A1, B1, B2, A2 (A = UP 13.3, B = UP135 13.5), fresh process each: prefill ms and tok/s per arm at chunk {chunk}; a toolchain A/B, never a compiler-only claim",
                       "ab_compare.py on the four stdout files: identical generated ids are the correctness gate; throughput is never a pass criterion",
@@ -155,7 +159,7 @@ def items_for(idx: dict, label: str) -> list[dict]:
     got = {e["cls"]: e for e in idx.values() if e["label"] == label and e["k"] == 0 and e["scheduled"] and e["cls"] in CLASSES}
     return [got[c] for c in CLASSES]
 def stages() -> dict[str, list[dict]]:
-    idx = gcf.index()
+    idx = json.loads((ROOT / WL / "workloads.json").read_text())["items"]
     a, b, c, e2 = [], [], [], []
     for label, out in (("32K", a), ("128K", b)):
         items = items_for(idx, label)

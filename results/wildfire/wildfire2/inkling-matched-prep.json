@@ -1,0 +1,31 @@
+{
+ "schema": "foxfire-inkling-matched-prep-v1",
+ "status": "CPU preparation only; NOT AUTHORIZED; no request was sent to inkling2-rtx.service",
+ "read_only_facts_2026_12_06": {
+  "method": "ssh root@esnixi: systemctl show (ExecStart, MainPID, NRestarts), grep and sha256sum of files in /nix/store; no HTTP request, no GPU use, nothing written",
+  "service": "inkling2-rtx.service active, NRestarts 0, ActiveEnterTimestamp 2026-12-06 01:47:49 PST (the Campaign H restoration)",
+  "execstart_identity": "d1d79869788401f4",
+  "api_wrapper": "/nix/store/ng2kaba5c5h3v1fznwv6n61rgly8rs1w-inkling2-candidate/bin/inkling2-api (cd /nix/store/xh8ln1xd20gbcnn7glkzd6yyimn61bdw-basalt-inkling2-candidate-0.5.7; python -m serve.server)",
+  "engine_bin": "/nix/store/fpz3hc9zpz7al6716npsnkaxvrf1qlhd-basalt-inkling2-ratfire-pool-0.5.7/bin/basalt",
+  "model": "/var/lib/vllm/models/ratfire2-A-f6-allnvfp4-dspark.basalt (17,708,453,204 B)",
+  "serve_flags": "--kv nvfp4 --parallel 6 --max-context 262144 --conversation-cache-mib 32768 --conversation-cache-slots 16"
+ },
+ "ctx_slack": {
+  "value": 8,
+  "source": "serve/prompt.py:12 `CTX_SLACK = 8  # the engine rejects prompt + max_new + 8 > context`",
+  "sha256": "2a5370e34844e674289943c8a1b4e2ddee89eb95ec0bc2cd9fa85f5545c16299",
+  "trees": ["/nix/store/xh8ln1xd20gbcnn7glkzd6yyimn61bdw-basalt-inkling2-candidate-0.5.7 (the serve tree the API wrapper runs)", "/nix/store/fpz3hc9zpz7al6716npsnkaxvrf1qlhd-basalt-inkling2-ratfire-pool-0.5.7 (the engine tree)"],
+  "pinned_source": "jesdga95/basalt 6035661e serve/prompt.py carries the same line (work/upstream/basalt, git show)",
+  "qwen4_side": "8 (results/wildfire/gridlock/ctx-slack.json, request_image.cpp); the drop rule `prompt + max_new + 8 <= context` is therefore the same number on both sides, each with its own encoder"
+ },
+ "open": [
+  "Inkling encoder: the tokenizer and chat template live in the model pack; counting needs the deployed serve tree's tokenizer loader run on a COPY of the pack's tokenizer section on a CPU host (not against the service). Not done.",
+  "Re-encode the shared request set (workloads-v2 items at 8K and 32K, the conc prompts, the graded tasks) with both encoders; publish the per-model counts and the items dropped for either model. Blocked on the encoder.",
+  "Freeze the Inkling plan as a separate request (docs/FOXFIRE_INKLING_BENCHMARK_AUTHORIZATION_REQUEST.md stays NOT AUTHORIZED, no plan id)."
+ ],
+ "matched_cells_aligned_to_wildfire2": {
+  "accounting": "tools/wildfire/throughput_accounting.py (canonical: server committed tokens over the server decode interval, union across sessions, cohorts by submit time) on both servers; the done-line format is shared",
+  "concurrency": "levels 1 and 2 first (then 4, 6 as confirmation), agent_load --burst conc, 512-token budget, barrier bursts, overlap >= 0.80 and mean active decodes >= 0.95 x level (Plan A's gate)",
+  "configuration": "the Qwen4 reference cells are Plan A's held configuration (fp16 KV, 8192) and the Campaign G anchor (nvfp4 KV, 16384); Inkling runs at its production --kv nvfp4, so the nvfp4 rows are the matched pair and the fp16 rows are reported beside them, never as a ratio"
+ }
+}

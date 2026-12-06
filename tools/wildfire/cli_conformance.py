@@ -181,13 +181,16 @@ def validate_argv(key: str, argv: list[str], table: dict | None = None) -> list[
         errors.append("engine: generate mode needs --spec T (T >= 2) or a drafter (--drafter/--mtp sets spec 8)")
     return errors
 # ---------------------------------------------------------------- plans
+VALUE_ONLY_BINARY_FLAGS = ("--profiled-server-argv0",)      # agent_load.py names the server binary (to find it below the nsys wrapper); the word after it is a value, not an invocation
+def names_a_binary_only(argv: list, i: int) -> bool:
+    return i > 0 and argv[i - 1] in VALUE_ONLY_BINARY_FLAGS
 def engine_invocations(spec: dict, suffix_to_key: dict[str, str]) -> list[dict]:
     """Every command of a plan that starts a basalt binary: {step, key, argv (after the binary), driver (serve_stdin argv before it, else None)}.
     Commands that start another program (the expert benchmark, the ncu replay programs) are returned with key None."""
     out = []
     for c in spec["commands"]:
         a = c["argv"]
-        idx = next((i for i, x in enumerate(a) if isinstance(x, str) and BIN_RE.match(x)), None)
+        idx = next((i for i, x in enumerate(a) if isinstance(x, str) and BIN_RE.match(x) and not names_a_binary_only(a, i)), None)
         if idx is None:
             out.append({"step": c["id"], "key": None, "argv": [], "driver": None})
             continue

@@ -26,6 +26,8 @@ import gen_campaign_f as gcf  # noqa: E402
 import gen_f_cells as gf  # noqa: E402
 import gen_gridlock_cells_h as ggh  # noqa: E402,F401  (registers UPGL, the base engine of UPW2)
 import gen_server_cells as gsc  # noqa: E402
+import gen_dflash2_cells_g as gdg  # noqa: E402
+import gen_gridlock_cells as ggc  # noqa: E402
 import o2_cells  # noqa: E402
 import wildfire2_engine as w2e  # noqa: E402
 OUTDIR = ROOT / "results" / "wildfire" / "wildfire2"
@@ -39,6 +41,7 @@ D3_CLASSES = ("novel_code", "debugging", "repo_copy")
 ARMS = {"direct": {"spec": 0, "drafter": None}, "direct-ctl": {"spec": 0, "drafter": None}, "mtp2": {"spec": 2, "drafter": "mtp"}, "dflash2": {"spec": 8, "drafter": "dflash2"}}
 QUALITY_CTX = 32768                                  # the 32K retrieval needles fit; the 8K tasks run at the same context
 GRADED_IDS = [t["id"] for t in gf.te.STRUCTURED + gf.te.TOOL_CALLS + gf.te.CODING] + [t["id"] for t in gf.te.retrieval_tasks_v2()]
+WL = ggc.WL2                                         # the corrected workloads (Campaign H H-06/H-07): every item fits its context with CTX_SLACK
 HOST_FILES = ["tools/wildfire/spec_bench_client.py", "tools/wildfire/gen_spec_workloads.py", "tools/wildfire/spec_counters.py", "tools/wildfire/throughput_accounting.py"]
 def budget_s(est_s: float, fixed: int = 600) -> int:
     return int(math.ceil((est_s * 1.5 + fixed) / 300.0) * 300)
@@ -61,12 +64,17 @@ def bench_cell(p: str, label: str, arm: str, items: list[dict], stage: str) -> d
     cid = f"wf2{p.lower()}-{label.lower()}-{arm}"
     dl = f"{RUNROOT}/{cid}/{cid}.draft.log"
     ids = [e["id"] for e in items]
-    argv = ["${FOXFIRE_PY}", "tools/wildfire/spec_bench_client.py", "--base-url", f"http://127.0.0.1:{PORT}", "--workloads", gf.WL, "--arm", f"{arm}" + (f"-{w}" if arm == "dflash2" else ""),
-            "--label", label, "--items", ",".join(ids), "--out", f"{RUNROOT}/{cid}/bench.json", "--draft-log", dl, "--"] + server(arm, w, b["ctx"], b["kv"], dl)
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/spec_bench_client.py", "--base-url", f"http://127.0.0.1:{PORT}", "--workloads", WL, "--arm", f"{arm}" + (f"-{w}" if arm == "dflash2" else ""),
+            "--label", label, "--items", ",".join(ids), "--out", f"{RUNROOT}/{cid}/bench.json", "--draft-log", dl, "--done-log", f"{RUNROOT}/{cid}/bench.server.stdout", "--"] + server(arm, w, b["ctx"], b["kv"], dl)
+    env: dict = {}
+    if arm == "dflash2":            # isolated HOME (the engine log the loader check reads) and the log-only proposal log the serve-check needs; no scheduler-event or reasons variable
+        env = {"HOME": "${RUN}/home", "XDG_CACHE_HOME": "${RUN}/home/.cache", "BASALT_QWEN4_PROPOSAL_LOG": f"{RUNROOT}/{cid}/proposals.jsonl"}
     est, worst = gf.bounds(gf.LOAD_S + gf.STOP_S + sum(gf.request_seconds(e["n_prompt_tokens"], e["max_new"]) for e in items))
     spec = ARMS[arm]["spec"]
     asr = ["server healthy, SIGINT exit 0 (server_stop in bench.json)", "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
-           "workload identity valid for every request; done_matched true for every request", "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed"]
+           "workload identity valid for every request; done_matched true for every request",
+           "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind "
+           "--draft-log already writes in every speculative arm)"]
     if arm == "dflash2":
         asr += ["no prompt-lookup window (`--suffix-draft 0`): the third column of every draft-log window is 0", f"largest W in the draft log <= {spec}",
                 f"the engine log names `requested={w} loaded={w}` (the step {cid}-repr)"]
@@ -74,14 +82,29 @@ def bench_cell(p: str, label: str, arm: str, items: list[dict], stage: str) -> d
         asr.append(f"largest W in the draft log <= {min(spec + 2, 8)}")
     else:
         asr.append("no drafter is loaded (--spec 0); every DONE line has 0 drafts offered")
-    return {"id": cid, "feat": "FOXFIRE-WILDFIRE2-" + p, "kind": "spec-benchmark", "comparison": True, "engine_key": w2e.KEY, "mode": "serve", "plan": p, "plan_id": pid, "stage": stage, "argv": argv,
-            "env": {}, "arm": arm, "context": label, "kv": b["kv"], "server_log": "${RUN}/bench.server", "inputs": HOST_FILES + [f"{gf.WL}/workloads.json", gsc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")] + [f"{gf.WL}/{i}.json" for i in ids],
+    c = {"id": cid, "feat": "FOXFIRE-WILDFIRE2-" + p, "kind": "spec-benchmark", "comparison": True, "engine_key": w2e.KEY, "mode": "serve", "plan": p, "plan_id": pid, "stage": stage, "argv": argv,
+            "env": env, "arm": arm, "context": label, "kv": b["kv"], "server_log": "${RUN}/bench.server", "inputs": HOST_FILES + [f"{WL}/workloads.json", gsc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")] + [f"{WL}/{i}.json" for i in ids],
             "est_s": est, "worst_s": worst, "evidence_class": "qualified performance", "controls": controls(b["kv"]), "assertions": asr,
             "acceptance": ["per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, "
                            "finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
                            "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"],
             "workload": {"spec": spec, "drafter": ARMS[arm]["drafter"], "dflash2_weights": w if arm == "dflash2" else None, "prompt_lookup": arm != "dflash2" and spec > 0, "kv": b["kv"], "max_context": b["ctx"], "max_running": 1,
-                         "requests": ids, "prompt_ids_sha256": {e["id"]: e["ids_sha256"] for e in items}, "prompt_tokens": {e["id"]: e["n_prompt_tokens"] for e in items}, "max_tokens": {e["id"]: e["max_new"] for e in items}}}
+                         "requests": ids, "prompt_ids_sha256": {e["id"]: e["ids_sha256"] for e in items}, "prompt_tokens": {e["id"]: e["n_prompt_tokens"] for e in items}, "max_tokens": {e["id"]: e["max_new"] for e in items},
+                         "workloads": WL, "natural_windows_required": 3 if arm == "dflash2" else None, "forced_proposals": False},
+            "preflight": dict(ggc.DECLARE, evidence=[f"{RUNROOT}/{cid}/bench.json", f"{RUNROOT}/{cid}/bench.server.stdout"] + ([env["BASALT_QWEN4_PROPOSAL_LOG"]] if env else []))}
+    if env:
+        c["isolated_home"] = f"{gcf.gs.RUN}/{cid}/home"
+        c["mkdirs"] = [f"{RUNROOT}/{cid}/home/.cache"]
+        c["first_prompt_tokens"] = items[0]["n_prompt_tokens"]
+    return c
+def loader_cells(server: dict, p: str, prompt_tokens: int) -> tuple[dict, dict]:
+    """(provenance stamp, serve-check) around a DFlash2 server cell: the engine log under the cell's isolated HOME names the requested weights, and >= 3 natural windows were consumed by the verifier."""
+    pre, post = gdg.prov_cell(server, prompt_tokens), gdg.check_cell(server, PLANS[p]["weights"])
+    for x in (pre, post):
+        x.update(engine_key=w2e.KEY, plan_id=PLANS[p]["pid"])
+        if server.get("stage"):
+            x["stage"] = server["stage"]
+    return pre, post
 def quality_cell(p: str, arm: str) -> dict:
     w, pid = PLANS[p]["weights"], PLANS[p]["pid"]
     cid = f"wf2{p.lower()}-q-{arm}"
@@ -101,7 +124,8 @@ def quality_cell(p: str, arm: str) -> dict:
          "controls": controls("fp16 KV, context 32768 for every arm"), "assertions": asr,
          "acceptance": ["task_eval grades every task by its kind: the pass rate per kind and per arm is the task-quality measure",
                         "outputs.json is the input of spec_equivalence.py: direct is the reference, direct-ctl its reproducibility control, dflash2 the candidate"],
-         "workload": {"spec": ARMS[arm]["spec"], "drafter": ARMS[arm]["drafter"], "dflash2_weights": w if arm == "dflash2" else None, "kv": "fp16", "max_context": QUALITY_CTX, "max_running": 1, "tasks": GRADED_IDS},
+         "workload": {"spec": ARMS[arm]["spec"], "drafter": ARMS[arm]["drafter"], "dflash2_weights": w if arm == "dflash2" else None, "kv": "fp16", "max_context": QUALITY_CTX, "max_running": 1, "tasks": GRADED_IDS,
+                      "natural_windows_required": 3 if arm == "dflash2" else None, "forced_proposals": False},
          "preflight": {"output_tokens": "usage.completion_tokens", "eos": "stop_or_length", "evidence": [f"{RUNROOT}/{cid}/report.json", f"{RUNROOT}/{cid}/outputs.json"] + ([env["BASALT_QWEN4_PROPOSAL_LOG"]] if env else [])}}
     if env:
         c["isolated_home"] = f"{gcf.gs.RUN}/{cid}/home"
@@ -142,11 +166,11 @@ def items_for(idx: dict, label: str, classes=None) -> list[dict]:
     return sorted((e for e in idx.values() if e["label"] == label and e["k"] == 0 and e["scheduled"] and (classes is None or e["cls"] in classes)), key=lambda e: e["id"])
 def plan_cells(p: str) -> dict[str, list[dict]]:
     w = PLANS[p]["weights"]
-    idx = gcf.index()
+    idx = json.loads((ROOT / WL / "workloads.json").read_text())["items"]
     q = {a: quality_cell(p, a) for a in ARMS}
     stage_a = [precondition_cell(p)]
-    stage_a += [q[a] for a in ("direct", "direct-ctl", "mtp2", "dflash2")]
-    stage_a.append(gcf.repr_check_cell(q["dflash2"], PLANS[p]["pid"], w) | {"engine_key": w2e.KEY, "plan_id": PLANS[p]["pid"]})
+    qpre, qpost = loader_cells(q["dflash2"], p, gdg.CO_FIZZ_PROMPT_TOKENS)            # co-fizz is one of the graded tasks; its served prompt is 84 tokens (Campaign H H-02)
+    stage_a += [q[a] for a in ("direct", "direct-ctl", "mtp2")] + [qpre, q["dflash2"], qpost]
     stage_a.append(requests_cell(p))
     outs = lambda a: f"{RUNROOT}/{q[a]['id']}/outputs.json"          # noqa: E731
     prop = f"{RUNROOT}/{q['dflash2']['id']}/proposals.jsonl"
@@ -155,9 +179,8 @@ def plan_cells(p: str) -> dict[str, list[dict]]:
     for label in LABELS:
         items = items_for(idx, label)
         cells = {a: bench_cell(p, label, a, items, "D-A") for a in ARMS}
-        for a in ("direct", "direct-ctl", "mtp2", "dflash2"):
-            stage_a.append(cells[a])
-        stage_a.append(gcf.repr_check_cell(cells["dflash2"], PLANS[p]["pid"], w) | {"engine_key": w2e.KEY, "plan_id": PLANS[p]["pid"]})
+        bpre, bpost = loader_cells(cells["dflash2"], p, cells["dflash2"]["first_prompt_tokens"])
+        stage_a += [cells[a] for a in ("direct", "direct-ctl", "mtp2")] + [bpre, cells["dflash2"], bpost]
         b = lambda a: f"{RUNROOT}/{cells[a]['id']}/bench.json"      # noqa: E731
         eq = f"{RUNROOT}/wf2{p.lower()}-equiv-{label.lower()}/equiv.json"
         stage_a.append(equiv_cell(p, label.lower(), b("direct"), b("dflash2"), b("direct-ctl"), prop, eq))
@@ -169,8 +192,9 @@ def plan_cells(p: str) -> dict[str, list[dict]]:
                ["exit 0 only when every 8K and 32K equivalence verdict is `equivalent` and every 8K and 32K bench has valid counts, matched done lines and a clean server stop; exit 5 skips stage D3"],
                ["tools/wildfire/wildfire2_gates.py"])
     d3_items = items_for(idx, "128K", D3_CLASSES)
-    d3 = [gate] + [bench_cell(p, "128K", a, d3_items, "D3") for a in ("direct", "mtp2", "dflash2")]
-    d3.append(gcf.repr_check_cell(d3[-1], PLANS[p]["pid"], w) | {"engine_key": w2e.KEY, "plan_id": PLANS[p]["pid"]})
+    d3b = {a: bench_cell(p, "128K", a, d3_items, "D3") for a in ("direct", "mtp2", "dflash2")}
+    dpre, dpost = loader_cells(d3b["dflash2"], p, d3b["dflash2"]["first_prompt_tokens"])
+    d3 = [gate, d3b["direct"], d3b["mtp2"], dpre, d3b["dflash2"], dpost]
     d3 += [vram_cell(c) for c in d3 if c["mode"] == "serve"]
     return {"D-A": stage_a, "D3": d3}
 def validate(cs: list[dict]) -> list[str]:

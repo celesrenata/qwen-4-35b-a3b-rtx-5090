@@ -155,7 +155,7 @@ def engine_argv(cell: dict) -> tuple[list[str] | None, str]:
     a = cell.get("argv") or []
     if a and a[0].startswith("--"):
         return list(a), "serve" if "--serve" in a else "generate"
-    idx = next((i for i, x in enumerate(a) if isinstance(x, str) and cc.BIN_RE.match(x)), None)
+    idx = next((i for i, x in enumerate(a) if isinstance(x, str) and cc.BIN_RE.match(x) and not cc.names_a_binary_only(a, i)), None)
     if idx is None:
         return None, ""
     rest = a[idx + 1:]
@@ -379,6 +379,8 @@ def check_cells(cells: list[dict], encoder=None, slack: int | None = None, recor
     return errs
 # ---------------------------------------------------------------- Campaign H rules (engine UPGL; cells of the earlier campaigns carry none of these markers)
 INSTRUMENTATION_ENV = ("BASALT_QWEN4_SCHED_EVENTS", "BASALT_QWEN4_SCHED_CATEGORIES", "BASALT_QWEN4_DFLASH2_REASONS")
+INSTRUMENTED_ENGINES = ("UPGL", "UPW2")             # UPW2 = UPGL + patch 0019 (log-only proposal identities): it keeps every UPGL variable
+KV_CONFIG_AXES = {"campaign-g-configuration": "nvfp4"}   # a concurrency cell may leave fp16 only when it declares this axis (WILDFIRE II B2: Campaign G's nvfp4/16384), paired with an identical control
 FORCED_PROPOSAL_FLAGS = ("--spec-oracle", "--spec-corrupt")
 FORCED_PROPOSAL_ENV_RE = re.compile(r"ORACLE|CORRUPT|FORCE", re.I)
 MIN_NATURAL_WINDOWS = 3
@@ -396,9 +398,9 @@ def campaign_h_errors(cells: list[dict]) -> list[str]:
         env = c.get("env") or {}
         argv, mode = engine_argv(c)
         w = c.get("workload") or {}
-        if any(k in env for k in INSTRUMENTATION_ENV) and c.get("engine_key") != "UPGL":
-            errs.append(f"{cid}: scheduler-event / reasons variables are set on engine {c.get('engine_key')}: only the UPGL engine implements them")
-        if _is_dflash2_serve(c) and c.get("engine_key") == "UPGL":
+        if any(k in env for k in INSTRUMENTATION_ENV) and c.get("engine_key") not in INSTRUMENTED_ENGINES:
+            errs.append(f"{cid}: scheduler-event / reasons variables are set on engine {c.get('engine_key')}: only the UPGL engine implements them (UPW2 is UPGL + patch 0019)")
+        if _is_dflash2_serve(c) and c.get("engine_key") in INSTRUMENTED_ENGINES:
             bad = [f for f in FORCED_PROPOSAL_FLAGS if f in (argv or [])] + [k for k in env if FORCED_PROPOSAL_ENV_RE.search(k)]
             if bad:
                 errs.append(f"{cid}: forced or corrupted proposals ({', '.join(bad)}) are not evidence of natural drafting")
@@ -431,7 +433,7 @@ def campaign_h_errors(cells: list[dict]) -> list[str]:
                 errs.append(f"{cid}: --max-running {mr} < the highest level {max(levels or [0])}: sessions would queue, not overlap")
             if float(w.get("overlap_min") or 0) < OVERLAP_MIN:
                 errs.append(f"{cid}: decode-active overlap requirement {w.get('overlap_min')} < {OVERLAP_MIN}")
-            if w.get("kv") != "fp16" and c.get("plan") not in ("H-08",):
+            if w.get("kv") != "fp16" and c.get("plan") not in ("H-08",) and KV_CONFIG_AXES.get(w.get("config_axis")) != w.get("kv"):
                 errs.append(f"{cid}: matched concurrency cells use fp16 KV (declared {w.get('kv')})")
         if str(c.get("plan", "")).startswith("H-") and "--cuda-graph-trace=node" in (c.get("argv") or []) and (c.get("profiling_role") or {}).get("declared_label") != "diagnostic_only":
             errs.append(f"{cid}: a node-level graph trace is a separate enumeration pass and must be declared diagnostic_only before it runs (profiling_plan RECIPE graph_trace)")

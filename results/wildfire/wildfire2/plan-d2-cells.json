@@ -144,9 +144,11 @@
    "workload": {
     "dflash2_weights": null,
     "drafter": null,
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 32768,
     "max_running": 1,
+    "natural_windows_required": null,
     "spec": 0,
     "tasks": [
      "st-person",
@@ -249,9 +251,11 @@
    "workload": {
     "dflash2_weights": null,
     "drafter": null,
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 32768,
     "max_running": 1,
+    "natural_windows_required": null,
     "spec": 0,
     "tasks": [
      "st-person",
@@ -358,9 +362,11 @@
    "workload": {
     "dflash2_weights": null,
     "drafter": "mtp",
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 32768,
     "max_running": 1,
+    "natural_windows_required": null,
     "spec": 2,
     "tasks": [
      "st-person",
@@ -380,6 +386,50 @@
     ]
    },
    "worst_s": 460
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2-prov/prov.json",
+    "--cell",
+    "wf2d2-q-dflash2",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPW2}/bin/basalt",
+    "--expected-sha256",
+    "910e21da34e47a53aff17fce8e937176b95bbb1cb430596bbae41c147fd7955b",
+    "--prompt-tokens",
+    "84"
+   ],
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (910e21da...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 20,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D2",
+   "id": "wf2d2-q-dflash2-prov",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2-prov/prov.json"
+   ],
+   "plan": "D2",
+   "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "stage": "D-A",
+   "workload": {},
+   "worst_s": 60
   },
   {
    "acceptance": [
@@ -484,9 +534,11 @@
    "workload": {
     "dflash2_weights": "nvfp4",
     "drafter": "dflash2",
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 32768,
     "max_running": 1,
+    "natural_windows_required": 3,
     "spec": 8,
     "tasks": [
      "st-person",
@@ -514,21 +566,26 @@
    "argv": [
     "${FOXFIRE_PY}",
     "tools/wildfire/dflash2_repr_check.py",
-    "check",
-    "--stderr",
-    "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2/server.stderr",
-    "--also",
+    "serve-check",
+    "--stdout",
     "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2/server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2/home",
     "--want",
     "nvfp4",
-    "--engine",
-    "updf",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
     "--json",
     "${FOXFIRE_RUN_ROOT}/wf2d2-q-dflash2-repr/repr.json"
    ],
    "assertions": [
-    "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
-    "argv names --dflash2-weights nvfp4 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+    "`dflash2_repr_check.py serve-check --want nvfp4` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8` and `dispatch big=nvfp4 small=q8`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
    ],
    "engine_key": "UPW2",
    "est_s": 10,
@@ -545,6 +602,7 @@
    ],
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "stage": "D-A",
    "workload": {},
    "worst_s": 30
   },
@@ -640,7 +698,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "direct",
     "--label",
@@ -651,6 +709,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct/wf2d2-8k-direct.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -681,7 +741,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
    ],
    "comparison": true,
@@ -706,26 +766,36 @@
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-8K-0.json",
-    "results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-8K-0.json",
-    "results/wildfire/firebreak/workloads/reasoning-8K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
-    "results/wildfire/firebreak/workloads/structured_json-8K-0.json",
-    "results/wildfire/firebreak/workloads/tool_selection-8K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/multi_file_edit-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/reasoning-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/structured_json-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/tool_selection-8K-0.json"
    ],
    "kind": "spec-benchmark",
    "kv": "fp16",
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct/bench.server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D-A",
    "workload": {
     "dflash2_weights": null,
     "drafter": null,
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 8192,
     "max_running": 1,
@@ -738,13 +808,14 @@
      "structured_json-8K-0": 512,
      "tool_selection-8K-0": 128
     },
+    "natural_windows_required": null,
     "prompt_ids_sha256": {
      "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
      "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
      "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
      "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
      "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
-     "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+     "structured_json-8K-0": "7239749c2f54863723ef16b7b12d22ab3bb4d2333061a207ae04940725b73499",
      "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
     },
     "prompt_lookup": false,
@@ -754,7 +825,7 @@
      "novel_code-8K-0": 7668,
      "reasoning-8K-0": 7667,
      "repo_copy-8K-0": 7667,
-     "structured_json-8K-0": 7673,
+     "structured_json-8K-0": 7665,
      "tool_selection-8K-0": 7668
     },
     "requests": [
@@ -766,7 +837,8 @@
      "structured_json-8K-0",
      "tool_selection-8K-0"
     ],
-    "spec": 0
+    "spec": 0,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 230
   },
@@ -781,7 +853,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "direct-ctl",
     "--label",
@@ -792,6 +864,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct-ctl/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct-ctl/wf2d2-8k-direct-ctl.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct-ctl/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -822,7 +896,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
    ],
    "comparison": true,
@@ -847,26 +921,36 @@
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-8K-0.json",
-    "results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-8K-0.json",
-    "results/wildfire/firebreak/workloads/reasoning-8K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
-    "results/wildfire/firebreak/workloads/structured_json-8K-0.json",
-    "results/wildfire/firebreak/workloads/tool_selection-8K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/multi_file_edit-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/reasoning-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/structured_json-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/tool_selection-8K-0.json"
    ],
    "kind": "spec-benchmark",
    "kv": "fp16",
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct-ctl/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-direct-ctl/bench.server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D-A",
    "workload": {
     "dflash2_weights": null,
     "drafter": null,
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 8192,
     "max_running": 1,
@@ -879,13 +963,14 @@
      "structured_json-8K-0": 512,
      "tool_selection-8K-0": 128
     },
+    "natural_windows_required": null,
     "prompt_ids_sha256": {
      "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
      "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
      "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
      "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
      "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
-     "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+     "structured_json-8K-0": "7239749c2f54863723ef16b7b12d22ab3bb4d2333061a207ae04940725b73499",
      "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
     },
     "prompt_lookup": false,
@@ -895,7 +980,7 @@
      "novel_code-8K-0": 7668,
      "reasoning-8K-0": 7667,
      "repo_copy-8K-0": 7667,
-     "structured_json-8K-0": 7673,
+     "structured_json-8K-0": 7665,
      "tool_selection-8K-0": 7668
     },
     "requests": [
@@ -907,7 +992,8 @@
      "structured_json-8K-0",
      "tool_selection-8K-0"
     ],
-    "spec": 0
+    "spec": 0,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 230
   },
@@ -922,7 +1008,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "mtp2",
     "--label",
@@ -933,6 +1019,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-mtp2/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-mtp2/wf2d2-8k-mtp2.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-mtp2/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -967,7 +1055,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "largest W in the draft log <= 4"
    ],
    "comparison": true,
@@ -992,26 +1080,36 @@
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-8K-0.json",
-    "results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-8K-0.json",
-    "results/wildfire/firebreak/workloads/reasoning-8K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
-    "results/wildfire/firebreak/workloads/structured_json-8K-0.json",
-    "results/wildfire/firebreak/workloads/tool_selection-8K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/multi_file_edit-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/reasoning-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/structured_json-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/tool_selection-8K-0.json"
    ],
    "kind": "spec-benchmark",
    "kv": "fp16",
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-mtp2/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-mtp2/bench.server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D-A",
    "workload": {
     "dflash2_weights": null,
     "drafter": "mtp",
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 8192,
     "max_running": 1,
@@ -1024,13 +1122,14 @@
      "structured_json-8K-0": 512,
      "tool_selection-8K-0": 128
     },
+    "natural_windows_required": null,
     "prompt_ids_sha256": {
      "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
      "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
      "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
      "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
      "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
-     "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+     "structured_json-8K-0": "7239749c2f54863723ef16b7b12d22ab3bb4d2333061a207ae04940725b73499",
      "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
     },
     "prompt_lookup": true,
@@ -1040,7 +1139,7 @@
      "novel_code-8K-0": 7668,
      "reasoning-8K-0": 7667,
      "repo_copy-8K-0": 7667,
-     "structured_json-8K-0": 7673,
+     "structured_json-8K-0": 7665,
      "tool_selection-8K-0": 7668
     },
     "requests": [
@@ -1052,9 +1151,54 @@
      "structured_json-8K-0",
      "tool_selection-8K-0"
     ],
-    "spec": 2
+    "spec": 2,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 230
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2-prov/prov.json",
+    "--cell",
+    "wf2d2-8k-dflash2",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPW2}/bin/basalt",
+    "--expected-sha256",
+    "910e21da34e47a53aff17fce8e937176b95bbb1cb430596bbae41c147fd7955b",
+    "--prompt-tokens",
+    "7661"
+   ],
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (910e21da...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 20,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D2",
+   "id": "wf2d2-8k-dflash2-prov",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2-prov/prov.json"
+   ],
+   "plan": "D2",
+   "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "stage": "D-A",
+   "workload": {},
+   "worst_s": 60
   },
   {
    "acceptance": [
@@ -1067,7 +1211,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "dflash2-nvfp4",
     "--label",
@@ -1078,6 +1222,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/wf2d2-8k-dflash2.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -1116,7 +1262,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "no prompt-lookup window (`--suffix-draft 0`): the third column of every draft-log window is 0",
     "largest W in the draft log <= 8",
     "the engine log names `requested=nvfp4 loaded=nvfp4` (the step wf2d2-8k-dflash2-repr)"
@@ -1133,36 +1279,56 @@
     "prefill_chunking": "--prefill 256 on every arm of a comparison"
    },
    "engine_key": "UPW2",
-   "env": {},
+   "env": {
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/proposals.jsonl",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
    "est_s": 115,
    "evidence_class": "qualified performance",
    "feat": "FOXFIRE-WILDFIRE2-D2",
+   "first_prompt_tokens": 7661,
    "id": "wf2d2-8k-dflash2",
    "inputs": [
     "tools/wildfire/spec_bench_client.py",
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-8K-0.json",
-    "results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-8K-0.json",
-    "results/wildfire/firebreak/workloads/reasoning-8K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
-    "results/wildfire/firebreak/workloads/structured_json-8K-0.json",
-    "results/wildfire/firebreak/workloads/tool_selection-8K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/multi_file_edit-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/reasoning-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/structured_json-8K-0.json",
+    "results/wildfire/gridlock/workloads-v2/tool_selection-8K-0.json"
    ],
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/home",
    "kind": "spec-benchmark",
    "kv": "fp16",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/home/.cache"
+   ],
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/bench.server.stdout",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/proposals.jsonl"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D-A",
    "workload": {
     "dflash2_weights": "nvfp4",
     "drafter": "dflash2",
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 8192,
     "max_running": 1,
@@ -1175,13 +1341,14 @@
      "structured_json-8K-0": 512,
      "tool_selection-8K-0": 128
     },
+    "natural_windows_required": 3,
     "prompt_ids_sha256": {
      "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
      "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
      "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
      "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
      "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
-     "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+     "structured_json-8K-0": "7239749c2f54863723ef16b7b12d22ab3bb4d2333061a207ae04940725b73499",
      "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
     },
     "prompt_lookup": false,
@@ -1191,7 +1358,7 @@
      "novel_code-8K-0": 7668,
      "reasoning-8K-0": 7667,
      "repo_copy-8K-0": 7667,
-     "structured_json-8K-0": 7673,
+     "structured_json-8K-0": 7665,
      "tool_selection-8K-0": 7668
     },
     "requests": [
@@ -1203,7 +1370,8 @@
      "structured_json-8K-0",
      "tool_selection-8K-0"
     ],
-    "spec": 8
+    "spec": 8,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 230
   },
@@ -1214,21 +1382,26 @@
    "argv": [
     "${FOXFIRE_PY}",
     "tools/wildfire/dflash2_repr_check.py",
-    "check",
-    "--stderr",
-    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/bench.server.stderr",
-    "--also",
+    "serve-check",
+    "--stdout",
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/bench.server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/home",
     "--want",
     "nvfp4",
-    "--engine",
-    "updf",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
     "--json",
     "${FOXFIRE_RUN_ROOT}/wf2d2-8k-dflash2-repr/repr.json"
    ],
    "assertions": [
-    "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
-    "argv names --dflash2-weights nvfp4 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+    "`dflash2_repr_check.py serve-check --want nvfp4` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8` and `dispatch big=nvfp4 small=q8`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
    ],
    "engine_key": "UPW2",
    "est_s": 10,
@@ -1245,6 +1418,7 @@
    ],
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "stage": "D-A",
    "workload": {},
    "worst_s": 30
   },
@@ -1300,7 +1474,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "direct",
     "--label",
@@ -1311,6 +1485,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct/wf2d2-32k-direct.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -1341,7 +1517,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
    ],
    "comparison": true,
@@ -1366,26 +1542,36 @@
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
-    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
-    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
-    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
-    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/multi_file_edit-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/reasoning-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/structured_json-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/tool_selection-32K-0.json"
    ],
    "kind": "spec-benchmark",
    "kv": "fp16",
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct/bench.server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D-A",
    "workload": {
     "dflash2_weights": null,
     "drafter": null,
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 32768,
     "max_running": 1,
@@ -1398,6 +1584,7 @@
      "structured_json-32K-0": 512,
      "tool_selection-32K-0": 128
     },
+    "natural_windows_required": null,
     "prompt_ids_sha256": {
      "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
      "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
@@ -1426,7 +1613,8 @@
      "structured_json-32K-0",
      "tool_selection-32K-0"
     ],
-    "spec": 0
+    "spec": 0,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 410
   },
@@ -1441,7 +1629,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "direct-ctl",
     "--label",
@@ -1452,6 +1640,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct-ctl/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct-ctl/wf2d2-32k-direct-ctl.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct-ctl/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -1482,7 +1672,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
    ],
    "comparison": true,
@@ -1507,26 +1697,36 @@
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
-    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
-    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
-    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
-    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/multi_file_edit-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/reasoning-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/structured_json-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/tool_selection-32K-0.json"
    ],
    "kind": "spec-benchmark",
    "kv": "fp16",
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct-ctl/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-direct-ctl/bench.server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D-A",
    "workload": {
     "dflash2_weights": null,
     "drafter": null,
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 32768,
     "max_running": 1,
@@ -1539,6 +1739,7 @@
      "structured_json-32K-0": 512,
      "tool_selection-32K-0": 128
     },
+    "natural_windows_required": null,
     "prompt_ids_sha256": {
      "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
      "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
@@ -1567,7 +1768,8 @@
      "structured_json-32K-0",
      "tool_selection-32K-0"
     ],
-    "spec": 0
+    "spec": 0,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 410
   },
@@ -1582,7 +1784,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "mtp2",
     "--label",
@@ -1593,6 +1795,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-mtp2/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-mtp2/wf2d2-32k-mtp2.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-mtp2/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -1627,7 +1831,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "largest W in the draft log <= 4"
    ],
    "comparison": true,
@@ -1652,26 +1856,36 @@
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
-    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
-    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
-    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
-    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/multi_file_edit-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/reasoning-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/structured_json-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/tool_selection-32K-0.json"
    ],
    "kind": "spec-benchmark",
    "kv": "fp16",
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-mtp2/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-mtp2/bench.server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D-A",
    "workload": {
     "dflash2_weights": null,
     "drafter": "mtp",
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 32768,
     "max_running": 1,
@@ -1684,6 +1898,7 @@
      "structured_json-32K-0": 512,
      "tool_selection-32K-0": 128
     },
+    "natural_windows_required": null,
     "prompt_ids_sha256": {
      "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
      "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
@@ -1712,9 +1927,54 @@
      "structured_json-32K-0",
      "tool_selection-32K-0"
     ],
-    "spec": 2
+    "spec": 2,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 410
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2-prov/prov.json",
+    "--cell",
+    "wf2d2-32k-dflash2",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPW2}/bin/basalt",
+    "--expected-sha256",
+    "910e21da34e47a53aff17fce8e937176b95bbb1cb430596bbae41c147fd7955b",
+    "--prompt-tokens",
+    "32238"
+   ],
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (910e21da...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 20,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D2",
+   "id": "wf2d2-32k-dflash2-prov",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2-prov/prov.json"
+   ],
+   "plan": "D2",
+   "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "stage": "D-A",
+   "workload": {},
+   "worst_s": 60
   },
   {
    "acceptance": [
@@ -1727,7 +1987,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "dflash2-nvfp4",
     "--label",
@@ -1738,6 +1998,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/wf2d2-32k-dflash2.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -1776,7 +2038,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "no prompt-lookup window (`--suffix-draft 0`): the third column of every draft-log window is 0",
     "largest W in the draft log <= 8",
     "the engine log names `requested=nvfp4 loaded=nvfp4` (the step wf2d2-32k-dflash2-repr)"
@@ -1793,36 +2055,56 @@
     "prefill_chunking": "--prefill 256 on every arm of a comparison"
    },
    "engine_key": "UPW2",
-   "env": {},
+   "env": {
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/proposals.jsonl",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
    "est_s": 205,
    "evidence_class": "qualified performance",
    "feat": "FOXFIRE-WILDFIRE2-D2",
+   "first_prompt_tokens": 32238,
    "id": "wf2d2-32k-dflash2",
    "inputs": [
     "tools/wildfire/spec_bench_client.py",
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
-    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
-    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
-    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
-    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/multi_file_edit-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/reasoning-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/structured_json-32K-0.json",
+    "results/wildfire/gridlock/workloads-v2/tool_selection-32K-0.json"
    ],
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/home",
    "kind": "spec-benchmark",
    "kv": "fp16",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/home/.cache"
+   ],
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/bench.server.stdout",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/proposals.jsonl"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D-A",
    "workload": {
     "dflash2_weights": "nvfp4",
     "drafter": "dflash2",
+    "forced_proposals": false,
     "kv": "fp16",
     "max_context": 32768,
     "max_running": 1,
@@ -1835,6 +2117,7 @@
      "structured_json-32K-0": 512,
      "tool_selection-32K-0": 128
     },
+    "natural_windows_required": 3,
     "prompt_ids_sha256": {
      "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
      "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
@@ -1863,7 +2146,8 @@
      "structured_json-32K-0",
      "tool_selection-32K-0"
     ],
-    "spec": 8
+    "spec": 8,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 410
   },
@@ -1874,21 +2158,26 @@
    "argv": [
     "${FOXFIRE_PY}",
     "tools/wildfire/dflash2_repr_check.py",
-    "check",
-    "--stderr",
-    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/bench.server.stderr",
-    "--also",
+    "serve-check",
+    "--stdout",
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/bench.server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/home",
     "--want",
     "nvfp4",
-    "--engine",
-    "updf",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
     "--json",
     "${FOXFIRE_RUN_ROOT}/wf2d2-32k-dflash2-repr/repr.json"
    ],
    "assertions": [
-    "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
-    "argv names --dflash2-weights nvfp4 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+    "`dflash2_repr_check.py serve-check --want nvfp4` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8` and `dispatch big=nvfp4 small=q8`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
    ],
    "engine_key": "UPW2",
    "est_s": 10,
@@ -1905,6 +2194,7 @@
    ],
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "stage": "D-A",
    "workload": {},
    "worst_s": 30
   },
@@ -2433,7 +2723,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "direct",
     "--label",
@@ -2444,6 +2734,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-direct/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-direct/wf2d2-128k-direct.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-direct/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -2474,7 +2766,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
    ],
    "comparison": true,
@@ -2499,22 +2791,32 @@
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-128K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-128K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-128K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-128K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-128K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-128K-0.json"
    ],
    "kind": "spec-benchmark",
    "kv": "nvfp4",
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-direct/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-direct/bench.server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D3",
    "workload": {
     "dflash2_weights": null,
     "drafter": null,
+    "forced_proposals": false,
     "kv": "nvfp4",
     "max_context": 131072,
     "max_running": 1,
@@ -2523,15 +2825,16 @@
      "novel_code-128K-0": 512,
      "repo_copy-128K-0": 512
     },
+    "natural_windows_required": null,
     "prompt_ids_sha256": {
      "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
-     "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+     "novel_code-128K-0": "fc64ccb5c22a781131be70654efead61d17fbb6a5c27bcdd9f88cd0e5ff5edba",
      "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
     },
     "prompt_lookup": false,
     "prompt_tokens": {
      "debugging-128K-0": 130528,
-     "novel_code-128K-0": 130559,
+     "novel_code-128K-0": 130546,
      "repo_copy-128K-0": 130535
     },
     "requests": [
@@ -2539,7 +2842,8 @@
      "novel_code-128K-0",
      "repo_copy-128K-0"
     ],
-    "spec": 0
+    "spec": 0,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 520
   },
@@ -2554,7 +2858,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "mtp2",
     "--label",
@@ -2565,6 +2869,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-mtp2/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-mtp2/wf2d2-128k-mtp2.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-mtp2/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -2599,7 +2905,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "largest W in the draft log <= 4"
    ],
    "comparison": true,
@@ -2624,22 +2930,32 @@
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-128K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-128K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-128K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-128K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-128K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-128K-0.json"
    ],
    "kind": "spec-benchmark",
    "kv": "nvfp4",
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-mtp2/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-mtp2/bench.server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D3",
    "workload": {
     "dflash2_weights": null,
     "drafter": "mtp",
+    "forced_proposals": false,
     "kv": "nvfp4",
     "max_context": 131072,
     "max_running": 1,
@@ -2648,15 +2964,16 @@
      "novel_code-128K-0": 512,
      "repo_copy-128K-0": 512
     },
+    "natural_windows_required": null,
     "prompt_ids_sha256": {
      "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
-     "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+     "novel_code-128K-0": "fc64ccb5c22a781131be70654efead61d17fbb6a5c27bcdd9f88cd0e5ff5edba",
      "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
     },
     "prompt_lookup": true,
     "prompt_tokens": {
      "debugging-128K-0": 130528,
-     "novel_code-128K-0": 130559,
+     "novel_code-128K-0": 130546,
      "repo_copy-128K-0": 130535
     },
     "requests": [
@@ -2664,9 +2981,54 @@
      "novel_code-128K-0",
      "repo_copy-128K-0"
     ],
-    "spec": 2
+    "spec": 2,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 520
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2-prov/prov.json",
+    "--cell",
+    "wf2d2-128k-dflash2",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPW2}/bin/basalt",
+    "--expected-sha256",
+    "910e21da34e47a53aff17fce8e937176b95bbb1cb430596bbae41c147fd7955b",
+    "--prompt-tokens",
+    "130528"
+   ],
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (910e21da...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 20,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D2",
+   "id": "wf2d2-128k-dflash2-prov",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2-prov/prov.json"
+   ],
+   "plan": "D2",
+   "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "stage": "D3",
+   "workload": {},
+   "worst_s": 60
   },
   {
    "acceptance": [
@@ -2679,7 +3041,7 @@
     "--base-url",
     "http://127.0.0.1:18190",
     "--workloads",
-    "results/wildfire/firebreak/workloads",
+    "results/wildfire/gridlock/workloads-v2",
     "--arm",
     "dflash2-nvfp4",
     "--label",
@@ -2690,6 +3052,8 @@
     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/bench.json",
     "--draft-log",
     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/wf2d2-128k-dflash2.draft.log",
+    "--done-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/bench.server.stdout",
     "--",
     "${FOXFIRE_ENGINE_BIN_UPW2}",
     "serve",
@@ -2728,7 +3092,7 @@
     "server healthy, SIGINT exit 0 (server_stop in bench.json)",
     "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
     "workload identity valid for every request; done_matched true for every request",
-    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no scheduler-event, reasons or expert-counter variable in the environment; the DFlash2 arm sets only its isolated HOME and the log-only proposal log (one JSON line per window, the record kind --draft-log already writes in every speculative arm)",
     "no prompt-lookup window (`--suffix-draft 0`): the third column of every draft-log window is 0",
     "largest W in the draft log <= 8",
     "the engine log names `requested=nvfp4 loaded=nvfp4` (the step wf2d2-128k-dflash2-repr)"
@@ -2745,32 +3109,52 @@
     "prefill_chunking": "--prefill 256 on every arm of a comparison"
    },
    "engine_key": "UPW2",
-   "env": {},
+   "env": {
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/proposals.jsonl",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
    "est_s": 260,
    "evidence_class": "qualified performance",
    "feat": "FOXFIRE-WILDFIRE2-D2",
+   "first_prompt_tokens": 130528,
    "id": "wf2d2-128k-dflash2",
    "inputs": [
     "tools/wildfire/spec_bench_client.py",
     "tools/wildfire/gen_spec_workloads.py",
     "tools/wildfire/spec_counters.py",
     "tools/wildfire/throughput_accounting.py",
-    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/wildfire/gridlock/workloads-v2/workloads.json",
     "results/firstlight/expert-profile-qwen4exp-40x256.prof",
-    "results/wildfire/firebreak/workloads/debugging-128K-0.json",
-    "results/wildfire/firebreak/workloads/novel_code-128K-0.json",
-    "results/wildfire/firebreak/workloads/repo_copy-128K-0.json"
+    "results/wildfire/gridlock/workloads-v2/debugging-128K-0.json",
+    "results/wildfire/gridlock/workloads-v2/novel_code-128K-0.json",
+    "results/wildfire/gridlock/workloads-v2/repo_copy-128K-0.json"
    ],
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/home",
    "kind": "spec-benchmark",
    "kv": "nvfp4",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/home/.cache"
+   ],
    "mode": "serve",
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/bench.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/bench.server.stdout",
+     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/proposals.jsonl"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
    "server_log": "${RUN}/bench.server",
    "stage": "D3",
    "workload": {
     "dflash2_weights": "nvfp4",
     "drafter": "dflash2",
+    "forced_proposals": false,
     "kv": "nvfp4",
     "max_context": 131072,
     "max_running": 1,
@@ -2779,15 +3163,16 @@
      "novel_code-128K-0": 512,
      "repo_copy-128K-0": 512
     },
+    "natural_windows_required": 3,
     "prompt_ids_sha256": {
      "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
-     "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+     "novel_code-128K-0": "fc64ccb5c22a781131be70654efead61d17fbb6a5c27bcdd9f88cd0e5ff5edba",
      "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
     },
     "prompt_lookup": false,
     "prompt_tokens": {
      "debugging-128K-0": 130528,
-     "novel_code-128K-0": 130559,
+     "novel_code-128K-0": 130546,
      "repo_copy-128K-0": 130535
     },
     "requests": [
@@ -2795,7 +3180,8 @@
      "novel_code-128K-0",
      "repo_copy-128K-0"
     ],
-    "spec": 8
+    "spec": 8,
+    "workloads": "results/wildfire/gridlock/workloads-v2"
    },
    "worst_s": 520
   },
@@ -2806,21 +3192,26 @@
    "argv": [
     "${FOXFIRE_PY}",
     "tools/wildfire/dflash2_repr_check.py",
-    "check",
-    "--stderr",
-    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/bench.server.stderr",
-    "--also",
+    "serve-check",
+    "--stdout",
     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/bench.server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/home",
     "--want",
     "nvfp4",
-    "--engine",
-    "updf",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
     "--json",
     "${FOXFIRE_RUN_ROOT}/wf2d2-128k-dflash2-repr/repr.json"
    ],
    "assertions": [
-    "stderr: `dflash2_repr_check.py check --engine updf --want nvfp4` exits 0: 'dflash2: weights requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8' and 'dflash2: dispatch big=nvfp4 small=q8 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
-    "argv names --dflash2-weights nvfp4 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+    "`dflash2_repr_check.py serve-check --want nvfp4` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=nvfp4 loaded=nvfp4 big=nvfp4 small=q8` and `dispatch big=nvfp4 small=q8`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
    ],
    "engine_key": "UPW2",
    "est_s": 10,
@@ -2837,6 +3228,7 @@
    ],
    "plan": "D2",
    "plan_id": "wf2-d2-dflash2-nvfp4-v1",
+   "stage": "D3",
    "workload": {},
    "worst_s": 30
   },
@@ -2977,12 +3369,13 @@
  "schema": 1,
  "stages": {
   "D-A": {
-   "budget_s": 4200,
+   "budget_s": 4500,
    "cells": [
     "wf2d2-precondition",
     "wf2d2-q-direct",
     "wf2d2-q-direct-ctl",
     "wf2d2-q-mtp2",
+    "wf2d2-q-dflash2-prov",
     "wf2d2-q-dflash2",
     "wf2d2-q-dflash2-repr",
     "wf2d2-requests",
@@ -2990,12 +3383,14 @@
     "wf2d2-8k-direct",
     "wf2d2-8k-direct-ctl",
     "wf2d2-8k-mtp2",
+    "wf2d2-8k-dflash2-prov",
     "wf2d2-8k-dflash2",
     "wf2d2-8k-dflash2-repr",
     "wf2d2-equiv-8k",
     "wf2d2-32k-direct",
     "wf2d2-32k-direct-ctl",
     "wf2d2-32k-mtp2",
+    "wf2d2-32k-dflash2-prov",
     "wf2d2-32k-dflash2",
     "wf2d2-32k-dflash2-repr",
     "wf2d2-equiv-32k",
@@ -3012,7 +3407,7 @@
     "wf2d2-32k-mtp2-vram",
     "wf2d2-32k-dflash2-vram"
    ],
-   "est_s": 2400,
+   "est_s": 2460,
    "optional": false
   },
   "D3": {
@@ -3021,13 +3416,14 @@
     "wf2d2-d3-gate",
     "wf2d2-128k-direct",
     "wf2d2-128k-mtp2",
+    "wf2d2-128k-dflash2-prov",
     "wf2d2-128k-dflash2",
     "wf2d2-128k-dflash2-repr",
     "wf2d2-128k-direct-vram",
     "wf2d2-128k-mtp2-vram",
     "wf2d2-128k-dflash2-vram"
    ],
-   "est_s": 830,
+   "est_s": 850,
    "optional": true
   }
  },

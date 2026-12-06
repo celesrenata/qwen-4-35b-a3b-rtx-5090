@@ -71,7 +71,8 @@ def test_each_plan_carries_its_own_matched_arms_at_8k_and_32k(plan_d):
         assert flag(server_argv(arms["dflash2"]), "--suffix-draft") == "0"
         base = [x for x in server_argv(arms["direct"]) if x not in ("--spec", "0")]
         for a, c in arms.items():
-            assert c["env"] == {} and c["engine_key"] == "UPW2" and c["workload"]["requests"] == arms["direct"]["workload"]["requests"]
+            env_ok = c["env"] == {} if a != "dflash2" else set(c["env"]) == {"HOME", "XDG_CACHE_HOME", "BASALT_QWEN4_PROPOSAL_LOG"}      # isolated HOME + log-only proposal log for the loader check
+            assert env_ok and c["engine_key"] == "UPW2" and c["workload"]["requests"] == arms["direct"]["workload"]["requests"]
             assert flag(server_argv(c), "--max-context") == flag(server_argv(arms["direct"]), "--max-context") and flag(server_argv(c), "--kv") == flag(server_argv(arms["direct"]), "--kv")
         classes = {r.rsplit("-", 2)[0] for r in arms["direct"]["workload"]["requests"]}
         assert classes == {"novel_code", "multi_file_edit", "debugging", "tool_selection", "structured_json", "reasoning", "repo_copy"}
