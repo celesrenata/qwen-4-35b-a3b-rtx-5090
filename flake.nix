@@ -110,6 +110,21 @@
       });
       # OVERDRIVE FEAT-003 GHOSTWIRE: control series + 0005 (prefill cpu_download after cpu_select, only when n_cpu > 0); no flag or env, a source change
       engineGhostwire = mk { patches = seriesPatches ./patches/basalt/series.ghostwire; pname = "basalt-qwen4-ghostwire-candidate"; };
+      # PHOENIX FEAT-001 UP07-R0D: Basalt a8c99e07 (main, 2026-12-06 20:16Z, after the 0.7.0 release v0.7.0 = bf55f01d) against our existing R0/R0D old-form packs (no
+      # conversion). Selected in docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md: it contains 97c10413 (hc-read scratch overlap, #1540) and 40c4079b, c4beef52. A new
+      # source and new outputs only: no existing output, series file or mk default changes. Compile-only; never run on a GPU here.
+      upstreamSrc07 = builtins.fetchTree {
+        type = "github"; owner = "jesdga95"; repo = "basalt"; rev = "a8c99e072946458da9744423202cb2d3795cefa9";
+        narHash = "sha256-um9H1mL46Pj+pjZUmuxo+wwX+FZ0noPxUZJALoz1Nv4=";
+      };
+      up07Series = seriesPatches ./patches/basalt/series.up07-r0d;
+      engineUp07R0d = mk { src = upstreamSrc07; patches = up07Series; pname = "basalt-qwen4-up07-r0d"; version = "0.7.0"; jobs = fastJobs; };
+      engineUp07R0d135 = mk { cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc07; patches = up07Series; pname = "basalt-qwen4-up07-r0d-cuda135"; version = "0.7.0"; jobs = fastJobs; };
+      # upstream's pdl_order test cannot find python3 and cuobjdump in the sandbox (Not Run, first build failed on it); the same audit runs with python3, cuobjdump and nvdisasm (cuobjdump -sass needs nvdisasm on PATH)
+engineUp07R0dCpuTests = mk {
+        src = upstreamSrc07; patches = up07Series; withTests = true; pname = "basalt-qwen4-up07-r0d-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
+        extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
+      };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -148,6 +163,9 @@
         basalt-upstream-wildfire2-cpu-tests = engineUpstreamWildfire2CpuTests;
         basalt-expert-e2e = engineExpertE2e;
         basalt-ghostwire-candidate = engineGhostwire;
+        basalt-up07-r0d = engineUp07R0d;
+        basalt-up07-r0d-cuda135 = engineUp07R0d135;
+        basalt-up07-r0d-cpu-tests = engineUp07R0dCpuTests;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
           pname = "fp4-microbench"; version = "1";

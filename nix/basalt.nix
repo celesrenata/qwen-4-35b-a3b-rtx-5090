@@ -1,11 +1,12 @@
 # Basalt (jesdga95/basalt, MIT) built for the qwen4exp model only (Qwen4-35B-A3B runs on the Flash-Next engine), sm_120.
 # Modelled on inkling-2-mini-rtx-5090/nix/basalt.nix. The build runs in the nix sandbox, which has no /dev/nvidia*:
 # it touches no GPU. `withTests` builds the parity programs (shipped, never run by the build).
-{ lib, stdenv, cmake, ninja, cuda, src, patches ? [ ], withTests ? false, pname ? "basalt-qwen4", jobs ? 8 }:
+{ lib, stdenv, cmake, ninja, cuda, src, patches ? [ ], withTests ? false, pname ? "basalt-qwen4", jobs ? 8, version ? "0.6.2"
+, extraNativeBuildInputs ? [ ], ctestExclude ? "platform_cpu_test|model_layering", pdlOrderCuobjdump ? null }:
 stdenv.mkDerivation {
   inherit pname src patches;
-  version = "0.6.2"; # CMakeLists.txt project() at the pinned rev
-  nativeBuildInputs = [ cmake ninja cuda.cuda_nvcc ];
+  inherit version; # CMakeLists.txt project() at the pinned rev (default 0.6.2; PHOENIX UP07 passes its own through mk)
+  nativeBuildInputs = [ cmake ninja cuda.cuda_nvcc ] ++ extraNativeBuildInputs;
   # libcublas: tools/vision links CUDA::cublas (Inkling's build hit a configure error without it)
   buildInputs = [ cuda.cuda_cudart (lib.getOutput "static" cuda.cuda_cudart) cuda.libcublas ];
   cmakeFlags = [
@@ -25,7 +26,11 @@ stdenv.mkDerivation {
   doCheck = withTests;
   checkPhase = ''
     runHook preCheck
-    ctest -L cpu -E '^(platform_cpu_test|model_layering)$' --output-on-failure -j1
+    ctest -L cpu -E '^(${ctestExclude})$' --output-on-failure -j1${lib.optionalString (pdlOrderCuobjdump != null) ("\n" + ''
+      # PHOENIX UP07: upstream's pdl_order test (CMakeLists.txt) needs python3 and cuobjdump next to nvcc, which the sandbox lacks;
+      # run the same audit (the SASS of the three kernel targets against tools/pdl_order.allow, no GPU) with the cuobjdump package
+      python3 "$NIX_BUILD_TOP/$sourceRoot/tools/check_pdl_order.py" --cuobjdump ${pdlOrderCuobjdump}/bin/cuobjdump \
+        CMakeFiles/kernels.dir CMakeFiles/kernels_tile.dir CMakeFiles/model_qwen4exp_kernels.dir'')}
     runHook postCheck
   '';
   # basalt_ship_to_bin puts the executables in <source>/bin; the engine finds data/ and sibling programs relative to bin/.
