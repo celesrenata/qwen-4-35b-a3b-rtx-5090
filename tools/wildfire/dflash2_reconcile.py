@@ -19,7 +19,18 @@ max_new, the server appends its wrap-up tokens to the prompt, a second pass cont
 completion_tokens) but are prefilled, not decoded in a window, so no window record has them; (2) the window that ends a pass keeps only the picks it sent, but the log wrote all `accepted+1`
 picks, and the dropped picks are derived again by the next pass, so they are logged twice; (3) the last window of a request is cut the same way by EOS or the token budget. Per request:
   delivered = sum(emitted) + injected, emitted = sum(committed) - pass_cut - end_cut, injected = (anchor position of the next pass) - (last window position + rows kept).
-With engine identities (BASALT_QWEN4_PROPOSAL_IDS=1, patch 0019) every term is recorded and the identity is exact. A log without them (`legacy`) can only be segmented from position and anchor
+With engine identities (BASALT_QWEN4_PROPOSAL_IDS=1, patch 0019) every term is recorded and the identity is exact.
+Reconciler version 3 (FOXFIRE FLIGHTCHECK; the version-2 verdict of WILDFIRE II Plan C, `wf2c-requests` rc 1, stays on record unedited): the engine's real lifecycle has two SUB-PASSES per logical pass.
+  Logical pass  = (req, pass). It has exactly one `pass_begin`.
+  prefill sub-pass  the mini-pass: one window (T=1, entry=true, ends=true, no proposals: the first sampled token) closed by `pass_end` with batch=false (produced 1, windows 1, offered 0).
+  decode sub-pass   the batch pass: its first window is the decode entry (T=1, entry=true, no proposals), the last window has ends=true, closed by `pass_end` with batch=true. That event
+                    counts the whole logical pass in `produced` (prefill token included), its decode windows in `windows`, and its proposals in `offered`/`accepted`.
+                    Absent only when the request ended at the prefill token (the logical pass is the request's last).
+  Windows belong to the sub-pass by file order: before the batch=false `pass_end` -> prefill, after it -> decode. Window decisions exist for every window except the prefill windows
+  (191 windows - 5 prefill = 186 in Plan C); a direct-decode fallback window is a non-entry decode window with no proposals (fallback=true). Thinking-budget transitions: the next logical
+  pass anchors at (end of the previous pass + the server's injected wrap-up tokens); injected tokens are delivered but not decoded. The last window of a request is cut by EOS
+  (finish stop) or the output budget (finish length); the last window of a non-final pass by the thinking budget.
+A log whose pass_end events are all batch=false (the version-2 shape of the H-02 reconstruction) keeps the version-2 reading (`lifecycle: single_pass`). A log without them (`legacy`) can only be segmented from position and anchor
 continuity; it never passes the gate, and the thinking-budget line of the server log is used to derive the cut of a budget-ended pass."""
 from __future__ import annotations
 import argparse
@@ -30,6 +41,7 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import spec_counters as sc  # noqa: E402
+RECONCILE_VERSION = 3
 
 
 def parse_windows(text: str) -> list[dict]:
@@ -116,6 +128,7 @@ def split_records(text: str) -> tuple[list[dict], list[dict], list[str]]:
         except ValueError:
             bad.append(line[:80])
             continue
+        r["_ix"] = len(wins) + len(evs) + len(bad)             # position in the file: the sub-pass of a window is decided by file order
         (evs if "ev" in r else wins).append(r)
     return wins, evs, bad
 def _kept(w: dict) -> int:
@@ -201,7 +214,8 @@ def _finish_request(label: str, passes: list[dict], usage: dict | None, server_t
             "delivered_client": delivered, "delivered_server": server_tg, "offered": offered, "accepted": accepted, "accepted_kept": sum(x["accepted_kept"] for x in passes),
             "acceptance": (accepted / offered) if offered else None, "direct_decode_fallback_windows": sum(x["fallback_windows"] for x in passes),
             "entry_windows": sum(x["entry_windows"] for x in passes), "attribution": assumption or "recorded", "issues": issues, "pass": not issues}
-def _global_checks(wins: list[dict], evs: list[dict], bad: list[str], reasons: str | None) -> tuple[dict, list[str]]:
+def _global_checks(wins: list[dict], evs: list[dict], bad: list[str], reasons: str | None, subs: dict | None = None) -> tuple[dict, list[str]]:
+    """Log-wide checks. `subs` (window id -> "prefill"|"decode", from _assign_sub) selects the version-3 reading of the window-decision count."""
     why: list[str] = []
     ids = [w["window"] for w in wins]
     dup = len(ids) - len(set(ids))
@@ -216,16 +230,134 @@ def _global_checks(wins: list[dict], evs: list[dict], bad: list[str], reasons: s
         why.append(f"{missing} window id(s) missing between the first and the last: skipped records")
     if out_of_order:
         why.append(f"{out_of_order} window id(s) not increasing in file order")
+    if subs is not None:
+        g["prefill_windows"] = sum(1 for w in wins if subs.get(w["window"]) == "prefill")
+        g["decode_windows"] = sum(1 for w in wins if subs.get(w["window"]) == "decode")
     if reasons is not None:
         dec = [json.loads(x) for x in reasons.splitlines() if x.strip()]
+        kinds: dict = {}
+        for d in dec:
+            kinds[d.get("ev")] = kinds.get(d.get("ev"), 0) + 1
         dec = [d for d in dec if d.get("ev") == "window_decision"]
-        entries = sum(1 for w in wins if w.get("entry")) if _is_v2(wins) else None
         g["window_decision_records"] = len(dec)
-        if entries is not None:
-            g["windows_without_decision_expected"] = entries
-            if len(wins) - len(dec) != entries:
-                why.append(f"{len(dec)} window_decision records for {len(wins)} windows with {entries} entry windows: expected {len(wins) - entries}")
+        g["reasons_events"] = kinds
+        if subs is not None:
+            g["windows_without_decision_expected"] = g["prefill_windows"]
+            if len(dec) != len(wins) - g["prefill_windows"]:
+                why.append(f"{len(dec)} window_decision records for {len(wins)} windows with {g['prefill_windows']} prefill windows: expected {len(wins) - g['prefill_windows']} (every window but the prefill mini-pass windows)")
+        else:
+            entries = sum(1 for w in wins if w.get("entry")) if _is_v2(wins) else None
+            if entries is not None:
+                g["windows_without_decision_expected"] = entries
+                if len(wins) - len(dec) != entries:
+                    why.append(f"{len(dec)} window_decision records for {len(wins)} windows with {entries} entry windows: expected {len(wins) - entries}")
     return g, why
+def _is_sub_pass_log(wins: list[dict], evs: list[dict]) -> bool:
+    """The engine's mini-pass lifecycle: a version-2 log in which a logical pass closes with a pass_end of the decode pass (batch=true) after the prefill mini-pass's (batch=false)."""
+    return _is_v2(wins) and any(e.get("ev") == "pass_end" and e.get("batch") is True for e in evs)
+def _assign_sub(wins: list[dict], evs: list[dict]) -> dict:
+    """window id -> "prefill" | "decode". A window is in the prefill sub-pass when it precedes, in file order, its logical pass's batch=false pass_end; without that event the first window of the pass is
+    taken as the prefill window (and the missing event is reported by the pass check)."""
+    first_end: dict = {}
+    for e in evs:
+        if e.get("ev") == "pass_end" and e.get("batch") is False:
+            first_end.setdefault((e["req"], e["pass"]), e["_ix"])
+    first_win: dict = {}
+    for w in wins:
+        first_win.setdefault((w["req"], w["pass"]), w["_ix"])
+    out = {}
+    for w in wins:
+        k = (w["req"], w["pass"])
+        out[w["window"]] = "prefill" if (w["_ix"] < first_end[k] if k in first_end else w["_ix"] == first_win[k]) else "decode"
+    return out
+def _sub_summary(ws: list[dict]) -> dict | None:
+    if not ws:
+        return None
+    return {"windows": len(ws), "first_window": ws[0]["window"], "last_window": ws[-1]["window"], "start_pos": ws[0]["pos"], "end_pos": ws[-1]["pos"] + _kept(ws[-1]),
+            "emitted": sum(int(w["emitted"]) if w.get("emitted") is not None and int(w["emitted"]) >= 0 else _kept(w) for w in ws), "logged": sum(len(w["committed"]) for w in ws),
+            "kept": sum(_kept(w) for w in ws), "entry_windows": sum(1 for w in ws if w.get("entry")), "ends_windows": sum(1 for w in ws if w.get("ends")),
+            "fallback_windows": sum(1 for w in ws if w.get("fallback")), "offered": sum(len(w["proposals"]) for w in ws), "accepted": sum(int(w["accepted"]) for w in ws)}
+def _sub_pass_summary(rid, pn: int, wins: list[dict], subs: dict, begins: list[dict], ends: list[dict], issues: list[str], is_last_pass: bool) -> dict:
+    """One logical pass of a mini-pass log: checks both sub-passes and their boundaries, returns the summary `_chain` and `_finish_request` read, plus `sub`."""
+    lab = f"req {rid} pass {pn}"
+    pre = [w for w in wins if subs[w["window"]] == "prefill"]
+    dec = [w for w in wins if subs[w["window"]] == "decode"]
+    pre_end = [e for e in ends if e.get("batch") is False]
+    dec_end = [e for e in ends if e.get("batch") is True]
+    if len(begins) != 1:
+        issues.append(f"{lab}: {'no pass_begin' if not begins else f'{len(begins)} pass_begin events (duplicate)'}")
+    if len(pre_end) != 1:
+        issues.append(f"{lab}: {'no pass_end for the prefill mini-pass (batch=false)' if not pre_end else f'{len(pre_end)} pass_end events for the prefill mini-pass (duplicate)'}")
+    if len(dec_end) > 1:
+        issues.append(f"{lab}: {len(dec_end)} pass_end events for the decode pass (duplicate)")
+    if dec and not dec_end:
+        issues.append(f"{lab}: no pass_end for the decode pass (batch=true): the pass did not finish, or the record was lost")
+    if not dec and dec_end:
+        issues.append(f"{lab}: a decode pass_end without a decode window")
+    if len(pre) != 1:
+        issues.append(f"{lab}: {len(pre)} prefill mini-pass window(s), exactly one is required")
+    elif not (pre[0].get("entry") and pre[0].get("ends")) or pre[0]["T"] != 1 or pre[0]["proposals"] or pre[0].get("fallback"):
+        issues.append(f"{lab}: the prefill mini-pass window must be entry=true, ends=true, T=1 with no proposals (the first sampled token)")
+    if begins and wins and begins[0]["_ix"] > min(w["_ix"] for w in wins):
+        issues.append(f"{lab}: pass_begin comes after its first window")
+    if pre and pre_end and not (pre[-1]["_ix"] < pre_end[0]["_ix"] and (not dec or pre_end[0]["_ix"] < dec[0]["_ix"])):
+        issues.append(f"{lab}: the prefill pass_end is not between the prefill window and the first decode window")
+    if dec and dec_end and dec_end[0]["_ix"] < dec[-1]["_ix"]:
+        issues.append(f"{lab}: the decode pass_end comes before its last window")
+    if dec:
+        if not dec[0].get("entry") or dec[0]["T"] != 1 or dec[0]["proposals"]:
+            issues.append(f"{lab}: the decode pass must start with its entry window (entry=true, T=1, no proposals)")
+        if any(w.get("entry") for w in dec[1:]):
+            issues.append(f"{lab}: {sum(1 for w in dec[1:] if w.get('entry'))} further entry window(s) inside the decode pass")
+        if not dec[-1].get("ends") or any(w.get("ends") for w in dec[:-1]):
+            issues.append(f"{lab}: the decode pass ends at its last window and only there (ends=true)")
+        for w in dec[1:]:
+            if not w["proposals"] and not w.get("fallback"):
+                issues.append(f"{lab}: decode window {w['window']} has no proposals and is not marked as a direct-decode fallback")
+            if w.get("fallback") and (w["proposals"] or w["T"] != 1):
+                issues.append(f"{lab}: fallback window {w['window']} has proposals or T != 1")
+    elif not is_last_pass:
+        issues.append(f"{lab}: the pass ended at its prefill token but the request continues in a later pass")
+    allw = pre + dec
+    _window_checks(allw, issues, lab)
+    pre_s, dec_s = _sub_summary(pre), _sub_summary(dec)
+    last = allw[-1]
+    logged, kept = sum(len(w["committed"]) for w in allw), sum(_kept(w) for w in allw)
+    emitted = sum(int(w["emitted"]) if w.get("emitted") is not None and int(w["emitted"]) >= 0 else _kept(w) for w in allw)
+    if pre_end and pre_s:
+        e = pre_end[0]
+        if int(e.get("end_p", pre_s["end_pos"])) != pre_s["end_pos"] or int(e.get("produced", pre_s["emitted"])) != pre_s["emitted"] or int(e.get("windows", 1)) != 1 or int(e.get("offered", 0)) or int(e.get("accepted", 0)):
+            issues.append(f"{lab}: the prefill pass_end disagrees with its window (end_p {e.get('end_p')} vs {pre_s['end_pos']}, produced {e.get('produced')} vs {pre_s['emitted']})")
+    if dec_end and dec_s:
+        e = dec_end[0]
+        want = {"end_p": dec_s["end_pos"], "produced": emitted, "windows": dec_s["windows"], "offered": dec_s["offered"], "accepted": dec_s["accepted"]}
+        got = {k: int(e[k]) for k in want if e.get(k) is not None}
+        if got != {k: want[k] for k in got}:
+            issues.append(f"{lab}: the decode pass_end says {got}, its windows add up to {want} (`produced` counts the whole logical pass)")
+    sub_finish = {"prefill": pre_end[0].get("finish") if pre_end else None, "decode": dec_end[0].get("finish") if dec_end else None}
+    ends_flag = bool(last.get("ends"))
+    cut = logged - kept
+    if cut and not (dec[-1:] and dec[-1]["window"] == last["window"] or not dec):
+        issues.append(f"{lab}: logged tokens were cut outside the last window of the pass")
+    return {"windows": len(allw), "first_window": allw[0]["window"], "last_window": last["window"], "start_pos": allw[0]["pos"], "end_pos": last["pos"] + _kept(last),
+            "n": begins[0].get("n") if begins else None, "fold_p0": begins[0].get("fold_p0") if begins else allw[0]["pos"], "finish": sub_finish["decode"] or sub_finish["prefill"],
+            "entry_windows": (pre_s or {"entry_windows": 0})["entry_windows"] + (dec_s or {"entry_windows": 0})["entry_windows"], "fallback_windows": (dec_s or {"fallback_windows": 0})["fallback_windows"],
+            "logged": logged, "kept": kept, "emitted": emitted, "cut": cut, "ends": ends_flag, "offered": (dec_s or {"offered": 0})["offered"], "accepted": (dec_s or {"accepted": 0})["accepted"],
+            "accepted_kept": sum(max(0, min(int(w["accepted"]), _kept(w) - 1)) for w in dec[1:]), "sources": sorted({w["source"] for w in allw}), "corrupted": sum(1 for w in allw if w.get("corrupted")),
+            "sub": {"prefill": pre_s, "decode": dec_s, "finish": sub_finish, "reply_from": begins[0].get("reply_from") if begins else None}, "_last": last, "_first": allw[0]}
+def _sub_pass_request_facts(rid, r: dict, passes: list[dict], issues: list[str]) -> None:
+    """How each logical pass and the request end: a non-final pass ends on the thinking/pass budget (finish length) and the injected wrap-up tokens are recorded; the final pass ends on EOS
+    (stop) or the output budget (length). The truncation is the number of logged tokens its last window dropped."""
+    for x in passes[:-1]:
+        if x["finish"] != "length":
+            issues.append(f"req {rid} pass {x['pass']}: a pass that continues in pass {x['pass'] + 1} ended with finish {x['finish']!r}, expected 'length' (thinking or pass budget)")
+    fin = passes[-1]["finish"]
+    if fin not in ("stop", "length"):
+        issues.append(f"req {rid}: the last pass finished with {fin!r}, expected 'stop' (EOS) or 'length' (output budget)")
+    r["finish"] = fin
+    r["truncation"] = "eos" if fin == "stop" else "output_budget" if fin == "length" else None
+    r["wrapup_injected"] = [{"after_pass": x["pass"], "tokens": x["injected_after"]} for x in passes if x.get("injected_after")]
+    r["issues"] = issues
 def _server_tgs(stdout: str | None) -> list[dict] | None:
     if stdout is None:
         return None
@@ -243,8 +375,11 @@ def _match_requests(first_n: dict, report_reqs: dict) -> dict:
     return out
 def reconcile_requests(proposals: str, report: dict, stdout: str | None = None, reasons: str | None = None) -> dict:
     wins, evs, bad = split_records(proposals)
-    res: dict = {"mode": "v2" if _is_v2(wins) else "legacy", "requests": {}}
-    glob, why = _global_checks(wins, evs, bad, reasons)
+    sub_pass = _is_sub_pass_log(wins, evs)
+    subs = _assign_sub(wins, evs) if sub_pass else None
+    res: dict = {"mode": "v2" if _is_v2(wins) else "legacy", "requests": {}, "reconcile_version": RECONCILE_VERSION,
+                 "lifecycle": "sub_pass" if sub_pass else ("single_pass" if _is_v2(wins) else "legacy")}
+    glob, why = _global_checks(wins, evs, bad, reasons, subs)
     res["log"] = glob
     reqs = _requests(report)
     dones = _server_tgs(stdout)
@@ -256,6 +391,10 @@ def reconcile_requests(proposals: str, report: dict, stdout: str | None = None, 
     else:
         begins = {(e["req"], e["pass"]): e for e in evs if e["ev"] == "pass_begin"}
         ends = {(e["req"], e["pass"]): e for e in evs if e["ev"] == "pass_end"}
+        begin_l: dict = {}
+        end_l: dict = {}
+        for e in evs:
+            (begin_l if e["ev"] == "pass_begin" else end_l if e["ev"] == "pass_end" else {}).setdefault((e["req"], e["pass"]), []).append(e)
         by: dict = {}
         for w in wins:
             by.setdefault(w["req"], {}).setdefault(w["pass"], []).append(w)
@@ -269,6 +408,11 @@ def reconcile_requests(proposals: str, report: dict, stdout: str | None = None, 
             passes = []
             for pn in sorted(by[rid]):
                 lab = f"req {rid} pass {pn}"
+                if sub_pass:
+                    ps = _sub_pass_summary(rid, pn, by[rid][pn], subs, begin_l.get((rid, pn), []), end_l.get((rid, pn), []), issues, pn == max(by[rid]))
+                    ps["pass"] = pn
+                    passes.append(ps)
+                    continue
                 if (rid, pn) not in begins:
                     issues.append(f"{lab}: no pass_begin")
                 if (rid, pn) not in ends:
@@ -287,6 +431,9 @@ def reconcile_requests(proposals: str, report: dict, stdout: str | None = None, 
                 idx = list(reqs).index(name)
                 tg = dones[idx]["generated"] if idx < len(dones) else None
             r = _finish_request(f"req {rid}", passes, usage, tg, None, issues)
+            if sub_pass:
+                _sub_pass_request_facts(rid, r, passes, issues)
+                r["pass"] = not issues
             r["client_name"] = name
             res["requests"][str(rid)] = r
         if reqs and len(names) != len(reqs):
@@ -299,6 +446,15 @@ def reconcile_requests(proposals: str, report: dict, stdout: str | None = None, 
                      "pass_boundary_cut": sum(r["pass_boundary_cut"] for r in tot), "end_cut": sum(r["end_cut"] for r in tot), "emitted": sum(r["emitted"] for r in tot),
                      "delivered_client": sum(r["delivered_client"] or 0 for r in tot), "offered": sum(r["offered"] for r in tot), "accepted": sum(r["accepted"] for r in tot),
                      "direct_decode_fallback_windows": sum(r["direct_decode_fallback_windows"] for r in tot)}
+    if sub_pass:
+        res["totals"].update(prefill_windows=glob["prefill_windows"], decode_windows=glob["decode_windows"],
+                             wrapup_transitions=sum(1 for r in tot for x in r["passes"] if x.get("injected_after")),
+                             eos_truncated_requests=sum(1 for r in tot if r.get("truncation") == "eos"), output_budget_truncated_requests=sum(1 for r in tot if r.get("truncation") == "output_budget"))
+        if stdout is not None:
+            reached = len(re.findall(r"thinking budget reached", stdout))
+            res["totals"]["thinking_budget_reached_lines"] = reached
+            if reached != res["totals"]["wrapup_transitions"]:
+                why.append(f"the server log has {reached} `thinking budget reached` line(s), the proposal log shows {res['totals']['wrapup_transitions']} pass boundary(ies) with injected wrap-up tokens")
     res["reasons"], res["pass"] = why, not why
     return res
 def _legacy_requests(wins: list[dict], reqs: dict, dones: list[dict] | None, budgets: list[int]) -> dict:
