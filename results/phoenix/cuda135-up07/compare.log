@@ -1,0 +1,54 @@
+# CUDA 13.3 control vs CUDA 13.5 static function comparison
+
+Control: `` ()  
+Candidate: `` ()  
+Static only: `cuobjdump -lelf/-lptx/-sass/-res-usage`. No CUDA program was run. Functions are matched by demangled name including template arguments; aggregate totals are context only.
+
+## Embedded cubins and PTX
+
+| | cubins | cubin archs | PTX files | PTX archs | sm_120a OMMA functions |
+|---|---|---|---|---|---|
+| control | 116 | {'sm_120': 106, 'sm_120a': 10} | 106 | {'sm_120': 106} | 12 |
+| candidate | 116 | {'sm_120': 106, 'sm_120a': 10} | 106 | {'sm_120': 106} | 12 |
+
+`cuobjdump` labels the architecture `sm_120` for both; OMMA with E2M1 operands only assembles for sm_120a, so its presence is the evidence that the sm_120a native FP4 target was used.
+
+## Totals (context, not a per-function comparison)
+
+| metric | control | candidate |
+|---|---|---|
+| BAR | 18458 | 18485 |
+| CALL | 21438 | 21431 |
+| LDGDEPBAR | 1104 | 1104 |
+| LDGSTS | 6714 | 7029 |
+| LDL | 22992 | 20756 |
+| LDSM | 21794 | 21794 |
+| STL | 10249 | 10072 |
+| UTMALDG | 937 | 937 |
+| UTMAREDG | 0 | 0 |
+| UTMASTG | 0 | 0 |
+| functions | 4421 | 4423 |
+| functions_with_native_e2m1_omma | 12 | 12 |
+| functions_with_stack_or_local | 559 | 572 |
+| mma_HMMA | 7900 | 7900 |
+| mma_IMMA | 106306 | 106306 |
+| mma_OMMA | 704 | 704 |
+| mma_QMMA | 1392 | 1392 |
+| ninstr | 9784728 | 9745312 |
+| size | 156555648 | 155924992 |
+
+## Function matching
+
+Control functions 4421, candidate 4423, matched 4421, missing in candidate 0, added in candidate 2.
+
+Flag counts over matched functions: async_copy_changed=13, local_mem_instr_changed=427, mma_instruction_mix_changed=18, new_spill=71, ninstr_changed=2441, reg_decrease=483, reg_increase=533, size_changed=2441, stack_or_local_changed=316
+
+## Spotlight kernels
+
+| kernel | matched | missing | added | reg ctl max | reg cand max | max reg delta | cand local max | cand stack max | size ctl | size cand | flags |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| dm_peer_kernel | 4 | 0 | 0 | 64 | 64 | 0 | 0 | 640 | 19929344 | 19786240 | {'stack_or_local_changed': 4, 'mma_instruction_mix_changed': 4, 'local_mem_instr_changed': 4, 'ninstr_changed': 4, 'size_changed': 4} |
+| dm_gu_kernel | 26 | 0 | 0 | 255 | 255 | 31 | 0 | 528 | 1805312 | 1818112 | {'reg_increase': 17, 'local_mem_instr_changed': 23, 'ninstr_changed': 25, 'size_changed': 25, 'reg_decrease': 4, 'stack_or_local_changed': 5} |
+| dm_vram_kernel | 35 | 0 | 0 | 80 | 80 | 10 | 0 | 40 | 2211712 | 2235904 | {'ninstr_changed': 22, 'size_changed': 22, 'reg_increase': 21, 'local_mem_instr_changed': 9} |
+| dm_vram_tma_kernel | 35 | 0 | 0 | 92 | 123 | 41 | 0 | 8 | 2668416 | 2626944 | {'reg_increase': 14, 'ninstr_changed': 34, 'size_changed': 34, 'reg_decrease': 19, 'local_mem_instr_changed': 9} |
+| native_q6_k_staged_kernel | 49 | 0 | 0 | 255 | 255 | 23 | 0 | 144 | 1091328 | 1083648 | {'reg_decrease': 26, 'reg_increase': 10, 'ninstr_changed': 35, 'size_changed': 35, 'new_spill': 1, 'stack_or_local_changed': 4, 'loca
