@@ -60,4 +60,35 @@ printf 'PATH=/evil\n' > "$T/env2"; reset; rm -rf "$T/rw/r1"; CAMPAIGN_ENV_FILE=$
 printf 'FOXFIRE_X=$(touch %s/pwned)\n' "$T" > "$T/env3"; reset; rm -rf "$T/rw/r1"; CAMPAIGN_ENV_FILE=$T/env3 crun run "$M" 1; [ ! -e "$T/pwned" ]; ok $? "values in the environment file are never evaluated"
 grep -qE "pkill|killall|record_authorization|Authorized_Action" "$CAMP"; [ $? -ne 0 ]; ok $? "the wrapper has no pkill and no authorization recording"
 grep -qi omniroute "$CAMP"; [ $? -ne 0 ]; ok $? "the wrapper never mentions OmniRoute"
+# ---- refuse-if-not-armed: the Campaign H window template runs `check-armed` before it execs the (stubbed) wrapper, with the REAL verifier helper and evidence module
+REPO_REAL=$(cd "$HERE/../.." && pwd)
+GT=$T/gate; mkdir -p "$GT/R/tools/deploy" "$GT/R/tools/wildfire"
+cp "$REPO_REAL/tools/deploy/foxfire-restoration-verify.sh" "$GT/R/tools/deploy/"; cp "$REPO_REAL/tools/wildfire/window_evidence.py" "$GT/R/tools/wildfire/"
+printf '#!/usr/bin/env bash\ntouch "%s/reached-wrapper"; echo "wrapper $*"\n' "$GT" > "$GT/R/tools/deploy/qwen4-campaign.sh"
+sha() { python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"; }
+echo '{"windows":[{"index":1,"plans":["p"],"run_root":"/x"}],"plans":[{"experiment_id":"p","window":1,"plan_sha256":"ab"}]}' > "$GT/m.json"
+printf 'taken_epoch=%s\nmain_pid=1\nexec_identity=d1d79869788401f4\n' "$(( $(date +%s) - 5 ))" > "$GT/snap"
+gate_script() {   # the added block and the final exec of ch-window.sh, with its variables bound to the temp tree
+  { printf 'set -euo pipefail\nON_FAIL="nothing was changed"\nW=1\nM=%s\nR=%s\nVERIFIER_SHA=%s\nEVIDENCE_SHA=%s\nARM_RECORD=%s\nexport FOXFIRE_PY=python3 POLL=1\n' \
+      "$GT/m.json" "$GT/R" "$(sha "$GT/R/tools/deploy/foxfire-restoration-verify.sh")" "$(sha "$GT/R/tools/wildfire/window_evidence.py")" "$GT/arm.json"
+    echo 'fail() { echo "ch: $*; $ON_FAIL"; exit 1; }'; echo 'h() { sha256sum "$1" | cut -c1-64; }'
+    sed -n '/^# --- verifier arm gate begin/,/^exec bash tools\/deploy\/qwen4-campaign.sh/p' "$REPO_REAL/results/wildfire/campaign-h/stage/ch-window.sh"; } > "$GT/gate.sh"
+}
+mkdir -p "$GT/bin"; printf '#!/usr/bin/env bash\nexec shasum -a 256 "$@"\n' > "$GT/bin/sha256sum"; chmod +x "$GT/bin/sha256sum"; command -v sha256sum >/dev/null 2>&1 || PATH=$GT/bin:$PATH   # hosts without coreutils
+gate_script; grep -q "check-armed" "$GT/gate.sh" && grep -q "^exec bash tools/deploy/qwen4-campaign.sh" "$GT/gate.sh"; ok $? "the window template carries the arm gate directly before its exec"
+(cd "$GT" && bash gate.sh >"$GT/out" 2>&1); rc=$?
+[ "$rc" = 1 ] && grep -q "independent verifier has not armed; nothing was changed" "$GT/out" && [ ! -e "$GT/reached-wrapper" ]; ok $? "no arm record: the window refuses (exit 1) before reaching qwen4-campaign.sh"
+: > "$GT/launch.log"
+(cd "$GT"; POLL=1 nohup bash "$GT/R/tools/deploy/foxfire-restoration-verify.sh" arm-loop "$GT/m.json" 1 "$GT/launch.log" "$GT/snap" "$(date +%s)" "$GT/arm.json" "$GT/verdict.json" >"$GT/loop.log" 2>&1 </dev/null & echo $! > "$GT/loop.pid")
+for _ in $(seq 1 50); do [ -e "$GT/arm.json.ready" ] && break; sleep 0.1; done
+LP=$(cat "$GT/loop.pid")
+python3 "$GT/R/tools/wildfire/window_evidence.py" arm-record --out "$GT/arm.json" --pid "$LP" --pid-starttime "$(ps -o lstart= -p "$LP" | tr -s ' ' | sed 's/^ //;s/ $//')" --since "$(( $(date +%s) - 3 ))" --window 1 \
+  --manifest "$GT/m.json" --snapshot "$GT/snap" --launch-log "$GT/launch.log" --verdict-out "$GT/verdict.json" >/dev/null
+(cd "$GT" && bash gate.sh >"$GT/out" 2>&1); rc=$?
+[ "$rc" = 0 ] && [ -e "$GT/reached-wrapper" ] && grep -q "wrapper run $GT/m.json 1 2700" "$GT/out"; ok $? "a valid arm record with a live verifier loop: the window reaches the (stubbed) wrapper exec unchanged"
+rm -f "$GT/reached-wrapper"; kill "$LP" 2>/dev/null; sleep 2.2
+(cd "$GT" && bash gate.sh >"$GT/out" 2>&1); rc=$?
+[ "$rc" = 1 ] && grep -q "has not armed" "$GT/out" && [ ! -e "$GT/reached-wrapper" ]; ok $? "the verifier loop died after arming: the window refuses"
+echo "# tampered" >> "$GT/R/tools/deploy/foxfire-restoration-verify.sh"
+(cd "$GT" && bash gate.sh >"$GT/out" 2>&1); [ "$?" = 1 ] && grep -q "restoration verifier helper changed" "$GT/out" && [ ! -e "$GT/reached-wrapper" ]; ok $? "a verifier helper that differs from its bound hash is refused"
 echo "passed $pass, failed $fail"; [ "$fail" = 0 ]

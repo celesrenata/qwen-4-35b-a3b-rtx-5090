@@ -105,12 +105,18 @@ def test_campaign_f_manifest_passes_the_window_check():
 def test_restoration_helper_lifecycle():
     good = ('until grep -q "^LAUNCHED" $LOG; do sleep 5; done\nwhile [ -e /run/qwen4-window/armed ]; do sleep 15; done\n# independent restoration\n'
             'systemctl is-active inkling2-rtx.service\nls -l /proc/$M/fd | grep -q 5090.lock\nnvidia-smi --query-compute-apps=pid\ngrep -q inkling2-rtx.service /proc/$p/cgroup\n'
-            'curl /v1/models\ncurl /v1/chat/completions\npgrep -fa basalt\n[ -e /run/qwen4-window/armed ]\n[ "$ID" = "d1d79869788401f4" ] || ok=0\n')
+            'curl /v1/models\ncurl /v1/chat/completions\npgrep -fa basalt\n[ -e /run/qwen4-window/armed ]\n[ "$ID" = "d1d79869788401f4" ] || ok=0\n'
+            '  arm)\n bash snapshot "$SNAPOUT"\n nohup bash arm-loop\n ev arm-record\n;;\n  check-armed)\n;;\nVERIFIED RESTORE_FAILED REFUSED_NO_EVIDENCE DISARMED\nev verdict --out X\n')
     assert pf.check_restoration_helper(good) == []
     assert any("LAUNCHED" in e for e in pf.check_restoration_helper(good.replace('until grep -q "^LAUNCHED" $LOG; do sleep 5; done\n', "")))
     assert any("chat completion" in e for e in pf.check_restoration_helper(good.replace("/v1/chat/completions", "")))
     swapped = "# independent restoration\n" + good.replace("# independent restoration\n", "")
     assert any("before the launch/end waits" in e for e in pf.check_restoration_helper(swapped))
+    assert any("no `arm` mode" in e for e in pf.check_restoration_helper(good.replace("  arm)", "  nothing)")))
+    assert any("no `check-armed` mode" in e for e in pf.check_restoration_helper(good.replace("check-armed)", "other)")))
+    assert any("only then write the arm record" in e for e in pf.check_restoration_helper(good.replace("nohup bash arm-loop\n ev arm-record", "ev arm-record\n nohup bash arm-loop")))
+    assert any("verdict REFUSED_NO_EVIDENCE" in e for e in pf.check_restoration_helper(good.replace("REFUSED_NO_EVIDENCE", "")))
+    assert any("machine-readable verdict file" in e for e in pf.check_restoration_helper(good.replace("verdict --out", "")))
 def test_invocation_errors_combine_flags_driver_and_runtime_rules():
     inv = {"plan": "p", "step": "s", "key": "UP", "argv": ["serve", "${FOXFIRE_PACK}", "--port", "18190", "--spec", "0", "--no-capture"], "driver": None}
     errs = pf.invocation_errors(inv)

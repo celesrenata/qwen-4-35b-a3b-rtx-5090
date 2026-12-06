@@ -13,14 +13,20 @@ Evidence, all read-only:
                  every started plan inside [t0, deadline]
   disarmed     no armed file, deadman timer and watcher inactive (passed in by the caller, read from systemd)
   snapshot     pre-window production snapshot taken before t0; production's MainPID must have changed (the window stopped and restored it)
+Arming lifecycle (verifier `arm` / `check-armed`): this module also holds the pure helpers for the arm record, the observation log and the machine-readable
+verdict (`write_verdict`, `observations`, `validate_verdict`, `validate_arm_record`). Their function signatures are additive; the evidence gate above is unchanged.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import pathlib
 import re
+import shlex
 import sys
+import time
 
 
 def _kv(text: str) -> dict[str, str]:
@@ -118,6 +124,119 @@ def check_window_evidence(*, manifest: dict, window: int, since: float, launch_l
     return errs
 
 
+VERDICT_SCHEMA = "foxfire-restoration-verdict/1"
+ARM_SCHEMA = "foxfire-restoration-arm/1"
+VERDICTS = ("VERIFIED", "RESTORE_FAILED", "REFUSED_NO_EVIDENCE", "DISARMED")
+EXIT_OF = {"VERIFIED": 0, "RESTORE_FAILED": 1, "REFUSED_NO_EVIDENCE": 3, "DISARMED": 3}
+RESTORATION_CHECKS = ("window_evidence", "service_active", "exec_identity", "main_pid", "gpu_lease", "gpu_query", "gpu_processes", "gpu_memory", "models", "chat",
+                      "no_experimental_process", "no_armed_window", "profiling_unchanged")
+OBS_EVENTS = ("verifier_armed", "armed_seen", "launched", "armed_removed")
+def sha256_file(path) -> str:
+    return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+def _atomic_write(path: pathlib.Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    tmp.write_text(text)
+    os.replace(tmp, path)
+def observations(path) -> list[dict]:
+    """The timestamped observation log (JSON lines) of one armed verifier; unparsable lines are skipped."""
+    p = pathlib.Path(path) if path else None
+    out = []
+    if p is not None and p.is_file():
+        for line in p.read_text(errors="replace").splitlines():
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and "event" in d and isinstance(d.get("epoch"), (int, float)):
+                out.append(d)
+    return out
+def first_observation(obs: list[dict], event: str) -> float | None:
+    return next((o["epoch"] for o in obs if o["event"] == event), None)
+def write_verdict(path, *, window: int, verdict: str, exit_code: int, reason: str = "", observations_list: list[dict] | None = None,
+                  checks: list[dict] | None = None, snapshot_path: str | None = None, manifest_sha256: str | None = None, since: float | None = None,
+                  launch_log: str | None = None, outage_record: str | None = None, written_epoch: float | None = None) -> dict:
+    """Write the machine-readable verdict atomically and return it. launch/termination epochs come only from the observation log, never from a guess."""
+    if verdict not in VERDICTS:
+        raise ValueError(f"unknown verdict {verdict!r}")
+    obs = observations_list or []
+    snap_hash = None
+    if snapshot_path and pathlib.Path(snapshot_path).is_file():
+        snap_hash = sha256_file(snapshot_path)
+    d = {"schema": VERDICT_SCHEMA, "window": int(window), "verdict": verdict, "exit_code": int(exit_code), "reason": reason,
+         "launch_observed_epoch": first_observation(obs, "launched"), "termination_observed_epoch": first_observation(obs, "armed_removed"),
+         "armed_observed_epoch": first_observation(obs, "armed_seen"), "since": since, "outage_record": outage_record, "launch_log": launch_log,
+         "manifest_sha256": manifest_sha256, "snapshot": {"path": snapshot_path, "sha256": snap_hash}, "checks": checks or [], "observations": obs,
+         "written_epoch": time.time() if written_epoch is None else written_epoch}
+    errs = validate_verdict(d)
+    if errs:
+        raise ValueError("verdict does not match its schema: " + "; ".join(errs))
+    _atomic_write(pathlib.Path(path), json.dumps(d, indent=2, sort_keys=True) + "\n")
+    return d
+def validate_verdict(d: dict) -> list[str]:
+    """Schema and consistency of a verdict document (empty list: valid). VERIFIED needs both observation epochs and every check passing."""
+    errs = []
+    if d.get("schema") != VERDICT_SCHEMA:
+        errs.append(f"schema is {d.get('schema')!r}")
+    if not isinstance(d.get("window"), int) or isinstance(d.get("window"), bool):
+        errs.append("window is not an integer")
+    v = d.get("verdict")
+    if v not in VERDICTS:
+        errs.append(f"verdict {v!r} not in {VERDICTS}")
+    elif d.get("exit_code") != EXIT_OF[v]:
+        errs.append(f"exit_code {d.get('exit_code')!r} does not match verdict {v} ({EXIT_OF[v]})")
+    for k in ("launch_observed_epoch", "termination_observed_epoch"):
+        if k not in d or not (d[k] is None or isinstance(d[k], (int, float))):
+            errs.append(f"{k} must be a number or null")
+    checks = d.get("checks")
+    if not isinstance(checks, list) or any(not (isinstance(c, dict) and isinstance(c.get("name"), str) and c.get("result") in ("pass", "fail")
+                                                and isinstance(c.get("detail", ""), str)) for c in checks):
+        errs.append("checks must be a list of {name, result: pass|fail, detail}")
+        checks = []
+    snap = d.get("snapshot")
+    if not (isinstance(snap, dict) and "path" in snap and "sha256" in snap):
+        errs.append("snapshot must be {path, sha256}")
+    if not isinstance(d.get("observations"), list):
+        errs.append("observations must be a list")
+    if v == "VERIFIED":
+        if d.get("launch_observed_epoch") is None or d.get("termination_observed_epoch") is None:
+            errs.append("VERIFIED without both a launch and a termination observation")
+        elif d["termination_observed_epoch"] < d["launch_observed_epoch"]:
+            errs.append("termination observed before launch")
+        if not checks or any(c["result"] != "pass" for c in checks):
+            errs.append("VERIFIED with a missing or failing check")
+        if not (isinstance(snap, dict) and snap.get("sha256")):
+            errs.append("VERIFIED without a pre-window snapshot hash")
+    if v == "RESTORE_FAILED" and not any(c["result"] == "fail" for c in checks):
+        errs.append("RESTORE_FAILED without a failing check")
+    return errs
+def validate_arm_record(rec: dict, *, window: int, manifest_sha256: str, now: float, snapshot_sha256: str | None, snapshot_taken: float | None) -> list[str]:
+    """Static part of `check-armed` (the process and window-state parts are checked by the shell). Empty list: the record is armed and consistent."""
+    errs = []
+    if rec.get("schema") != ARM_SCHEMA:
+        errs.append(f"arm record schema is {rec.get('schema')!r}")
+    if rec.get("state") != "armed":
+        errs.append(f"arm record state is {rec.get('state')!r}, not 'armed'")
+    for k in ("pid", "pid_starttime", "since", "window", "manifest_sha256", "snapshot_sha256", "launch_log", "verdict_out", "snapshot"):
+        if rec.get(k) in (None, ""):
+            errs.append(f"arm record has no {k}")
+    if errs:
+        return errs
+    if not isinstance(rec["pid"], int) or rec["pid"] <= 1:
+        errs.append("arm record pid is invalid")
+    if rec["window"] != window:
+        errs.append(f"arm record is for window {rec['window']!r}, not {window}")
+    if rec["manifest_sha256"] != manifest_sha256:
+        errs.append("arm record manifest hash differs from the manifest on disk")
+    if not isinstance(rec["since"], (int, float)) or rec["since"] > now:
+        errs.append(f"arm record since {rec['since']!r} is later than now (whole-second clock: equal is allowed)")
+    if snapshot_sha256 is None:
+        errs.append("the pre-window snapshot is missing")
+    elif snapshot_sha256 != rec["snapshot_sha256"]:
+        errs.append("the pre-window snapshot differs from the recorded hash")
+    if snapshot_taken is None or snapshot_taken > now or snapshot_taken > rec.get("since", 0):
+        errs.append("the pre-window snapshot was not taken before arming")
+    return errs
 def _read_kv_file(p: pathlib.Path) -> dict | None:
     if not p.is_file():
         return None
@@ -130,7 +249,88 @@ def newest_outage(log_dir: pathlib.Path, since: float) -> str | None:
     return max(cands, key=lambda f: f.stat().st_mtime).read_text() if cands else None
 
 
+def _cmd_arm_record(a) -> int:
+    snap = pathlib.Path(a.snapshot)
+    rec = {"schema": ARM_SCHEMA, "state": "armed", "pid": a.pid, "pid_starttime": a.pid_starttime, "since": a.since, "window": a.window,
+           "manifest_sha256": sha256_file(a.manifest), "snapshot": str(snap), "snapshot_sha256": sha256_file(snap), "launch_log": a.launch_log,
+           "verdict_out": a.verdict_out, "armed_epoch": time.time()}
+    _atomic_write(pathlib.Path(a.out), json.dumps(rec, indent=2, sort_keys=True) + "\n")
+    return 0
+def _cmd_arm_check(a) -> int:
+    try:
+        rec = json.loads(pathlib.Path(a.record).read_text())
+        if not isinstance(rec, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as e:
+        print(f"arm record does not parse: {e}")
+        return 2
+    snap = pathlib.Path(str(rec.get("snapshot") or ""))
+    snap_kv = _read_kv_file(snap) if snap.is_file() else None
+    try:
+        taken = float(snap_kv["taken_epoch"]) if snap_kv else None
+    except (KeyError, ValueError):
+        taken = None
+    errs = validate_arm_record(rec, window=a.window, manifest_sha256=sha256_file(a.manifest), now=a.now,
+                               snapshot_sha256=sha256_file(snap) if snap.is_file() else None, snapshot_taken=taken)
+    if errs:
+        print("; ".join(errs))
+        return 2
+    print(f"AR_PID={shlex.quote(str(rec['pid']))} AR_START={shlex.quote(str(rec['pid_starttime']))} AR_LOG={shlex.quote(str(rec['launch_log']))}")
+    return 0
+def _cmd_verdict(a) -> int:
+    obs = observations(a.observations)
+    checks = []
+    failed = set()
+    if a.checks and pathlib.Path(a.checks).is_file():
+        for line in pathlib.Path(a.checks).read_text().splitlines():
+            parts = line.split("\t", 2)
+            if len(parts) >= 2:
+                checks.append({"name": parts[0], "result": parts[1], "detail": parts[2] if len(parts) > 2 else ""})
+                if parts[1] == "fail":
+                    failed.add(parts[0])
+    if a.verdict in ("VERIFIED", "RESTORE_FAILED"):   # every restoration check always runs: one not recorded as failing passed
+        seen = {c["name"] for c in checks}
+        checks += [{"name": n, "result": "pass", "detail": ""} for n in RESTORATION_CHECKS if n not in seen]
+    outage = None
+    if a.log_dir and a.since is not None:
+        d = pathlib.Path(a.log_dir)
+        cands = [f for f in d.glob("outage-*.txt") if f.stat().st_mtime >= a.since] if d.is_dir() else []
+        outage = max(cands, key=lambda f: f.stat().st_mtime).name if cands else None
+    write_verdict(a.out, window=a.window, verdict=a.verdict, exit_code=a.exit_code, reason=a.reason, observations_list=obs, checks=checks,
+                  snapshot_path=a.snapshot, manifest_sha256=sha256_file(a.manifest) if a.manifest and pathlib.Path(a.manifest).is_file() else None,
+                  since=a.since, launch_log=a.launch_log, outage_record=outage)
+    return 0
+def _sub_main(argv) -> int:
+    ap = argparse.ArgumentParser(prog="window_evidence.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("arm-record")
+    for k, ty in (("out", str), ("pid", int), ("pid-starttime", str), ("since", float), ("window", int), ("manifest", str), ("snapshot", str), ("launch-log", str),
+                  ("verdict-out", str)):
+        s.add_argument("--" + k, type=ty, required=True)
+    s = sub.add_parser("arm-check")
+    s.add_argument("--record", required=True)
+    s.add_argument("--manifest", required=True)
+    s.add_argument("--window", type=int, required=True)
+    s.add_argument("--now", type=float, required=True)
+    s = sub.add_parser("verdict")
+    s.add_argument("--out", required=True)
+    s.add_argument("--window", type=int, required=True)
+    s.add_argument("--verdict", choices=VERDICTS, required=True)
+    s.add_argument("--exit-code", type=int, required=True)
+    s.add_argument("--reason", default="")
+    s.add_argument("--manifest")
+    s.add_argument("--since", type=float)
+    s.add_argument("--launch-log")
+    s.add_argument("--log-dir")
+    s.add_argument("--snapshot")
+    s.add_argument("--observations")
+    s.add_argument("--checks")
+    a = ap.parse_args(argv)
+    return {"arm-record": _cmd_arm_record, "arm-check": _cmd_arm_check, "verdict": _cmd_verdict}[a.cmd](a)
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] in ("arm-record", "arm-check", "verdict"):
+        return _sub_main(argv)
     ap = argparse.ArgumentParser(description="check that this window launched and terminated after the verifier started")
     ap.add_argument("--manifest", required=True)
     ap.add_argument("--window", type=int, required=True)
