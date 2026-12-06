@@ -16,8 +16,22 @@ GROUPS = ("a", "b", "c", "d1", "d2", "e")
 @pytest.fixture(scope="module")
 def manifests():
     return {g: json.loads((FROZEN / f"{g}-frozen-plans.json").read_text()) for g in GROUPS}
+EXECUTED_AT = "484c1a0"          # WILDFIRE II executed these frozen plans (A1, C, E-A, B1); the outputs are history from here on (append-only)
+
+
 def test_committed_outputs_match_the_generator():
-    assert gw.main(["--check"]) == 0
+    """FOXFIRE FLIGHTCHECK changed bound inputs of these plans (dflash2_reconcile.py, vram_measure.py, agent_load.py, spec_bench_client.py, task_eval.py, profiler_lifecycle.py and the new
+    proc_scope.py / runtime_context.py in their code closure), so regenerating them now gives other spec and plan hashes: the WILDFIRE II plans are stale until re-frozen under new ids
+    and are never rewritten. Checked instead: every committed frozen output is byte-identical to the executed commit, and the generator now reports every group as stale."""
+    import subprocess
+    for name in [f"{g}-frozen-plans.json" for g in GROUPS] + ["identities.json"]:
+        r = subprocess.run(["git", "-C", str(ROOT), "show", f"{EXECUTED_AT}:results/wildfire/wildfire2/frozen/{name}"], capture_output=True)
+        if r.returncode:
+            pytest.skip(f"commit {EXECUTED_AT} not available")
+        assert (FROZEN / name).read_bytes() == r.stdout, f"{name} was rewritten after WILDFIRE II executed it"
+    outs = gw.render(write=False)
+    stale = sorted(p.name for p, t in outs.items() if p.read_text() != t)
+    assert stale == sorted([f"{g}-frozen-plans.json" for g in GROUPS] + ["identities.json"]), stale
 def test_identities_bind_every_manifest_by_sha256(manifests):
     ident = json.loads((FROZEN / "identities.json").read_text())
     assert set(ident["groups"]) == set(GROUPS)
