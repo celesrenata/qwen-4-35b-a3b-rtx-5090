@@ -32,6 +32,8 @@ LEGACY_NVFP4_LINE = "dflash2: projections rounded at load to NVFP4 (fc and convo
 LOADED_RE = re.compile(r"dflash2: weights requested=(\w+) loaded=(\w+) big=(\w+) small=(\w+) tensors bf16=(\d+) q8=(\d+) nvfp4=(\d+)"
                        r" section_bytes=(\d+) device_weight_bytes=(\d+)")
 DISPATCH_RE = re.compile(r"dflash2: dispatch big=(\w+) small=(\w+) selector=(\w+)")
+NO_POOL_CELL_PREFIXES = ("g02-dump",)                  # G-02 capture cells run `--no-capture --no-pool` (diagnostic_only); the cell id is in the provenance stamp
+RESIDENT_LINE = "every expert is resident"
 WANT = {"bf16": {"big": "bf16", "small": "bf16"}, "nvfp4": {"big": "nvfp4", "small": "q8"}}
 N_BIG_PER_LAYER, N_LAYERS = 7, 5   # q k v o gate up down
 
@@ -155,6 +157,7 @@ def serve_check(stdout_text, log_texts, want, prov=None, proposals_text=None, mi
     named = ENGINE_LOG_RE.findall(stdout_text)
     if len(set(named)) != 1:
         why.append(f"the server stdout names {len(set(named))} engine logs ({sorted(set(named))[:3]}); exactly one `[server] engine log:` line is required (is this a serve-mode stdout?)")
+        facts["evidence_absent"] = ["engine-log-name"] if not named else []
         return "mismatch", why, facts
     path = named[0]
     home = home_of(path)
@@ -168,6 +171,7 @@ def serve_check(stdout_text, log_texts, want, prov=None, proposals_text=None, mi
     text = log_texts.get(path)
     if text is None:
         why.append(f"the engine log {path} was not collected: the evidence is absent, not negative")
+        facts["evidence_absent"] = ["engine-log-file"]
         return "mismatch", why, facts
     loads = len(re.findall(r"dflash2: weights requested=", text))
     facts["load_lines"] = loads
@@ -194,7 +198,17 @@ def serve_check(stdout_text, log_texts, want, prov=None, proposals_text=None, mi
     facts["representation"] = parse(text)
     pf = proposal_facts(proposals_text) if proposals_text is not None else None
     facts["proposals"] = pf
+    if prov and str(prov.get("cell", "")).startswith(NO_POOL_CELL_PREFIXES):
+        resident = RESIDENT_LINE in text or RESIDENT_LINE in stdout_text
+        facts["residency"] = {"expected": "every expert resident, no CPU pool (--no-pool)", "line_found": resident}
+        pooled = [int(n) for n in re.findall(r"on the CPU (\d+)", text + "\n" + stdout_text) if int(n) > 0]
+        facts["residency"]["cpu_pool_rows"] = pooled
+        if pooled:
+            why.append(f"`on the CPU {pooled[0]}` in the log: experts ran on the CPU pool in a --no-pool cell")
+        if not resident:
+            why.append(f"no `{RESIDENT_LINE}` line in the engine log or server output: a --no-pool cell whose experts are not all resident did not run the configuration it names")
     if pf is None:
+        facts.setdefault("evidence_absent", []).append("proposal-log")
         why.append("no proposal log: a load line and a first dispatch prove initialisation, not that DFlash2 proposals reached the verifier")
     else:
         if pf["malformed"]:
@@ -204,6 +218,12 @@ def serve_check(stdout_text, log_texts, want, prov=None, proposals_text=None, mi
         elif pf["verified"] < min_windows:
             why.append(f"{pf['verified']} windows show verifier consumption (target_rows and a commit of accepted+1), at least {min_windows} required")
     return ("pass" if not why else "mismatch"), why, facts
+def gate_result(verdict, facts):
+    """The explicit gate outcome of a serve-check: pass, fail (the evidence exists and contradicts the contract) or inconclusive (the evidence is absent).
+    Neither exit code 0 of the harness, initialised kernels nor a complete set of files is a pass: only `verdict == pass` is."""
+    if verdict == "pass":
+        return "pass"
+    return "inconclusive" if facts.get("evidence_absent") else "fail"
 GENERATE_NEVER_DRAFTS = ("load/decode.cpp (bd262913) drives the speculative generate loop with `use_mtp = !o.mtp.empty()`; with --drafter dflash2 only "
                          "o.dflash2 is set, so the loop fills every window slot with token 0 (`: 0`, no oracle) at the fixed width --spec and never "
                          "calls Dflash2Drafter::commit or draft. Only the serve engine (qfn_solo.cpp solo_draft_block, qfn_session.cpp) drives it.")
@@ -329,9 +349,10 @@ def main(argv):
         verdict, why, facts = serve_check(stdout_text, logs, a.want, prov, props, a.min_windows)
         for w in why:
             print(f"dflash2_repr_check: {w}")
-        print(f"dflash2_repr_check: serve want={a.want} verdict={verdict}")
+        gate = gate_result(verdict, facts)
+        print(f"dflash2_repr_check: serve want={a.want} verdict={verdict} gate={gate}")
         if a.json:
-            pathlib.Path(a.json).write_text(json.dumps({"want": a.want, "verdict": verdict, "reasons": why, "facts": facts}, indent=1, sort_keys=True) + "\n")
+            pathlib.Path(a.json).write_text(json.dumps({"want": a.want, "verdict": verdict, "gate": gate, "reasons": why, "facts": facts}, indent=1, sort_keys=True) + "\n")
         return EXIT_OK if verdict == "pass" else EXIT_MISMATCH
     if a.cmd == "drafted":
         never, facts = never_drafted(pathlib.Path(a.stdout).read_text(errors="replace"), a.spec)

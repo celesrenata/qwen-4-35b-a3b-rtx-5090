@@ -129,6 +129,20 @@ def attach_done(recs: list[dict], done_text: str) -> None:
         r["done"] = d
         if d.get("decode_ms"):
             r["engine_decode_tok_s"] = d["generated"] / (d["decode_ms"] / 1000.0)
+def done_gate(recs: list[dict], server_expected: bool, done_text: str | None) -> dict:
+    """server-done-line gate (pass / fail / inconclusive / not_applicable): every valid request needs its own server DONE line with the delivered token count equal to the client's usage."""
+    if not server_expected:
+        return {"gate": "server-done-line", "result": "not_applicable", "reasons": ["no server command: the done lines are not this run's evidence"]}
+    valid = [r for r in recs if r.get("counts_valid")]
+    if done_text is None:
+        return {"gate": "server-done-line", "result": "inconclusive", "reasons": ["the server stdout was not collected: absent evidence, not a negative"], "requests": len(valid)}
+    if "[server]" not in done_text:
+        return {"gate": "server-done-line", "result": "inconclusive", "reasons": ["the stdout carries no `[server]` line: it is not a basalt server's output (a stand-in server has no done lines)"], "requests": len(valid)}
+    if not valid:
+        return {"gate": "server-done-line", "result": "inconclusive", "reasons": ["no valid request: nothing to account"], "requests": 0}
+    bad = [r["id"] for r in valid if not r.get("done_matched")]
+    return {"gate": "server-done-line", "result": "pass" if not bad else "fail", "requests": len(valid), "unmatched_ids": bad,
+            "reasons": [f"{len(bad)} of {len(valid)} requests have no matching `[server] sN done` line (missing line, a count of lines different from the requests, or delivered tokens differ from usage): {bad[:6]}"] if bad else []}
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--base-url", required=True)
@@ -166,11 +180,15 @@ def main(argv=None) -> int:
     done_log = a.done_log or (str(out.parent / (out.stem + ".server.stdout")) if cmd else None)     # the server's stdout carries the DONE lines
     if done_log and pathlib.Path(done_log).exists():
         attach_done(recs, pathlib.Path(done_log).read_text(errors="replace"))
-    doc = {"arm": a.arm, "base_url": a.base_url, "n_items": len(items), "server_stop": stop, "requests": recs,
+    dg = done_gate(recs, proc is not None, pathlib.Path(done_log).read_text(errors="replace") if done_log and pathlib.Path(done_log).exists() else None)
+    doc = {"done_gate": dg, "arm": a.arm, "base_url": a.base_url, "n_items": len(items), "server_stop": stop, "requests": recs,
            "draft_log": a.draft_log, "note": "per-request records; spec_report.py aggregates them"}
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     bad = [r["id"] for r in recs if not r.get("counts_valid")]
     print(json.dumps({"arm": a.arm, "requests": len(recs), "counts_invalid": bad}, sort_keys=True))
+    if dg["result"] == "fail":                         # inconclusive is recorded in bench.json and read by runtime_gates; only a contradiction stops the plan
+        print(f"spec_bench_client: server-done-line gate fail: {'; '.join(dg['reasons'])}", file=sys.stderr)
+        return 1
     return 0 if not bad else 1
 if __name__ == "__main__":
     sys.exit(main())

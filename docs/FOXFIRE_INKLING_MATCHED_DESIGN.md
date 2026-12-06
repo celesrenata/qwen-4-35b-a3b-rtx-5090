@@ -14,7 +14,7 @@ Purpose: compare Inkling (production, `inkling2-rtx.service`) and Qwen4-35B-A3B 
 | Context and KV | Not recorded | 16,384 context, NVFP4 KV, six slots |
 | Speculation | Not recorded | MTP depth 4 |
 
-The 629 figure is therefore an upper bound on a possibly decode-dominant boundary, and 114.1 is a prompt-heavy end-to-end rate. The honest statement is "different workload and boundary", not a ratio. GRIDLOCK cell A
+The 629 figure is therefore a directional reference on a possibly decode-dominant boundary (not an established upper bound; see Amendments), and 114.1 is a prompt-heavy end-to-end rate. The honest statement is "different workload and boundary", not a ratio. GRIDLOCK cell A
 (decode saturation) is the FOXFIRE number closest to a decode-dominant boundary; cell C is the F-06 boundary.
 
 ## Matched design
@@ -43,3 +43,13 @@ Speculation is a stated arm per model (Qwen4: s0, MTP 2, MTP 4; Inkling: its pro
 1. Derive Inkling's context slack and encoder from its pinned source; extend `preflight.py` with an Inkling target (new, not part of Campaign G).
 2. Re-encode the shared request set with both encoders and publish the per-model counts and the dropped items.
 3. Freeze the Inkling plan with the same single-use authorization rules; submit it as a separate request.
+
+## Amendments (owner directive, FOXFIRE Campaign G staging; still CPU preparation only, still not executed)
+Applied on top of the design above. The matched benchmark is **not** a prerequisite for Campaign G. The separate request is `docs/FOXFIRE_INKLING_BENCHMARK_AUTHORIZATION_REQUEST.md` (NOT AUTHORIZED).
+1. **629 tok/s is a directional reference, not an upper bound.** The earlier wording "an upper bound" is withdrawn and the sentence above was corrected. Its request set, lengths, window and accounting are not in this repository, so the matched run may land above or below it and neither outcome is an anomaly.
+2. **Token classes are reported separately, where the server exposes them:** total generated tokens (server accounting), visible completion tokens (what the client receives as content) and reasoning tokens. A class the server does not expose is reported `not observable`, never estimated or folded into another class. Tok/s is quoted per class with the class named.
+3. **One request cohort across warmup, measurement and drain.** Every request has one cohort id fixed at submission from the seeded schedule. A request belongs to the phase in which it was submitted; its tokens, latency and outcome are attributed to that cohort whatever phase it finishes in, with the same rule for both models. Requests still running at the end of the drain are `unfinished` and are listed, not dropped.
+4. **Outcomes are reported, not hidden:** per phase, the counts of submitted, completed, unfinished, failed (non-200, malformed stream, no usage) and timed-out requests, with their ids. Rates use the complete cohort: a failed or unfinished request is in the denominator of requests, not silently removed.
+5. **Offered rate and completed rate are two numbers.** Offered request rate = requests submitted per second of the measure window (set by the schedule). Completed request rate = requests completed per second over the same window. A closed-loop client lowers the offered rate when the server slows; both are printed, and a comparison that quotes only one is invalid.
+6. **Source-text identity and per-model token counts.** For every request: the SHA-256 of the source text (messages before any template), the model's rendered-prompt SHA-256, and that model's encoded prompt token count. The two models' counts sit side by side; they are never normalized to each other. A request set whose source-text hashes differ between the two models is not matched.
+7. **Identical semantic grading.** The same `task_eval.py` checkers and the same pass criteria grade both models; no criterion is relaxed or tightened for either, and a change to a checker invalidates both results. Only a request graded `pass` counts as a validated task. Ungraded requests (novel code, requests that failed or never finished, requests whose grade could not be computed) never count as validated tasks and are reported in their own row, so validated tasks per GPU-hour cannot be inflated by a request nobody graded.
