@@ -25,13 +25,14 @@ def test_eight_independent_single_use_plans_in_priority_order():
         assert p["authorization_step"] == f"gpu:{p['experiment_id']}" and p["single_use"] is True and p["independent"] is True and p["plan_sha256"] is None and p["window"] == 1
         spec = yaml.safe_load((REPO / p["spec_path"]).read_text())
         assert spec["id"] == p["experiment_id"] and spec["authorization_step"] == p["authorization_step"]
-def test_one_window_with_a_derived_cap_that_fits_every_plan_and_the_reserve():
+def test_one_window_under_the_owners_absolute_ceiling_that_fits_every_plan_and_the_reserve():
     assert len(M["windows"]) == 1
     w = M["windows"][0]
     adm = sum(p["admission_total_s"] for p in PLANS)
-    assert w["plans"] == IDS and w["cap_s"] == w["total_s"] == w["max_outage_s"] == M["cap"]["used_s"] == gh.window_cap(adm)
-    assert w["cap_s"] == math.ceil((adm + 240) * 1.10 / 100) * 100
-    assert w["core_worst_case_admission_s"] == round(adm + 240, 1) and w["core_slack_s"] == round(w["cap_s"] - adm - 240, 1) > 0
+    assert w["plans"] == IDS and w["cap_s"] == w["total_s"] == w["max_outage_s"] == M["cap"]["used_s"] == gh.window_cap(adm) == gh.OWNER_CEILING_S == 11200
+    assert w["core_worst_case_admission_s"] == round(adm + 240, 1) <= 11200 and w["core_slack_s"] == round(11200 - adm - 240, 1) > 0
+    with pytest.raises(ValueError):
+        gh.window_cap(11000)                                  # 11,000 + 240 > 11,200: the generator refuses to raise the ceiling
     assert M["budgets"]["reserve_s"] == 210 and w["restoration_reserve_s"] == 210 and w["start_margin_s"] == 30
     assert pf.check_manifest(M) == []
     assert any(d["id"] == "single-window" for d in M["decisions"])
@@ -58,15 +59,20 @@ def test_h03_is_explicit_about_the_expert_cache_and_keeps_capture_and_pool_on():
     a = c["argv"]
     assert a[a.index("--expert-cache") + 1] == "10240" and a[a.index("--max-context") + 1] == "4096" and "--no-capture" not in a and "--no-pool" not in a
     assert c["env"]["BASALT_QWEN4_DFLASH2_DUMP_DRAFTS"] == "4"
-def test_concurrency_cells_are_matched_and_the_profiled_cell_has_an_identical_control():
+def test_concurrency_cells_are_matched_and_every_profiled_cell_has_an_identical_control():
     conc = [c for c in CELLS if (c.get("workload") or {}).get("pattern") == "conc" and c["plan"] in ("H-04", "H-05")]
     assert {c["workload"]["kv"] for c in conc} == {"fp16"} and {c["workload"]["max_context"] for c in conc} == {8192}
-    assert {tuple(c["workload"]["levels"]) for c in conc if "lo-" not in c["id"]} == {(1, 2, 4)}
-    tr = next(c for c in CELLS if c["id"] == "h04-lo-trace-s0-upgl")
-    ctl = next(c for c in CELLS if c["id"] == tr["profiling_role"]["pair"])
-    assert all(tr["workload"][k] == ctl["workload"][k] for k in ("pattern", "levels", "repeats", "seed", "spec", "kv", "max_context", "max_running"))
-    assert tr["profiling_role"]["overhead_limit_ratio"] == 0.80 and "--cuda-graph-trace=graph" in tr["argv"] and not any("ncu" == x for x in tr["argv"])
-    l6 = [c for c in CELLS if c["plan"] == "H-08"]
+    assert {tuple(c["workload"]["levels"]) for c in conc if "-conc-" in c["id"]} == {(1, 2, 4)}
+    profiled = [c for c in conc if (c.get("profiling_role") or {}).get("role") == "profiled"]
+    assert len(profiled) == 11                                                                       # per arm: graph-level at 1, 2, 4 (6) + node-level at s0 1, 2 and mtp2 1, 2, 4 (5)
+    for tr in profiled:
+        ctl = next(c for c in CELLS if c["id"] == tr["profiling_role"]["pair"])
+        assert all(tr["workload"][k] == ctl["workload"][k] for k in ("pattern", "levels", "repeats", "seed", "spec", "kv", "max_context", "max_running")), tr["id"]
+        assert tr["env"].keys() - {"HOME", "XDG_CACHE_HOME"} == ctl["env"].keys() - {"HOME", "XDG_CACHE_HOME"} and "BASALT_QWEN4_SCHED_EVENTS" in tr["env"]       # same host-side instrumentation
+        assert tr["profiling_role"]["overhead_limit_ratio"] == 0.80 and not any("ncu" == x for x in tr["argv"])
+        node = "--cuda-graph-trace=node" in tr["argv"]
+        assert node != ("--cuda-graph-trace=graph" in tr["argv"]) and (tr["profiling_role"].get("declared_label") == "diagnostic_only") == node
+    l6 = [c for c in CELLS if c["plan"] == "H-08" and c["mode"] == "serve"]
     assert {tuple(c["workload"]["levels"]) for c in l6} == {(6,)} and M["plans"][-1]["gate"] == "H-08"
 def test_s0_8k_and_128k_are_not_rerun_but_the_precision_pair_is_added():
     ids = {c["id"] for c in CELLS}

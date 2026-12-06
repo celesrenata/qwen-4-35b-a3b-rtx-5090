@@ -95,14 +95,17 @@ def require_label(requested: str, cell_dir, unprofiled: float | None = None, pro
     if requested == QUANTITATIVE and ev["label"] != QUANTITATIVE:
         raise ValueError("refusing the quantitative label: " + "; ".join(ev["reasons"]))
     return ev
-def nsys_wrapper(cell: str, runroot: str, delay_s: int, duration_s: int = 30) -> tuple[list[str], list[str]]:
-    """(argv prefix, output files) of the lower-overhead nsys recipe. delay_s must come from the unprofiled control's timeline (warm engine); duration is bounded."""
+def nsys_wrapper(cell: str, runroot: str, delay_s: int, duration_s: int = 30, graph_trace: str = "graph") -> tuple[list[str], list[str]]:
+    """(argv prefix, output files) of the lower-overhead nsys recipe. delay_s must come from the unprofiled control's timeline (warm engine); duration is bounded.
+    graph_trace is `graph` (the reference pass) or `node` (kernels inside the captured graphs: the separate enumeration pass of RECIPE['graph_trace'])."""
+    if graph_trace not in ("graph", "node"):
+        raise ValueError("graph_trace must be graph or node")
     if delay_s <= 0:
         raise ValueError("delay_s must be positive: the engine is warmed before collection")
     if not 0 < duration_s <= 60:
         raise ValueError("duration_s must be in (0, 60]: collection is a bounded decode interval")
     out = f"{runroot}/{cell}/{cell}"
-    return (["${FOXFIRE_NSYS_BIN}", "profile", "--trace=cuda", "--cuda-graph-trace=graph", "--sample=none", "--cpuctxsw=none", "--cuda-memory-usage=false", f"--delay={delay_s}",
+    return (["${FOXFIRE_NSYS_BIN}", "profile", "--trace=cuda", f"--cuda-graph-trace={graph_trace}", "--sample=none", "--cpuctxsw=none", "--cuda-memory-usage=false", f"--delay={delay_s}",
              f"--duration={duration_s}", "--force-overwrite=true", "--export=sqlite", "-o", out, "--"], [f"{out}.nsys-rep", f"{out}.sqlite"])
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
