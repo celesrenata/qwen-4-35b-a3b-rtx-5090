@@ -88,7 +88,7 @@ def test_node_level_cells_are_diagnostic_by_declaration_even_with_a_clean_ratio(
 def report(tmp, cid, level, aggs, overlap=0.9):
     d = tmp / cid
     d.mkdir(parents=True, exist_ok=True)
-    (d / "report.json").write_text(json.dumps({"bursts": [{"level": level, "aggregate_tok_s_in_saturation_window": a, "overlap": overlap, "server_decode_tok_s_per_request": [a / level] * level} for a in aggs]}))
+    (d / "report.json").write_text(json.dumps({"bursts": [{"level": level, "aggregate_tok_s_in_saturation_window": a, "accounting_version": 2, "overlap": overlap, "server_decode_tok_s_per_request": [a / level] * level} for a in aggs]}))
 def h08(tmp, a1, a2, a4, a6, overlap=0.9, ok=True, aggs_n=3):
     for cid, lv, a in (("c1", 1, a1), ("c2", 2, a2), ("c4", 4, a4), ("c6", 6, a6)):
         report(tmp, cid, lv, [a] * aggs_n, overlap)

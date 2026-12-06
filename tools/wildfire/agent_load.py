@@ -38,6 +38,7 @@ sys.path.insert(0, str(HERE))
 import gen_spec_workloads as gw  # noqa: E402
 import spec_bench_client as sbc  # noqa: E402
 import task_eval as te  # noqa: E402
+import throughput_accounting as ta  # noqa: E402
 ROOT = HERE.parents[1]
 WORKLOADS = ROOT / "results" / "wildfire" / "firebreak" / "workloads"
 NOVEL_ITEMS = ("novel_code-8K-0", "novel_code-8K-1")
@@ -67,10 +68,12 @@ def jain(xs: list[float]) -> float | None:
     s2 = sum(x * x for x in xs)
     return (sum(xs) ** 2) / (len(xs) * s2) if xs and s2 > 0 else None
 def tokens_in_window(rec: dict, w0: float, w1: float) -> float:
+    """Legacy event-share attribution (throughput_accounting basis `stream_visible` with every completion token taken as streamed). Valid for sustained-load windows
+    much longer than a request; NOT for a short saturation window of a reasoning model (use throughput_accounting.tokens_in_window on a server-basis account)."""
     st = rec["stamps"]
     if not st or not rec.get("completion_tokens"):
         return 0.0
-    return rec["completion_tokens"] * sum(1 for t in st if w0 <= t < w1) / len(st)
+    return ta.tokens_in_window(ta.account_request(rec, None, assume_streamed=True), w0, w1)
 def pct(values, q):
     return te.percentile(values, q)
 def compute_metrics(recs: list[dict], agents: int, w0: float, w1: float, wall_s: float, graded_pass: dict | None = None) -> dict:
@@ -93,39 +96,18 @@ def compute_metrics(recs: list[dict], agents: int, w0: float, w1: float, wall_s:
             "validated_tasks_per_gpu_hour": validated * 3600.0 / wall_s if wall_s > 0 else None,
             "validated_tasks_per_gpu_hour_basis": "harness wall time (warmup + measure + drain), not the measure window alone"}
 # ---------------------------------------------------------------- GRIDLOCK: separated metrics (pure)
-SERVER_DONE_RE = re.compile(r"^\[server\] s(\d+) done\s+pp=(\d+)/(\d+)c\s+([\d.]+)s(?:\s+([\d.]+)t/s)?\s+tg=(\d+)\s+([\d.]+)t/s"
-                            r"(?:\s+acc=(\d+)%)?(?:\s+dl=([\d.]+))?\s+ttft=([\d.]+)s\s+end=(\w+)", re.M)
+SERVER_DONE_RE = ta.SERVER_DONE_RE
 DECODE_PROMPTS = [f"Write a long, detailed story about the lighthouse keeper of harbour {i}, in at least 900 words, without headings." for i in range(8)]
 DECODE_MAX_NEW = 512
 def server_done(text: str) -> list[dict]:
-    """The server's per-request `[server] sN done` lines, in completion order."""
-    out = []
-    for m in SERVER_DONE_RE.finditer(text):
-        g = m.groups()
-        out.append({"slot": int(g[0]), "prompt": int(g[1]), "cached": int(g[2]), "prefill_s": float(g[3]), "prefill_tok_s": float(g[4]) if g[4] else None,
-                    "generated": int(g[5]), "decode_tok_s": float(g[6]), "acc_pct": int(g[7]) if g[7] else None, "tokens_per_window": float(g[8]) if g[8] else None,
-                    "ttft_s": float(g[9]), "end": g[10]})
-    return out
+    """The server's per-request `[server] sN done` lines, in completion order (parsed by throughput_accounting)."""
+    return ta.parse_done_lines(text)
 def union_s(intervals) -> float:
     """Length of the union of (start, end) intervals: overlapping work is never summed as serialized time."""
-    total, cur = 0.0, None
-    for a, b in sorted((a, b) for a, b in intervals if b > a):
-        if cur is None or a > cur[1]:
-            if cur is not None:
-                total += cur[1] - cur[0]
-            cur = [a, b]
-        else:
-            cur[1] = max(cur[1], b)
-    return total + (cur[1] - cur[0] if cur else 0.0)
+    return ta.union(intervals)
 def match_done(recs: list[dict], done: list[dict]) -> dict:
     """{record key: done line}: requests in completion order matched to done lines with equal prompt and generated counts (usage), each line used once."""
-    left = list(done)
-    out = {}
-    for r in sorted((r for r in recs if r.get("ok")), key=lambda r: r["t_end"]):
-        i = next((i for i, d in enumerate(left) if d["prompt"] == r.get("prompt_tokens") and d["generated"] == r.get("completion_tokens")), None)
-        if i is not None:
-            out[r["key"]] = left.pop(i)
-    return out
+    return ta.match_done(recs, done)
 def done_gate(recs: list[dict], done: list[dict], server_expected: bool, stdout_present: bool, stdout_text: str | None = None) -> dict:
     """The server-done-line gate: pass / fail / inconclusive / not_applicable (no server was started by this run). Server token accounting is the contract: every
     request the client counted must have its own `[server] sN done` line with the same prompt and generated token counts (match_done). A client-side success,
@@ -147,24 +129,38 @@ def done_gate(recs: list[dict], done: list[dict], server_expected: bool, stdout_
     elif missing:
         why.append(f"{len(missing)} of {len(ok)} requests have no done line with equal prompt and generated token counts (missing line or server/client token accounting disagree): {missing[:6]}")
     return {"gate": "server-done-line", "result": "pass" if not why else "fail", "reasons": why, "requests": len(ok), "done_lines": len(done), "matched": len(m), "unmatched_keys": missing}
-def _clip(a, b, w0, w1):
-    return max(a, w0), min(b, w1)
+def _accounts(recs: list[dict], done: list[dict]) -> list[dict]:
+    """throughput_accounting accounts of the ok requests, each with its matched server done line (server basis) or, unmatched, the stream basis."""
+    m = ta.match_done(recs, done)
+    out = []
+    for r in recs:
+        if r.get("ok") and r.get("completion_tokens") is not None:
+            a = ta.account_request(r, m.get(r["key"]))
+            a["agent"] = r.get("agent")
+            if r["key"] not in m and done:
+                a["flags"].append("server_line_unmatched")
+            out.append(a)
+    return out
 def separated_metrics(recs: list[dict], done: list[dict], w0: float, w1: float, agents: int, draft: dict | None = None) -> dict:
-    """The GRIDLOCK metric set over the window [w0, w1) (definitions in the module docstring). recs carry t_submit, t_end, stamps, prompt_tokens, completion_tokens."""
+    """The GRIDLOCK metric set over the window [w0, w1) (definitions in the module docstring), every numerator on its own interval (throughput_accounting).
+    recs carry t_submit, t_end, stamps, prompt_tokens, completion_tokens. `output_tokens` are committed tokens inside the window; `decode_active_s` is the union of
+    the requests' decode execution intervals (server basis; stream basis when a request has no done line); `accounting` holds every numerator and the cohorts."""
     span = w1 - w0
     counted = [r for r in recs if w0 <= r["t_submit"] < w1 and r.get("ok")]
-    m = match_done(recs, done)
-    out_tok = sum(tokens_in_window(r, w0, w1) for r in recs if r.get("ok"))
-    decode_active = union_s([_clip(r["stamps"][0], r["t_end"], w0, w1) for r in recs if r.get("ok") and r["stamps"]])
-    inflight = union_s([_clip(r["t_submit"], r["t_end"], w0, w1) for r in recs])
+    m = ta.match_done(recs, done)
+    accs = _accounts(recs, done)
+    agg = ta.aggregate(accs, w0, w1)
+    out_tok, decode_active = agg["committed_tokens_in_window"], agg["decode_active_s"]
+    inflight = union_s([ta.clip(r["t_submit"], r["t_end"], w0, w1) for r in recs])
     inp = sum((r.get("prompt_tokens") or 0) - (m[r["key"]]["cached"] if r["key"] in m else 0) for r in counted)
     rates = [m[r["key"]]["decode_tok_s"] for r in counted if r["key"] in m]
     queue = [max(0.0, m[r["key"]]["ttft_s"] - m[r["key"]]["prefill_s"]) for r in counted if r["key"] in m]
     comp = [r["t_end"] - r["t_submit"] for r in counted]
-    per_agent = {str(a): sum(tokens_in_window(r, w0, w1) for r in recs if r["agent"] == a and r.get("ok")) / span for a in range(agents)}
+    per_agent = {str(a): sum(ta.tokens_in_window(x, w0, w1) for x in accs if x["agent"] == a) / span for a in range(agents)}
     return {"window_s": span, "output_tokens": out_tok, "output_tok_per_wall_s": out_tok / span if span > 0 else None,
             "decode_active_s": decode_active, "output_tok_per_decode_active_s": out_tok / decode_active if decode_active > 0 else None,
             "input_tokens": inp, "input_tok_s": inp / span if span > 0 else None, "combined_tok_s": (inp + out_tok) / span if span > 0 else None,
+            "accounting": {k: agg[k] for k in ("cohorts", "basis_counts", "numerators_whole_requests", "attribution")},
             "server_decode_tok_s": {"p50": pct(rates, 50), "p5": pct(rates, 5), "p95": pct(rates, 95), "n": len(rates),
                                     "source": "[server] sN done tg=N R t/s (per request; never summed across overlapping requests)"},
             "queueing_s": {"p50": pct(queue, 50), "p95": pct(queue, 95), "n": len(queue), "definition": "server ttft minus server prefill seconds of the done line"},
@@ -175,26 +171,26 @@ def separated_metrics(recs: list[dict], done: list[dict], w0: float, w1: float, 
             "drafting_basis": "draft log pre_ms summed over every window of the server run (the log has no timestamps: not clipped to the window)",
             "prefill_gpu_s": None, "decode_gpu_s": None, "scheduler_idle_gpu_s": None,
             "gpu_time_source": "tools/wildfire/gridlock_trace.py on the nsys sqlite export of a trace cell"}
-def saturation_window(burst: list[dict]) -> tuple[float, float] | None:
-    """[last first token, first completion] of one burst: every sequence is past its prefill and none has finished. None when the burst never overlapped."""
-    st = [r for r in burst if r.get("ok") and r["stamps"]]
-    if len(st) != len(burst) or not st:
+def saturation_window(burst: list[dict], done: list[dict] | None = None) -> tuple[float, float] | None:
+    """[max decode start, first completion] of one burst over the decode execution intervals (server basis; first content event when no done line): every sequence is
+    decoding and none has finished. None when a request failed or the burst never overlapped."""
+    ok = [r for r in burst if r.get("ok") and r["stamps"]]
+    if len(ok) != len(burst) or not ok:
         return None
-    a, b = max(r["stamps"][0] for r in st), min(r["t_end"] for r in st)
-    return (a, b) if b > a else None
+    return ta.saturation(_accounts(burst, done or []))
 def burst_metrics(burst: list[dict], done: list[dict], level: int) -> dict:
-    """Decode-saturation figures of one burst: tokens delivered inside the saturation window (usage counts attributed to the window), its length, the
-    per-request server decode rates, and overlap = saturation window over the union of the decode intervals."""
-    w = saturation_window(burst)
-    m = match_done(burst, done)
-    rates = [m[r["key"]]["decode_tok_s"] for r in burst if r["key"] in m]
-    union = union_s([(r["stamps"][0], r["t_end"]) for r in burst if r.get("ok") and r["stamps"]])
-    rec = {"level": level, "requests": len(burst), "server_decode_tok_s_per_request": rates, "done_matched": len(rates),
-           "saturation_window_s": None, "tokens_in_saturation_window": None, "aggregate_tok_s_in_saturation_window": None, "overlap": None}
-    if w:
-        tok = sum(tokens_in_window(r, w[0], w[1]) for r in burst)
-        rec.update(saturation_window_s=w[1] - w[0], tokens_in_saturation_window=tok, aggregate_tok_s_in_saturation_window=tok / (w[1] - w[0]),
-                   overlap=(w[1] - w[0]) / union if union > 0 else None)
+    """Decode-saturation figures of one burst (throughput_accounting.burst_account): committed tokens inside the saturation window, its length, the per-request
+    server decode rates, and overlap = saturation window over the union of the decode intervals. `accounting_version` 2: the numerator and the interval are the same
+    stage (version 1 divided usage tokens, reasoning included, by an interval starting at the first content event: about twice the server rate)."""
+    rec = {"level": level, "requests": len(burst), "server_decode_tok_s_per_request": [], "done_matched": len(ta.match_done(burst, done)),
+           "saturation_window_s": None, "tokens_in_saturation_window": None, "aggregate_tok_s_in_saturation_window": None, "overlap": None, "accounting_version": 2}
+    ok = [r for r in burst if r.get("ok") and r["stamps"]]
+    if len(ok) != len(burst) or not ok:
+        rec["server_decode_tok_s_per_request"] = [d["decode_tok_s"] for d in (ta.match_done(burst, done)).values()]
+        return rec
+    b = ta.burst_account(_accounts(burst, done), level)
+    rec.update(server_decode_tok_s_per_request=b["server_decode_tok_s_per_request"], saturation_window_s=b["saturation_window_s"], tokens_in_saturation_window=b["tokens_in_saturation_window"],
+               aggregate_tok_s_in_saturation_window=b["aggregate_tok_s"], overlap=b["overlap"], bases=b["bases"], decode_union_s=b["decode_union_s"])
     return rec
 def burst_requests(pattern: str, level: int, rep: int, seed: int, workloads=WORKLOADS) -> list[tuple[str, list[dict], int]]:
     """(item, messages, max_new) for each client of one burst: decode = short prompts, long outputs; arrival = the F-06 mix in its seeded order."""

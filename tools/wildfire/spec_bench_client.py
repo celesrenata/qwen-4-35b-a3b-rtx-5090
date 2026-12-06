@@ -79,9 +79,12 @@ def request_metrics(rec: dict) -> dict:
     out["ttft_s"] = (st[0] - rec["t_submit"]) if st else None
     if st and len(st) > 1 and isinstance(ctok, int) and ctok > 1 and st[-1] > st[0]:
         # one event may carry several tokens in a speculative round; the rate uses the server's completion count over the first-to-last event span
+        # UNCORRECTED client rate: usage tokens (reasoning included, never streamed) over the span of the content events, about twice the server rate for a thinking model.
+        # Consumers prefer `engine_decode_tok_s` (the server's committed-token rate, attach_done); see throughput_accounting.py
         out["decode_tok_s"] = (ctok - 1) / (st[-1] - st[0])
     else:
         out["decode_tok_s"] = None
+    out["decode_tok_s_basis"] = "client_event_span_usage_tokens_uncorrected"
     return out
 def load_items(workloads: pathlib.Path, label=None, classes=None, ids=None, include_unscheduled=False) -> list[dict]:
     index = json.loads((workloads / "workloads.json").read_text())["items"]

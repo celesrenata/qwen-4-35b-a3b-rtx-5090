@@ -4,7 +4,8 @@ agent_load.py reports each burst; this joins them across concurrency levels, whi
   tools/wildfire/gridlock_report.py --cell DIR [--cell DIR ...] [--trace LEVEL=ANALYSIS.json ...] [--out FILE.json] [--markdown FILE.md]
 DIR holds requests.json and report.json of one `agent_load.py --burst ...` cell (one arm: s0 or one MTP depth). Per pattern (decode, arrival) and concurrency level L:
   output tok/s over wall time        tokens / sum of burst wall (first submit to last completion)
-  output tok/s over decode-active    tokens / sum of per-burst union of [first token, end] (overlap is never summed)
+  output tok/s over decode-active    committed tokens / sum of per-burst union of the server decode intervals (throughput_accounting; overlap is never summed). Without
+                                     the cell's server.stdout only the uncorrected [first token, end] figure exists and it is labelled
   scaling efficiency                 (tok/s at L) / (L x tok/s at level 1 of the SAME pattern in the SAME cell), once per denominator above; never against another arm
   per-session retention              server decode rate p50 at L over the level-1 p50 (`[server] sN done` rates)
   prefill interference (client)      mean time to first token at L over level 1; the GPU prefill share exists only with a trace at that level
@@ -26,19 +27,13 @@ sys.path.insert(0, str(HERE))
 CAUSE = "not_inferred_from_throughput"
 
 
-def _union(iv: list[tuple[float, float]]) -> float:
-    tot, cur = 0.0, None
-    for a, b in sorted((a, b) for a, b in iv if b > a):
-        if cur is None or a > cur[1]:
-            tot += (cur[1] - cur[0]) if cur else 0.0
-            cur = [a, b]
-        else:
-            cur[1] = max(cur[1], b)
-    return tot + ((cur[1] - cur[0]) if cur else 0.0)
-
-
-def level_stats(reqs: list[dict]) -> dict | None:
-    """Figures of one (pattern, level): requests grouped by burst. Requests that did not complete (`ok` false) are counted as unfinished, never dropped."""
+import throughput_accounting as ta  # noqa: E402
+_union = ta.union
+def level_stats(reqs: list[dict], server_text: str | None = None) -> dict | None:
+    """Figures of one (pattern, level): requests grouped by burst. Requests that did not complete (`ok` false) are counted as unfinished, never dropped.
+    With the cell's server stdout the decode-active rate is the canonical accounting (throughput_accounting): the server's committed tokens over the union of the
+    server decode execution intervals, `accounting` = `canonical_v2`. Without it only the uncorrected figure exists (usage tokens, reasoning included, over the union of
+    [first content event, end]: about twice the server rate for a reasoning model); it is kept so old cells reproduce, and is labelled `uncorrected_v1_no_server_lines`."""
     ok = [r for r in reqs if r.get("ok")]
     if not ok:
         return None
@@ -46,14 +41,21 @@ def level_stats(reqs: list[dict]) -> dict | None:
     for r in ok:
         bursts.setdefault(r["burst"], []).append(r)
     wall = sum(max(r["t_end"] for r in b) - min(r["t_submit"] for r in b) for b in bursts.values())
-    active = sum(_union([(r["stamps"][0], r["t_end"]) for r in b if r.get("stamps")]) for b in bursts.values())
     tok = sum(r.get("completion_tokens") or 0 for r in ok)
     ttft = [r["stamps"][0] - r["t_submit"] for r in ok if r.get("stamps")]
-    return {"requests": len(reqs), "completed": len(ok), "unfinished": len(reqs) - len(ok), "output_tokens": tok, "burst_wall_s": wall, "decode_active_s": active,
-            "output_tok_per_wall_s": tok / wall if wall > 0 else None, "output_tok_per_decode_active_s": tok / active if active > 0 else None,
-            "ttft_mean_s": statistics.fmean(ttft) if ttft else None}
-
-
+    out = {"requests": len(reqs), "completed": len(ok), "unfinished": len(reqs) - len(ok), "output_tokens": tok, "burst_wall_s": wall,
+           "output_tok_per_wall_s": tok / wall if wall > 0 else None, "ttft_mean_s": statistics.fmean(ttft) if ttft else None}
+    if server_text is not None:
+        accs = ta.account_cell(ok, server_text)
+        out["accounting"] = "canonical_v2"
+        out["accounting_bases"] = {b: sum(1 for x in accs if x["basis"] == b) for b in ta.BASES}
+        active = sum(ta.union([x["decode_interval"] for x in accs if x["burst"] == k]) for k in bursts)
+        gen = sum(x["numerator"] for x in accs)
+        out.update(decode_active_s=active, output_tok_per_decode_active_s=gen / active if active > 0 else None)
+    else:
+        active = sum(_union([(r["stamps"][0], r["t_end"]) for r in b if r.get("stamps")]) for b in bursts.values())
+        out.update(accounting="uncorrected_v1_no_server_lines", decode_active_s=active, output_tok_per_decode_active_s=tok / active if active > 0 else None)
+    return out
 def _ratio(a, b):
     return a / b if a is not None and b else None
 
@@ -72,13 +74,13 @@ def trace_facts(an: dict | None) -> dict:
             "supported_candidates": list(an.get("supported") or []), "source": "gridlock_trace.py"}
 
 
-def analyze_cell(requests: list[dict], report: dict | None, traces: dict[int, dict] | None = None) -> dict:
+def analyze_cell(requests: list[dict], report: dict | None, traces: dict[int, dict] | None = None, server_text: str | None = None) -> dict:
     traces = traces or {}
     out = {"patterns": {}, "cause": CAUSE}
     for pat in sorted({r.get("pattern") for r in requests if r.get("pattern")}):
         rows = {}
         for lv in sorted({r["level"] for r in requests if r.get("pattern") == pat}):
-            st = level_stats([r for r in requests if r.get("pattern") == pat and r["level"] == lv])
+            st = level_stats([r for r in requests if r.get("pattern") == pat and r["level"] == lv], server_text)
             rates = [x for b in (report or {}).get("bursts", []) if b.get("pattern") == pat and b.get("level") == lv for x in b.get("server_decode_tok_s_per_request") or []]
             rows[lv] = {**(st or {"requests": None, "completed": 0}), "server_decode_tok_s_p50": statistics.median(rates) if rates else None, **trace_facts(traces.get(lv))}
         base = rows.get(1)
@@ -136,7 +138,8 @@ def main(argv=None) -> int:
             print(f"gridlock_report: no readable requests.json in {d}", file=sys.stderr)
             return 2
         rp = p / "report.json"
-        doc[p.name] = analyze_cell(reqs, json.loads(rp.read_text()) if rp.exists() else None, traces)
+        so = p / "server.stdout"
+        doc[p.name] = analyze_cell(reqs, json.loads(rp.read_text()) if rp.exists() else None, traces, so.read_text() if so.exists() else None)
         if a.accounting == "corrected":
             try:
                 import gridlock_accounting as ga
