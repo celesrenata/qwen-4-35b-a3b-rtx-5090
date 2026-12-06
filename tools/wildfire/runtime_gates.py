@@ -10,7 +10,7 @@ and the presence of report files are never a pass: only the contract's own artif
   ctx-allocation         bench.json: a request that used >= 85 % of the configured context completed with status 200 and no allocation failure in the server stderr
   nsys-overhead          traced vs untraced report.json of the same pattern, level and arm: server inter-token time within +10 % of the untraced reference
   runtime_gates.py plan --manifest FILE --plan ID --run-root DIR [--root DIR]   gates of one executed plan (run after the window, on the run root; the controller is not changed)
-  runtime_gates.py nsys --traced REPORT --reference REPORT --pattern decode|arrival --level N
+  runtime_gates.py nsys --traced REPORT --reference REPORT --pattern decode|conc|arrival --level N
 Exit 0 every gate pass, 1 any fail, 3 no fail but some inconclusive, 2 usage."""
 from __future__ import annotations
 import argparse
@@ -19,6 +19,7 @@ import pathlib
 import re
 import statistics
 import sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 PASS, FAIL, INCONCLUSIVE, NOT_APPLICABLE = "pass", "fail", "inconclusive", "not_applicable"
 GATES = ("engine-log-lines", "proposal-log-in-serve", "no-pool-residency", "server-done-line", "ctx-allocation", "nsys-overhead")
@@ -152,29 +153,109 @@ def gate_ctx_allocation(bench: dict | None, context: int | None, server_stderr: 
               proven_positions=top, context=context)
 
 
+NSYS_PATTERNS = ("decode", "conc", "arrival")                  # agent_load --burst patterns; B1 (WILDFIRE II) and Campaign H run `conc`
+CLEAN_FACTS = ("supervisor_exited", "group_empty", "port_free")
+def _burst_rows(report: dict, pattern: str, level: int) -> list[dict]:
+    return [b for b in report.get("bursts") or [] if b.get("pattern") == pattern and b.get("level") == level]
 def _rates(report: dict, pattern: str, level: int) -> list[float]:
-    return [r for b in report.get("bursts") or [] if b.get("pattern") == pattern and b.get("level") == level for r in b.get("server_decode_tok_s_per_request") or []]
-
-
+    coh = report.get("_cohort")
+    if coh is not None:                                       # recomputed from the cell's own requests.json + server.stdout (match_cell), preferred
+        return [r for b in _burst_rows(report, pattern, level) for r in coh["rates"].get(f"{pattern}:{level}:{b.get('burst')}", [])]
+    return [r for b in _burst_rows(report, pattern, level) for r in b.get("server_decode_tok_s_per_request") or []]
+def _cell_evidence(rep: dict, pattern: str, level: int, traced: bool) -> list[str]:
+    """Why this cell's report cannot qualify an overhead measurement (empty = it can): the request cohort is complete and attributed to its own done lines, no foreign
+    request reached the server, the server was this cell's (identity verified), it shut down cleanly, and (traced) the trace was exported."""
+    why: list[str] = []
+    if (rep.get("done_gate") or {}).get("result") != PASS:
+        why.append("the server-done-line gate is not pass: its rates are not server accounting")
+    rows = _burst_rows(rep, pattern, level)
+    if not rows:
+        return why + [f"no burst of pattern {pattern!r} level {level}"]
+    if any(b.get("accounting_version", 0) < 3 or "attribution" not in b for b in rows):
+        why.append("the bursts predate the corrected cohort attribution (accounting_version < 3: each burst was matched against the whole cell's done lines)")
+    else:
+        bad = sorted({f"{b.get('burst')}:{b['attribution']}" for b in rows if b["attribution"] != "exact"})
+        if bad:
+            why.append(f"burst attribution is not exact ({', '.join(bad)}): " + "; ".join(sorted({x for b in rows for x in b.get("attribution_reasons", [])}))[:300])
+    short = [b.get("burst") for b in rows if b.get("requests") != level or b.get("done_matched") != level]
+    if short:
+        why.append(f"incomplete request execution: bursts {short} did not complete and match exactly {level} request(s)")
+    if rep.get("repeats") is None or len(rows) != rep["repeats"]:
+        why.append(f"{len(rows)} burst(s) of the cell, {rep.get('repeats')} planned: the cohort is not complete")
+    sent = sum(b.get("requests") or 0 for b in rep.get("bursts") or [])
+    coh = rep.get("_cohort") or {}
+    if rep.get("done_lines") is None or rep["done_lines"] != sent:
+        why.append(f"{rep.get('done_lines')} server done lines for {sent} requests: lines of requests this cell did not send (a stale server or foreign traffic)")
+    if (rep.get("unmatched_done_lines") or coh.get("unmatched_done") or 0) > 0:
+        why.append(f"{rep.get('unmatched_done_lines') or coh.get('unmatched_done')} done line(s) belong to no request of this cell")
+    if coh.get("disagrees"):
+        why.append("the report's burst rates differ from the rates recomputed from its own requests.json and server.stdout: " + "; ".join(coh["disagrees"][:3]))
+    ident = rep.get("server_identity")
+    if not ident:
+        why.append("no server identity evidence: the report does not show that its requests reached this cell's server")
+    elif not ident.get("identity_verified") or ident.get("identity_issues") or ident.get("refused"):
+        why.append(f"the server identity was not verified: {ident.get('identity_issues') or ident.get('refused') or 'identity_verified is false'}")
+    st = rep.get("server_stop")
+    if not st:
+        why.append("no server_stop record: a clean shutdown was not observed")
+    else:
+        cl = st.get("cleanup") or {}
+        if not st.get("clean") or st.get("killed_after_grace") or st.get("escalation") in ("sigkill",) or any(cl.get(k) is not True for k in CLEAN_FACTS) or cl.get("gpu_released") is False:
+            why.append(f"the server did not shut down cleanly (clean={st.get('clean')}, escalation={st.get('escalation')}, cleanup={cl})")
+    if traced:
+        pl = rep.get("profiler_lifecycle")
+        if not pl:
+            why.append("no profiler lifecycle evidence for the traced cell")
+        else:
+            miss = [x for x in ("requests_complete", "clean_shutdown", "export") if x not in (pl.get("states_reached") or [])]
+            if miss:
+                why.append(f"the trace lifecycle did not reach {miss}: " + "; ".join(str((pl.get("reasons") or {}).get(x)) for x in miss if (pl.get("reasons") or {}).get(x)))
+    return why
 def gate_nsys_overhead(traced: dict | None, reference: dict | None, pattern: str, level: int, limit: float = NSYS_LIMIT) -> dict:
     """Inter-token time = 1 / server decode rate per request (the `[server] sN done` rate, never client event spacing); medians over the requests of the same
-    pattern and level. overhead = traced time / reference time - 1; pass when it is <= limit."""
+    pattern and level (decode, conc or arrival), each read from its own burst cohort (throughput_accounting.match_cell). overhead = traced time / reference time - 1;
+    pass when it is <= limit (10%). A measurement qualifies only when BOTH cells' evidence does (`_cell_evidence`): otherwise `inconclusive`, with the figure kept as
+    `diagnostic_overhead` and never as a result. A cell whose requests reached a stale server or whose evidence belongs to another process cannot qualify."""
     if traced is None or reference is None:
         return _g("nsys-overhead", INCONCLUSIVE, ["the traced or the untraced reference report is missing"])
-    for name, rep in (("traced", traced), ("reference", reference)):
-        if (rep.get("done_gate") or {}).get("result") != PASS:
-            return _g("nsys-overhead", INCONCLUSIVE, [f"the {name} report's server-done-line gate is not pass: its rates are not server accounting"])
+    if pattern not in NSYS_PATTERNS:
+        return _g("nsys-overhead", INCONCLUSIVE, [f"unknown burst pattern {pattern!r} (decode, conc, arrival)"])
     t, r = _rates(traced, pattern, level), _rates(reference, pattern, level)
     if not t or not r:
         return _g("nsys-overhead", INCONCLUSIVE, [f"no per-request server rates at pattern {pattern!r} level {level} (traced {len(t)}, reference {len(r)})"])
     itl_t, itl_r = 1.0 / statistics.median(t), 1.0 / statistics.median(r)
     over = itl_t / itl_r - 1.0
-    facts = {"overhead": round(over, 4), "limit": limit, "traced_requests": len(t), "reference_requests": len(r), "pattern": pattern, "level": level}
+    facts = {"traced_requests": len(t), "reference_requests": len(r), "pattern": pattern, "level": level, "limit": limit}
+    why = [f"{name}: {w}" for name, rep, tr in (("traced", traced, True), ("reference", reference, False)) for w in _cell_evidence(rep, pattern, level, tr)]
+    ids = [(x.get("server_identity") or {}).get("cell_id") for x in (traced, reference)]
+    if ids[0] and ids[0] == ids[1]:
+        why.append(f"traced and reference carry the same cell identity {ids[0]}: one process's evidence is presented as two cells")
+    if why:
+        return _g("nsys-overhead", INCONCLUSIVE, why, diagnostic_overhead=round(over, 4), **facts)
     if over <= limit:
-        return _g("nsys-overhead", PASS, [], **facts)
-    return _g("nsys-overhead", FAIL, [f"tracing raised inter-token time by {over:.1%}, limit {limit:.0%}: trace-derived shares are not valid for the untraced path"], **facts)
-
-
+        return _g("nsys-overhead", PASS, [], overhead=round(over, 4), **facts)
+    return _g("nsys-overhead", FAIL, [f"tracing raised inter-token time by {over:.1%}, limit {limit:.0%}: trace-derived shares are not valid for the untraced path"], overhead=round(over, 4), **facts)
+def _with_cohort(rep: dict | None, path: pathlib.Path) -> dict | None:
+    """Attach the cohort recomputed from the cell's own requests.json and server.stdout next to the report (the canonical match, once per cell)."""
+    if rep is None:
+        return None
+    req, so = path.parent / "requests.json", path.parent / "server.stdout"
+    if not (req.is_file() and so.is_file()):
+        return rep
+    import throughput_accounting as ta
+    recs = json.loads(req.read_text())
+    done = ta.parse_done_lines(so.read_text(errors="replace"))
+    cell = ta.match_cell(recs, done)
+    rates, disagrees = {}, []
+    for name, c in cell["cohorts"].items():
+        rates[name] = [cell["matches"][k]["decode_tok_s"] for k in c["keys"] if k in cell["matches"]] if c["attribution"] == "exact" else []
+    for b in rep.get("bursts") or []:
+        name = f"{b.get('pattern')}:{b.get('level')}:{b.get('burst')}"
+        mine, theirs = sorted(rates.get(name, [])), sorted(b.get("server_decode_tok_s_per_request") or [])
+        if mine != theirs:
+            disagrees.append(f"{name}: report {theirs} vs recomputed {mine}")
+    return dict(rep, _cohort={"rates": rates, "unmatched_done": len(cell["unmatched_done"]), "disagrees": disagrees,
+                              "attribution": {n: c["attribution"] for n, c in cell["cohorts"].items()}})
 # ---------------------------------------------------------------- plan evaluation (the controller's hook)
 def _load(path: pathlib.Path) -> dict | None:
     try:
@@ -285,14 +366,15 @@ def main(argv=None) -> int:
     n = sub.add_parser("nsys")
     n.add_argument("--traced", required=True)
     n.add_argument("--reference", required=True)
-    n.add_argument("--pattern", required=True, choices=("decode", "arrival"))
+    n.add_argument("--pattern", required=True, choices=NSYS_PATTERNS)
     n.add_argument("--level", type=int, required=True)
     try:
         a = ap.parse_args(argv)
     except SystemExit:
         return 2
     if a.cmd == "nsys":
-        g = gate_nsys_overhead(_load(pathlib.Path(a.traced)), _load(pathlib.Path(a.reference)), a.pattern, a.level)
+        tp, rp = pathlib.Path(a.traced), pathlib.Path(a.reference)
+        g = gate_nsys_overhead(_with_cohort(_load(tp), tp), _with_cohort(_load(rp), rp), a.pattern, a.level)
         print(json.dumps(g, indent=1, sort_keys=True))
         return {PASS: 0, FAIL: 1}.get(g["result"], 3)
     import yaml
