@@ -1,0 +1,3005 @@
+{
+ "base_campaign": "foxfire-gridlock-h-v1",
+ "budgets": {
+  "admission_s": 2430,
+  "estimate": "step timeout = the cell's worst_s (admission); expected_s = sum of the cells' est_s (Campaign H-calibrated) + freeze; neither is a measurement of this plan",
+  "exec_allowance_s": 60,
+  "freeze_s": 60,
+  "gpu_free_s": 60,
+  "kill_grace_s": 30,
+  "max_window_s": 7200,
+  "overhead_s": 330,
+  "plan_release_s": 30,
+  "reserve_s": 210,
+  "restore_s": 180,
+  "stop_s": 60
+ },
+ "campaign_h_measured": {
+  "durations_s": {
+   "H-01": 78.4,
+   "H-02": 85.6,
+   "H-03": 80.5,
+   "H-04": 227.9,
+   "H-05": 221.8,
+   "H-06": 124.3,
+   "H-07": 158.6,
+   "H-08": 88.1
+  },
+  "total_admitted_s": 10814,
+  "total_used_s": 1065,
+  "used_over_admitted": 0.0985
+ },
+ "campaign_id": "foxfire-wildfire2-b-v1",
+ "cap": {
+  "basis": "one plan per window; each cap_s is explicit and validated against MAX_WINDOW 7,200 s",
+  "default_s": 7200,
+  "owner_may_change": false,
+  "used_s": 3400
+ },
+ "decisions": [
+  {
+   "decision": "every plan has its own window and its own single-use authorization",
+   "evidence": "plan.md Decision 4: each is short; a combined window gains nothing but a larger blast radius; the owner may batch consecutive authorizations",
+   "id": "one-plan-one-window"
+  },
+  {
+   "decision": "cap_s is explicit per window, validated 300 <= cap_s <= 7,200 and equal to the launcher's --max-window",
+   "evidence": "Campaign H needed an undocumented MAX_WINDOW=11200 override; qwen4-campaign-v2.sh refuses a mismatch before anything is stopped",
+   "id": "explicit-max-window"
+  },
+  {
+   "decision": "the plans of one group share the group run root",
+   "evidence": "D3 reads the D-A equivalence and bench outputs; plan ids and cell ids are unique, so no output collides",
+   "id": "shared-run-root-per-group"
+  },
+  {
+   "decision": "wf2e-select (chunk selection across the 32K and 128K windows) is not a frozen step",
+   "evidence": "it is a CPU join of summaries from two windows; running it offline on pulled evidence needs no outage",
+   "id": "select-offline"
+  },
+  {
+   "decision": "F-03, F-04, Q and every old authorization are neither referenced nor consumed",
+   "evidence": "new plan ids, new campaign ids, new run roots; the host ledger is not written",
+   "id": "no-held-plan-touched"
+  }
+ ],
+ "dflash2_performance_window": "plans D1 and D2 only; the held Campaign F plans F-03/F-04 are neither referenced nor consumed",
+ "gpu_only_contracts": [
+  {
+   "contract": "a serve-mode UPDF engine writes `dflash2: weights requested=...` and `dflash2: dispatch ...` to HOME/.cache/basalt/<id>/engine.log and names that file on stdout",
+   "cpu_evidence": "Campaign F window 1 engine log (tests/wildfire/fixtures/dflash2_serve); the format can change only with a new engine identity",
+   "gate_cell": "g01-bf16-updf-repr (serve-check) runs right after the first server cell; its failure stops the plan before any other DFlash2 cell",
+   "id": "engine-log-lines"
+  },
+  {
+   "contract": "BASALT_QWEN4_PROPOSAL_LOG is written by the serve engine for dflash2 windows (patch 0013)",
+   "cpu_evidence": "patch source only; Campaign F's F-02 never reached a draft",
+   "gate_cell": "g01-bf16-updf-repr demands >= 3 consumed dflash2 windows",
+   "id": "proposal-log-in-serve"
+  },
+  {
+   "contract": "--no-capture --no-pool runs with every expert resident and no CPU pool (diagnostic numerics, not production)",
+   "cpu_evidence": "token_path.cpp comment and refusal",
+   "gate_cell": "g02-dump-short-updf: the server log must show `every expert is resident`; the cell is diagnostic_only",
+   "id": "no-pool-residency"
+  },
+  {
+   "contract": "`[server] sN done pp=P/Cc ... tg=N R t/s` appears once per request with the delivered token count",
+   "cpu_evidence": "Campaign F raw stdout of every F-05 cell",
+   "gate_cell": "the first request of each GRIDLOCK cell; agent_load server_rates() refuses a request without its done line",
+   "id": "server-done-line"
+  },
+  {
+   "contract": "the KV and state allocation of the configured context succeeds on the 5090 next to the expert cache",
+   "cpu_evidence": "Campaign F 128K NVFP4 KV ran; KV model 73.6 MB + 7,310 B/position",
+   "gate_cell": "the s0 arm of each context runs first and stops the plan on failure",
+   "id": "ctx-allocation"
+  },
+  {
+   "contract": "Nsight Systems tracing keeps inter-token time within 10 % of the untraced cell",
+   "cpu_evidence": "none",
+   "gate_cell": "gl-trace-*: the untraced gl-a cell of the same concurrency is the reference",
+   "id": "nsys-overhead"
+  }
+ ],
+ "host": {
+  "booted_nixos_generation": 487,
+  "booted_system": "/nix/store/5456gnsknnsmda803sbymkzn0mzvb2ij-nixos-system-esnixi-27.05.20261201.c555305",
+  "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
+  "hostname": "esnixi",
+  "kernel": "7.3.7",
+  "nvidia_driver": "620.85.02",
+  "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline: driver 620.85.02), then into 487 at 13:40 (same driver and kernel); plan hashes do not depend on the generation, the window records production identity at T0"
+ },
+ "host_frozen": true,
+ "host_python": "3.14.10",
+ "host_vars": {
+  "FOXFIRE_CLOSURE_MANIFEST_135": "/var/lib/foxfire/repo/results/wildfire/closure/cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_GW": "/var/lib/foxfire/repo/results/wildfire/closure/ghostwire-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP135": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDF": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-dflash2-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDIAG": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-diag-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPGL": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-gridlock-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPW2": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-wildfire2-closure-manifest.txt",
+  "FOXFIRE_ENCODER_DIR": "/var/lib/foxfire/checkpoint/qwen4",
+  "FOXFIRE_ENGINE_BIN_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPGL": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPW2": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_ROOT_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPGL": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPW2": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2",
+  "FOXFIRE_NCU_BIN": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5/bin/ncu",
+  "FOXFIRE_NCU_ROOT": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5",
+  "FOXFIRE_NSYS_BIN": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+  "FOXFIRE_NSYS_ROOT": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+  "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+  "FOXFIRE_PACK_DFLASH2": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+  "FOXFIRE_REPO_ROOT": "/var/lib/foxfire/repo",
+  "FOXFIRE_SERVE_PY": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env"
+ },
+ "identity": {
+  "engines": {
+   "UPGL": {
+    "bin_sha256": "19c488ac6c256df2ba7d90928ef08af8b99bda0ca2493bc46aec4965f56d43ca",
+    "closure_manifest": "results/wildfire/closure/upstream-gridlock-closure-manifest.txt",
+    "new_identity": false,
+    "out": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UPGL",
+    "what": "UPDF + patches 0015-0018 (scheduler events, DFlash 2 reasons and batch-round proposal log, expert counters, dump status; env-gated, unset = UPDF)"
+   }
+  },
+  "new_pack": null,
+  "pack_bytes": 44442523556,
+  "pack_dflash2_bytes": 45241546237,
+  "pack_dflash2_host_path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "pack_dflash2_sha256": "7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141",
+  "pack_sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa",
+  "production_execstart_identity": "d1d79869788401f4"
+ },
+ "ledger_untouched": {
+  "base_commit": "ba19013",
+  "bytes": 553901,
+  "host_ledger_sha256_at_staging": "75eaf7e04919bb4bcdb0c9430265486f465b0dcce5b200f7fed75b34785c5282",
+  "note": "append-only and never written by this workflow: the generator and the host staging read it and write nothing; the host ledger is carried by copy into a new tree, the original stays in repo.prev-*",
+  "sha256": "e1896dcbb5de961be31d30a42c07a51355791998ba34d1c8a7b19c2781c3d577"
+ },
+ "plans": [
+  {
+   "acceptance": [
+    "lifecycle states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export",
+    "profiled/unprofiled ratio >= 0.80 for a quantitative label"
+   ],
+   "admission_total_s": 3068.0,
+   "also_uses_engines": [
+    "UPGL"
+   ],
+   "authorization_step": "gpu:wf2-b1-gridlock-traces-h-config-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPGL",
+     "kind": "version",
+     "step": "version_UPGL",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "12 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b1-ctl-s0-l1-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 12 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b1-ctl-s0-l1-upgl",
+     "timeout_s": 170,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       1
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 170
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "12 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b1-graph-s0-l1-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 12 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b1-graph-s0-l1-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       1
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "12 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b1-node-s0-l1-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 12 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b1-node-s0-l1-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       1
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "20 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b1-ctl-s0-l2-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 10 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b1-ctl-s0-l2-upgl",
+     "timeout_s": 170,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       2
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 10,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 170
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "20 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b1-graph-s0-l2-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 10 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b1-graph-s0-l2-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       2
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 10,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "20 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b1-node-s0-l2-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 10 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b1-node-s0-l2-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       2
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 10,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "14 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b1-ctl-mtp2-l1-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 14 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b1-ctl-mtp2-l1-upgl",
+     "timeout_s": 170,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       1
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 14,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 170
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "14 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b1-graph-mtp2-l1-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 14 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b1-graph-mtp2-l1-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       1
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 14,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "14 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b1-node-mtp2-l1-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 14 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b1-node-mtp2-l1-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       1
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 14,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "24 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b1-ctl-mtp2-l2-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 12 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b1-ctl-mtp2-l2-upgl",
+     "timeout_s": 170,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       2
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 170
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "24 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b1-graph-mtp2-l2-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 12 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b1-graph-mtp2-l2-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       2
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "24 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b1-node-mtp2-l2-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 12 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b1-node-mtp2-l2-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       2
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "writes labels.json: a control or trace is `qualified` only when the H-01 verdict says instrumented_throughput_qualified; node-level cells are `diagnostic_only` by declaration; a graph-level trace also needs the 0.80 rate ratio to its control",
+      "exits 0 whatever the labels are"
+     ],
+     "cell": "wf2b-b1-labels",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2b-b1-labels",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    }
+   ],
+   "control": "the unprofiled control cell of each trace pair",
+   "depends_on": [
+    "B0 (CPU, passed in this repository): tests/wildfire/test_profiler_lifecycle.py",
+    "B0b (CPU only, on esnixi, run read-only before the window and recorded in the request): `nsys profile --duration=3 --kill=none -- sleep 20` leaves the process running and exports"
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 2900,
+   "expected_s": 1723.0,
+   "experiment_id": "wf2-b1-gridlock-traces-h-config-v1",
+   "feat": "FOXFIRE-WILDFIRE2-B1",
+   "gate": "B1",
+   "group": "b",
+   "independent": false,
+   "mandatory": true,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 1,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": "02bf04e09949dde3c30d25e46328f1148b40568da2d2ed9b85c94227046e544b",
+   "plan_sha256_precomputed": "38f9374eb106e13e65bd5e60063936038e548a221e340f895f70a618732cee75",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "wf2b-b1-ctl-s0-l1-upgl",
+     "measure": "wf2b-b1-ctl-s0-l1-upgl"
+    },
+    {
+     "command": "wf2b-b1-graph-s0-l1-upgl",
+     "measure": "wf2b-b1-graph-s0-l1-upgl"
+    },
+    {
+     "command": "wf2b-b1-node-s0-l1-upgl",
+     "measure": "wf2b-b1-node-s0-l1-upgl"
+    },
+    {
+     "command": "wf2b-b1-ctl-s0-l2-upgl",
+     "measure": "wf2b-b1-ctl-s0-l2-upgl"
+    },
+    {
+     "command": "wf2b-b1-graph-s0-l2-upgl",
+     "measure": "wf2b-b1-graph-s0-l2-upgl"
+    },
+    {
+     "command": "wf2b-b1-node-s0-l2-upgl",
+     "measure": "wf2b-b1-node-s0-l2-upgl"
+    },
+    {
+     "command": "wf2b-b1-ctl-mtp2-l1-upgl",
+     "measure": "wf2b-b1-ctl-mtp2-l1-upgl"
+    },
+    {
+     "command": "wf2b-b1-graph-mtp2-l1-upgl",
+     "measure": "wf2b-b1-graph-mtp2-l1-upgl"
+    },
+    {
+     "command": "wf2b-b1-node-mtp2-l1-upgl",
+     "measure": "wf2b-b1-node-mtp2-l1-upgl"
+    },
+    {
+     "command": "wf2b-b1-ctl-mtp2-l2-upgl",
+     "measure": "wf2b-b1-ctl-mtp2-l2-upgl"
+    },
+    {
+     "command": "wf2b-b1-graph-mtp2-l2-upgl",
+     "measure": "wf2b-b1-graph-mtp2-l2-upgl"
+    },
+    {
+     "command": "wf2b-b1-node-mtp2-l2-upgl",
+     "measure": "wf2b-b1-node-mtp2-l2-upgl"
+    },
+    {
+     "command": "wf2b-b1-labels",
+     "measure": "wf2b-b1-labels"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/wf2b-r1/executor-wf2-b1-gridlock-traces-h-config-v1",
+   "run_root": "/var/lib/foxfire/runs/wf2b-r1",
+   "single_use": true,
+   "spec_path": "recipes/foxfire/wildfire/wildfire2/wf2-b1-gridlock-traces-h-config-v1.yaml",
+   "spec_sha256": "4b67d1b0ac686e3545df519dff2df6e714f728ec5dd5ad0e0d0d173f96b42290",
+   "split_from": null,
+   "step_timeouts_s": {
+    "version_UPGL": 20,
+    "wf2b-b1-ctl-mtp2-l1-upgl": 170,
+    "wf2b-b1-ctl-mtp2-l2-upgl": 170,
+    "wf2b-b1-ctl-s0-l1-upgl": 170,
+    "wf2b-b1-ctl-s0-l2-upgl": 170,
+    "wf2b-b1-graph-mtp2-l1-upgl": 260,
+    "wf2b-b1-graph-mtp2-l2-upgl": 260,
+    "wf2b-b1-graph-s0-l1-upgl": 260,
+    "wf2b-b1-graph-s0-l2-upgl": 260,
+    "wf2b-b1-labels": 30,
+    "wf2b-b1-node-mtp2-l1-upgl": 260,
+    "wf2b-b1-node-mtp2-l2-upgl": 260,
+    "wf2b-b1-node-s0-l1-upgl": 260,
+    "wf2b-b1-node-s0-l2-upgl": 260
+   },
+   "steps": [
+    "version_UPGL",
+    "wf2b-b1-ctl-s0-l1-upgl",
+    "wf2b-b1-graph-s0-l1-upgl",
+    "wf2b-b1-node-s0-l1-upgl",
+    "wf2b-b1-ctl-s0-l2-upgl",
+    "wf2b-b1-graph-s0-l2-upgl",
+    "wf2b-b1-node-s0-l2-upgl",
+    "wf2b-b1-ctl-mtp2-l1-upgl",
+    "wf2b-b1-graph-mtp2-l1-upgl",
+    "wf2b-b1-node-mtp2-l1-upgl",
+    "wf2b-b1-ctl-mtp2-l2-upgl",
+    "wf2b-b1-graph-mtp2-l2-upgl",
+    "wf2b-b1-node-mtp2-l2-upgl",
+    "wf2b-b1-labels"
+   ],
+   "stop_conditions": [
+    "a profiled cell whose profiler_lifecycle label is not qualified_eligible (server killed by the profiler, truncated cohort, missing clean shutdown or export) is diagnostic_only and yields no rate",
+    "controller: a plan whose full admission budget plus the 210 s reserve no longer fits before the window deadline is not started (authorization unconsumed)",
+    "any step exits non-zero: the harness records it and the plan ends (the executor does not continue past a failed step)",
+    "production restoration is the watcher/deadman/verifier path of the window script; any restoration failure is RESTORE_FAILED and stops everything after it"
+   ],
+   "time_estimate": {
+    "campaign_h_analog": "cell estimates from measured burst times (Campaign G/H) + server ready time + 90 s export per trace: the capture window forces >= 62 s of decode per cell, so the H-04 ratio (its traces ended early) would understate it",
+    "campaign_h_gate": "H-04",
+    "campaign_h_used_over_admitted": 0.0812,
+    "cell_est_sum_s": 1690.0,
+    "estimate_basis": "cells",
+    "estimate_s": 1690,
+    "expected_s_manifest_rule": 1723.0,
+    "h_calibrated_estimate_s": 250,
+    "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
+    "stage_budget_rule_s": 3300,
+    "worst_case_admission_s": 3068.0
+   },
+   "window": 1
+  },
+  {
+   "acceptance": [
+    "as B1"
+   ],
+   "admission_total_s": 3068.0,
+   "also_uses_engines": [
+    "UPGL"
+   ],
+   "authorization_step": "gpu:wf2-b2-gridlock-traces-g-config-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPGL",
+     "kind": "version",
+     "step": "version_UPGL",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "12 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b2-ctl-s0-l1-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, s0 arm, 12 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b2-ctl-s0-l1-upgl",
+     "timeout_s": 170,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "config_axis": "campaign-g-configuration",
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       1
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 170
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "12 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b2-graph-s0-l1-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, s0 arm, 12 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b2-graph-s0-l1-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "config_axis": "campaign-g-configuration",
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       1
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "12 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b2-node-s0-l1-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, s0 arm, 12 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b2-node-s0-l1-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "config_axis": "campaign-g-configuration",
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       1
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 12,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "6 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b2-ctl-s0-l2-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, s0 arm, 3 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b2-ctl-s0-l2-upgl",
+     "timeout_s": 170,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "config_axis": "campaign-g-configuration",
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       2
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 3,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 170
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "6 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b2-graph-s0-l2-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, s0 arm, 3 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b2-graph-s0-l2-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "config_axis": "campaign-g-configuration",
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       2
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 3,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "6 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b2-node-s0-l2-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, s0 arm, 3 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b2-node-s0-l2-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "config_axis": "campaign-g-configuration",
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       2
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 3,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "13 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b2-ctl-mtp2-l1-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, mtp2 arm, 13 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b2-ctl-mtp2-l1-upgl",
+     "timeout_s": 160,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "config_axis": "campaign-g-configuration",
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       1
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 13,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 160
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "13 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b2-graph-mtp2-l1-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, mtp2 arm, 13 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b2-graph-mtp2-l1-upgl",
+     "timeout_s": 250,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "config_axis": "campaign-g-configuration",
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       1
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 13,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 250
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "13 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b2-node-mtp2-l1-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, mtp2 arm, 13 bursts of 1 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b2-node-mtp2-l1-upgl",
+     "timeout_s": 250,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 1,
+      "config_axis": "campaign-g-configuration",
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       1
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 13,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 250
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "10 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b2-ctl-mtp2-l2-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, mtp2 arm, 5 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b2-ctl-mtp2-l2-upgl",
+     "timeout_s": 180,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "config_axis": "campaign-g-configuration",
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       2
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 5,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 180
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "10 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b2-graph-mtp2-l2-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, mtp2 arm, 5 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b2-graph-mtp2-l2-upgl",
+     "timeout_s": 270,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "config_axis": "campaign-g-configuration",
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       2
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 5,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 270
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "10 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b2-node-mtp2-l2-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, nvfp4 KV, --max-context 16384, mtp2 arm, 5 bursts of 2 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b2-node-mtp2-l2-upgl",
+     "timeout_s": 270,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 2,
+      "config_axis": "campaign-g-configuration",
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "nvfp4",
+      "levels": [
+       2
+      ],
+      "max_context": 16384,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 5,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 270
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "writes labels.json: a control or trace is `qualified` only when the H-01 verdict says instrumented_throughput_qualified; node-level cells are `diagnostic_only` by declaration; a graph-level trace also needs the 0.80 rate ratio to its control",
+      "exits 0 whatever the labels are"
+     ],
+     "cell": "wf2b-b2-labels",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2b-b2-labels",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    }
+   ],
+   "control": "its unprofiled controls",
+   "depends_on": [
+    "B0 (CPU, passed in this repository): tests/wildfire/test_profiler_lifecycle.py",
+    "B0b (CPU only, on esnixi, run read-only before the window and recorded in the request): `nsys profile --duration=3 --kill=none -- sleep 20` leaves the process running and exports",
+    "wf2-a1-repro-c1-c2-v1 verdict (rule R1)"
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 2900,
+   "expected_s": 1723.0,
+   "experiment_id": "wf2-b2-gridlock-traces-g-config-v1",
+   "feat": "FOXFIRE-WILDFIRE2-B2",
+   "gate": "B2",
+   "group": "b",
+   "independent": false,
+   "mandatory": false,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 2,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": "6f195ff466ce6f8de6de749444290b23e81e8302dc641fee5f7a3a12d034fc56",
+   "plan_sha256_precomputed": "8c116d0031d638cc5f993b571d3ea87ed1c5493c717d27372bccb12c4001b325",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "wf2b-b2-ctl-s0-l1-upgl",
+     "measure": "wf2b-b2-ctl-s0-l1-upgl"
+    },
+    {
+     "command": "wf2b-b2-graph-s0-l1-upgl",
+     "measure": "wf2b-b2-graph-s0-l1-upgl"
+    },
+    {
+     "command": "wf2b-b2-node-s0-l1-upgl",
+     "measure": "wf2b-b2-node-s0-l1-upgl"
+    },
+    {
+     "command": "wf2b-b2-ctl-s0-l2-upgl",
+     "measure": "wf2b-b2-ctl-s0-l2-upgl"
+    },
+    {
+     "command": "wf2b-b2-graph-s0-l2-upgl",
+     "measure": "wf2b-b2-graph-s0-l2-upgl"
+    },
+    {
+     "command": "wf2b-b2-node-s0-l2-upgl",
+     "measure": "wf2b-b2-node-s0-l2-upgl"
+    },
+    {
+     "command": "wf2b-b2-ctl-mtp2-l1-upgl",
+     "measure": "wf2b-b2-ctl-mtp2-l1-upgl"
+    },
+    {
+     "command": "wf2b-b2-graph-mtp2-l1-upgl",
+     "measure": "wf2b-b2-graph-mtp2-l1-upgl"
+    },
+    {
+     "command": "wf2b-b2-node-mtp2-l1-upgl",
+     "measure": "wf2b-b2-node-mtp2-l1-upgl"
+    },
+    {
+     "command": "wf2b-b2-ctl-mtp2-l2-upgl",
+     "measure": "wf2b-b2-ctl-mtp2-l2-upgl"
+    },
+    {
+     "command": "wf2b-b2-graph-mtp2-l2-upgl",
+     "measure": "wf2b-b2-graph-mtp2-l2-upgl"
+    },
+    {
+     "command": "wf2b-b2-node-mtp2-l2-upgl",
+     "measure": "wf2b-b2-node-mtp2-l2-upgl"
+    },
+    {
+     "command": "wf2b-b2-labels",
+     "measure": "wf2b-b2-labels"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/wf2b-r1/executor-wf2-b2-gridlock-traces-g-config-v1",
+   "run_root": "/var/lib/foxfire/runs/wf2b-r1",
+   "single_use": true,
+   "spec_path": "recipes/foxfire/wildfire/wildfire2/wf2-b2-gridlock-traces-g-config-v1.yaml",
+   "spec_sha256": "596f44f858fae5ed9a66449e059f10d1a18d71799287b8eb7b877f7c6b2da4fd",
+   "split_from": null,
+   "step_timeouts_s": {
+    "version_UPGL": 20,
+    "wf2b-b2-ctl-mtp2-l1-upgl": 160,
+    "wf2b-b2-ctl-mtp2-l2-upgl": 180,
+    "wf2b-b2-ctl-s0-l1-upgl": 170,
+    "wf2b-b2-ctl-s0-l2-upgl": 170,
+    "wf2b-b2-graph-mtp2-l1-upgl": 250,
+    "wf2b-b2-graph-mtp2-l2-upgl": 270,
+    "wf2b-b2-graph-s0-l1-upgl": 260,
+    "wf2b-b2-graph-s0-l2-upgl": 260,
+    "wf2b-b2-labels": 30,
+    "wf2b-b2-node-mtp2-l1-upgl": 250,
+    "wf2b-b2-node-mtp2-l2-upgl": 270,
+    "wf2b-b2-node-s0-l1-upgl": 260,
+    "wf2b-b2-node-s0-l2-upgl": 260
+   },
+   "steps": [
+    "version_UPGL",
+    "wf2b-b2-ctl-s0-l1-upgl",
+    "wf2b-b2-graph-s0-l1-upgl",
+    "wf2b-b2-node-s0-l1-upgl",
+    "wf2b-b2-ctl-s0-l2-upgl",
+    "wf2b-b2-graph-s0-l2-upgl",
+    "wf2b-b2-node-s0-l2-upgl",
+    "wf2b-b2-ctl-mtp2-l1-upgl",
+    "wf2b-b2-graph-mtp2-l1-upgl",
+    "wf2b-b2-node-mtp2-l1-upgl",
+    "wf2b-b2-ctl-mtp2-l2-upgl",
+    "wf2b-b2-graph-mtp2-l2-upgl",
+    "wf2b-b2-node-mtp2-l2-upgl",
+    "wf2b-b2-labels"
+   ],
+   "stop_conditions": [
+    "a profiled cell whose profiler_lifecycle label is not qualified_eligible (server killed by the profiler, truncated cohort, missing clean shutdown or export) is diagnostic_only and yields no rate",
+    "controller: a plan whose full admission budget plus the 210 s reserve no longer fits before the window deadline is not started (authorization unconsumed)",
+    "any step exits non-zero: the harness records it and the plan ends (the executor does not continue past a failed step)",
+    "production restoration is the watcher/deadman/verifier path of the window script; any restoration failure is RESTORE_FAILED and stops everything after it"
+   ],
+   "time_estimate": {
+    "campaign_h_analog": "cell estimates from measured burst times (Campaign G/H) + server ready time + 90 s export per trace",
+    "campaign_h_gate": "H-04",
+    "campaign_h_used_over_admitted": 0.0812,
+    "cell_est_sum_s": 1690.0,
+    "estimate_basis": "cells",
+    "estimate_s": 1690,
+    "expected_s_manifest_rule": 1723.0,
+    "h_calibrated_estimate_s": 250,
+    "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
+    "stage_budget_rule_s": 3300,
+    "worst_case_admission_s": 3068.0
+   },
+   "window": 2
+  },
+  {
+   "acceptance": [
+    "as B1"
+   ],
+   "admission_total_s": 1688.0,
+   "also_uses_engines": [
+    "UPGL"
+   ],
+   "authorization_step": "gpu:wf2-b3-gridlock-traces-level4-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPGL",
+     "kind": "version",
+     "step": "version_UPGL",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "36 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b3-ctl-s0-l4-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 9 bursts of 4 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b3-ctl-s0-l4-upgl",
+     "timeout_s": 170,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 4,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-2",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-3",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       4
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 9,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 170
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "36 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b3-graph-s0-l4-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 9 bursts of 4 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b3-graph-s0-l4-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 4,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-2",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-3",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       4
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 9,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "36 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b3-node-s0-l4-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, s0 arm, 9 bursts of 4 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b3-node-s0-l4-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 4,
+      "drafter": null,
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-2",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-3",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       4
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 9,
+      "seed": 20260101,
+      "spec": 0,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "40 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)"
+     ],
+     "cell": "wf2b-b3-ctl-mtp2-l4-upgl",
+     "comparison": true,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 10 bursts of 4 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 80,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-concurrency",
+     "mode": "serve",
+     "step": "wf2b-b3-ctl-mtp2-l4-upgl",
+     "timeout_s": 170,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 4,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-2",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-3",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       4
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 10,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 170
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "40 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b3-graph-mtp2-l4-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 10 bursts of 4 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b3-graph-mtp2-l4-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 4,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-2",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-3",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       4
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 10,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "40 requests, every one counts_valid",
+      "every request has its `[server] sN done` line (done_gate pass)",
+      "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 (saturation window over the union of active intervals)",
+      "report.json `profiler_lifecycle.label` is `qualified_eligible` (states startup_warmup, capture_start, active_decode, capture_stop, requests_complete, clean_shutdown, export all reached); otherwise the cell is `diagnostic_only` and no rate is taken from it",
+      "capture window [32, 42] s lies inside the burst train with at least 20 s of decode after it (the lifecycle verdict checks this from the request records)",
+      "lifecycle.json shows the server alive at the capture end and an explicit stop after the last request; server.stdout has `[server] stopped`; .nsys-rep and .sqlite exist and are non-empty"
+     ],
+     "cell": "wf2b-b3-node-mtp2-l4-upgl",
+     "comparison": false,
+     "controls": {
+      "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+      "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+      "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+      "engine_identity": "UPGL 19c488ac on every Campaign H cell",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_per_sequence": "the conc pattern, 512-token budget, fp16 KV, --max-context 8192, mtp2 arm, 10 bursts of 4 session(s): identical in the control and the traces",
+      "prefill_chunking": "--prefill 256 on every arm of a comparison"
+     },
+     "engine": "UPGL",
+     "est_s": 170,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "gridlock-trace",
+     "mode": "serve",
+     "step": "wf2b-b3-node-mtp2-l4-upgl",
+     "timeout_s": 260,
+     "workload": {
+      "agent_items": [],
+      "concurrency": 4,
+      "drafter": "mtp",
+      "inline_requests": [
+       {
+        "id": "decode-0",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-1",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-2",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       },
+       {
+        "id": "decode-3",
+        "max_new": 512,
+        "messages": [
+         {
+          "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+          "role": "user"
+         }
+        ]
+       }
+      ],
+      "kv": "fp16",
+      "levels": [
+       4
+      ],
+      "max_context": 8192,
+      "max_running": 6,
+      "overlap_min": 0.8,
+      "pattern": "conc",
+      "repeats": 10,
+      "seed": 20260101,
+      "spec": 2,
+      "workloads": "results/wildfire/firebreak/workloads"
+     },
+     "worst_s": 260
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "writes labels.json: a control or trace is `qualified` only when the H-01 verdict says instrumented_throughput_qualified; node-level cells are `diagnostic_only` by declaration; a graph-level trace also needs the 0.80 rate ratio to its control",
+      "exits 0 whatever the labels are"
+     ],
+     "cell": "wf2b-b3-labels",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2b-b3-labels",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    }
+   ],
+   "control": "its unprofiled controls",
+   "depends_on": [
+    "B0 (CPU, passed in this repository): tests/wildfire/test_profiler_lifecycle.py",
+    "B0b (CPU only, on esnixi, run read-only before the window and recorded in the request): `nsys profile --duration=3 --kill=none -- sleep 20` leaves the process running and exports",
+    "wf2-b1-gridlock-traces-h-config-v1 completed"
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 1520,
+   "expected_s": 883.0,
+   "experiment_id": "wf2-b3-gridlock-traces-level4-v1",
+   "feat": "FOXFIRE-WILDFIRE2-B3",
+   "gate": "B3",
+   "group": "b",
+   "independent": false,
+   "mandatory": false,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 3,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": "e4cee3093fa03eaf24dcc2d3a2e685699411b0b7e73b2304ace26c15923c6691",
+   "plan_sha256_precomputed": "f0c471a38bfd6104773c442d5498409051f289b27f346ce788cdc24fd51f1cb9",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "wf2b-b3-ctl-s0-l4-upgl",
+     "measure": "wf2b-b3-ctl-s0-l4-upgl"
+    },
+    {
+     "command": "wf2b-b3-graph-s0-l4-upgl",
+     "measure": "wf2b-b3-graph-s0-l4-upgl"
+    },
+    {
+     "command": "wf2b-b3-node-s0-l4-upgl",
+     "measure": "wf2b-b3-node-s0-l4-upgl"
+    },
+    {
+     "command": "wf2b-b3-ctl-mtp2-l4-upgl",
+     "measure": "wf2b-b3-ctl-mtp2-l4-upgl"
+    },
+    {
+     "command": "wf2b-b3-graph-mtp2-l4-upgl",
+     "measure": "wf2b-b3-graph-mtp2-l4-upgl"
+    },
+    {
+     "command": "wf2b-b3-node-mtp2-l4-upgl",
+     "measure": "wf2b-b3-node-mtp2-l4-upgl"
+    },
+    {
+     "command": "wf2b-b3-labels",
+     "measure": "wf2b-b3-labels"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/wf2b-r1/executor-wf2-b3-gridlock-traces-level4-v1",
+   "run_root": "/var/lib/foxfire/runs/wf2b-r1",
+   "single_use": true,
+   "spec_path": "recipes/foxfire/wildfire/wildfire2/wf2-b3-gridlock-traces-level4-v1.yaml",
+   "spec_sha256": "01a1b30cd71d9e8d9e351233b31ad240bc5d63e087f017e830198f01c40de422",
+   "split_from": null,
+   "step_timeouts_s": {
+    "version_UPGL": 20,
+    "wf2b-b3-ctl-mtp2-l4-upgl": 170,
+    "wf2b-b3-ctl-s0-l4-upgl": 170,
+    "wf2b-b3-graph-mtp2-l4-upgl": 260,
+    "wf2b-b3-graph-s0-l4-upgl": 260,
+    "wf2b-b3-labels": 30,
+    "wf2b-b3-node-mtp2-l4-upgl": 260,
+    "wf2b-b3-node-s0-l4-upgl": 260
+   },
+   "steps": [
+    "version_UPGL",
+    "wf2b-b3-ctl-s0-l4-upgl",
+    "wf2b-b3-graph-s0-l4-upgl",
+    "wf2b-b3-node-s0-l4-upgl",
+    "wf2b-b3-ctl-mtp2-l4-upgl",
+    "wf2b-b3-graph-mtp2-l4-upgl",
+    "wf2b-b3-node-mtp2-l4-upgl",
+    "wf2b-b3-labels"
+   ],
+   "stop_conditions": [
+    "a profiled cell whose profiler_lifecycle label is not qualified_eligible (server killed by the profiler, truncated cohort, missing clean shutdown or export) is diagnostic_only and yields no rate",
+    "controller: a plan whose full admission budget plus the 210 s reserve no longer fits before the window deadline is not started (authorization unconsumed)",
+    "any step exits non-zero: the harness records it and the plan ends (the executor does not continue past a failed step)",
+    "production restoration is the watcher/deadman/verifier path of the window script; any restoration failure is RESTORE_FAILED and stops everything after it"
+   ],
+   "time_estimate": {
+    "campaign_h_analog": "cell estimates from measured burst times (Campaign G/H) + server ready time + 90 s export per trace",
+    "campaign_h_gate": "H-04",
+    "campaign_h_used_over_admitted": 0.0812,
+    "cell_est_sum_s": 850.0,
+    "estimate_basis": "cells",
+    "estimate_s": 850,
+    "expected_s_manifest_rule": 883.0,
+    "h_calibrated_estimate_s": 137,
+    "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
+    "stage_budget_rule_s": 2100,
+    "worst_case_admission_s": 1688.0
+   },
+   "window": 3
+  }
+ ],
+ "precomputed": true,
+ "preflight": {
+  "commands_checked": 33,
+  "not_checked_other_programs": [
+   "wf2-b1-gridlock-traces-h-config-v1/wf2b-b1-labels",
+   "wf2-b2-gridlock-traces-g-config-v1/wf2b-b2-labels",
+   "wf2-b3-gridlock-traces-level4-v1/wf2b-b3-labels"
+  ],
+  "preflight": {
+   "cells": 33,
+   "gpu_only_contracts": [
+    "engine-log-lines",
+    "proposal-log-in-serve",
+    "no-pool-residency",
+    "server-done-line",
+    "ctx-allocation",
+    "nsys-overhead"
+   ],
+   "manifest": true
+  },
+  "tables": {
+   "UPGL": {
+    "bin_sha256": "19c488ac6c256df2ba7d90928ef08af8b99bda0ca2493bc46aec4965f56d43ca",
+    "table_sha256": "5c69afa0ecfdf2832e3a20de17117ec950c08113f091c1d123d9c9d5cb1dc2ae"
+   }
+  }
+ },
+ "schema": 1,
+ "title": "Plan B: missing GRIDLOCK trace coverage",
+ "windows": [
+  {
+   "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 3400,
+   "core_plans": [
+    "wf2-b1-gridlock-traces-h-config-v1"
+   ],
+   "core_slack_s": 92.0,
+   "core_worst_case_admission_s": 3308.0,
+   "exceeds_cap": false,
+   "expected_s": 1963.0,
+   "gates": [
+    "B1"
+   ],
+   "group": "b",
+   "index": 1,
+   "max_outage_s": 3400,
+   "max_window_s": 3400,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 3400",
+   "overhead_s": 330,
+   "plan_s": 2900,
+   "plans": [
+    "wf2-b1-gridlock-traces-h-config-v1"
+   ],
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/wf2b-r1",
+   "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
+   "start_margin_s": 30,
+   "total_s": 3400
+  },
+  {
+   "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 3400,
+   "core_plans": [
+    "wf2-b2-gridlock-traces-g-config-v1"
+   ],
+   "core_slack_s": 92.0,
+   "core_worst_case_admission_s": 3308.0,
+   "exceeds_cap": false,
+   "expected_s": 1963.0,
+   "gates": [
+    "B2"
+   ],
+   "group": "b",
+   "index": 2,
+   "max_outage_s": 3400,
+   "max_window_s": 3400,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 3400",
+   "overhead_s": 330,
+   "plan_s": 2900,
+   "plans": [
+    "wf2-b2-gridlock-traces-g-config-v1"
+   ],
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/wf2b-r1",
+   "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
+   "start_margin_s": 30,
+   "total_s": 3400
+  },
+  {
+   "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 2000,
+   "core_plans": [
+    "wf2-b3-gridlock-traces-level4-v1"
+   ],
+   "core_slack_s": 72.0,
+   "core_worst_case_admission_s": 1928.0,
+   "exceeds_cap": false,
+   "expected_s": 1123.0,
+   "gates": [
+    "B3"
+   ],
+   "group": "b",
+   "index": 3,
+   "max_outage_s": 2000,
+   "max_window_s": 2000,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 2000",
+   "overhead_s": 330,
+   "plan_s": 1520,
+   "plans": [
+    "wf2-b3-gridlock-traces-level4-v1"
+   ],
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/wf2b-r1",
+   "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
+   "start_margin_s": 30,
+   "total_s": 2000
+  }
+ ]
+}
