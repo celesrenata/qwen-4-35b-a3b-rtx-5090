@@ -1,0 +1,1707 @@
+{
+ "axes": {
+  "engine": {
+   "UP": "UP 91d60ed1",
+   "UPGL": "UPGL 19c488ac, instrumentation unset"
+  },
+  "levels": [
+   1,
+   2,
+   4,
+   6
+  ],
+  "priority_levels": [
+   1,
+   2
+  ],
+  "workload": {
+   "G": "agent_load --burst decode (prompt (rep*level+i) mod 8, 512 new)",
+   "H": "agent_load --burst conc (prompt i, 512 new)"
+  }
+ },
+ "campaign": "FOXFIRE WILDFIRE II section 3",
+ "cells": [
+  {
+   "acceptance": [
+    "per level: absolute output tok/s (saturation window), input tok/s, validated tokens, latency (end to end, server TTFT, per-session decode tok/s), mean active decodes, from tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp168k-l1_2",
+    "--burst",
+    "decode",
+    "--levels",
+    "1,2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "9 requests, every one counts_valid",
+    "every request has its `[server] sN done` line (done_gate pass)",
+    "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 and wildfire2_matrix.py `mean_active_decodes` >= 0.95 x level (actual overlapping decode, not nominal sessions)",
+    "no instrumentation variable is set in the server environment (`env` is empty; the server banner lists no scheduler-event path)"
+   ],
+   "comparison": true,
+   "controls": {
+    "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "engine_identity": "UP 91d60ed1",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_per_sequence": "sequence i sends the decode pattern prompt and a 512-token budget; fp16 KV, --max-context 8192",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "env": {},
+   "est_s": 100,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2",
+   "id": "wf2a-g-up-fp168k-l1_2",
+   "inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "instrumentation": {
+    "instrumentation": "off",
+    "note": "BASALT_QWEN4_* unset"
+   },
+   "kind": "gridlock-concurrency",
+   "kv": "fp16",
+   "matrix": {
+    "engine": "UP",
+    "held_constant": {
+     "accounting": "throughput_accounting.py, server committed tokens, saturation window with the 0.80 overlap gate",
+     "max_running": 6,
+     "output_budget": 512,
+     "prefill_chunk": 256,
+     "request_boundaries": "synchronized barrier bursts, 2 s gap, fresh server per cell",
+     "residency": "10,240-slot expert profile, --vram-reserve-mib 1024",
+     "seed": 20260101,
+     "speculation": "off (--spec 0)"
+    },
+    "kv": "fp16",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 8192,
+    "repeats": 3,
+    "workload": "G"
+   },
+   "mode": "serve",
+   "plan": "WF2-A",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp168k-l1_2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp168k-l1_2/requests.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp168k-l1_2/server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "stage": "A1",
+   "workload": {
+    "agent_items": [],
+    "concurrency": 2,
+    "drafter": null,
+    "inline_requests": [
+     {
+      "id": "decode-0",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-1",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-2",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-3",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-4",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 4, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-5",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 5, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     }
+    ],
+    "kv": "fp16",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 8192,
+    "max_running": 6,
+    "overlap_min": 0.8,
+    "pattern": "decode",
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "workloads": "results/wildfire/firebreak/workloads"
+   },
+   "worst_s": 200
+  },
+  {
+   "acceptance": [
+    "per level: absolute output tok/s (saturation window), input tok/s, validated tokens, latency (end to end, server TTFT, per-session decode tok/s), mean active decodes, from tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2a-h-up-fp168k-l1_2",
+    "--burst",
+    "conc",
+    "--levels",
+    "1,2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "9 requests, every one counts_valid",
+    "every request has its `[server] sN done` line (done_gate pass)",
+    "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 and wildfire2_matrix.py `mean_active_decodes` >= 0.95 x level (actual overlapping decode, not nominal sessions)",
+    "no instrumentation variable is set in the server environment (`env` is empty; the server banner lists no scheduler-event path)"
+   ],
+   "comparison": true,
+   "controls": {
+    "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "engine_identity": "UP 91d60ed1",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_per_sequence": "sequence i sends the conc pattern prompt and a 512-token budget; fp16 KV, --max-context 8192",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "env": {},
+   "est_s": 100,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2",
+   "id": "wf2a-h-up-fp168k-l1_2",
+   "inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "instrumentation": {
+    "instrumentation": "off",
+    "note": "BASALT_QWEN4_* unset"
+   },
+   "kind": "gridlock-concurrency",
+   "kv": "fp16",
+   "matrix": {
+    "engine": "UP",
+    "held_constant": {
+     "accounting": "throughput_accounting.py, server committed tokens, saturation window with the 0.80 overlap gate",
+     "max_running": 6,
+     "output_budget": 512,
+     "prefill_chunk": 256,
+     "request_boundaries": "synchronized barrier bursts, 2 s gap, fresh server per cell",
+     "residency": "10,240-slot expert profile, --vram-reserve-mib 1024",
+     "seed": 20260101,
+     "speculation": "off (--spec 0)"
+    },
+    "kv": "fp16",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 8192,
+    "repeats": 3,
+    "workload": "H"
+   },
+   "mode": "serve",
+   "plan": "WF2-A",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2a-h-up-fp168k-l1_2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-h-up-fp168k-l1_2/requests.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-h-up-fp168k-l1_2/server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "stage": "A1",
+   "workload": {
+    "agent_items": [],
+    "concurrency": 2,
+    "drafter": null,
+    "inline_requests": [
+     {
+      "id": "decode-0",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-1",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     }
+    ],
+    "kv": "fp16",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 8192,
+    "max_running": 6,
+    "overlap_min": 0.8,
+    "pattern": "conc",
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "workloads": "results/wildfire/firebreak/workloads"
+   },
+   "worst_s": 200
+  },
+  {
+   "acceptance": [
+    "per level: absolute output tok/s (saturation window), input tok/s, validated tokens, latency (end to end, server TTFT, per-session decode tok/s), mean active decodes, from tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2a-g-upgl-fp168k-l1_2",
+    "--burst",
+    "decode",
+    "--levels",
+    "1,2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPGL}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "9 requests, every one counts_valid",
+    "every request has its `[server] sN done` line (done_gate pass)",
+    "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 and wildfire2_matrix.py `mean_active_decodes` >= 0.95 x level (actual overlapping decode, not nominal sessions)",
+    "no instrumentation variable is set in the server environment (`env` is empty; the server banner lists no scheduler-event path)"
+   ],
+   "comparison": true,
+   "controls": {
+    "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "engine_identity": "UPGL 19c488ac, every BASALT_QWEN4_SCHED_*/REASONS variable unset (the H-01 off arm)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_per_sequence": "sequence i sends the decode pattern prompt and a 512-token budget; fp16 KV, --max-context 8192",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPGL",
+   "env": {},
+   "est_s": 100,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2",
+   "id": "wf2a-g-upgl-fp168k-l1_2",
+   "inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "instrumentation": {
+    "instrumentation": "off",
+    "note": "BASALT_QWEN4_* unset"
+   },
+   "kind": "gridlock-concurrency",
+   "kv": "fp16",
+   "matrix": {
+    "engine": "UPGL-off",
+    "held_constant": {
+     "accounting": "throughput_accounting.py, server committed tokens, saturation window with the 0.80 overlap gate",
+     "max_running": 6,
+     "output_budget": 512,
+     "prefill_chunk": 256,
+     "request_boundaries": "synchronized barrier bursts, 2 s gap, fresh server per cell",
+     "residency": "10,240-slot expert profile, --vram-reserve-mib 1024",
+     "seed": 20260101,
+     "speculation": "off (--spec 0)"
+    },
+    "kv": "fp16",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 8192,
+    "repeats": 3,
+    "workload": "G"
+   },
+   "mode": "serve",
+   "plan": "WF2-A",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-upgl-fp168k-l1_2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-upgl-fp168k-l1_2/requests.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-upgl-fp168k-l1_2/server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "stage": "A1",
+   "workload": {
+    "agent_items": [],
+    "concurrency": 2,
+    "drafter": null,
+    "inline_requests": [
+     {
+      "id": "decode-0",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-1",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-2",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-3",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-4",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 4, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-5",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 5, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     }
+    ],
+    "kv": "fp16",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 8192,
+    "max_running": 6,
+    "overlap_min": 0.8,
+    "pattern": "decode",
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "workloads": "results/wildfire/firebreak/workloads"
+   },
+   "worst_s": 200
+  },
+  {
+   "acceptance": [
+    "per level: absolute output tok/s (saturation window), input tok/s, validated tokens, latency (end to end, server TTFT, per-session decode tok/s), mean active decodes, from tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp168k-l1_4_6",
+    "--burst",
+    "decode",
+    "--levels",
+    "1,4,6",
+    "--repeats",
+    "2",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "22 requests, every one counts_valid",
+    "every request has its `[server] sN done` line (done_gate pass)",
+    "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 and wildfire2_matrix.py `mean_active_decodes` >= 0.95 x level (actual overlapping decode, not nominal sessions)",
+    "no instrumentation variable is set in the server environment (`env` is empty; the server banner lists no scheduler-event path)"
+   ],
+   "comparison": true,
+   "controls": {
+    "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "engine_identity": "UP 91d60ed1",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_per_sequence": "sequence i sends the decode pattern prompt and a 512-token budget; fp16 KV, --max-context 8192",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "env": {},
+   "est_s": 175,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2",
+   "id": "wf2a-g-up-fp168k-l1_4_6",
+   "inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "instrumentation": {
+    "instrumentation": "off",
+    "note": "BASALT_QWEN4_* unset"
+   },
+   "kind": "gridlock-concurrency",
+   "kv": "fp16",
+   "matrix": {
+    "engine": "UP",
+    "held_constant": {
+     "accounting": "throughput_accounting.py, server committed tokens, saturation window with the 0.80 overlap gate",
+     "max_running": 6,
+     "output_budget": 512,
+     "prefill_chunk": 256,
+     "request_boundaries": "synchronized barrier bursts, 2 s gap, fresh server per cell",
+     "residency": "10,240-slot expert profile, --vram-reserve-mib 1024",
+     "seed": 20260101,
+     "speculation": "off (--spec 0)"
+    },
+    "kv": "fp16",
+    "levels": [
+     1,
+     4,
+     6
+    ],
+    "max_context": 8192,
+    "repeats": 2,
+    "workload": "G"
+   },
+   "mode": "serve",
+   "plan": "WF2-A",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp168k-l1_4_6/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp168k-l1_4_6/requests.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp168k-l1_4_6/server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "stage": "A2",
+   "workload": {
+    "agent_items": [],
+    "concurrency": 6,
+    "drafter": null,
+    "inline_requests": [
+     {
+      "id": "decode-0",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-1",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-2",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-3",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-4",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 4, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-5",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 5, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-6",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 6, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-7",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 7, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     }
+    ],
+    "kv": "fp16",
+    "levels": [
+     1,
+     4,
+     6
+    ],
+    "max_context": 8192,
+    "max_running": 6,
+    "overlap_min": 0.8,
+    "pattern": "decode",
+    "repeats": 2,
+    "seed": 20260101,
+    "spec": 0,
+    "workloads": "results/wildfire/firebreak/workloads"
+   },
+   "worst_s": 350
+  },
+  {
+   "acceptance": [
+    "per level: absolute output tok/s (saturation window), input tok/s, validated tokens, latency (end to end, server TTFT, per-session decode tok/s), mean active decodes, from tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2a-h-up-fp168k-l1_4_6",
+    "--burst",
+    "conc",
+    "--levels",
+    "1,4,6",
+    "--repeats",
+    "2",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "22 requests, every one counts_valid",
+    "every request has its `[server] sN done` line (done_gate pass)",
+    "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 and wildfire2_matrix.py `mean_active_decodes` >= 0.95 x level (actual overlapping decode, not nominal sessions)",
+    "no instrumentation variable is set in the server environment (`env` is empty; the server banner lists no scheduler-event path)"
+   ],
+   "comparison": true,
+   "controls": {
+    "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "engine_identity": "UP 91d60ed1",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_per_sequence": "sequence i sends the conc pattern prompt and a 512-token budget; fp16 KV, --max-context 8192",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "env": {},
+   "est_s": 175,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2",
+   "id": "wf2a-h-up-fp168k-l1_4_6",
+   "inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "instrumentation": {
+    "instrumentation": "off",
+    "note": "BASALT_QWEN4_* unset"
+   },
+   "kind": "gridlock-concurrency",
+   "kv": "fp16",
+   "matrix": {
+    "engine": "UP",
+    "held_constant": {
+     "accounting": "throughput_accounting.py, server committed tokens, saturation window with the 0.80 overlap gate",
+     "max_running": 6,
+     "output_budget": 512,
+     "prefill_chunk": 256,
+     "request_boundaries": "synchronized barrier bursts, 2 s gap, fresh server per cell",
+     "residency": "10,240-slot expert profile, --vram-reserve-mib 1024",
+     "seed": 20260101,
+     "speculation": "off (--spec 0)"
+    },
+    "kv": "fp16",
+    "levels": [
+     1,
+     4,
+     6
+    ],
+    "max_context": 8192,
+    "repeats": 2,
+    "workload": "H"
+   },
+   "mode": "serve",
+   "plan": "WF2-A",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2a-h-up-fp168k-l1_4_6/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-h-up-fp168k-l1_4_6/requests.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-h-up-fp168k-l1_4_6/server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "stage": "A2",
+   "workload": {
+    "agent_items": [],
+    "concurrency": 6,
+    "drafter": null,
+    "inline_requests": [
+     {
+      "id": "decode-0",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-1",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-2",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-3",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-4",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 4, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-5",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 5, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     }
+    ],
+    "kv": "fp16",
+    "levels": [
+     1,
+     4,
+     6
+    ],
+    "max_context": 8192,
+    "max_running": 6,
+    "overlap_min": 0.8,
+    "pattern": "conc",
+    "repeats": 2,
+    "seed": 20260101,
+    "spec": 0,
+    "workloads": "results/wildfire/firebreak/workloads"
+   },
+   "worst_s": 350
+  },
+  {
+   "acceptance": [
+    "per level: absolute output tok/s (saturation window), input tok/s, validated tokens, latency (end to end, server TTFT, per-session decode tok/s), mean active decodes, from tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2a-g-upgl-fp168k-l1_4_6",
+    "--burst",
+    "decode",
+    "--levels",
+    "1,4,6",
+    "--repeats",
+    "2",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPGL}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "22 requests, every one counts_valid",
+    "every request has its `[server] sN done` line (done_gate pass)",
+    "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 and wildfire2_matrix.py `mean_active_decodes` >= 0.95 x level (actual overlapping decode, not nominal sessions)",
+    "no instrumentation variable is set in the server environment (`env` is empty; the server banner lists no scheduler-event path)"
+   ],
+   "comparison": true,
+   "controls": {
+    "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "engine_identity": "UPGL 19c488ac, every BASALT_QWEN4_SCHED_*/REASONS variable unset (the H-01 off arm)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_per_sequence": "sequence i sends the decode pattern prompt and a 512-token budget; fp16 KV, --max-context 8192",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPGL",
+   "env": {},
+   "est_s": 175,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2",
+   "id": "wf2a-g-upgl-fp168k-l1_4_6",
+   "inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "instrumentation": {
+    "instrumentation": "off",
+    "note": "BASALT_QWEN4_* unset"
+   },
+   "kind": "gridlock-concurrency",
+   "kv": "fp16",
+   "matrix": {
+    "engine": "UPGL-off",
+    "held_constant": {
+     "accounting": "throughput_accounting.py, server committed tokens, saturation window with the 0.80 overlap gate",
+     "max_running": 6,
+     "output_budget": 512,
+     "prefill_chunk": 256,
+     "request_boundaries": "synchronized barrier bursts, 2 s gap, fresh server per cell",
+     "residency": "10,240-slot expert profile, --vram-reserve-mib 1024",
+     "seed": 20260101,
+     "speculation": "off (--spec 0)"
+    },
+    "kv": "fp16",
+    "levels": [
+     1,
+     4,
+     6
+    ],
+    "max_context": 8192,
+    "repeats": 2,
+    "workload": "G"
+   },
+   "mode": "serve",
+   "plan": "WF2-A",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-upgl-fp168k-l1_4_6/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-upgl-fp168k-l1_4_6/requests.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-upgl-fp168k-l1_4_6/server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "stage": "A2",
+   "workload": {
+    "agent_items": [],
+    "concurrency": 6,
+    "drafter": null,
+    "inline_requests": [
+     {
+      "id": "decode-0",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-1",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-2",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-3",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-4",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 4, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-5",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 5, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-6",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 6, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-7",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 7, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     }
+    ],
+    "kv": "fp16",
+    "levels": [
+     1,
+     4,
+     6
+    ],
+    "max_context": 8192,
+    "max_running": 6,
+    "overlap_min": 0.8,
+    "pattern": "decode",
+    "repeats": 2,
+    "seed": 20260101,
+    "spec": 0,
+    "workloads": "results/wildfire/firebreak/workloads"
+   },
+   "worst_s": 350
+  },
+  {
+   "acceptance": [
+    "per level: absolute output tok/s (saturation window), input tok/s, validated tokens, latency (end to end, server TTFT, per-session decode tok/s), mean active decodes, from tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2a-g-up-nvfp48k-l1_2",
+    "--burst",
+    "decode",
+    "--levels",
+    "1,2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "9 requests, every one counts_valid",
+    "every request has its `[server] sN done` line (done_gate pass)",
+    "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 and wildfire2_matrix.py `mean_active_decodes` >= 0.95 x level (actual overlapping decode, not nominal sessions)",
+    "no instrumentation variable is set in the server environment (`env` is empty; the server banner lists no scheduler-event path)"
+   ],
+   "comparison": true,
+   "controls": {
+    "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "engine_identity": "UP 91d60ed1",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_per_sequence": "sequence i sends the decode pattern prompt and a 512-token budget; nvfp4 KV, --max-context 8192",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "env": {},
+   "est_s": 100,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2",
+   "id": "wf2a-g-up-nvfp48k-l1_2",
+   "inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "instrumentation": {
+    "instrumentation": "off",
+    "note": "BASALT_QWEN4_* unset"
+   },
+   "kind": "gridlock-concurrency",
+   "kv": "nvfp4",
+   "matrix": {
+    "engine": "UP",
+    "held_constant": {
+     "accounting": "throughput_accounting.py, server committed tokens, saturation window with the 0.80 overlap gate",
+     "max_running": 6,
+     "output_budget": 512,
+     "prefill_chunk": 256,
+     "request_boundaries": "synchronized barrier bursts, 2 s gap, fresh server per cell",
+     "residency": "10,240-slot expert profile, --vram-reserve-mib 1024",
+     "seed": 20260101,
+     "speculation": "off (--spec 0)"
+    },
+    "kv": "nvfp4",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 8192,
+    "repeats": 3,
+    "workload": "G"
+   },
+   "mode": "serve",
+   "plan": "WF2-A",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-nvfp48k-l1_2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-nvfp48k-l1_2/requests.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-nvfp48k-l1_2/server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "stage": "A3",
+   "workload": {
+    "agent_items": [],
+    "concurrency": 2,
+    "drafter": null,
+    "inline_requests": [
+     {
+      "id": "decode-0",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-1",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-2",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-3",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-4",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 4, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-5",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 5, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     }
+    ],
+    "kv": "nvfp4",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 8192,
+    "max_running": 6,
+    "overlap_min": 0.8,
+    "pattern": "decode",
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "workloads": "results/wildfire/firebreak/workloads"
+   },
+   "worst_s": 200
+  },
+  {
+   "acceptance": [
+    "per level: absolute output tok/s (saturation window), input tok/s, validated tokens, latency (end to end, server TTFT, per-session decode tok/s), mean active decodes, from tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp1616k-l1_2",
+    "--burst",
+    "decode",
+    "--levels",
+    "1,2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UP}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "16384",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "s0",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in report.json)",
+    "9 requests, every one counts_valid",
+    "every request has its `[server] sN done` line (done_gate pass)",
+    "gate decode-overlap: every burst of level >= 2 has overlap >= 0.8 and wildfire2_matrix.py `mean_active_decodes` >= 0.95 x level (actual overlapping decode, not nominal sessions)",
+    "no instrumentation variable is set in the server environment (`env` is empty; the server banner lists no scheduler-event path)"
+   ],
+   "comparison": true,
+   "controls": {
+    "arrival": "fixed per cell: barrier-synchronized bursts (A, B) or the seeded F-06 agent loop (C)",
+    "cache_residency": "a fresh server per arm, same pack file, page cache warm after the first start, KV nvfp4",
+    "conversation_restore": "requests are independent; the harness records usage.prompt_tokens_details.cached_tokens and a cached prompt invalidates the TTFT of that request",
+    "engine_identity": "UP 91d60ed1",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_per_sequence": "sequence i sends the decode pattern prompt and a 512-token budget; fp16 KV, --max-context 16384",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UP",
+   "env": {},
+   "est_s": 100,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2",
+   "id": "wf2a-g-up-fp1616k-l1_2",
+   "inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/task_eval.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "instrumentation": {
+    "instrumentation": "off",
+    "note": "BASALT_QWEN4_* unset"
+   },
+   "kind": "gridlock-concurrency",
+   "kv": "fp16",
+   "matrix": {
+    "engine": "UP",
+    "held_constant": {
+     "accounting": "throughput_accounting.py, server committed tokens, saturation window with the 0.80 overlap gate",
+     "max_running": 6,
+     "output_budget": 512,
+     "prefill_chunk": 256,
+     "request_boundaries": "synchronized barrier bursts, 2 s gap, fresh server per cell",
+     "residency": "10,240-slot expert profile, --vram-reserve-mib 1024",
+     "seed": 20260101,
+     "speculation": "off (--spec 0)"
+    },
+    "kv": "fp16",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 16384,
+    "repeats": 3,
+    "workload": "G"
+   },
+   "mode": "serve",
+   "plan": "WF2-A",
+   "preflight": {
+    "decode_rate_source": "server_done_lines",
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp1616k-l1_2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp1616k-l1_2/requests.json",
+     "${FOXFIRE_RUN_ROOT}/wf2a-g-up-fp1616k-l1_2/server.stdout"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "stage": "A3",
+   "workload": {
+    "agent_items": [],
+    "concurrency": 2,
+    "drafter": null,
+    "inline_requests": [
+     {
+      "id": "decode-0",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 0, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-1",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 1, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-2",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 2, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-3",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 3, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-4",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 4, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     },
+     {
+      "id": "decode-5",
+      "max_new": 512,
+      "messages": [
+       {
+        "content": "Write a long, detailed story about the lighthouse keeper of harbour 5, in at least 900 words, without headings.",
+        "role": "user"
+       }
+      ]
+     }
+    ],
+    "kv": "fp16",
+    "levels": [
+     1,
+     2
+    ],
+    "max_context": 16384,
+    "max_running": 6,
+    "overlap_min": 0.8,
+    "pattern": "decode",
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "workloads": "results/wildfire/firebreak/workloads"
+   },
+   "worst_s": 200
+  }
+ ],
+ "cells_not_run_and_why": {
+  "G x UP at fp16/8192 is NEW, not eliminated": "the existing G x UP cell is nvfp4/16384: reusing it would change KV and context between rows of the matrix",
+  "H x UPGL-off at nvfp4/16384": "not run: it would add a third engine/configuration product; A3 splits the configuration step on the G x UP row instead, and only if needed",
+  "MTP2 and MTP4 arms": "the plateau is present with speculation off (G GL-A s0 flat at 82 tok/s); speculation is held constant (off) as the directive requires",
+  "levels 4 and 6 of the crossed cells": "A2, conditional (rule R3)"
+ },
+ "dependencies": {
+  "B": "independent (traces run on the configuration chosen after A1 only for plan B2; B1 does not depend on A)",
+  "profiler_lifecycle": "not used: these cells are unprofiled"
+ },
+ "eliminated_or_reused": {
+  "G x UP (nvfp4, 16384)": {
+   "output_tok_s": {
+    "1": 312.3,
+    "2": 81.4,
+    "4": 82.0,
+    "6": 82.1
+   },
+   "role": "anchor: the original plateau at the original configuration; not rerun",
+   "source": "results/campaign-g-cg-w1-r1 gl-a-s0-up, replay correction-2"
+  },
+  "H x UPGL-off (fp16, 8192)": {
+   "output_tok_s": {
+    "1": 302.2,
+    "2": 461.2,
+    "4": 685.3
+   },
+   "role": "M0: the scaling reference of the crossed matrix; not rerun (H-01 host-versus-off ratio 1.0004 is the instrumentation control)",
+   "source": "results/campaign-h-ch-w1-r1 h04-conc-s0-off-upgl, replay correction-1 (H-08 for level 6)"
+  }
+ },
+ "held_configuration": {
+  "kv": "fp16",
+  "max_context": 8192,
+  "max_running": 6,
+  "prefill": 256,
+  "speculation": "off"
+ },
+ "plan": "WF2-A",
+ "rules": {
+  "R1": "M3 (G x UP at fp16/8192) scales: engine and workload are not the cause of the G plateau; the cause is the configuration step (KV precision and/or context). Run A3 to split KV from context. M2 and M4 are then expected to scale and are read only as confirmation.",
+  "R2": "M3 collapses: the configuration is not the cause. Read M4 (G x UPGL) and M2 (H x UP): M4 collapses and M2 scales -> workload; M2 collapses and M4 scales -> engine; both scale -> the G workload on UP only (interaction); both collapse -> inspect run-to-run state (fresh server, GPU state); anything else is `unresolved`.",
+  "R3": "A2 (levels 4 and 6) runs only if A1 leaves any cell `between`, or if M3 scales and level-6 behaviour of the configuration step matters for the next plan (R(6/4) of H s0 was 1.29)",
+  "R4": "A3 runs only after R1; `nvfp4/8192` collapses and `fp16/16384` scales -> KV precision; the reverse -> context; both collapse -> both; neither -> an interaction, reported unresolved",
+  "actual_overlap": "every level >= 2 burst must show mean active decodes >= 0.95 x level from the server done-line decode intervals AND the server's own `live |` session count at that level; a burst that fails is excluded from the rate and listed",
+  "between": "0.60 <= R21 < 1.30 is reported as unresolved, not assigned to a cause",
+  "collapses": "R21 < 0.60",
+  "metric": "R21 = output tok/s at 2 sessions / output tok/s at 1 session (server-basis saturation window, valid bursts only); H x UPGL-off gives 1.53, G x UP at nvfp4/16384 gives 0.26",
+  "scales": "R21 >= 1.30",
+  "stop": "a cell that fails the done-line gate, the overlap gate or its clean shutdown is `diagnostic_only` and the plan continues with the next cell (cells are independent servers)"
+ },
+ "run": "never run by this tool; frozen by campaign.py after preflight, authorized separately. No GPU use on this host.",
+ "schema": 1,
+ "stages": {
+  "A1": {
+   "budget_s": 1200,
+   "cells": [
+    "wf2a-g-up-fp168k-l1_2",
+    "wf2a-h-up-fp168k-l1_2",
+    "wf2a-g-upgl-fp168k-l1_2"
+   ],
+   "est_s": 300,
+   "mandatory": true
+  },
+  "A2": {
+   "budget_s": 1500,
+   "cells": [
+    "wf2a-g-up-fp168k-l1_4_6",
+    "wf2a-h-up-fp168k-l1_4_6",
+    "wf2a-g-upgl-fp168k-l1_4_6"
+   ],
+   "est_s": 525,
+   "mandatory": false
+  },
+  "A3": {
+   "budget_s": 900,
+   "cells": [
+    "wf2a-g-up-nvfp48k-l1_2",
+    "wf2a-g-up-fp1616k-l1_2"
+   ],
+   "est_s": 200,
+   "mandatory": false
+  }
+ }
+}
