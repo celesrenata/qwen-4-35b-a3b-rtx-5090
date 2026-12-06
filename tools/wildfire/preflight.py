@@ -453,6 +453,41 @@ def check_restoration_helper(text: str, identity: str = PROD_IDENTITY) -> list[s
             errs.append(f"restoration helper does not check: {name}")
     if not re.search(r"(=|==|grep -q[^\n]*)\s*\"?" + identity, body):
         errs.append(f"restoration helper does not assert the production ExecStart identity {identity} (it may only print it)")
+    # arming lifecycle (directive section 9): arm before production is stopped, check-armed for the window gate, a machine-readable verdict
+    arm = re.search(r"^\s*arm\)", text, re.M)
+    if not arm:
+        errs.append("restoration helper has no `arm` mode: the verifier cannot be started before production is stopped (Campaign G)")
+    else:
+        a = text[arm.start():]
+        snap, loop, rec = (a.find(x) for x in ('snapshot "$SNAPOUT"', "arm-loop", "arm-record"))
+        if min(snap, loop, rec) < 0 or not snap < loop < rec:
+            errs.append("restoration helper `arm` must take the snapshot, start the watch loop, and only then write the arm record")
+    if not re.search(r"^\s*check-armed\)", text, re.M):
+        errs.append("restoration helper has no `check-armed` mode: the window cannot refuse to start while the verifier is not armed")
+    for v in ("VERIFIED", "RESTORE_FAILED", "REFUSED_NO_EVIDENCE", "DISARMED"):
+        if v not in text:
+            errs.append(f"restoration helper cannot write the machine-readable verdict {v}")
+    if not re.search(r"\bverdict --out\b", text):
+        errs.append("restoration helper does not write a machine-readable verdict file")
+    return errs
+GATE_BEGIN, GATE_END = "# --- verifier arm gate begin", "# --- verifier arm gate end"
+def check_window_template_gate(text: str) -> list[str]:
+    """A staged window/authorize template must run `check-armed` (after binding the helper's hash) before it stops or records anything: the gate block exists,
+    fails the script when the verifier has not armed, and sits after the last identity check and before the final exec."""
+    errs = []
+    b, e = text.find(GATE_BEGIN), text.find(GATE_END)
+    if b < 0 or e < b:
+        return ["stage template has no verifier arm gate block"]
+    gate = text[b:e]
+    if not re.search(r"foxfire-restoration-verify\.sh\s+check-armed\s+\"\$ARM_RECORD\"\s+\"\$M\"\s+\"\$W\"\s+\|\|\s+fail ", gate):
+        errs.append("arm gate does not call check-armed ARM_RECORD MANIFEST WINDOW and fail on refusal")
+    if not re.search(r"VERIFIER_SHA", gate) or not re.search(r"EVIDENCE_SHA", gate):
+        errs.append("arm gate does not bind the verifier helper and evidence module hashes")
+    last_exec = max(text.rfind("\nexec "), 0)
+    if not (b < e < last_exec):
+        errs.append("arm gate is not before the template's final exec")
+    if re.search(r"systemctl\s+(stop|start|restart)|restore-prod|qwen4-window\.sh\s+(close|open)", gate):
+        errs.append("arm gate must not stop or restore anything")
     return errs
 def certify(cells: list[dict], encoder=None, slack: int | None = None) -> dict:
     errs = check_cells(cells, encoder, slack)
