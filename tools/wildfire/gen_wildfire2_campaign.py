@@ -120,8 +120,11 @@ def plans_d(g: str) -> list[dict]:
              acceptance=["spec_equivalence.py: speculative outputs equal direct decoding of the same target configuration (end to end), direct-control reproduces direct", "natural acceptance, committed tokens per round, throughput (canonical accounting), latency, task quality, VRAM"]),
         dict(gate=f"{g.upper()}-D3", id=pid.replace("-v1", "-128k-v1"), cells=d3_ids_ordered, mandatory=False, depends_on=[f"{pid} completed with the 8K and 32K equivalence and bench gates passing (the d3-gate step reads them under the shared run root)"], h_gate="H-07", analog="H-07 128K bench server (158.6 s of 798 s)",
              desc=f"128K stage of the {w} DFlash2 qualification, only after 8K and 32K correctness and performance are established.", control="direct decode and MTP2 at 128K", stop=["wf2*-d3-gate refuses (exit 5) unless the 8K and 32K gates passed"] + STOP_COMMON, acceptance=["as the 8K and 32K stage"])]
-def plans_e() -> list[dict]:
-    e = SRC["e"]
+def plans_e(revision: str = "v1") -> list[dict]:
+    """The four plans of E. `v1` is the frozen WILDFIRE II data (plan-e-cells.json); `v2` is the FLIGHTCHECK generator output (gen_wildfire2_e.doc("v2"): evidence paths from the runtime context)."""
+    import runtime_context as rctx
+    e = SRC["e"] if revision == "v1" else ge.doc(revision)
+    pid = lambda stage: rctx.stage_plan_id(stage, revision)    # noqa: E731 - the one table of executed plan ids
     allc = e["cells"]
     cid = lambda c: c["id"]
     e_a = [c["id"] for c in allc if c.get("stage") == "E-A" or (c.get("stage") == "E-S" and "-32k-" in c["id"] and c["id"] != "wf2e-select")]
@@ -130,14 +133,14 @@ def plans_e() -> list[dict]:
     e_2 = [c["id"] for c in allc if c.get("stage") == "E2"]
     stop = ["a cell with less than 1,024 MiB free VRAM or an allocation failure drops the larger chunks of its context (dropped, never shrunk)"] + STOP_COMMON
     return [
-        dict(gate="E-A", id="wf2-e1a-prefill-32k-v1", cells=e_a, mandatory=True, depends_on=[], h_gate="H-07", analog="H-07 long-prompt bench server (158.6 s of 798 s)",
+        dict(gate="E-A", id=pid("E-A"), cells=e_a, mandatory=True, depends_on=[], h_gate="H-07", analog="H-07 long-prompt bench server (158.6 s of 798 s)",
              desc="Native FP4 prefill chunk sweep at 32K (chunk only: 256 control, 1024, 2048, 4096, 8192) on UPGL, R0, nvfp4 KV, speculation off: prefill tok/s, TTFT, scratch and peak VRAM, expert displacement and restoration, decode interference, task quality.",
              control="chunk 256 (the Campaign H setting), same engine and prompts", stop=stop, acceptance=["see prefill_select.py gates: reserve, quality, P99 ratio 2.0"]),
-        dict(gate="E-B", id="wf2-e1b-prefill-128k-v1", cells=e_b, mandatory=False, depends_on=[], h_gate="H-07", analog="H-07 128K bench server (158.6 s of 798 s; 128K prefill 38.1 s at chunk 256)",
+        dict(gate="E-B", id=pid("E-B"), cells=e_b, mandatory=False, depends_on=[], h_gate="H-07", analog="H-07 128K bench server (158.6 s of 798 s; 128K prefill 38.1 s at chunk 256)",
              desc="The same chunk sweep at 128K (nvfp4 KV, --max-context 131072), chunks ascending.", control="chunk 256", stop=stop, acceptance=["as E-A"]),
-        dict(gate="E-C", id="wf2-e1c-prefill-dispatch-quality-v1", cells=e_c, mandatory=False, depends_on=[], h_gate="H-07", analog="H-07 (158.6 s of 798 s): the slowest measured ratio, for generate-mode prefill cells Campaign H did not run",
+        dict(gate="E-C", id=pid("E-C"), cells=e_c, mandatory=False, depends_on=[], h_gate="H-07", analog="H-07 (158.6 s of 798 s): the slowest measured ratio, for generate-mode prefill cells Campaign H did not run",
              desc="Nsight node-level dispatch traces at 16K for the five chunks (native FP4 versus MMQ) and token-agreement/task-quality cells at 32K and 128K.", control="chunk 256", stop=stop, acceptance=["native FP4 dispatch evidence per chunk; token agreement is diagnostic"]),
-        dict(gate="E2", id="wf2-e2-prefill-toolchain-v1", cells=e_2, mandatory=False, depends_on=["offline chunk selection (prefill_select.py select over the E-A and E-B summaries) names 4096 or 8192"], h_gate="H-07", analog="H-07 (158.6 s of 798 s); Campaign O ran the same ABBA",
+        dict(gate="E2", id=pid("E2"), cells=e_2, mandatory=False, depends_on=["offline chunk selection (prefill_select.py select over the E-A and E-B summaries) names 4096 or 8192"], h_gate="H-07", analog="H-07 (158.6 s of 798 s); Campaign O ran the same ABBA",
              desc="Toolchain only, at the one chunk E1 selects: UP (CUDA 13.3) against UP135 (CUDA 13.5, existing build), ABBA, never combined with a chunk change.", control="UP at the same chunk", stop=stop, acceptance=["ABBA prefill ms"])]
 GROUPS = {
     "a": dict(campaign="foxfire-wildfire2-a-v1", title="Plan A: throughput-accounting and concurrency reproduction", plans=plans_a, engines=["UP", "UPGL"], packs=["R0"]),
