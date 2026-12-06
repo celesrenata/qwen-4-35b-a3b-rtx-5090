@@ -301,6 +301,11 @@ def main(argv=None) -> int:
     ap.add_argument("--burst", help="GRIDLOCK synchronized bursts instead of the sustained loop: decode, arrival, or a comma list run in order on one server")
     ap.add_argument("--levels", default="1,2,4,6")
     ap.add_argument("--repeats", type=int, default=2)
+    ap.add_argument("--profiled-server-argv0", help="the server runs under a profiler wrapper (nsys profile --kill=none ... -- SERVER): stop it explicitly by signalling this executable, "
+                                                   "not the wrapper, and record the lifecycle (profiler_lifecycle.py); needs --capture-delay and --capture-duration")
+    ap.add_argument("--capture-delay", type=float)
+    ap.add_argument("--capture-duration", type=float)
+    ap.add_argument("--trace-outputs", default="", help="comma list of trace files the profiler must have written (.nsys-rep, .sqlite)")
     argv = list(sys.argv[1:] if argv is None else argv)
     cmd = []
     if "--" in argv:
@@ -315,7 +320,15 @@ def main(argv=None) -> int:
     proc = None
     if cmd:
         from server_regress.client import ServerProc
-        proc = ServerProc(cmd, a.base_url, str(out / "server"))
+        if a.profiled_server_argv0:
+            if a.capture_delay is None or a.capture_duration is None:
+                print("agent_load: --profiled-server-argv0 needs --capture-delay and --capture-duration", file=sys.stderr)
+                return 2
+            import profiler_lifecycle as plc
+            proc = plc.ProfiledServerProc(cmd, a.base_url, str(out / "server"), a.profiled_server_argv0, delay_s=a.capture_delay, duration_s=a.capture_duration,
+                                          outputs=[x for x in a.trace_outputs.split(",") if x])
+        else:
+            proc = ServerProc(cmd, a.base_url, str(out / "server"))
         if not proc.start():
             print(json.dumps({"server": "did not become healthy", "stop": proc.stop()}))
             return 1
@@ -348,8 +361,13 @@ def main(argv=None) -> int:
         dg = done_gate(recs, done, proc is not None, so.exists(), so.read_text(errors="replace") if so.exists() else None)
         rep = {"pattern": a.burst, "levels": levels, "repeats": a.repeats, "bursts": bursts, "separated": separated_metrics(recs, done, w0, w1 + 1e-9, max(levels), draft),
                "server_stop": stop, "done_lines": len(done), "seed": a.seed, "done_gate": dg}
-        (out / "requests.json").write_text(json.dumps([{k: (round(v - t0, 4) if k in ("t_submit", "t_end") else ([round(x - t0, 4) for x in v] if k == "stamps" else v))
-                                                        for k, v in r.items() if k != "text"} for r in recs], indent=1) + "\n")
+        norm = [{k: (round(v - t0, 4) if k in ("t_submit", "t_end") else ([round(x - t0, 4) for x in v] if k == "stamps" else v)) for k, v in r.items() if k != "text"} for r in recs]
+        (out / "requests.json").write_text(json.dumps(norm, indent=1) + "\n")
+        if a.profiled_server_argv0 and proc is not None:
+            import profiler_lifecycle as plc
+            lc = dict(proc.lifecycle, client_t0=t0 - proc.t0)
+            (out / "lifecycle.json").write_text(json.dumps(lc, indent=1, sort_keys=True) + "\n")
+            rep["profiler_lifecycle"] = plc.evaluate(lc, norm, expected=sum(levels) * a.repeats * len(patterns), level=max(levels), stdout_path=out / "server.stdout")
         (out / "report.json").write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
         print(json.dumps({"pattern": a.burst, "bursts": len(bursts), "done_lines": len(done)}, sort_keys=True))
         ok = all(r.get("ok") for r in recs) and len(recs) == sum(levels) * a.repeats * len(patterns)
