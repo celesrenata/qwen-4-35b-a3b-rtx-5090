@@ -91,4 +91,34 @@ rm -f "$GT/reached-wrapper"; kill "$LP" 2>/dev/null; sleep 2.2
 [ "$rc" = 1 ] && grep -q "has not armed" "$GT/out" && [ ! -e "$GT/reached-wrapper" ]; ok $? "the verifier loop died after arming: the window refuses"
 echo "# tampered" >> "$GT/R/tools/deploy/foxfire-restoration-verify.sh"
 (cd "$GT" && bash gate.sh >"$GT/out" 2>&1); [ "$?" = 1 ] && grep -q "restoration verifier helper changed" "$GT/out" && [ ! -e "$GT/reached-wrapper" ]; ok $? "a verifier helper that differs from its bound hash is refused"
+# --- MAX_WINDOW validation (qwen4-campaign-v2.sh, the successor launcher): the authorized ceiling is an explicit, validated argument; no environment override
+CAMP2=$HERE/../../tools/deploy/qwen4-campaign-v2.sh
+export FROZEN_WRAPPER=$CAMP
+crun2() { env -u MAX_WINDOW bash "$CAMP2" "$@" >"$T/out" 2>&1; echo $? > "$T/rc"; }
+cat > "$T/write_cap_manifest.py" <<'EOF'
+import json, sys
+f, total, cap = sys.argv[1:4]
+json.dump({"host_frozen": True, "plans": [{"experiment_id": "wf-06", "plan_sha256": "ab" * 32, "window": 1}],
+           "windows": [{"index": 1, "plans": ["wf-06"], "total_s": int(total), "cap_s": int(cap), "run_root": f + ".run"}]}, open(f, "w"))
+EOF
+write_cap_manifest() { python3 "$T/write_cap_manifest.py" "$@"; }
+refused() { [ "$(rc)" != 0 ] && grep -q "$1" "$T/out" && nostop && [ ! -e "$T/run/armed" ] && [ ! -e "$T/st/campaign.calls" ]; }
+MC=$T/manifest-cap.json
+reset; rm -f "$T/st/campaign.calls"; write_cap_manifest "$MC" 10000 11200
+crun2 run "$MC" 1 11200; refused "max-window N is required"; ok $? "v2: a launch without an explicit --max-window is refused before anything is stopped"
+reset; rm -f "$T/st/campaign.calls"; crun2 run "$MC" 1 11200 --max-window 11k; refused "must be an integer"; ok $? "v2: a non-integer --max-window is refused before anything is stopped"
+reset; rm -f "$T/st/campaign.calls"; crun2 run "$MC" 1 11200 --max-window 20000; refused "hard ceiling"; ok $? "v2: a --max-window above the hard ceiling is refused"
+reset; rm -f "$T/st/campaign.calls"; crun2 run "$MC" 1 11200 --max-window 9000; refused "outside 300..9000"; ok $? "v2: a window longer than --max-window is refused"
+reset; rm -f "$T/st/campaign.calls"; crun2 run "$MC" 1 11200 --max-window 14400; refused "not the manifest's authorized cap_s 11200"; ok $? "v2: --max-window differing from the manifest's authorized cap_s is refused"
+reset; rm -f "$T/st/campaign.calls"; env MAX_WINDOW=14400 bash "$CAMP2" run "$MC" 1 11200 --max-window 11200 >"$T/out" 2>&1; echo $? > "$T/rc"
+refused "ambient MAX_WINDOW=14400 disagrees"; ok $? "v2: an ambient MAX_WINDOW that disagrees is refused (the environment is not an override)"
+reset; rm -f "$T/st/campaign.calls"; crun2 run "$MC" 1 11200 --max-window 11200 --bogus; refused "unknown argument"; ok $? "v2: unknown arguments are refused"
+# the Campaign H defect, reproduced against the frozen wrapper: an 11,200 s window without MAX_WINDOW is refused by qwen4-window.sh (after the precheck, before the stop)
+reset; rm -rf "$T/rw/r1" "$MC.run"; rm -f "$T/st/campaign.calls"; env -u MAX_WINDOW bash "$CAMP" run "$MC" 1 11200 >"$T/out" 2>&1; echo $? > "$T/rc"
+[ "$(rc)" != 0 ] && grep -q "window_seconds must be 300..7200" "$T/out" && nostop; ok $? "frozen wrapper without MAX_WINDOW: an 11,200 s window is refused at 300..7200 and nothing is stopped (the Campaign H defect)"
+# the successor: explicit and validated, then the frozen wrapper and window script run unchanged
+reset; rm -rf "$T/rw/r1" "$MC.run"; rm -f "$T/st/campaign.calls"; crun2 run "$MC" 1 11200 --max-window 11200
+[ "$(rc)" = 0 ] && [ "$(st inkling2-rtx.service)" = inactive ] && [ "$(st foxfire-fl.service)" = active ] && grep -q "^window_s=11200$" "$T/run/armed"
+ok $? "v2: explicit --max-window 11200 matching cap_s: the 11,200 s window opens, production stops, the controller launches, with no environment override"
+grep -q "^validate --manifest $MC --window 1" "$T/st/campaign.calls"; ok $? "v2: the frozen wrapper's precheck still runs (watcher, deadman and verifier path untouched)"
 echo "passed $pass, failed $fail"; [ "$fail" = 0 ]

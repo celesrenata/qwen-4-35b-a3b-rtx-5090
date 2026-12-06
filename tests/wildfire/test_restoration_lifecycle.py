@@ -26,7 +26,7 @@ class Lifecycle:
         self.verdict = w.t / "verdict.json"
         self.armed = w.t / "run/qwen4-window/armed"
         self.env = dict(os.environ, FAKE=str(w.t), PATH=f"{w.t / 'bin'}:{os.environ['PATH']}", SYSTEMCTL="systemctl", LOG_DIR=str(w.t / "logdir"), FOXFIRE_PY=PYBIN,
-                        EVIDENCE_PY=str(ROOT / "tools/wildfire/window_evidence.py"), POLL="1", WAIT_LAUNCH_S="20", WAIT_END_S="20", READY_S="10",
+                        PROCS_PY=str(ROOT / "tools/deploy/foxfire_experimental_procs.py"), PROC_ROOT=str(w.t / "proc"), EVIDENCE_PY=str(ROOT / "tools/wildfire/window_evidence.py"), POLL="1", WAIT_LAUNCH_S="20", WAIT_END_S="20", READY_S="10",
                         PROFILING_FILES=f"{w.t}/proc/sys/kernel/perf_event_paranoid {w.t}/proc/driver/nvidia/params")
         self.pids = []
     def sh(self, *args, **kw):

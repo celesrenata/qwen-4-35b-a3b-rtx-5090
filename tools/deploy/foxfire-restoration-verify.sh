@@ -19,6 +19,8 @@
 #   foxfire-restoration-verify.sh verify MANIFEST WINDOW LAUNCH_LOG SNAPSHOT
 #       the pre-arming form: start it BEFORE the window is authorized/launched. LAUNCH_LOG is the window script's stdout (holds the LAUNCHED line).
 #       With VERDICT_OUT set it also writes the verdict. (`arm-loop` is the internal mode `arm` starts.)
+#   foxfire-restoration-verify.sh scan-experimental
+#       read-only: list experimental processes by identity; exit 1 if any (used by the final no_experimental_process check).
 # Exit: 0 production restored and verified; 1 a restoration check failed; 2 usage/precondition; 3 evidence refused (nothing certified).
 set -u
 UNIT_PROD=${UNIT_PROD:-inkling2-rtx.service}
@@ -34,6 +36,7 @@ WAIT_LAUNCH_S=${WAIT_LAUNCH_S:-900}
 WAIT_END_S=${WAIT_END_S:-3000}
 EVIDENCE_PY=${EVIDENCE_PY:-$(cd "$(dirname "$0")/../wildfire" && pwd)/window_evidence.py}
 PS=${PS:-ps}
+PROCS_PY=${PROCS_PY:-$(cd "$(dirname "$0")" && pwd)/foxfire_experimental_procs.py}   # experimental-process detection by identity (docs in the module); PROC_ROOT overrides /proc for fixtures
 READY_S=${READY_S:-15}
 PROFILING_FILES=${PROFILING_FILES:-"/proc/sys/kernel/perf_event_paranoid /proc/driver/nvidia/params"}
 say() { echo "[restoration-verify $(date +%T)] $*"; }
@@ -87,8 +90,10 @@ case "${1:-}" in
     grep -q "^LAUNCHED" "$AR_LOG" 2>/dev/null && no "the launch log already has a LAUNCHED line: the window already launched"
     [ ! -e /run/qwen4-window/armed ] || no "a window is already armed"
     echo "check-armed: armed (pid $AR_PID, window $W)"; exit 0;;
+  scan-experimental)   # read-only: list experimental processes by identity (cgroup, executable, controller script, parent chain); exit 1 if any
+    VERIFY_SELF_PID=$$ "$PY" "$PROCS_PY"; exit $?;;
   verify|arm-loop) ;;
-  *) echo "usage: $0 arm MANIFEST WINDOW LAUNCH_LOG SNAPSHOT_OUT ARM_RECORD VERDICT_OUT | check-armed ARM_RECORD MANIFEST WINDOW | snapshot OUT | verify MANIFEST WINDOW LAUNCH_LOG SNAPSHOT"; exit 2;;
+  *) echo "usage: $0 arm MANIFEST WINDOW LAUNCH_LOG SNAPSHOT_OUT ARM_RECORD VERDICT_OUT | check-armed ARM_RECORD MANIFEST WINDOW | snapshot OUT | scan-experimental | verify MANIFEST WINDOW LAUNCH_LOG SNAPSHOT"; exit 2;;
 esac
 MODE=$1
 MANIFEST=${2:?manifest}; W=${3:?window}; LOG=${4:?launch log}; SNAP=${5:?snapshot}
@@ -162,7 +167,9 @@ case "$GMEM" in ''|*[!0-9]*) bad gpu_memory "GPU memory.used not a finite number
 CHAT=$("$CURL" -sf -m60 "http://127.0.0.1:$PORT_PROD/v1/chat/completions" -H "Content-Type: application/json" \
   -d '{"model":"inkling-2-mini","messages":[{"role":"user","content":"ok"}],"max_tokens":8,"temperature":0,"stream":false}')
 echo "$CHAT" | grep -q '"choices"' && ! echo "$CHAT" | grep -q '"error"' || bad chat "production chat completion failed"
-EXP=$(pgrep -fa "basalt-qwen4|foxfire-fl" | grep -v "pgrep" | grep -vE "^$$ "); [ -z "$EXP" ] || bad no_experimental_process "experimental process remains: $EXP"
+# identity-based (cgroup/service, executable, controller script, parent chain), not a command-line substring: an operator shell that merely names foxfire-fl is not experimental
+EXP=$(VERIFY_SELF_PID=$$ "$PY" "$PROCS_PY"); EXPRC=$?
+[ "$EXPRC" = 0 ] || bad no_experimental_process "experimental process remains (rc $EXPRC): $(echo "$EXP" | tr '\n' ';')"
 [ -e /run/qwen4-window/armed ] && bad no_armed_window "a maintenance window is armed"
 NOW=$(profiling_state); WAS=$(grep -E '^(perf_event_paranoid|nvidia_restrict_profiling)=' "$SNAP")
 [ "$NOW" = "$WAS" ] || bad profiling_unchanged "profiling permissions changed since the pre-window snapshot: was [$(echo $WAS)] now [$(echo $NOW)]"

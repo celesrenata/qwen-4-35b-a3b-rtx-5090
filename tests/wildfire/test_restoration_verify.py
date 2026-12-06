@@ -99,6 +99,7 @@ class World:
     def run(self, window=1, log=None):
         env = dict(os.environ, FAKE=str(self.t), PATH=f"{self.t / 'bin'}:{os.environ['PATH']}", SYSTEMCTL="systemctl", LOG_DIR=str(self.t / "logdir"),
                    FOXFIRE_PY=PYBIN, EVIDENCE_PY=str(ROOT / "tools/wildfire/window_evidence.py"), POLL="1", WAIT_LAUNCH_S="1", WAIT_END_S="1",
+                   PROCS_PY=str(ROOT / "tools/deploy/foxfire_experimental_procs.py"), PROC_ROOT=str(self.t / "proc"),
                    PROFILING_FILES=f"{self.t}/proc/sys/kernel/perf_event_paranoid {self.t}/proc/driver/nvidia/params")
         return subprocess.run(["bash", str(self.script), "verify", str(self.manifest), str(window), str(log or self.log), str(self.snap)],
                               env=env, capture_output=True, text=True, timeout=60)
@@ -293,7 +294,10 @@ def test_models_and_chat_failures_fail(w):
 
 def test_experimental_process_remaining_fails(w):
     after_window(w)
-    write(w.sys / "pgrep", "999 /nix/store/x-basalt-qwen4-0.6.2/bin/basalt serve\n")
+    d = w.t / "proc/999"
+    write(d / "cmdline", "/nix/store/x-basalt-qwen4-0.6.2/bin/basalt\0serve\0")
+    write(d / "status", "PPid:\t1\n")
+    write(d / "cgroup", "0::/system.slice/foxfire-fl.service\n")
     fails(w, "experimental process remains")
 
 
