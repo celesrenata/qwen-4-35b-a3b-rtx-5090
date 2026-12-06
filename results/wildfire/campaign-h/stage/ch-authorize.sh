@@ -3,8 +3,8 @@
 # (gpu:<id>, <id>, host plan_sha256) from the host manifest. Windows are independently authorizable: a window's plans only. Refuses unless the manifest, repository archive and tree,
 # controller, wrapper, the engine binaries, both packs' sizes and nvidia-smi are the identities below (the three @...@ values are bound after the host freeze). Touches nothing but the ledger, and only after the independent restoration verifier has armed (check-armed).
 set -euo pipefail
-W=${1:?usage: ch-authorize.sh <window 1..6> "<owner name>" "<note>"}; name=${2:?owner name}; note=${3:?note}
-case "$W" in 1|2|3|4|5|6) ;; *) echo "ch: window must be 1..6"; exit 1;; esac
+W=${1:?usage: ch-authorize.sh <window 1> "<owner name>" "<note>"}; name=${2:?owner name}; note=${3:?note}
+case "$W" in 1) ;; *) echo "ch: window must be 1 (Campaign H has one window)"; exit 1;; esac
 ON_FAIL="nothing recorded"
 M=/var/lib/foxfire/stage/ch-host-frozen-plans.json
 R=/var/lib/foxfire/repo
@@ -24,6 +24,7 @@ ENG_A=/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2; ENG_A_SHA=
 ENG_UP=/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2; ENG_UP_SHA=91d60ed11deef05c25f1241d3b792dcdbb13ec00155fab7f1769d5dda8e4f90b        # upstream assimilation (bd262913 + 0004), CUDA 13.3
 ENG_UPDF=/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2; ENG_UPDF_SHA=1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5        # UP + patches 0012-0014 (DFlash2 loaded-representation line and self-check, proposal log, feature dump; log-only or env-gated)
 ENG_UPDIAG=/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2; ENG_UPDIAG_SHA=3c730a72e780b01ea154b8f99180c57fee0c3dfedb6b7b1cc68a83abb3c59230        # UP + patch 0011 (opt-in fused-hc / mid-chain disable switch)
+ENG_UPGL=/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2; ENG_UPGL_SHA=19c488ac6c256df2ba7d90928ef08af8b99bda0ca2493bc46aec4965f56d43ca        # UPDF + patches 0015-0018 (scheduler events, DFlash 2 reasons and batch-round proposal log, expert counters, dump status; env-gated, unset = UPDF)
 fail() { echo "ch: $*; $ON_FAIL"; exit 1; }
 h() { sha256sum "$1" | cut -c1-64; }
 case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA$VERIFIER_SHA$EVIDENCE_SHA" in *@*) fail "stage script identities are not bound (replace the @...@ placeholders after the host freeze; docs/FOXFIRE_OWNER_AUTHORIZATION_REQUEST.md)";; esac
@@ -32,13 +33,13 @@ case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA$VERIFIER_SHA$EVIDENCE_SHA" in *@*) fail
 [ "$(cd $R && find . -type f ! -path ./docs/QUANTIZATION_EXECUTION_LEDGER.md ! -name .foxfire-archive-sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)" = $TREE_SHA ] || fail "repository tree differs from archive $ARCHIVE_SHA"
 [ "$(h $R/tools/wildfire/campaign.py)" = $CONTROLLER_SHA ] || fail "controller changed"
 [ "$(h $R/tools/deploy/qwen4-campaign.sh)" = $WRAPPER_SHA ] || fail "campaign wrapper changed"
-for e in A UP UPDF UPDIAG; do eval "p=\$ENG_$e; s=\$ENG_${e}_SHA"; [ "$(h $p/bin/basalt)" = "$s" ] || fail "engine $e binary is not $s"; done
+for e in A UP UPDF UPDIAG UPGL; do eval "p=\$ENG_$e; s=\$ENG_${e}_SHA"; [ "$(h $p/bin/basalt)" = "$s" ] || fail "engine $e binary is not $s"; done
 [ "$(stat -c %s $PACK_R0)" = $PACK_R0_BYTES ] || fail "R0 pack size changed"
 [ "$(stat -c %s $PACK_R0D)" = $PACK_R0D_BYTES ] || fail "R0D pack size changed (copy it to the host and hash-verify it first: sha256sum must start with $PACK_R0D_SHA_PREFIX)"
 for g in current booted; do [ "$(readlink -f /run/$g-system/sw/bin/nvidia-smi)" = $SMI ] || fail "$g-system nvidia-smi is not $SMI"; done
 [ "$(h $SMI)" = $SMI_SHA ] || fail "nvidia-smi binary changed"
 grep -q " 620.85.02 " /proc/driver/nvidia/version || fail "loaded driver is not 620.85.02"
-ID="manifest=$MANIFEST_SHA archive=$ARCHIVE_SHA controller=$CONTROLLER_SHA packs=$PACK_R0_SHA_PREFIX/$PACK_R0D_SHA_PREFIX engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72"
+ID="manifest=$MANIFEST_SHA archive=$ARCHIVE_SHA controller=$CONTROLLER_SHA packs=$PACK_R0_SHA_PREFIX/$PACK_R0D_SHA_PREFIX engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72/19c488ac"
 # --- verifier arm gate begin: no authorization is recorded unless its independent restoration verifier armed first (before anything is stopped)
 [ "$(h $R/tools/deploy/foxfire-restoration-verify.sh)" = $VERIFIER_SHA ] || fail "restoration verifier helper changed"
 [ "$(h $R/tools/wildfire/window_evidence.py)" = $EVIDENCE_SHA ] || fail "window evidence module changed"

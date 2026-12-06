@@ -48,7 +48,7 @@ DEFAULT_PACK = ROOT / "work" / "packs" / "qwen4-radixark-nvfp4-text.basalt"
 DEFAULT_CHECKPOINT = ROOT / "work" / "models" / "radixark-nvfp4"
 DEFAULT_TOOLS = ROOT / "third_party" / "basalt" / "tools"
 LABEL_TOKENS = {"8K": 8192, "16K": 16384, "32K": 32768, "64K": 65536, "128K": 131072, "256K": 262144}
-SERVER_RATE_KINDS = ("spec-benchmark", "agent-load", "gridlock-decode", "gridlock-arrival", "gridlock-f06", "gridlock-trace")
+SERVER_RATE_KINDS = ("spec-benchmark", "agent-load", "gridlock-decode", "gridlock-arrival", "gridlock-f06", "gridlock-trace", "gridlock-concurrency")
 OUTPUT_COUNTING = ("usage.completion_tokens", "server_done_tg")
 EOS_SEMANTICS = ("stop_or_length", "length", "stop")
 RESERVE_S = 210
@@ -375,7 +375,80 @@ def check_cells(cells: list[dict], encoder=None, slack: int | None = None, recor
         for r in reqs:
             errs += [f"{c.get('id')}: {e}" for e in context_errors(r, ctx, s, encoder or default_encoder())]
     errs += evidence_errors(cells)
+    errs += campaign_h_errors(cells)
     return errs
+# ---------------------------------------------------------------- Campaign H rules (engine UPGL; cells of the earlier campaigns carry none of these markers)
+INSTRUMENTATION_ENV = ("BASALT_QWEN4_SCHED_EVENTS", "BASALT_QWEN4_SCHED_CATEGORIES", "BASALT_QWEN4_DFLASH2_REASONS")
+FORCED_PROPOSAL_FLAGS = ("--spec-oracle", "--spec-corrupt")
+FORCED_PROPOSAL_ENV_RE = re.compile(r"ORACLE|CORRUPT|FORCE", re.I)
+MIN_NATURAL_WINDOWS = 3
+OVERLAP_MIN = 0.80
+NSYS_RATIO_MIN = 0.80
+def campaign_h_errors(cells: list[dict]) -> list[str]:
+    """Rules that let Campaign H's plans freeze only if they are the experiments the directive asks for: instrumentation variables only on the UPGL engine; no forced, oracle or corrupted
+    proposal in a DFlash 2 cell and at least three natural windows required; the first-draft capture cell explicit about --expert-cache and free of --no-capture/--no-pool;
+    concurrency cells matched per sequence with decode-active overlap required; every profiled cell paired with an identical unprofiled cell and the 0.80 limit."""
+    import runtime_gates as rg                          # sibling module (same directory)
+    errs: list[str] = []
+    by = {c.get("id"): c for c in cells}
+    for c in cells:
+        cid = c.get("id", "?")
+        env = c.get("env") or {}
+        argv, mode = engine_argv(c)
+        w = c.get("workload") or {}
+        if any(k in env for k in INSTRUMENTATION_ENV) and c.get("engine_key") != "UPGL":
+            errs.append(f"{cid}: scheduler-event / reasons variables are set on engine {c.get('engine_key')}: only the UPGL engine implements them")
+        if _is_dflash2_serve(c) and c.get("engine_key") == "UPGL":
+            bad = [f for f in FORCED_PROPOSAL_FLAGS if f in (argv or [])] + [k for k in env if FORCED_PROPOSAL_ENV_RE.search(k)]
+            if bad:
+                errs.append(f"{cid}: forced or corrupted proposals ({', '.join(bad)}) are not evidence of natural drafting")
+            if w.get("forced_proposals"):
+                errs.append(f"{cid}: workload declares forced proposals")
+            if int(w.get("natural_windows_required") or 0) < MIN_NATURAL_WINDOWS:
+                errs.append(f"{cid}: a Campaign H DFlash 2 cell must require >= {MIN_NATURAL_WINDOWS} natural windows (declared {w.get('natural_windows_required')})")
+            if _flag(argv, "--suffix-draft") != "0":
+                errs.append(f"{cid}: prompt lookup must be off (--suffix-draft 0): a lookup window is not a natural DFlash 2 window")
+            for k in checks_of(cells, cid):
+                a = k["argv"]
+                mw = _flag(a, "--min-windows")
+                if mw is None or int(mw) < MIN_NATURAL_WINDOWS:
+                    errs.append(f"{k['id']}: serve-check --min-windows {mw} < {MIN_NATURAL_WINDOWS}")
+        if c.get("kind") == "first-draft-capture":
+            errs += [f"{cid}: {e}" for e in rg.check_diagnostic_flags(argv or [])]
+            ec = _flag(argv or [], "--expert-cache")
+            if ec is None or not ec.isdigit() or int(ec) <= 0:
+                errs.append(f"{cid}: --expert-cache must be an explicit slot count (the VRAM budget's number), got {ec!r}: `auto` hides the budget")
+            elif w.get("expert_cache") != int(ec):
+                errs.append(f"{cid}: workload expert_cache {w.get('expert_cache')} differs from argv {ec}")
+            if "--no-capture" in (argv or []) or "--no-pool" in (argv or []):
+                errs.append(f"{cid}: the corrected first-draft capture runs with capture and the CPU pool on (the verifier needs its profile-filled VRAM tier)")
+            if not str(c.get("id", "")).startswith(rg.RESIDENCY_LINES_CELL_PREFIXES):
+                errs.append(f"{cid}: a first-draft capture cell must carry the residency-lines gate prefix {rg.RESIDENCY_LINES_CELL_PREFIXES}")
+        if w.get("pattern") == "conc":
+            levels = w.get("levels") or []
+            mr = int(_flag(argv or [], "--max-running") or 0)
+            if mr < max(levels or [0]):
+                errs.append(f"{cid}: --max-running {mr} < the highest level {max(levels or [0])}: sessions would queue, not overlap")
+            if float(w.get("overlap_min") or 0) < OVERLAP_MIN:
+                errs.append(f"{cid}: decode-active overlap requirement {w.get('overlap_min')} < {OVERLAP_MIN}")
+            if w.get("kv") != "fp16" and c.get("plan") not in ("H-08",):
+                errs.append(f"{cid}: matched concurrency cells use fp16 KV (declared {w.get('kv')})")
+        role = c.get("profiling_role")
+        if role:
+            pair = by.get(role.get("pair"))
+            if pair is None:
+                errs.append(f"{cid}: profiling pair {role.get('pair')} is not among the cells")
+            else:
+                keys = ("pattern", "levels", "repeats", "seed", "spec", "kv", "max_context", "max_running")
+                pw = pair.get("workload") or {}
+                diff = [k for k in keys if w.get(k) != pw.get(k)]
+                if diff:
+                    errs.append(f"{cid}: profiled and unprofiled cells differ in {diff}: the overhead comparison needs the identical workload")
+                if role.get("role") == "profiled" and float(role.get("overhead_limit_ratio") or 0) < NSYS_RATIO_MIN:
+                    errs.append(f"{cid}: profiling overhead limit ratio {role.get('overhead_limit_ratio')} < {NSYS_RATIO_MIN}")
+    return errs
+def checks_of(cells: list[dict], cid: str) -> list[dict]:
+    return [k for k in cells if any(isinstance(x, str) and x.endswith("dflash2_repr_check.py") for x in (k.get("argv") or [])) and "serve-check" in k["argv"] and any(cid in str(x) for x in k["argv"])]
 def check_workloads(wdir: pathlib.Path, encoder=None, slack: int | None = None, scheduled_only: bool = False) -> list[str]:
     import gen_spec_workloads as gw
     idx = _index(pathlib.Path(wdir))

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# FOXFIRE Campaign H: ONE maintenance window per run, `ch-window.sh <N>`, each with the absolute deadline T0 + 2,700 s. Stops inkling2-rtx once, runs that window's frozen plans
+# FOXFIRE Campaign H: ONE maintenance window per run, `ch-window.sh <N>`, the one window of Campaign H, with the absolute deadline T0 + 11,200 s (owner decision: one continuous window; the cap is derived in the manifest). Stops inkling2-rtx once, runs that window's frozen plans
 # in manifest order through the controller (full-budget admission, 210 s restoration reserve), restores and verifies production on any end. Refuses before anything is stopped unless
 # every identity below matches. No plan profiles with Nsight Compute, so the unit keeps its normal user. tools/deploy/qwen4-window.sh, qwen4-campaign.sh and tools/wildfire/campaign.py are not edited.
 # Added over cg-window.sh (and nothing else but names and identity placeholders): the independent verifier must have ARMED before this script stops anything (refuse-if-not-armed).
 set -euo pipefail
 ON_FAIL="nothing was changed"
-W=${1:?usage: ch-window.sh <window 1..6>}
-case "$W" in 1|2|3|4|5|6) ;; *) echo "ch: window must be 1..6"; exit 1;; esac
+W=${1:?usage: ch-window.sh <window 1>}
+case "$W" in 1) ;; *) echo "ch: window must be 1 (Campaign H has one window)"; exit 1;; esac
 M=/var/lib/foxfire/stage/ch-host-frozen-plans.json
 R=/var/lib/foxfire/repo
 MANIFEST_SHA=@HOST_MANIFEST_SHA@
@@ -25,6 +25,7 @@ ENG_A=/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2; ENG_A_SHA=
 ENG_UP=/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2; ENG_UP_SHA=91d60ed11deef05c25f1241d3b792dcdbb13ec00155fab7f1769d5dda8e4f90b        # upstream assimilation (bd262913 + 0004), CUDA 13.3
 ENG_UPDF=/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2; ENG_UPDF_SHA=1aa0d213d6e15c1901b73439494f069c26e66f3939c513f4fd08a52c0a6c4aa5        # UP + patches 0012-0014 (DFlash2 loaded-representation line and self-check, proposal log, feature dump; log-only or env-gated)
 ENG_UPDIAG=/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2; ENG_UPDIAG_SHA=3c730a72e780b01ea154b8f99180c57fee0c3dfedb6b7b1cc68a83abb3c59230        # UP + patch 0011 (opt-in fused-hc / mid-chain disable switch)
+ENG_UPGL=/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2; ENG_UPGL_SHA=19c488ac6c256df2ba7d90928ef08af8b99bda0ca2493bc46aec4965f56d43ca        # UPDF + patches 0015-0018 (scheduler events, DFlash 2 reasons and batch-round proposal log, expert counters, dump status; env-gated, unset = UPDF)
 fail() { echo "ch: $*; $ON_FAIL"; exit 1; }
 h() { sha256sum "$1" | cut -c1-64; }
 case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA$VERIFIER_SHA$EVIDENCE_SHA" in *@*) fail "stage script identities are not bound (replace the @...@ placeholders after the host freeze; docs/FOXFIRE_OWNER_AUTHORIZATION_REQUEST.md)";; esac
@@ -33,14 +34,14 @@ case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA$VERIFIER_SHA$EVIDENCE_SHA" in *@*) fail
 [ "$(cd $R && find . -type f ! -path ./docs/QUANTIZATION_EXECUTION_LEDGER.md ! -name .foxfire-archive-sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-64)" = $TREE_SHA ] || fail "repository tree differs from archive $ARCHIVE_SHA"
 [ "$(h $R/tools/wildfire/campaign.py)" = $CONTROLLER_SHA ] || fail "controller changed"
 [ "$(h $R/tools/deploy/qwen4-campaign.sh)" = $WRAPPER_SHA ] || fail "campaign wrapper changed"
-for e in A UP UPDF UPDIAG; do eval "p=\$ENG_$e; s=\$ENG_${e}_SHA"; [ "$(h $p/bin/basalt)" = "$s" ] || fail "engine $e binary is not $s"; done
+for e in A UP UPDF UPDIAG UPGL; do eval "p=\$ENG_$e; s=\$ENG_${e}_SHA"; [ "$(h $p/bin/basalt)" = "$s" ] || fail "engine $e binary is not $s"; done
 [ "$(stat -c %s $PACK_R0)" = $PACK_R0_BYTES ] || fail "R0 pack size changed"
 [ "$(stat -c %s $PACK_R0D)" = $PACK_R0D_BYTES ] || fail "R0D pack size changed (copy it to the host and hash-verify it first: sha256sum must start with $PACK_R0D_SHA_PREFIX)"
 for g in current booted; do [ "$(readlink -f /run/$g-system/sw/bin/nvidia-smi)" = $SMI ] || fail "$g-system nvidia-smi is not $SMI"; done
 [ "$(h $SMI)" = $SMI_SHA ] || fail "nvidia-smi binary changed"
 grep -q " 620.85.02 " /proc/driver/nvidia/version || fail "loaded driver is not 620.85.02"
-ID="manifest=$MANIFEST_SHA archive=$ARCHIVE_SHA controller=$CONTROLLER_SHA packs=$PACK_R0_SHA_PREFIX/$PACK_R0D_SHA_PREFIX engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72"
-for v in FOXFIRE_ENGINE_BIN_UP FOXFIRE_ENGINE_BIN_UPDF FOXFIRE_ENGINE_BIN_UPDIAG FOXFIRE_PACK_DFLASH2; do grep -q "^$v=" /var/lib/foxfire/stage/campaign.env || fail "campaign.env lacks $v"; done
+ID="manifest=$MANIFEST_SHA archive=$ARCHIVE_SHA controller=$CONTROLLER_SHA packs=$PACK_R0_SHA_PREFIX/$PACK_R0D_SHA_PREFIX engines=2a4a5a79/91d60ed1/1aa0d213/3c730a72/19c488ac"
+for v in FOXFIRE_ENGINE_BIN_UP FOXFIRE_ENGINE_BIN_UPDF FOXFIRE_ENGINE_BIN_UPDIAG FOXFIRE_ENGINE_BIN_UPGL FOXFIRE_ENGINE_ROOT_UPGL FOXFIRE_CLOSURE_MANIFEST_UPGL FOXFIRE_PACK_DFLASH2; do grep -q "^$v=" /var/lib/foxfire/stage/campaign.env || fail "campaign.env lacks $v"; done
 export WINDOW_SH=/nix/store/wgjhrs59vrmba78mp0xd56j7m64qq2v2-qwen4-window/bin/qwen4-window
 export CAMPAIGN_ENV_FILE=/var/lib/foxfire/stage/campaign.env REPO_ROOT=$R
 export FOXFIRE_PY=/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3 PYTHONDONTWRITEBYTECODE=1
@@ -51,4 +52,4 @@ export FL_SANDBOX=1
 EVIDENCE_PY=$R/tools/wildfire/window_evidence.py bash $R/tools/deploy/foxfire-restoration-verify.sh check-armed "$ARM_RECORD" "$M" "$W" || fail "independent verifier has not armed"
 # --- verifier arm gate end
 cd $R
-exec bash tools/deploy/qwen4-campaign.sh run "$M" "$W" 2700
+exec bash tools/deploy/qwen4-campaign.sh run "$M" "$W" 11200
