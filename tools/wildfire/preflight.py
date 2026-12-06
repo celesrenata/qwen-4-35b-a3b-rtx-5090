@@ -532,7 +532,7 @@ def check_manifest(m: dict, reserve_s: float = RESERVE_S) -> list[str]:
     return errs
 RESTORE_CHECKS = {"service active": r"systemctl is-active[^\n]*inkling2-rtx\.service", "GPU lease held by the main PID": r"5090\.lock",
                   "GPU query exit code": r"--query-compute-apps", "only production's GPU process": r"inkling2-rtx\.service /proc/\$p/cgroup",
-                  "/v1/models answers": r"/v1/models", "a chat completion works": r"/v1/chat/completions", "no experimental process": r"pgrep",
+                  "/v1/models answers": r"/v1/models", "a chat completion works": r"/v1/chat/completions", "no experimental process": r"pgrep|PROCS_PY",
                   "no armed window": r"/run/qwen4-window/armed"}
 PROD_IDENTITY = "d1d79869788401f4"
 def check_restoration_helper(text: str, identity: str = PROD_IDENTITY) -> list[str]:
