@@ -9359,3 +9359,172 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-06T10:26:19Z"
 }
 ```
+
+## Entry 2026-12-06T20:00:13Z (run)
+
+```json
+{
+  "command": "WILDFIRE II plan A1 (wf2-a1-repro-c1-c2-v1) executed on host; CPU ledger record (host ledger is the authorization authority; offline analysis only, no GPU action here)",
+  "duration_s": 147.0,
+  "inputs": {
+    "authorization_id": "49c922dfe9a744ac9860bb594700e508",
+    "experiment_id": "wf2-a1-repro-c1-c2-v1",
+    "host_frozen_manifest_sha256": "2350921180b1437ab91ea4e74c69572ab8e9325b063ca169aada3826e6727e52",
+    "host_ledger_immutable_copy_sha256": "e8e88e0fc7ebe1d8b7ae6d110c6385cde5524457d553a39eb7078722eae42703",
+    "plan_sha256": "826a27b6a2b6bfd68abfc8645e9d103757b2e142843495f4d158a312049bb9a7",
+    "raw_manifest_sha256": "c2bb0eb953dda60a55ff4c1151f1fd8832899c1362e8e53677944ee0d0d6d93b",
+    "restoration_verdict_sha256": "c65f0931eff28d919fe4e9772dbd3444704aed7fd62884edcb8de3eeda9f83ea"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 147,
+    "ceiling_s": 1200,
+    "plan_status": "evidence_complete",
+    "restoration_verdict": "VERIFIED",
+    "results_doc": {
+      "path": "docs/WILDFIRE2_RESULTS.md",
+      "sha256": "00098cda011f108c9ec2d6cf2d4ea447ac49ec97ed40582e17407ed213f8582a"
+    }
+  },
+  "revisions": {
+    "approved_integration_head": "2993a8b",
+    "ledger_base_commit": "d5bc43f"
+  },
+  "timestamp": "2026-12-06T20:00:13Z"
+}
+```
+
+## Entry 2026-12-06T20:00:13Z (run)
+
+```json
+{
+  "command": "WILDFIRE II plan C (wf2-c-proposal-reconcile-v1) executed on host; CPU ledger record (host ledger is the authorization authority; offline analysis only, no GPU action here)",
+  "duration_s": 115.0,
+  "inputs": {
+    "authorization_id": "d9c8eaee66fc4296832611bfe4540c3d",
+    "experiment_id": "wf2-c-proposal-reconcile-v1",
+    "host_frozen_manifest_sha256": "9f3e60ab7cbfc601340b32f4cd50ec09d5fed4228da04d4053edfa7df2b7f5a1",
+    "host_ledger_immutable_copy_sha256": "e8e88e0fc7ebe1d8b7ae6d110c6385cde5524457d553a39eb7078722eae42703",
+    "plan_sha256": "db525aa7fbc5a1c50948858d67111b31158cc66387569391223d179d18877748",
+    "raw_manifest_sha256": "6a62cba36dec49ea487b00330eaeca0788727b8ab2ec50a24c6d77e7f1aa8dc3",
+    "restoration_verdict_sha256": "1cd7ae4b7ecbfeb62eddda4eaccd79112e07b0aa9222f58381cc5e00e043998f"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 115,
+    "ceiling_s": 1300,
+    "plan_status": "experimental_failed_no_proceed",
+    "restoration_verdict": "VERIFIED",
+    "results_doc": {
+      "path": "docs/WILDFIRE2_RESULTS.md",
+      "sha256": "00098cda011f108c9ec2d6cf2d4ea447ac49ec97ed40582e17407ed213f8582a"
+    }
+  },
+  "revisions": {
+    "approved_integration_head": "2993a8b",
+    "ledger_base_commit": "d5bc43f"
+  },
+  "timestamp": "2026-12-06T20:00:13Z"
+}
+```
+
+## Entry 2026-12-06T20:00:13Z (run)
+
+```json
+{
+  "command": "WILDFIRE II plan E-A (wf2-e1a-prefill-32k-v1) executed on host; CPU ledger record (host ledger is the authorization authority; offline analysis only, no GPU action here)",
+  "duration_s": 90.0,
+  "inputs": {
+    "authorization_id": "b04451838ef143f28461ee0dc63255ca",
+    "experiment_id": "wf2-e1a-prefill-32k-v1",
+    "host_frozen_manifest_sha256": "e79f5b07cebe59d1e2a3e1ba9674aa890f5ef0a757b6b4b79fca2ae41a017f33",
+    "host_ledger_immutable_copy_sha256": "e8e88e0fc7ebe1d8b7ae6d110c6385cde5524457d553a39eb7078722eae42703",
+    "plan_sha256": "0e84ee5e2287f8f66631deb1cff777477e605e52d0cd4fba5078eeba6fc96db8",
+    "raw_manifest_sha256": "4e7d1cf1d81d5f7458acba0ecf5cb96b7d425d2ab7b37658cd70355f272affa4",
+    "restoration_verdict_sha256": "f730cf2bc8b1c23ee086831fd3e327398b0217a891ba382fe1a96bfc15c39c25"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 90,
+    "ceiling_s": 5100,
+    "plan_status": "experimental_failed",
+    "restoration_verdict": "VERIFIED",
+    "results_doc": {
+      "path": "docs/WILDFIRE2_RESULTS.md",
+      "sha256": "00098cda011f108c9ec2d6cf2d4ea447ac49ec97ed40582e17407ed213f8582a"
+    }
+  },
+  "revisions": {
+    "approved_integration_head": "2993a8b",
+    "ledger_base_commit": "d5bc43f"
+  },
+  "timestamp": "2026-12-06T20:00:13Z"
+}
+```
+
+## Entry 2026-12-06T20:00:13Z (run)
+
+```json
+{
+  "command": "WILDFIRE II plan B1 (wf2-b1-gridlock-traces-h-config-v1) executed on host; CPU ledger record (host ledger is the authorization authority; offline analysis only, no GPU action here)",
+  "duration_s": 265.0,
+  "inputs": {
+    "authorization_id": "125e7aaabc294f9d809312168bc35684",
+    "experiment_id": "wf2-b1-gridlock-traces-h-config-v1",
+    "host_frozen_manifest_sha256": "cc55c5a5165f0b37fa6a1f75731219d5c35f393d68f005c4ec487a97a8bf4747",
+    "host_ledger_immutable_copy_sha256": "e8e88e0fc7ebe1d8b7ae6d110c6385cde5524457d553a39eb7078722eae42703",
+    "plan_sha256": "02bf04e09949dde3c30d25e46328f1148b40568da2d2ed9b85c94227046e544b",
+    "raw_manifest_sha256": "413fb44720fb361f462efd24228aa375bcd20ab09b45b544316efc98f7c22788",
+    "restoration_verdict_sha256": "47fa609efcb143c6a0e35539cf4d6c3f622544e4aa885d7d0cc26fcb70ab3728"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 265,
+    "ceiling_s": 3400,
+    "plan_status": "experimental_failed_release_failed",
+    "restoration_verdict": "VERIFIED",
+    "results_doc": {
+      "path": "docs/WILDFIRE2_RESULTS.md",
+      "sha256": "00098cda011f108c9ec2d6cf2d4ea447ac49ec97ed40582e17407ed213f8582a"
+    }
+  },
+  "revisions": {
+    "approved_integration_head": "2993a8b",
+    "ledger_base_commit": "d5bc43f"
+  },
+  "timestamp": "2026-12-06T20:00:13Z"
+}
+```
+
+## Entry 2026-12-06T20:00:13Z (run)
+
+```json
+{
+  "command": "WILDFIRE II plan D1-A (BF16 DFlash2 performance qualification) SKIPPED: Plan C gave no PROCEED; no authorization recorded or consumed, no window",
+  "duration_s": 0.0,
+  "inputs": {
+    "gate": "authorization.md section 1 (D1-A conditional on Plan C PROCEED)",
+    "plan_sha256": "5aecaf17d2f557f6693b3e0a5cd0dd6ab3cc1149d9ca443e602a1520e51306c3"
+  },
+  "kind": "run",
+  "outcome": "skipped",
+  "outputs": {
+    "authorization_recorded": false,
+    "consumed": false,
+    "gpu_actions": 0,
+    "results_doc": {
+      "path": "docs/WILDFIRE2_RESULTS.md",
+      "sha256": "00098cda011f108c9ec2d6cf2d4ea447ac49ec97ed40582e17407ed213f8582a"
+    }
+  },
+  "revisions": {
+    "approved_integration_head": "2993a8b",
+    "ledger_base_commit": "d5bc43f"
+  },
+  "timestamp": "2026-12-06T20:00:13Z"
+}
+```
