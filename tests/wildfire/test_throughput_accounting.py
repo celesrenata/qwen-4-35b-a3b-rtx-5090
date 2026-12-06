@@ -153,7 +153,7 @@ def test_agent_load_burst_metrics_use_the_canonical_interval():
     b, db = synth("b", 0.0, reasoning=200, content=200, rate=250.0, level=2)
     done = al.server_done(da + db)
     m = al.burst_metrics([a, b], done, 2)
-    assert m["accounting_version"] == 2 and m["aggregate_tok_s_in_saturation_window"] == pytest.approx(500.0, rel=0.01) and m["overlap"] == pytest.approx(1.0)
+    assert m["accounting_version"] == 3 and m["aggregate_tok_s_in_saturation_window"] == pytest.approx(500.0, rel=0.01) and m["overlap"] == pytest.approx(1.0)
     assert m["server_decode_tok_s_per_request"] == [250.0, 250.0]
     assert al.saturation_window([a, b], done) == pytest.approx((0.2, a["t_end"]), abs=0.01)
 def test_gridlock_report_is_canonical_with_server_lines_and_labelled_uncorrected_without():

@@ -67,16 +67,110 @@ def clip(a: float, b: float, w0: float, w1: float) -> tuple[float, float]:
 def overlap_s(iv: tuple[float, float], w0: float, w1: float) -> float:
     a, b = clip(iv[0], iv[1], w0, w1)
     return max(0.0, b - a)
+def cohort_name(r: dict) -> str | None:
+    """The burst cohort of a request: `pattern:level:burst`, or None for a request that belongs to no burst (warmup, drain, the sustained loop)."""
+    if r.get("burst") is None or r.get("cohort") in ("warmup", "drain"):
+        return None
+    return f"{r.get('pattern')}:{r.get('level')}:{r['burst']}"
+def match_cell(recs: list[dict], done: list[dict]) -> dict:
+    """Match the completed requests of ONE cell to the cell's done lines once, one to one (FOXFIRE FLIGHTCHECK). A request is identified by its `key` (unique in the
+    cell); a done line carries no request id, so equal (prompt, generated) counts are a NECESSARY condition only, and a line is never used twice.
+      exact      the only request with these counts and the only line with them.
+      ordered    several requests share the counts and there are as many lines: lines are taken in completion order, accepted only when the order cannot change which
+                 cohort owns a line (requests of different cohorts do not overlap in time). Inside one cohort the burst's membership of the lines is exact and only
+                 which of its own equal-count requests owns which of its own lines rests on completion order: counted per burst in `within_burst_ties` and reported.
+                 Requests that belong to no burst (sustained loop, warmup, drain) among themselves keep the completion-order reading of the whole-cell figures.
+      missing    no line with these counts.  ambiguous  the evidence cannot decide (a line count different from the request count among equal counts, a duplicate
+                 request identity, a tie across overlapping cohorts, or tied lines that differ): the request gets NO line, never a neighbour's.
+    Returns matches {key: done line}, status, reasons, per-cohort attribution (exact / incomplete / ambiguous / no_server_evidence), the keys of the warmup/drain
+    requests, and the indices of the done lines no request took."""
+    ok = [r for r in recs if r.get("ok")]
+    status, reasons, matches, used, ties = {}, {}, {}, set(), {}
+    def fail(r, why, st="ambiguous"):
+        status[r["key"]] = st
+        reasons.setdefault(r["key"], []).append(why)
+    seen: dict = {}
+    for r in ok:
+        seen.setdefault(r["key"], []).append(r)
+    groups: dict = {}
+    for r in ok:
+        if len(seen[r["key"]]) > 1:
+            fail(r, f"duplicate request identity {r['key']!r}: {len(seen[r['key']])} records")
+        else:
+            groups.setdefault((r.get("prompt_tokens"), r.get("completion_tokens")), []).append(r)
+    lines: dict = {}
+    for i, d in enumerate(done):
+        lines.setdefault((d["prompt"], d["generated"]), []).append(i)
+    for gk, rs in groups.items():
+        rs = sorted(rs, key=lambda r: (r["t_end"], r["key"]))
+        ix = lines.get(gk, [])
+        if not ix:
+            for r in rs:
+                fail(r, f"no done line with prompt={gk[0]} generated={gk[1]}", "missing")
+        elif len(ix) != len(rs):
+            word = "duplicate done line(s)" if len(ix) > len(rs) else "missing done line(s)"
+            for r in rs:
+                fail(r, f"{len(rs)} request(s) and {len(ix)} done line(s) with prompt={gk[0]} generated={gk[1]}: {word}, the attribution is ambiguous")
+        elif len(rs) == 1:
+            matches[rs[0]["key"]], status[rs[0]["key"]] = done[ix[0]], "exact"
+            used.add(ix[0])
+        else:
+            bad = []
+            for a in range(len(rs)):
+                for b in range(a + 1, len(rs)):
+                    ca, cb = cohort_name(rs[a]), cohort_name(rs[b])
+                    if ca != cb and not (rs[a]["t_end"] < rs[b]["t_submit"] or rs[b]["t_end"] < rs[a]["t_submit"]):
+                        bad.append(f"tie across overlapping cohorts {ca} / {cb}: the order of the lines does not tell which request owns which")
+            if bad:
+                for r in rs:
+                    for why in sorted(set(bad)):
+                        fail(r, why)
+            else:
+                for r, i in zip(rs, ix):
+                    matches[r["key"]], status[r["key"]] = done[i], "ordered"
+                    used.add(i)
+                for c in {cohort_name(r) for r in rs} - {None}:
+                    ties[c] = ties.get(c, 0) + sum(1 for r in rs if cohort_name(r) == c)
+    for r in ok:
+        status.setdefault(r["key"], "ambiguous")
+    cohorts: dict = {}
+    for r in ok:
+        c = cohort_name(r)
+        if c is not None:
+            cohorts.setdefault(c, []).append(r["key"])
+    out_c, cohort_matches = {}, {}
+    index_of = {id(d): i for i, d in enumerate(done)}
+    for c, keys in cohorts.items():
+        st = [status[k] for k in keys]
+        why = sorted({x for k in keys for x in reasons.get(k, [])})
+        if any(x == "ambiguous" for x in st):
+            att = "ambiguous"
+        elif all(x == "missing" for x in st) and not done:
+            att = "no_server_evidence"
+            why = ["no done line in the cell"]
+        elif any(x == "missing" for x in st):
+            att = "incomplete"
+        else:
+            att = "exact"
+            if any(x == "ordered" for x in st):
+                idx = sorted(index_of[id(matches[k])] for k in keys)
+                if idx != list(range(idx[0], idx[0] + len(idx))):
+                    att, why = "ambiguous", ["the burst's tied lines do not form one contiguous block of the done list"]
+        out_c[c] = {"attribution": att, "reasons": why, "requests": len(keys), "matched": sum(1 for k in keys if k in matches and att != "ambiguous"), "keys": keys,
+                    "within_burst_ties": ties.get(c, 0)}
+        cohort_matches[c] = {k: matches[k] for k in keys if k in matches} if att in ("exact", "incomplete") else {}
+    if any(v["attribution"] == "ambiguous" for v in out_c.values()):
+        for c, v in out_c.items():
+            if v["attribution"] == "ambiguous":
+                for k in v["keys"]:
+                    matches.pop(k, None)
+                    status[k] = "ambiguous"
+    return {"matches": matches, "status": status, "reasons": reasons, "cohorts": out_c, "cohort_matches": cohort_matches,
+            "warmup_drain": [r["key"] for r in ok if cohort_name(r) is None], "unmatched_done": [i for i in range(len(done)) if i not in used],
+            "attribution": "ambiguous" if any(v["attribution"] == "ambiguous" for v in out_c.values()) or any(x == "ambiguous" for x in status.values()) else "ok"}
 def match_done(recs: list[dict], done: list[dict]) -> dict:
-    """{record key: done line}: completed requests in completion order take the first unused line with equal prompt and generated counts (usage). A request
-    without such a line is unmatched, never given a shifted neighbour."""
-    left = list(done)
-    out = {}
-    for r in sorted((r for r in recs if r.get("ok")), key=lambda r: r["t_end"]):
-        i = next((i for i, d in enumerate(left) if d["prompt"] == r.get("prompt_tokens") and d["generated"] == r.get("completion_tokens")), None)
-        if i is not None:
-            out[r["key"]] = left.pop(i)
-    return out
+    """{record key: done line} of the whole cell, from `match_cell` (one to one, fail closed on ambiguity: such a request has no line)."""
+    return match_cell(recs, done)["matches"]
 def account_request(rec: dict, done: dict | None = None, *, reasoning_tokens: int | None = None, one_token_per_event: bool = False,
                     assume_streamed: bool = False) -> dict:
     """All numerators and intervals of one completed request. `rec`: t_submit, t_end, stamps, completion_tokens, prompt_tokens (one clock). `done`: its matched
@@ -261,6 +355,12 @@ def cell_report(recs: list[dict], server_text: str | None, *, one_token_per_even
     for a in accs:
         groups.setdefault((a.get("pattern"), a.get("level"), a.get("burst", 0)), []).append(a)
     bursts = [dict(burst_account(g, k[1]), pattern=k[0], burst=k[2]) for k, g in sorted(groups.items(), key=lambda kv: (str(kv[0][0]), kv[0][1] or 0, kv[0][2]))]
+    cell = match_cell(recs, parse_done_lines(server_text) if server_text else [])
+    for b in bursts:
+        c = cell["cohorts"].get(f"{b['pattern']}:{b['level']}:{b['burst']}", {"attribution": "no_server_evidence", "reasons": []})
+        b["attribution"], b["attribution_reasons"] = c["attribution"], c["reasons"]
+        if c["attribution"] in ("ambiguous", "incomplete"):      # fail closed: a rate that rests on a guessed or absent line is not published
+            b.update(aggregate_tok_s=None, tokens_in_saturation_window=None, overlap=None, overlap_ok=False, server_decode_tok_s_per_request=[])
     levels = {}
     for (pat, lv) in sorted({(b["pattern"], b["level"]) for b in bursts}, key=lambda x: (str(x[0]), x[1] or 0)):
         bs = [b for b in bursts if b["pattern"] == pat and b["level"] == lv]
