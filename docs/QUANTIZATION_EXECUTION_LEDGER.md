@@ -9299,3 +9299,63 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-06T06:41:26Z"
 }
 ```
+## Entry 2026-12-06T10:26:19Z (run)
+```json
+{
+  "command": "FOXFIRE Campaign H final write-up: offline analysis and results document for window ch-w1-r1 (CPU only; no GPU, no host change; no repo code touched, run_checks.sh not run)",
+  "duration_s": 0.0,
+  "gpu_actions": 0,
+  "inputs": {
+    "approved_host_manifest_sha256": "1d31542c70fa8afcb95da33fbba4335198d772d13bdd1bc61a614507ffd6797a",
+    "campaign_result_sha256": "529833c9f543c50f710ca607e8d5fb36ad8e7546d0b7ca7a6d4547b128288972",
+    "host_ledger_final": {
+      "appended_entries": 24,
+      "bytes": 934471,
+      "preserved_prefix_bytes": 743621,
+      "preserved_prefix_sha256": "e8e88e0fc7ebe1d8b7ae6d110c6385cde5524457d553a39eb7078722eae42703",
+      "sha256": "75eaf7e04919bb4bcdb0c9430265486f465b0dcce5b200f7fed75b34785c5282"
+    },
+    "host_plan_sha256": {
+      "h-01-instrumentation-validation-v1": "e272c773018bf22aacfbb4fa7bdb0a5b46928b624d13c54d9d9fdac5a25428d4",
+      "h-02-dflash2-natural-gate-v1": "5236eef5fb10babaf1fa7bd51d78d0d3a2085dfbf624be337698738b9fe4d14c",
+      "h-03-first-draft-capture-v1": "7df12246b7f245b31b86492bc9d5f19edee0f484414862ccccc6e2f5e59b4426",
+      "h-04-concurrency-s0-v1": "5ddeb09ede913573424f4a7c17a6298afa667ee01fe4a67afb1c169c83a07040",
+      "h-05-concurrency-mtp2-v1": "8228ecd7bd126de42f16d7caf8f5b14275a02d146ad4f314620edf823105f103",
+      "h-06-mtp-8k-corrected-v1": "eec1eb0f9ff84c37bf7a75688619b919c16c720b7c6d88becb5a07ec2b8a4c38",
+      "h-07-mtp-128k-corrected-v1": "ecc311cf6440c4da17310a377e00f56e2d0383d1938d5865e51f9f3891cb285a",
+      "h-08-level6-confirmation-v1": "8d567ab7728b8d3d0ece66b0c4a92f7a7d7ee5b820ef6479d10b65b9b59ba698"
+    },
+    "raw_manifest_sha256": "a134a479bf1487af6bfe97e7748269894982ca4b8ad21411d3dead7dfc8c5b4d",
+    "verifier_verdict": {
+      "failed_check": "no_experimental_process (observer polling shell, pid 3625675)",
+      "path": "/var/lib/foxfire/stage/ch-verdict-w1.json",
+      "sha256": "b1169b49b20d3788a3084f1e5ac1cb118ce26b0e57234670a3a6253dba1e2eb2",
+      "verdict": "RESTORE_FAILED"
+    }
+  },
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 1074,
+    "authorizations_consumed": 8,
+    "note": "host ledger is the execution authority; this entry appends to the CPU ledger only; both histories preserved; raw evidence stays gitignored",
+    "plan_outcomes": {
+      "H-01": "evidence_complete",
+      "H-02": "failed",
+      "H-03": "evidence_complete",
+      "H-04": "failed",
+      "H-05": "failed",
+      "H-06": "evidence_complete",
+      "H-07": "evidence_complete",
+      "H-08": "evidence_complete"
+    },
+    "results_doc": {
+      "path": "docs/CAMPAIGN_H_RESULTS.md",
+      "sha256": "cd610dc3cdd5cb45bdce4b640257bca0dc566da82f2f0d02e814bfe401f98a00"
+    }
+  },
+  "revisions": {
+    "ledger_base_commit": "841b20d"
+  },
+  "timestamp": "2026-12-06T10:26:19Z"
+}
+```
