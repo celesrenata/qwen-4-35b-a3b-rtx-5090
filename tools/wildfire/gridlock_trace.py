@@ -19,11 +19,17 @@ threshold it was held to (THRESHOLDS; written down before any trace exists, so t
 from __future__ import annotations
 import argparse
 import json
+import os
 import pathlib
 import re
+import shutil
 import sqlite3
 import statistics
 import sys
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
+
+import numpy as np
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE / "nsight"))
 import parse_nsys as pn  # noqa: E402
@@ -132,15 +138,114 @@ def classify(its: list[dict]) -> dict:
     idle = (sum(max(0, i["gpu_idle_ns"] - i["cpu_sync_ns"] - i["graph_setup_ns"]) for i in dec) / wall) if dec else None
     put("other", idle, T["gpu_idle_share"], (idle or 0) >= T["gpu_idle_share"], not dec, "GPU idle inside iterations not covered by host syncs or graph setup: host-side scheduling")
     return {"candidates": out, "target_path": tp, "supported": [k for k, v in out.items() if v["verdict"] == "supported"]}
-def analyze(tr: pn.Trace, events: list[dict] | None = None, active: int | None = None, layers: int = 40, gap_us: float = 200.0) -> dict:
-    its = [iteration(tr, a, b, e, layers, active) for a, b, e in segment(tr, int(gap_us * 1000), events)]
+def _finish(its: list[dict], events, gap_us: float, missing: list[str], busy_ns: int, kernel_sum_ns: int) -> dict:
+    """The analysis document from its iterations and the two whole-trace totals; shared by the serial and the parallel analyzer so they cannot drift apart."""
     rep = classify(its)
     dec = [i for i in its if i["kind"] != "prefill"]
-    rep.update(iterations=its, n_iterations=len(its), missing_tables=tr.missing, source="events" if events else f"GPU busy periods split at {gap_us} us idle",
+    rep.update(iterations=its, n_iterations=len(its), missing_tables=missing, source="events" if events else f"GPU busy periods split at {gap_us} us idle",
                median_iteration_ms=(statistics.median(i["wall_ns"] for i in dec) / 1e6) if dec else None,
-               gpu_busy_union_ms=pn.union_ns((k.start, k.end) for k in tr.kernels) / 1e6, kernel_sum_ms=sum(k.dur for k in tr.kernels) / 1e6,
+               gpu_busy_union_ms=busy_ns / 1e6, kernel_sum_ms=kernel_sum_ns / 1e6,
                note="gpu_busy_union_ms is wall-clock GPU busy time; kernel_sum_ms counts overlapping kernels twice and is never used as wall time")
     return rep
+def analyze(tr: pn.Trace, events: list[dict] | None = None, active: int | None = None, layers: int = 40, gap_us: float = 200.0) -> dict:
+    its = [iteration(tr, a, b, e, layers, active) for a, b, e in segment(tr, int(gap_us * 1000), events)]
+    return _finish(its, events, gap_us, tr.missing, pn.union_ns((k.start, k.end) for k in tr.kernels), sum(k.dur for k in tr.kernels))
+# ---------------------------------------------------------------- parallel analyzer (same figures, bit for bit, from time slices read by a process pool)
+SPAN_TABLE_INDEXES = ("CUPTI_ACTIVITY_KIND_KERNEL", "CUPTI_ACTIVITY_KIND_MEMCPY", "CUPTI_ACTIVITY_KIND_RUNTIME", "SYNCHRONIZATION", "CUPTI_ACTIVITY_KIND_SYNCHRONIZATION",
+                      "CUDA_GRAPH_EVENTS", "NVTX_EVENTS")
+def _tmp_roots() -> list[pathlib.Path]:
+    return [pathlib.Path("/tmp").resolve(), pathlib.Path(tempfile.gettempdir()).resolve()]
+def index_copy(src, dst_dir) -> pathlib.Path:
+    """An indexed copy of an Nsight sqlite under /tmp (or the system temp dir), reused while the source's size and mtime are unchanged. The source is only read:
+    it is copied byte for byte and every index is created on the copy. Anywhere outside the temp roots is refused, so the raw evidence file cannot be altered."""
+    src, dst_dir = pathlib.Path(src).resolve(), pathlib.Path(dst_dir).resolve()
+    if not any(dst_dir == r or r in dst_dir.parents for r in _tmp_roots()):
+        raise ValueError(f"index copies live under /tmp only, not {dst_dir}")
+    st = src.stat()
+    dst = dst_dir / f"{src.stem}.{st.st_size}.{st.st_mtime_ns}.indexed.sqlite"
+    if dst.exists():
+        return dst
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    part = dst.with_suffix(".part")
+    shutil.copyfile(src, part)
+    con = sqlite3.connect(part)
+    try:
+        have = pn._tables(con)
+        for t in SPAN_TABLE_INDEXES:
+            if t in have:
+                con.execute(f"create index if not exists idx_{t}_start on {t}(start)")
+        con.commit()
+    finally:
+        con.close()
+    os.replace(part, dst)
+    return dst
+def busy_periods(starts, ends, gap_ns: int):
+    """numpy twin of `segment` without events: (iteration starts, iteration ends, busy ns, kernel sum ns), all exact int64.
+    Same rules as pn.merge + segment: zero-length kernels do not extend a period, touching or overlapping intervals merge, a gap of at least gap_ns splits."""
+    ksum = int((ends - starts).sum())
+    keep = ends > starts
+    s, e = starts[keep], ends[keep]
+    if not len(s):
+        return np.empty(0, np.int64), np.empty(0, np.int64), 0, ksum
+    order = np.argsort(s, kind="stable")
+    s, e = s[order], e[order]
+    prev = np.concatenate(([s[0]], np.maximum.accumulate(e)[:-1]))
+    seg_new = np.ones(len(s), bool)
+    seg_new[1:] = s[1:] > prev[1:]
+    it_new = np.ones(len(s), bool)
+    it_new[1:] = (s[1:] - prev[1:]) >= max(1, gap_ns)
+    seg_idx = np.flatnonzero(seg_new)
+    busy = int((np.maximum.reduceat(e, seg_idx) - s[seg_idx]).sum())
+    it_idx = np.flatnonzero(it_new)
+    return s[it_idx], np.maximum.reduceat(e, it_idx), busy, ksum
+_W: dict = {}
+def _init_worker(path: str, ctx) -> None:
+    _W["con"] = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    _W["ctx"] = ctx
+def _shard(job):
+    """One time slice: load only [lo, hi), run the serial per-iteration function on each of its iterations."""
+    wins, lo, hi, layers, active = job
+    tr = pn.load_window(_W["con"], _W["ctx"], lo, hi)
+    return [iteration(tr, a, b, e, layers, active) for a, b, e in wins]
+def _read_kernels(con):
+    chunks = []
+    cur = con.execute("select start, end from CUPTI_ACTIVITY_KIND_KERNEL")
+    while True:
+        rows = cur.fetchmany(1_000_000)
+        if not rows:
+            break
+        chunks.append(np.array(rows, dtype=np.int64).reshape(-1, 2))
+    a = np.concatenate(chunks) if chunks else np.empty((0, 2), np.int64)
+    return a[:, 0], a[:, 1]
+def analyze_parallel(path, events: list[dict] | None = None, active: int | None = None, layers: int = 40, gap_us: float = 200.0, workers: int = 16,
+                     shard_iterations: int = 8, index_dir=None, long_span_ns: int = pn.LONG_SPAN_NS) -> dict:
+    """`analyze` from a path: iterations from a numpy pass over the kernel table, then `iteration` on each time slice of `shard_iterations` iterations in a process
+    pool, every worker reading only its own slice from an indexed copy under /tmp. The document equals the serial one for any workers / shard_iterations."""
+    gap_ns = int(gap_us * 1000)
+    work = index_copy(path, index_dir or pathlib.Path(tempfile.gettempdir()) / "gridlock-index")
+    con = sqlite3.connect(f"file:{work}?mode=ro", uri=True)
+    ctx = pn.window_context(con, long_span_ns)
+    if "CUPTI_ACTIVITY_KIND_KERNEL" in ctx.tabs:
+        ks, ke = _read_kernels(con)
+        it_s, it_e, busy, ksum = busy_periods(ks, ke, gap_ns)
+    else:
+        it_s = it_e = np.empty(0, np.int64)
+        busy = ksum = 0
+    con.close()
+    if events:
+        wins = [(e["t_ns"], e["t_end_ns"], e) for e in sorted(events, key=lambda e: e["t_ns"])]
+    else:
+        wins = [(int(a), int(b), {}) for a, b in zip(it_s, it_e)]
+    step = max(1, shard_iterations)
+    jobs = [(g, min(w[0] for w in g), max(w[1] for w in g), layers, active) for g in (wins[i:i + step] for i in range(0, len(wins), step))]
+    if workers <= 1 or len(jobs) <= 1:
+        _init_worker(str(work), ctx)
+        parts = [_shard(j) for j in jobs]
+        _W["con"].close()
+    else:
+        with ProcessPoolExecutor(workers, initializer=_init_worker, initargs=(str(work), ctx)) as ex:
+            parts = list(ex.map(_shard, jobs, chunksize=4))
+    return _finish([i for p in parts for i in p], events, gap_us, ctx.missing, busy, ksum)
 # ---------------------------------------------------------------- synthetic traces (the fixtures' signatures)
 def synth(spec: dict, out: pathlib.Path, events_out: pathlib.Path | None = None) -> None:
     """A minimal nsys-schema sqlite from a fixture spec: {"iterations": [{"active": n, "target_calls": k, "layers": L, "graph": bool, "prefill_ns": p,
@@ -202,6 +307,9 @@ def main(argv=None) -> int:
     a_.add_argument("--layers", type=int, default=40)
     a_.add_argument("--gap-us", type=float, default=200.0)
     a_.add_argument("--json")
+    a_.add_argument("--workers", type=int, help="parallel analyzer: process-pool size (omit for the serial analyzer; the document is identical)")
+    a_.add_argument("--shard-iterations", type=int, default=8, help="iterations per time slice (parallel analyzer)")
+    a_.add_argument("--index-dir", help="where the indexed copy of the sqlite goes (must be under /tmp or the system temp dir; default <tmp>/gridlock-index)")
     s_ = sub.add_parser("synth")
     s_.add_argument("--spec", required=True)
     s_.add_argument("--out", required=True)
@@ -213,7 +321,11 @@ def main(argv=None) -> int:
     if not pathlib.Path(a.sqlite).is_file():
         print(f"gridlock_trace: no such file {a.sqlite}", file=sys.stderr)
         return 2
-    rep = analyze(pn.load(a.sqlite), load_events(a.events) if a.events else None, a.active, a.layers, a.gap_us)
+    events = load_events(a.events) if a.events else None
+    if a.workers:
+        rep = analyze_parallel(a.sqlite, events, a.active, a.layers, a.gap_us, a.workers, a.shard_iterations, a.index_dir)
+    else:
+        rep = analyze(pn.load(a.sqlite), events, a.active, a.layers, a.gap_us)
     print(f"gridlock_trace: {rep['n_iterations']} iterations, target path {rep['target_path']['path']}, supported: {rep['supported'] or 'none'}")
     if a.json:
         pathlib.Path(a.json).write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")

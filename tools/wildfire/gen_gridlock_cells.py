@@ -26,6 +26,7 @@ import agent_load as al  # noqa: E402
 import gen_dflash2_cells_g as gdg  # noqa: E402
 import gen_f_cells as gf  # noqa: E402
 import gen_server_cells as gsc  # noqa: E402
+import profiling_plan as pp  # noqa: E402
 OUT = ROOT / "results" / "wildfire" / "gridlock" / "gridlock-cells.json"
 OUT_DF = ROOT / "results" / "wildfire" / "gridlock" / "dflash2-cells-g.json"
 WL1 = gf.WL
@@ -61,11 +62,14 @@ def burst_items(pattern: str) -> list[dict]:
                     seen.add(item)
                     out.append((item, msgs, mx))
     return out
-def burst_cell(pattern: str, arm: str, levels=LEVELS, repeats=REPEATS, trace: bool = False) -> dict:
+def burst_cell(pattern: str, arm: str, levels=LEVELS, repeats=REPEATS, trace: bool = False, lowoverhead: tuple[int, int] | None = None, cid: str | None = None) -> dict:
+    """lowoverhead=(delay_s, duration_s) swaps the Campaign G nsys recipe for profiling_plan.py's (warm, bounded, narrow); cid renames a cell (the matched control)."""
     tag = {"decode": "a", "arrival": "b"}.get(pattern, "trace")
-    cid = f"gl-{tag}-{arm}-up" if not trace else f"gl-trace-{arm}-up"
+    cid = cid or (f"gl-{tag}-{arm}-up" if not trace else f"gl-trace-{arm}-up")
     wrapper, nsys_out = (None, [])
-    if trace:
+    if trace and lowoverhead:
+        wrapper, nsys_out = pp.nsys_wrapper(cid, RUNROOT, *lowoverhead)
+    elif trace:
         wrapper, nsys_out = gsc.nsys_wrapper(cid)
         wrapper = [x if not x.startswith("--duration") else "--duration=150" for x in wrapper]
         wrapper.insert(wrapper.index("--force-overwrite=true"), "--delay=75")
@@ -134,6 +138,20 @@ def mtp_cell(label: str, arm: str, classes: list[str]) -> dict:
     c["corrected_from"] = {"cell": old, "why": "Campaign F F-05a/F-05c stopped at their first step: structured_json-8K-0 and novel_code-128K-0 exceeded prompt + max_new + CTX_SLACK 8",
                            "workloads": WL2}
     return c
+def lowoverhead_cells(arm: str, levels=(6,), delay_s: int = 75, duration_s: int = 30) -> list[dict]:
+    """The lower-overhead profiling pair of docs/GRIDLOCK_PROFILING_METHOD.md for one arm: the unprofiled control and the profiled cell run the identical workload
+    (same pattern, levels, seed, flags). delay_s must be taken from the control's timeline (engine warm) before the pair is frozen. Never part of cells(): Campaign G's
+    frozen plan is unchanged; the pair is written by `--lowoverhead-out`."""
+    ctl = burst_cell("decode", arm, levels=list(levels), repeats=1, cid=f"gl-lo-ctl-{arm}-up")
+    tr = burst_cell("decode", arm, levels=list(levels), repeats=1, trace=True, lowoverhead=(delay_s, duration_s), cid=f"gl-lo-trace-{arm}-up")
+    ctl["profiling_role"] = {"role": "unprofiled_control", "pair": tr["id"]}
+    tr["profiling_role"] = {"role": "profiled", "pair": ctl["id"], "recipe": {k: v["decision"] for k, v in pp.RECIPE.items()}, "overhead_limit_ratio": pp.OVERHEAD_LIMIT_RATIO,
+                            "label_rule": "profiling_plan.py evidence_label: quantitative only with a matched control within the limit and a clean shutdown, else diagnostic_only"}
+    tr["trace"] = dict(tr["trace"], delay_s=delay_s, duration_s=duration_s, domains="cuda only", graph_trace="graph", scheduler_events="same interval, CLOCK_MONOTONIC",
+                       analyzer="tools/wildfire/gridlock_trace.py analyze --workers 16 and tools/wildfire/gridlock_critical_path.py --cell <cell dir>")
+    tr["assertions"] = tr["assertions"] + ["server_stop returncode 0, killed_after_grace false and `[server] stopped` in server.stdout (clean shutdown evidence)",
+                                           "profiled / unprofiled decode-active rate reported next to the label (profiling_plan.py)"]
+    return [ctl, tr]
 def cells() -> list[dict]:
     out = []
     for arm in ARMS:
@@ -161,7 +179,11 @@ def document() -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--lowoverhead-out", help="also write the lower-overhead profiling pairs (control + profiled, arms s0 and mtp2) to this file; not part of the frozen cells")
     a = ap.parse_args(argv)
+    if a.lowoverhead_out:
+        pathlib.Path(a.lowoverhead_out).write_text(json.dumps({"schema": 1, "method": "docs/GRIDLOCK_PROFILING_METHOD.md",
+                                                               "cells": [c for arm in ("s0", "mtp2") for c in lowoverhead_cells(arm)]}, indent=1) + "\n")
     text = json.dumps(document(), indent=1) + "\n"
     df = json.dumps({"schema": 1, "campaign": "FOXFIRE FIREBREAK recovery (corrected F-01/F-02)", "window_2": "HELD: no DFlash2 performance cell exists here",
                      "cells": gdg.cells()}, indent=1) + "\n"
