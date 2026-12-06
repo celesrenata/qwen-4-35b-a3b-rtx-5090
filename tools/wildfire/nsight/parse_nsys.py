@@ -174,3 +174,85 @@ def _load(con) -> Trace:
         if "CUDA_GRAPH_EVENTS" not in tabs:
             tr.missing.append("CUDA_GRAPH_EVENTS")
     return tr
+# ---------------------------------------------------------------- time-sliced loading (the parallel analyzer: every worker reads only its slice)
+LONG_SPAN_NS = 20_000_000
+_SPAN_TABLES = {"CUPTI_ACTIVITY_KIND_RUNTIME": "start, end, nameId, correlationId", "SYNCHRONIZATION": "start, end, syncType",
+                "CUPTI_ACTIVITY_KIND_SYNCHRONIZATION": "start, end, syncType", "CUDA_GRAPH_EVENTS": "start, end", "NVTX_EVENTS": None}
+@dataclass
+class WindowContext:
+    """What a slice reader needs once per trace: string ids, tables present, the longest short span per span table and the (few) spans longer than
+    long_ns, which an index on `start` alone cannot bound. Built by `window_context`; picklable, so workers receive it instead of rescanning."""
+    sid: dict
+    tabs: set
+    sel: dict                       # table -> select list
+    short_max: dict                 # table -> longest duration among spans of at most long_ns
+    long_rows: dict                 # table -> rows of spans longer than long_ns
+    long_ns: int
+    missing: list
+def window_context(con, long_ns: int = LONG_SPAN_NS) -> WindowContext:
+    tabs = _tables(con)
+    sel, short_max, long_rows = {}, {}, {}
+    for t, cols in _SPAN_TABLES.items():
+        if t not in tabs:
+            continue
+        if cols is None:
+            c = _cols(con, t)
+            txt = "coalesce(text, '')" if "text" in c else "''"
+            cols = f"start, end, {txt}, {'textId' if 'textId' in c else 'null'}, {'domainId' if 'domainId' in c else 'null'}, eventType"
+        sel[t] = cols
+        short_max[t] = con.execute(f"select coalesce(max(end - start), 0) from {t} where end - start <= ?", (long_ns,)).fetchone()[0]
+        long_rows[t] = con.execute(f"select {cols} from {t} where end - start > ?", (long_ns,)).fetchall()
+    missing = [n for n, t in (("CUPTI_ACTIVITY_KIND_RUNTIME", "CUPTI_ACTIVITY_KIND_RUNTIME"), ("CUPTI_ACTIVITY_KIND_KERNEL", "CUPTI_ACTIVITY_KIND_KERNEL"),
+                              ("CUPTI_ACTIVITY_KIND_MEMCPY", "CUPTI_ACTIVITY_KIND_MEMCPY")) if t not in tabs]
+    if "SYNCHRONIZATION" not in tabs and "CUPTI_ACTIVITY_KIND_SYNCHRONIZATION" not in tabs:
+        missing.append("SYNCHRONIZATION")
+    if "NVTX_EVENTS" not in tabs:
+        missing.append("NVTX_EVENTS")
+    if "CUDA_GRAPH_EVENTS" not in tabs:
+        missing.append("CUDA_GRAPH_EVENTS")
+    return WindowContext(_strings(con, tabs), tabs, sel, short_max, long_rows, long_ns, missing)
+def _overlapping(con, ctx: WindowContext, table: str, lo: int, hi: int) -> list:
+    """Rows of a span table that overlap [lo, hi): start < hi and end > lo. Short spans through the index on start, long ones from the context."""
+    rows = con.execute(f"select {ctx.sel[table]} from {table} where start < ? and start >= ? and end > ? and end - start <= ? order by rowid",
+                       (hi, lo - ctx.short_max[table], lo, ctx.long_ns)).fetchall()
+    return rows + [r for r in ctx.long_rows[table] if r[0] < hi and r[1] is not None and r[1] > lo]
+def load_window(con, ctx: WindowContext, lo: int, hi: int, hi_gpu: int | None = None) -> Trace:
+    """The Trace restricted to [lo, hi): kernels and copies starting in [lo, hi_gpu or hi), host spans overlapping [lo, hi). `window(load_window(..), t0, t1)`
+    equals `window(load(..), t0, t1)` for lo <= t0 and t1 <= hi, field for field (launch_start of a kernel launched before lo is None)."""
+    hg = hi if hi_gpu is None else hi_gpu
+    tr, tabs, sid = Trace(missing=list(ctx.missing)), ctx.tabs, ctx.sid
+    s = lambda i: sid.get(i, f"<id {i}>") if i is not None else ""      # noqa: E731
+    by_corr: dict[int, int] = {}
+    t = "CUPTI_ACTIVITY_KIND_RUNTIME"
+    if t in tabs:
+        for st, en, nm, corr in _overlapping(con, ctx, t, lo, hi):
+            tr.runtime.append(Span(s(nm), st, en))
+            by_corr.setdefault(corr, st)
+    t = "CUPTI_ACTIVITY_KIND_KERNEL"
+    if t in tabs:
+        c = _cols(con, t)
+        name_col = "demangledName" if "demangledName" in c else "shortName"
+        gcol = "graphId" if "graphId" in c else "0"
+        for st, en, dev, strm, nm, corr, gid in con.execute(
+                f"select start, end, deviceId, streamId, {name_col}, correlationId, {gcol} from {t} where start >= ? and start < ? order by rowid", (lo, hg)):
+            tr.kernels.append(Kernel(s(nm), st, en, strm, dev, gid or 0, corr, by_corr.get(corr)))
+    t = "CUPTI_ACTIVITY_KIND_MEMCPY"
+    if t in tabs:
+        c = _cols(con, t)
+        src = "srcKind" if "srcKind" in c else "0"
+        for st, en, nb, ck, strm, sk in con.execute(f"select start, end, bytes, copyKind, streamId, {src} from {t} where start >= ? and start < ? order by rowid", (lo, hg)):
+            tr.copies.append(Copy(COPY_KINDS.get(ck, f"kind{ck}"), st, en, nb, strm, sk == 2))
+    t = "SYNCHRONIZATION" if "SYNCHRONIZATION" in tabs else "CUPTI_ACTIVITY_KIND_SYNCHRONIZATION"
+    if t in tabs:
+        for st, en, ty in _overlapping(con, ctx, t, lo, hi):
+            tr.syncs.append(Span(f"sync{ty}", st, en))
+    if "NVTX_EVENTS" in tabs:
+        for st, en, text, tx, d, ty in _overlapping(con, ctx, "NVTX_EVENTS", lo, hi):
+            if ty in NVTX_RANGE_TYPES and en is not None:
+                tr.nvtx.append(Span(text or s(tx), st, en, str(d) if d is not None else ""))
+    if "CUDA_GRAPH_EVENTS" in tabs:
+        for st, en in _overlapping(con, ctx, "CUDA_GRAPH_EVENTS", lo, hi):
+            tr.graph_launches.append(Span("graph", st, en))
+    else:
+        tr.graph_launches = [r for r in tr.runtime if re.match(r"cudaGraphLaunch", r.name)]
+    return tr

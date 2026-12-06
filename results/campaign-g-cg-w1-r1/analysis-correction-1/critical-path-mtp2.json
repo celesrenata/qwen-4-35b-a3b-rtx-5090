@@ -1,0 +1,126 @@
+{
+ "analyzed_ns": 4311152536,
+ "by_call": {
+  "cudaDeviceSynchronize_v3020": {
+   "exposed_ns": 19050,
+   "n": 1,
+   "overlap_ns": 0,
+   "union_ns": 19050
+  },
+  "cudaEventSynchronize_v3020": {
+   "exposed_ns": 398905,
+   "n": 22,
+   "overlap_ns": 3946172,
+   "union_ns": 4345077
+  },
+  "cudaStreamSynchronize_v3020": {
+   "exposed_ns": 32329921,
+   "n": 1369,
+   "overlap_ns": 3057848782,
+   "union_ns": 3090178703
+  },
+  "sync1": {
+   "exposed_ns": 499698,
+   "n": 102,
+   "overlap_ns": 3934622,
+   "union_ns": 4434320
+  },
+  "sync2": {
+   "exposed_ns": 32578855,
+   "n": 23016,
+   "overlap_ns": 3066315715,
+   "union_ns": 3098894570
+  },
+  "sync4": {
+   "exposed_ns": 16350,
+   "n": 1,
+   "overlap_ns": 0,
+   "union_ns": 16350
+  }
+ },
+ "causal_test_candidates": [],
+ "classes": {
+  "blocked": {
+   "definition": "GPU idle inside a non-dependency sync span with a launch issued right after it returns",
+   "ns": 30455432,
+   "share": 0.00706433644963473
+  },
+  "dependency": {
+   "definition": "sync spans that resolve a dependency (D2H copy in or just after the span, or same-stream consumer launch): union of those spans",
+   "ns": 98147345,
+   "share": 0.02276591797214943
+  },
+  "exposed": {
+   "definition": "host sync time with no GPU work running: S minus G",
+   "ns": 34165026,
+   "share": 0.007924801016597573
+  },
+  "extension_lower": {
+   "definition": "blocked + host_scheduling: lower bound of critical-path extension",
+   "ns": 151684512,
+   "share": 0.03518421367218355
+  },
+  "extension_upper": {
+   "definition": "exposed + host_scheduling: upper bound of critical-path extension",
+   "ns": 155394106,
+   "share": 0.036044678239146394
+  },
+  "host_scheduling": {
+   "definition": "GPU idle outside syncs before a kernel whose launch call began after the GPU went idle",
+   "ns": 121229080,
+   "share": 0.028119877222548825
+  },
+  "overlap": {
+   "definition": "host sync time while the GPU executes: S intersect G",
+   "ns": 3073775909,
+   "share": 0.7129824062898803
+  }
+ },
+ "dependency_spans": 2662,
+ "gap_us": 200.0,
+ "gpu_busy_ns": 4070333859,
+ "label": "diagnostic_only",
+ "label_evidence": {
+  "label": "diagnostic_only",
+  "overhead": {
+   "limit_ratio": 0.8,
+   "ratio": null,
+   "reason": "no matched unprofiled and profiled rates: the slowdown is unknown",
+   "slowdown": null,
+   "verdict": "diagnostic_only"
+  },
+  "reasons": [
+   "server returncode -9 (not 0)",
+   "server was killed after the stop grace",
+   "no matched unprofiled and profiled rates: the slowdown is unknown"
+  ],
+  "shutdown": {
+   "clean": false,
+   "reasons": [
+    "server returncode -9 (not 0)",
+    "server was killed after the stop grace"
+   ],
+   "server_stop": {
+    "exit_latency_s": 60.01,
+    "killed_after_grace": true,
+    "returncode": -9
+   }
+  }
+ },
+ "lag_us": 50.0,
+ "method": "interval intersections per iteration on the union of kernel intervals G and the union of sync spans S; no durations are added; extension is a bound",
+ "n_iterations": 1707,
+ "schema": 1,
+ "source": "GPU busy periods split at 200.0 us idle",
+ "sync_overlap_fraction": 0.9890071829823883,
+ "sync_share": 0.720907207306478,
+ "sync_spans": 24511,
+ "sync_union_ns": 3107940935,
+ "thresholds": {
+  "blocked_share": 0.02,
+  "extension_upper_share": 0.05
+ },
+ "tool": "gridlock_critical_path.py",
+ "verdict": "no_removal_recommended",
+ "verdict_note": "no synchronization removal is recommended: a sync may wait on useful GPU work, and its correctness role is not established by a trace"
+}

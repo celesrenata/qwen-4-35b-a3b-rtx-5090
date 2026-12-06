@@ -11,6 +11,8 @@ DIR holds requests.json and report.json of one `agent_load.py --burst ...` cell 
   packed vs serialized               from the trace's target_path at that level (batched = packed cross-sequence, per-session = serialized, mixed, unknown); a cell
                                      without a trace at the level says `unobserved`: throughput alone does not decide it
   scheduler idle, host sync, graph   the trace candidates' evidence numbers at that level, else null
+  evidence_label                     only for a trace analysis that carries one (gridlock_critical_path.py writes it; profiling_plan.py decides it): a `quantitative` label
+                                     without a `label_evidence` of the same label is refused (exit 2); no label means nothing is claimed about the profiler overhead
 cause is always `not_inferred_from_throughput`: `supported_candidates` lists what a trace supports, and only that. Exit 0 report written, 2 usage."""
 from __future__ import annotations
 import argparse
@@ -64,7 +66,8 @@ def trace_facts(an: dict | None) -> dict:
     tp = (an.get("target_path") or {}).get("path", "unknown")
     c = an.get("candidates") or {}
     ev = lambda k: (c.get(k) or {}).get("evidence")        # noqa: E731
-    return {"target_path": tp, "execution": {"batched": "packed cross-sequence", "per-session": "serialized per-session verification", "mixed": "mixed"}.get(tp, "unknown"),
+    lab = {"evidence_label": an["label"]} if an.get("label") else {}
+    return {**lab, "target_path": tp, "execution": {"batched": "packed cross-sequence", "per-session": "serialized per-session verification", "mixed": "mixed"}.get(tp, "unknown"),
             "scheduler_idle_share": ev("other"), "host_sync_share": ev("host_sync"), "graph_fraction": ev("lost_cuda_graph_eligibility"), "prefill_share": ev("prefill_blocking_decode"),
             "supported_candidates": list(an.get("supported") or []), "source": "gridlock_trace.py"}
 
@@ -120,6 +123,10 @@ def main(argv=None) -> int:
         traces = {int(k): json.loads(pathlib.Path(v).read_text()) for k, v in (t.split("=", 1) for t in a.trace)}
     except (SystemExit, ValueError, OSError):
         return 2
+    for lv, an in traces.items():                  # a quantitative label needs its overhead and clean-shutdown evidence (profiling_plan.py); never taken on trust
+        if an.get("label") == "quantitative" and (an.get("label_evidence") or {}).get("label") != "quantitative":
+            print(f"gridlock_report: trace at level {lv} claims `quantitative` without overhead and clean-shutdown evidence", file=sys.stderr)
+            return 2
     doc = {}
     for d in a.cell:
         p = pathlib.Path(d)
