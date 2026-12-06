@@ -120,7 +120,9 @@ def test_separated_metrics_keep_wall_decode_active_input_and_server_rates_apart(
              "tokens_per_window": None, "ttft_s": 1.0, "end": "stop"}]
     m = al.separated_metrics(recs, done, 10.0, 30.0, 2, {"windows": 10, "mean_ms": {"pre_ms": 2.0}})
     assert m["output_tokens"] == 160 and m["output_tok_per_wall_s"] == pytest.approx(8.0)
-    assert m["decode_active_s"] == pytest.approx(8.0) and m["output_tok_per_decode_active_s"] == pytest.approx(20.0)     # the two requests overlap: 8 s, not 16 s
+    # the two requests overlap: the union of their server decode intervals [20 - 80/9, 20] and [20 - 80/11, 20] is 80/9 s, not their 16.2 s sum; the tokens are the server's tg (the
+    # reasoning tokens are inside that interval). Accounting v1 divided 160 by the 8 s from the first content event: 20 tok/s, over the server rate of each request.
+    assert m["decode_active_s"] == pytest.approx(80 / 9) and m["output_tok_per_decode_active_s"] == pytest.approx(18.0)
     assert m["input_tokens"] == 2500 and m["input_tok_s"] == pytest.approx(125.0) and m["combined_tok_s"] == pytest.approx(133.0)
     assert m["server_decode_tok_s"]["n"] == 2 and m["server_decode_tok_s"]["p50"] == 9.0
     assert sorted([m["queueing_s"]["p50"], m["queueing_s"]["p95"]]) == [0.5, 1.5]

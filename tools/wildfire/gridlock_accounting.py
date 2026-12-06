@@ -7,7 +7,8 @@ its own numerator:
   (a) client visible   [first stamp, t_end]            tokens: events - 1 (one content token per event, checked against the server rate), `inferred`
   (b) server decode    [t_end - tg/rate, t_end]        tokens: tg from the server's own done line (inside the interval by construction)
   (c) whole request    [t_submit, t_end]               tokens: completion_tokens (includes queue, prefill, cold initialization, thinking)
-Across sessions the interval union is used, never a sum. Flags per request: numerator_outside_interval (tokens counted for (a) exceed the tokens that can
+Across sessions the interval union is used, never a sum. The canonical implementation is throughput_accounting.py (the `canonical` block of each pattern level
+is its burst accounting); this module keeps the three-interval view and the historical `uncorrected` column, which reproduces the original defect on purpose. Flags per request: numerator_outside_interval (tokens counted for (a) exceed the tokens that can
 have been generated in it), delivery_not_execution (the stamps run faster than the server decode rate: events carry several tokens, the interval is
 delivery, not GPU execution), cold_init (the first request of a cell with more than COLD_S unaccounted seconds). `unaccounted_s` = (t_end - t_submit) - ttft - tg/rate:
 queueing, cold initialization or anything the server's own numbers do not cover. Cold requests are reported in their own column and left out of warmed rates.
@@ -19,21 +20,15 @@ import pathlib
 import re
 import statistics
 import sys
-COLD_S = 5.0
-RATE_TOL = 0.15          # visible rate within 15 percent of the server rate: events are one token each and the interval is execution
-SERVER_DONE_RE = re.compile(r"^\[server\] s(\d+) done\s+pp=(\d+)/(\d+)c\s+([\d.]+)s(?:\s+([\d.]+)t/s)?\s+tg=(\d+)\s+([\d.]+)t/s"
-                            r"(?:\s+acc=(\d+)%)?(?:\s+dl=([\d.]+))?\s+ttft=([\d.]+)s\s+end=(\w+)", re.M)
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import throughput_accounting as ta  # noqa: E402
+COLD_S = ta.COLD_S
+RATE_TOL = ta.RATE_TOL          # visible rate within 15 percent of the server rate: events are one token each and the interval is execution
+SERVER_DONE_RE = ta.SERVER_DONE_RE
 def server_lines(text: str) -> list[dict]:
-    return [{"slot": int(m[1]), "pp": int(m[2]), "tg": int(m[6]), "rate": float(m[7]), "ttft_s": float(m[10]), "end": m[11]} for m in SERVER_DONE_RE.finditer(text)]
-def union(iv) -> float:
-    tot, cur = 0.0, None
-    for a, b in sorted((a, b) for a, b in iv if b > a):
-        if cur is None or a > cur[1]:
-            tot += (cur[1] - cur[0]) if cur else 0.0
-            cur = [a, b]
-        else:
-            cur[1] = max(cur[1], b)
-    return tot + ((cur[1] - cur[0]) if cur else 0.0)
+    return [{"slot": d["slot"], "pp": d["prompt"], "tg": d["generated"], "rate": d["decode_tok_s"], "ttft_s": d["ttft_s"], "end": d["end"]} for d in ta.parse_done_lines(text)]
+union = ta.union
 def match_server(reqs: list[dict], lines: list[dict]) -> dict:
     """Server lines are in completion order. Each completed request takes the first unused line with its prompt and token counts; a request without one is
     unmatched (never a shifted match)."""
@@ -82,6 +77,7 @@ def analyze_cell(reqs: list[dict], server_text: str) -> dict:
     lines = server_lines(server_text)
     mt = match_server(ok, lines)
     rows = [request_row(r, mt.get(i)) for i, r in enumerate(ok)]
+    canon = ta.account_cell(ok, server_text)
     first = min(rows, key=lambda x: x["t_submit"]) if rows else None
     for x in rows:
         if x is first and x.get("unaccounted_s") is not None and x["unaccounted_s"] > COLD_S:
@@ -116,7 +112,10 @@ def analyze_cell(reqs: list[dict], server_text: str) -> dict:
                         "whole_request_wall": {"tokens": tok, "seconds": wall, "tok_s": tok / wall if wall else None}}
             cold_bursts = {b for b, xs in bursts.items() if any("cold_init" in x["flags"] for x in xs)}
             warm = {b: xs for b, xs in bursts.items() if b not in cold_bursts}
-            levels[lv] = {"all": agg(bursts), "warmed": agg(warm), "cold_bursts": sorted(cold_bursts),
+            can = [ta.burst_account([a for a in canon if a.get("pattern") == pat and a.get("level") == lv and a.get("burst", 0) == k], lv) for k in sorted(bursts)]
+            levels[lv] = {"canonical": {"bursts": can, "aggregate_tok_s_median": ta.median(b["aggregate_tok_s"] for b in can if b["overlap_ok"]),
+                                        "source": "throughput_accounting.burst_account: committed tokens inside the saturation window of the server decode intervals"},
+                          "all": agg(bursts), "warmed": agg(warm), "cold_bursts": sorted(cold_bursts),
                           "cold_init_s_inferred": sum(x.get("cold_init_s_inferred", 0.0) for x in sel),
                           "flags": sorted({f for x in sel for f in x["flags"]})}
         out["patterns"][pat] = levels

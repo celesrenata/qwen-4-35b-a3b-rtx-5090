@@ -141,3 +141,11 @@ The restoration verifier exited 3 (evidence refused): it was not started before 
 3. Re-trace with L1, L2 and L4 and a scheduler event log (patch-0007 counters) under a lower-overhead Nsight setting, to separate packed from serialized at the levels where the plateau starts, and to measure expert scheduling and verification geometry.
 4. Run the next verifier window with the verifier started first and a launch log, so restoration can be certified.
 Superseded in part: see correction 1 (`docs/CAMPAIGN_G_ANALYSIS_CORRECTION_1.md`).
+
+## Correction (2026-12-06): throughput accounting (WILDFIRE II, append-only)
+The text above is unchanged. Source: `results/campaign-g-cg-w1-r1/analysis/correction-2/` (the canonical replay; correction 1 is the done-line reprocess and is untouched).
+- The "decode-active" figures (GL-A about 161 tok/s with speculation off, 225 to 242 with MTP) are about twice the committed rate for the same reason as Campaign H: reasoning tokens in the numerator, an interval from the first content event in the denominator. Canonical GL-A aggregates over the saturation window, in tok/s: speculation off 312.3, 81.4, 82.0, 82.1 at 1, 2, 4, 6 sessions; MTP2 383.4, 127.5, 125.8, 125.7; MTP4 365.8, 129.5, 127.0, 127.5. Per-request server rates at 2 sessions are 40.5 (off) and 62.8 (MTP2), consistent with the aggregate.
+- The flat plateau from 2 to 6 sessions is **not** an accounting artifact: the wall-clock figures (81, 124 to 128) were already correct, and the canonical decode figures now agree with them. Level 1 is also inflated in the original (624.0 against a 312.3 server rate).
+- GL-C sustained cells: canonical 68.2 (off), 107.5 (MTP2), 112.2 (MTP4) tok/s over the measure window against 68.6, 109.3, 114.3 originally. Long windows were barely affected.
+- GL-B arrival bursts have no saturation window with overlap at least 0.80 at 2 to 6 sessions; the canonical value over the shorter decode intervals is reported but is not a saturation figure.
+- The 8K and 128K context cells recover server rates 292.6 and 287.9 tok/s (median) from `bench.server.stdout`; the client rate is 1.99 times that.

@@ -11,7 +11,7 @@
       (fail closed). A trace is also `diagnostic_only` unless profiling_plan.evidence_label says `quantitative` (matched control, rate ratio >= 0.80, clean shutdown). Exit 0 after writing.
   h_evidence.py h08-compare --verdict FILE --root RUNROOT --arm NAME:L6CELL:L1CELL,L2CELL,L4CELL ... --out FILE
       The H-08 comparison with the lower-concurrency results of the same arm (the unprofiled host-side controls of H-04/H-05, the same instrumentation as H-08's). Per level the median
-      aggregate decode tok/s inside the burst saturation windows; R = aggregate(6) / aggregate(4). Criterion, fixed before any result exists:
+      aggregate decode tok/s inside the burst saturation windows, from throughput_accounting (committed tokens over the server decode intervals; recomputed from each cell's requests.json and server.stdout, never from an uncorrected v1 report); R = aggregate(6) / aggregate(4). Criterion, fixed before any result exists:
         plateau_confirmed            0.90 <= R <= 1.10 and 0.90 <= aggregate(4)/aggregate(2) <= 1.10 (a plateau was there to confirm)
         plateau_contradicted_scaling R >= 1.25 (six sessions still scale)
         plateau_contradicted_decline R < 0.90 (six sessions are slower than four)
@@ -27,6 +27,7 @@ import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import profiling_plan as pp  # noqa: E402
 import sched_events as se  # noqa: E402
+import throughput_accounting as ta  # noqa: E402
 
 QUALIFIED, DIAGNOSTIC = "qualified", "diagnostic_only"
 PLATEAU_BAND = (0.90, 1.10)
@@ -124,15 +125,30 @@ def classify(verdict_path: str, root: pathlib.Path, plan: str, cells: list[str])
     return out
 
 
-def level_summary(report: dict, level: int) -> dict:
-    bursts = [b for b in report.get("bursts") or [] if b.get("level") == level]
-    good = [b for b in bursts if b.get("aggregate_tok_s_in_saturation_window") is not None and (b.get("overlap") or 0) >= OVERLAP_MIN]
-    agg = [b["aggregate_tok_s_in_saturation_window"] for b in good]
+def _summary(bursts: list[dict], level: int, source: str, note: str | None = None) -> dict:
+    """bursts: dicts with `aggregate_tok_s`, `overlap`, `server_decode_tok_s_per_request` (canonical names)."""
+    good = [b for b in bursts if b.get("aggregate_tok_s") is not None and (b.get("overlap") or 0) >= OVERLAP_MIN]
+    agg = [b["aggregate_tok_s"] for b in good]
     per = [x for b in good for x in b.get("server_decode_tok_s_per_request") or []]
-    return {"level": level, "bursts": len(bursts), "valid_bursts": len(good), "aggregate_tok_s": statistics.median(agg) if agg else None,
-            "per_request_tok_s": statistics.median(per) if per else None, "valid": len(good) >= MIN_BURSTS}
-
-
+    out = {"level": level, "bursts": len(bursts), "valid_bursts": len(good), "aggregate_tok_s": statistics.median(agg) if agg else None,
+           "per_request_tok_s": statistics.median(per) if per else None, "valid": len(good) >= MIN_BURSTS, "accounting_source": source}
+    if note:
+        out["note"] = note
+    return out
+def level_summary(report: dict, level: int, cell: pathlib.Path | None = None) -> dict:
+    """Median aggregate decode tok/s of the level's valid bursts (overlap >= OVERLAP_MIN). The rate is the canonical accounting (throughput_accounting): recomputed from
+    the cell's own requests.json and server.stdout when they exist; else taken from a report written by accounting version 2. A report of the uncorrected version
+    (usage tokens over the interval from the first content event, about twice the server rate) is never a rate source: the level is invalid."""
+    if cell is not None and (cell / "requests.json").exists():
+        recs = json.loads((cell / "requests.json").read_text())
+        so = cell / "server.stdout"
+        rep = ta.cell_report([r for r in recs if r.get("level") == level], so.read_text() if so.exists() else None)
+        return _summary(rep["bursts"], level, "canonical_recomputed_from_requests")
+    bursts = [b for b in report.get("bursts") or [] if b.get("level") == level]
+    if bursts and any(b.get("accounting_version", 1) < 2 for b in bursts):
+        return dict(_summary([], level, "report_uncorrected_v1", "the report predates throughput_accounting v2 and no requests.json is present: its aggregate is not used"), bursts=len(bursts))
+    return _summary([{"aggregate_tok_s": b.get("aggregate_tok_s_in_saturation_window"), "overlap": b.get("overlap"),
+                      "server_decode_tok_s_per_request": b.get("server_decode_tok_s_per_request")} for b in bursts], level, "report_v2")
 def decide(levels: dict[int, dict]) -> dict:
     need = [levels.get(k) for k in (2, 4, 6)]
     if any(x is None or not x["valid"] or not x["aggregate_tok_s"] for x in need):
@@ -165,11 +181,11 @@ def h08_compare(verdict_path: str, root: pathlib.Path, arms: list[str]) -> dict:
         notes = []
         for lv, cid in zip((1, 2, 4), refs.split(",")):
             try:
-                levels[lv] = level_summary(json.loads((root / cid / "report.json").read_text()), lv)
+                levels[lv] = level_summary(json.loads((root / cid / "report.json").read_text()), lv, root / cid)
             except (OSError, ValueError) as e:
                 notes.append(f"{cid}: report.json unreadable ({type(e).__name__})")
         try:
-            levels[6] = level_summary(json.loads((root / l6 / "report.json").read_text()), 6)
+            levels[6] = level_summary(json.loads((root / l6 / "report.json").read_text()), 6, root / l6)
         except (OSError, ValueError) as e:
             notes.append(f"{l6}: report.json unreadable ({type(e).__name__})")
         d = decide(levels)

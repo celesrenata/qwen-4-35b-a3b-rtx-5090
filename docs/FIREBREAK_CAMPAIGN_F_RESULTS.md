@@ -63,3 +63,9 @@ Card peaks: 32K MTP 22,578 MiB, 128K spec 0 22,200 MiB, six agents at 16K 22,466
 3. Retrieval beyond 8K not yet tested (task prompts mislabelled, 2x too long).
 4. Task-quality sample is 14 tasks (12 runnable), not production parity.
 5. DFlash2: verdict inconclusive; corrected window 1 needed before window 2.
+
+## Correction (2026-12-06): throughput accounting (WILDFIRE II, append-only)
+The text above is unchanged. Source: `results/campaign-f/analysis/correction-1/`.
+- F-06 sustained windows (240 s measure) are close to canonical: 65.4 (original) against 68.2 tok/s with speculation off, 110.1 against 107.5 (MTP2), 114.1 against 112.0 (MTP4). The 2x defect appears in short saturation windows and in client-side single-request rates, not in long sustained windows.
+- Single-session cells recover server committed-token rates from `bench.server.stdout` (the parser defect left the cells' own done gate unmatched): 8K off 293.4, 32K off 293.3, 32K MTP2 441.1, 32K MTP8 451.2, 128K off 293.05 tok/s (medians). The client `decode_tok_s` of the same requests is 1.99 to 2.04 times higher.
+- F-05b's 441.1 tok/s MTP2 reference used in Campaign H 5.10 is the server rate and is unaffected.

@@ -41,7 +41,11 @@ def request_row(rec: dict, item: dict, retokenize=None, prompt_ids=None, is_alph
         errs.append(f"prompt tokens {rec.get('prompt_tokens')} are {dev:+.1%} from the workload's {rec.get('expected_prompt_tokens')}")
     row = {"id": rec["id"], "arm": rec["arm"], "cls": item["cls"], "label": item["label"], "k": item["k"], "copy_heavy": item["copy_heavy"],
            "prompt_tokens": rec.get("prompt_tokens"), "completion_tokens": rec.get("completion_tokens"), "ttft_s": rec.get("ttft_s"),
-           "decode_tok_s": rec.get("decode_tok_s"), "engine_decode_tok_s": rec.get("engine_decode_tok_s"), "finish_reason": rec.get("finish_reason"),
+           # the server's committed-token rate when its done line matched (throughput_accounting basis); the client event-span rate counts reasoning tokens the stream never
+           # shows, so it is read only when no server rate exists, and `rate_source` says which one a figure is
+           "decode_tok_s": rec["engine_decode_tok_s"] if rec.get("engine_decode_tok_s") is not None else rec.get("decode_tok_s"),
+           "rate_source": "server_done_line" if rec.get("engine_decode_tok_s") is not None else "client_event_span_uncorrected",
+           "engine_decode_tok_s": rec.get("engine_decode_tok_s"), "finish_reason": rec.get("finish_reason"),
            "reference_recoverability_4gram": item["recoverability_4gram"], "measured_recoverability_4gram": None, "measured_recoverability_8gram": None,
            "valid": not errs, "invalid_reasons": errs}
     done = rec.get("done")
