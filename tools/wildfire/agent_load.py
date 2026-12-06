@@ -125,6 +125,27 @@ def match_done(recs: list[dict], done: list[dict]) -> dict:
         if i is not None:
             out[r["key"]] = left.pop(i)
     return out
+def done_gate(recs: list[dict], done: list[dict], server_expected: bool, stdout_present: bool, stdout_text: str | None = None) -> dict:
+    """The server-done-line gate: pass / fail / inconclusive / not_applicable (no server was started by this run). Server token accounting is the contract: every
+    request the client counted must have its own `[server] sN done` line with the same prompt and generated token counts (match_done). A client-side success,
+    an exit code or a populated report is not evidence that the server delivered the tokens."""
+    if not server_expected:
+        return {"gate": "server-done-line", "result": "not_applicable", "reasons": ["no server command: the done lines are not this run's evidence"]}
+    ok = [r for r in recs if r.get("ok")]
+    if not stdout_present:
+        return {"gate": "server-done-line", "result": "inconclusive", "reasons": ["the server stdout was not collected: absent evidence, not a negative"], "requests": len(ok), "done_lines": 0}
+    if stdout_text is not None and "[server]" not in stdout_text:
+        return {"gate": "server-done-line", "result": "inconclusive", "reasons": ["the stdout carries no `[server]` line: it is not a basalt server's output (a stand-in server has no done lines)"], "requests": len(ok), "done_lines": 0}
+    if not ok:
+        return {"gate": "server-done-line", "result": "inconclusive", "reasons": ["no request completed: nothing to account"], "requests": 0, "done_lines": len(done)}
+    m = match_done(recs, done)
+    missing = [r["key"] for r in ok if r["key"] not in m]
+    why = []
+    if not done:
+        why.append("the server printed no `[server] sN done` line for any request")
+    elif missing:
+        why.append(f"{len(missing)} of {len(ok)} requests have no done line with equal prompt and generated token counts (missing line or server/client token accounting disagree): {missing[:6]}")
+    return {"gate": "server-done-line", "result": "pass" if not why else "fail", "reasons": why, "requests": len(ok), "done_lines": len(done), "matched": len(m), "unmatched_keys": missing}
 def _clip(a, b, w0, w1):
     return max(a, w0), min(b, w1)
 def separated_metrics(recs: list[dict], done: list[dict], w0: float, w1: float, agents: int, draft: dict | None = None) -> dict:
@@ -324,13 +345,17 @@ def main(argv=None) -> int:
         if a.draft_log and pathlib.Path(a.draft_log).exists():
             import spec_counters as sc
             draft = sc.parse_draft_log(pathlib.Path(a.draft_log).read_text(errors="replace"))
+        dg = done_gate(recs, done, proc is not None, so.exists(), so.read_text(errors="replace") if so.exists() else None)
         rep = {"pattern": a.burst, "levels": levels, "repeats": a.repeats, "bursts": bursts, "separated": separated_metrics(recs, done, w0, w1 + 1e-9, max(levels), draft),
-               "server_stop": stop, "done_lines": len(done), "seed": a.seed}
+               "server_stop": stop, "done_lines": len(done), "seed": a.seed, "done_gate": dg}
         (out / "requests.json").write_text(json.dumps([{k: (round(v - t0, 4) if k in ("t_submit", "t_end") else ([round(x - t0, 4) for x in v] if k == "stamps" else v))
                                                         for k, v in r.items() if k != "text"} for r in recs], indent=1) + "\n")
         (out / "report.json").write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
         print(json.dumps({"pattern": a.burst, "bursts": len(bursts), "done_lines": len(done)}, sort_keys=True))
         ok = all(r.get("ok") for r in recs) and len(recs) == sum(levels) * a.repeats * len(patterns)
+        if dg["result"] == "fail":
+            print(f"agent_load: server-done-line gate fail: {'; '.join(dg['reasons'])}", file=sys.stderr)
+            ok = False
         return 0 if ok else 1
     try:
         recs, (w0, w1), wall = run_load(a.base_url, a.agents, a.seed, a.warmup, a.measure, a.drain, pathlib.Path(a.workloads))
@@ -344,6 +369,8 @@ def main(argv=None) -> int:
     rep.update({"width": width, "cell_status": cell_status(width, a.speculative), "agents": a.agents, "seed": a.seed, "phases_s": {"warmup": a.warmup, "measure": a.measure, "drain": a.drain},
                 "server_stop": stop, "task_set": graded_ids() + list(NOVEL_ITEMS)})
     so = out / "server.stdout"
+    so_text = so.read_text(errors="replace") if so.exists() else None
+    rep["done_gate"] = done_gate(recs, server_done(so_text) if so_text is not None else [], proc is not None, so.exists(), so_text)
     if so.exists():
         import spec_counters as sc
         draft = sc.parse_draft_log(pathlib.Path(a.draft_log).read_text(errors="replace")) if a.draft_log and pathlib.Path(a.draft_log).exists() else None
@@ -353,6 +380,9 @@ def main(argv=None) -> int:
                                                   for r in recs], indent=1) + "\n")
     (out / "report.json").write_text(json.dumps(rep, indent=1, sort_keys=True) + "\n")
     print(json.dumps({k: rep[k] for k in ("aggregate_tok_s", "jain_fairness", "validated_tasks_per_gpu_hour", "cell_status", "requests_counted")}, sort_keys=True))
+    if rep["done_gate"]["result"] == "fail":
+        print(f"agent_load: server-done-line gate fail: {'; '.join(rep['done_gate']['reasons'])}", file=sys.stderr)
+        return 1
     return 0 if all(v > 0 for v in rep["requests_per_agent"].values()) else 1
 if __name__ == "__main__":
     sys.exit(main())
