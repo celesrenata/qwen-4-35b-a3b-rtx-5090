@@ -63,15 +63,19 @@ def test_frozen_configs_differ_exactly_in_engine_kv_and_context():
 def test_b_covers_levels_1_and_2_with_s0_and_mtp2_graph_and_node_with_matched_controls(plan_b):
     cells = {c["id"]: c for c in plan_b["cells"]}
     for g in ("B1", "B2"):
-        cs = [cells[i] for i in plan_b["stages"][g]["cells"]]
+        cs = [cells[i] for i in plan_b["stages"][g]["cells"] if cells[i]["mode"] == "serve"]
         got = {(c["workload"]["spec"], c["workload"]["levels"][0], c["profiling_role"]["role"], (c.get("trace") or {}).get("graph_trace")) for c in cs}
         assert got == {(s, L, r, t) for s in (0, 2) for L in (1, 2) for r, t in (("unprofiled_control", None), ("profiled", "graph"), ("profiled", "node"))}
-    assert {c["workload"]["levels"][0] for c in (cells[i] for i in plan_b["stages"]["B3"]["cells"])} == {4}
-    for c in plan_b["cells"]:
+    assert {c["workload"]["levels"][0] for c in (cells[i] for i in plan_b["stages"]["B3"]["cells"]) if c["mode"] == "serve"} == {4}
+    for c in (c for c in plan_b["cells"] if c["mode"] == "serve"):
         pair = cells[c["profiling_role"]["pair"]]
         assert pair["workload"]["spec"] == c["workload"]["spec"] and pair["workload"]["levels"] == c["workload"]["levels"] and pair["workload"]["repeats"] == c["workload"]["repeats"] and pair["kv"] == c["kv"]
         assert c["workload"]["max_context"] == pair["workload"]["max_context"] and c["env"].keys() == pair["env"].keys()
     assert {c["profiling_role"].get("declared_label") for c in plan_b["cells"] if (c.get("trace") or {}).get("graph_trace") == "node"} == {"diagnostic_only"}
+    labels = [c for c in plan_b["cells"] if c["mode"] == "cpu"]        # one h_evidence.py classify step per stage reads the frozen copy of Campaign H's H-01 verdict
+    assert [c["id"] for c in labels] == ["wf2b-b1-labels", "wf2b-b2-labels", "wf2b-b3-labels"] and all(gb.H01_VERDICT in c["argv"] and gb.H01_VERDICT in c["inputs"] for c in labels)
+    import hashlib
+    assert hashlib.sha256((gb.ROOT / gb.H01_VERDICT).read_bytes()).hexdigest() == gb.H01_VERDICT_SHA256
 def test_b_every_profiled_cell_uses_the_lifecycle_safe_wrapper_and_explicit_stop(plan_b):
     n = 0
     for c in plan_b["cells"]:
@@ -88,7 +92,7 @@ def test_b_every_profiled_cell_uses_the_lifecycle_safe_wrapper_and_explicit_stop
         assert any("qualified_eligible" in x for x in c["assertions"]) and c["trace"]["duration_s"] == 10
     assert n == 8 + 8 + 4                                                                    # B1, B2: 2 arms x 2 levels x (graph, node); B3: 2 arms x 1 level x 2
 def test_b_burst_trains_cover_the_capture_window_with_margin_at_the_fastest_burst_time(plan_b):
-    for c in plan_b["cells"]:
+    for c in (c for c in plan_b["cells"] if c["mode"] == "serve"):
         g, arm, L = c["group"], ("s0", "mtp2")[c["workload"]["spec"] == 2], c["workload"]["levels"][0]
         t = gb.BURST_S["B1" if g == "B3" else g][arm][L]
         train_end = gb.READY_S + gb.FIRST_BURST_EXTRA_S + c["workload"]["repeats"] * (t + gb.GAP_S)
@@ -99,6 +103,6 @@ def test_b_burst_trains_cover_the_capture_window_with_margin_at_the_fastest_burs
     assert all(s["budget_s"] <= 7200 and s["budget_s"] % 300 == 0 for s in plan_b["stages"].values())
 def test_b_configurations_and_no_dflash_cell(plan_b):
     cells = {c["id"]: c for c in plan_b["cells"]}
-    kvs = {g: {(cells[i]["kv"], cells[i]["workload"]["max_context"]) for i in s["cells"]} for g, s in plan_b["stages"].items()}
+    kvs = {g: {(cells[i]["kv"], cells[i]["workload"]["max_context"]) for i in s["cells"] if cells[i]["mode"] == "serve"} for g, s in plan_b["stages"].items()}
     assert kvs == {"B1": {("fp16", 8192)}, "B2": {("nvfp4", 16384)}, "B3": {("fp16", 8192)}}
     assert not any("dflash" in " ".join(c["argv"]).lower() for c in plan_b["cells"] + ga.doc()["cells"])

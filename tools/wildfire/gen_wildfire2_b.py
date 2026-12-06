@@ -27,6 +27,10 @@ import gen_gridlock_cells_h as ggh  # noqa: E402
 import gen_wildfire2_a as ga  # noqa: E402
 import profiler_lifecycle as pl  # noqa: E402
 OUT = ROOT / "results" / "wildfire" / "wildfire2" / "plan-b-cells.json"
+# Campaign H's H-01 verdict (instrumented_throughput_qualified true; host-side on/off 1.0004), copied byte for byte from results/campaign-h-ch-w1-r1/raw/run/h01-verdict/verdict.json
+# (raw-manifest sha256 6f2789c7...). It is a hashed input of every B plan, so the label step reads a frozen file, not another run's directory.
+H01_VERDICT = "results/wildfire/wildfire2/h01-verdict-ch-w1-r1.json"
+H01_VERDICT_SHA256 = "6f2789c7cf7d56f554019121b15556b9b75b46d5066dac6de80bdb983f4461ed"
 DELAY_S, DURATION_S, CAPTURE_MARGIN_S = 32, 10, 20
 READY_S, FIRST_BURST_EXTRA_S, GAP_S, STOP_S, EXPORT_S = ggh.SERVER_READY_S, ggh.FIRST_BURST_EXTRA_S, 2.0, gf.STOP_S, 90
 # Fastest plausible seconds per burst (512 tokens): Campaign H off/host arms (results/wildfire/wildfire2/repro-matrix-offline.json: 1.7 s at 1 session, 2.6 s at 2, s0), the Campaign G
@@ -62,7 +66,7 @@ def build(group: str, arm: str, level: int, role: str, graph_trace: str | None =
     else:
         c["argv"] = argv[:j + 1] + srv
     c["kv"] = kv
-    c["workload"] = dict(c["workload"], kv=kv, max_context=ctx)
+    c["workload"] = dict(c["workload"], kv=kv, max_context=ctx, **({"config_axis": "campaign-g-configuration"} if group == "B2" else {}))
     c.update(plan="WF2-B", feat="FOXFIRE-WILDFIRE2", group=group, est_s=est_s(group, arm, level, rep, bool(graph_trace)))
     traced_extra = EXPORT_S if graph_trace else 0
     c["worst_s"] = int(round(ggh.CONC_LOAD_S + STOP_S + FIRST_BURST_EXTRA_S + rep * (1.75 * BURST_S["B1" if group == "B3" else group][arm][level] + GAP_S + 1) + ggh.CONC_SLACK_S + traced_extra, -1))
@@ -78,12 +82,28 @@ def build(group: str, arm: str, level: int, role: str, graph_trace: str | None =
     else:
         c["profiling_role"] = {"role": "unprofiled_control", "pair": f"wf2b-{group.lower()}-graph-{arm}-l{level}-upgl"}
     return c
+def label_cell(group: str, cells: list[dict]) -> dict:
+    """The stage's last step: h_evidence.py classify reads Campaign H's H-01 verdict and labels every instrumented cell of the stage (fail closed: a missing verdict gives diagnostic_only)."""
+    kinds = []
+    for c in cells:
+        role = c["profiling_role"]
+        kinds.append(f"{c['id']}:" + ("ctl" if role["role"] == "unprofiled_control" else ("node" if "-node-" in c["id"] else "trace") + f":{role['pair']}"))
+    q = f"wf2b-{group.lower()}"
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/h_evidence.py", "classify", "--verdict", H01_VERDICT, "--root", ggh.RUNROOT, "--plan", "WF2-B"]
+    for k in kinds:
+        argv += ["--cell", k]
+    argv += ["--out", f"{ggh.RUNROOT}/{q}-labels/labels.json"]
+    c = ggh.cpu_h(f"{q}-labels", "FOXFIRE-WILDFIRE2", "WF2-B", argv,
+                  ["writes labels.json: a control or trace is `qualified` only when the H-01 verdict says instrumented_throughput_qualified; node-level cells are `diagnostic_only` by declaration; a graph-level "
+                   "trace also needs the 0.80 rate ratio to its control", "exits 0 whatever the labels are"], ggh.H_EVIDENCE_INPUTS + [H01_VERDICT], [f"{ggh.RUNROOT}/{q}-labels/labels.json"])
+    c.update(group=group, est_s=10)
+    return c
 def group_cells(group: str, levels: tuple[int, ...]) -> list[dict]:
     out = []
     for arm in ("s0", "mtp2"):
         for L in levels:
             out += [build(group, arm, L, "ctl"), build(group, arm, L, "graph", "graph"), build(group, arm, L, "node", "node")]
-    return out
+    return out + [label_cell(group, out)]
 def doc() -> dict:
     groups = {"B1": group_cells("B1", (1, 2)), "B2": group_cells("B2", (1, 2)), "B3": group_cells("B3", (4,))}
     stages = {}
