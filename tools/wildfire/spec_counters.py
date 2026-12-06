@@ -178,14 +178,39 @@ def parse_draft_log(text: str) -> dict:
 
 DONE_FIELDS = ("generated", "prompt", "prompt_ms", "decode_ms", "finish", "drafts_accepted", "drafts_offered", "reused", "hits", "lookups",
                "ram_blobs", "file_blobs", "file_mb", "read", "offloaded", "windows")
+SERVER_DONE_RE = re.compile(r"^\[server\] s(\d+) done\s+pp=(\d+)/(\d+)c\s+([\d.]+)s(?:\s+([\d.]+)t/s)?\s+tg=(\d+)\s+([\d.]+)t/s"
+                            r"(?:\s+acc=(\d+)%)?(?:\s+dl=([\d.]+))?\s+ttft=([\d.]+)s\s+end=(\w+)")   # same shape as agent_load.SERVER_DONE_RE
+def parse_server_done_line(line: str) -> dict | None:
+    """One `[server] sN done  pp=P/Cc S.Ss [R t/s]  tg=G R t/s [acc=A%] [dl=D] ttft=T s end=E` line (the real server's per-request line), else None.
+    `decode_ms_derived` is generated / printed decode rate: the server prints no decode milliseconds, so it is derived and named so."""
+    m = SERVER_DONE_RE.match(line.strip())
+    if not m:
+        return None
+    g = m.groups()
+    rec = {"format": "server", "slot": int(g[0]), "prompt": int(g[1]), "cached": int(g[2]), "prefill_s": float(g[3]), "generated": int(g[5]),
+           "decode_tok_s": float(g[6]), "ttft_s": float(g[9]), "finish": g[10]}
+    if g[4]:
+        rec["prefill_tok_s"] = float(g[4])
+    if g[7]:
+        rec["acc_pct"] = int(g[7])
+    if g[8]:
+        rec["tokens_per_window"] = float(g[8])
+    if rec["decode_tok_s"] > 0:
+        rec["decode_ms_derived"] = rec["generated"] / rec["decode_tok_s"] * 1000.0
+    return rec
 def parse_done_lines(text: str) -> list[dict]:
-    """The server's `DONE` lines (stdout), one dict per request. Trailing optional fields that are absent are absent keys, never zeros."""
+    """The server's per-request lines in file order, one dict per request, tagged `format`: batch-mode `DONE ...` lines (stdout of the batch server) and
+    server-mode `[server] sN done ...` lines. Trailing optional fields that are absent are absent keys, never zeros."""
     out = []
     for line in text.splitlines():
+        srv = parse_server_done_line(line)
+        if srv is not None:
+            out.append(srv)
+            continue
         p = line.split()
         if len(p) < 7 or p[0] != "DONE":
             continue
-        rec: dict = {}
+        rec: dict = {"format": "batch"}
         for name, tok in zip(DONE_FIELDS, p[1:]):
             rec[name] = tok if name == "finish" else (float(tok) if name in ("prompt_ms", "decode_ms", "file_mb") else int(tok))
         out.append(rec)
@@ -194,7 +219,9 @@ def derive_done(recs: list[dict], verify_width_cap: int | None = None) -> dict:
     """Server-mode committed/delivered accounting from DONE lines. committed = drafts accepted + windows (every window commits accepted + 1);
     the surplus over `generated` is what the last window of a request committed past EOS or past --max-tokens. A request without a `windows`
     field cannot be reconciled and is listed in `unreconciled`, never guessed."""
-    out: dict = {"requests": len(recs), "per_request": [], "unreconciled": []}
+    out: dict = {"requests": 0, "server_format_lines": sum(1 for r in recs if r.get("format") == "server"), "per_request": [], "unreconciled": []}
+    recs = [r for r in recs if r.get("format", "batch") == "batch"]   # server-mode lines print no accepted/offered/windows columns: nothing to reconcile
+    out["requests"] = len(recs)
     v: list[str] = []
     tot = {"generated": 0, "committed": 0, "windows": 0, "accepted": 0, "offered": 0}
     for i, r in enumerate(recs):

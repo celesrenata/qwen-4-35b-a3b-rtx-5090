@@ -113,6 +113,8 @@ def main(argv=None) -> int:
     ap.add_argument("--trace", action="append", default=[], help="LEVEL=gridlock_trace analysis json")
     ap.add_argument("--out")
     ap.add_argument("--markdown")
+    ap.add_argument("--accounting", choices=("default", "corrected"), default="default",
+                    help="corrected adds `corrected_accounting` per cell (gridlock_accounting.py; needs server.stdout beside requests.json); default output is unchanged")
     try:
         a = ap.parse_args(argv)
         traces = {int(k): json.loads(pathlib.Path(v).read_text()) for k, v in (t.split("=", 1) for t in a.trace)}
@@ -128,6 +130,13 @@ def main(argv=None) -> int:
             return 2
         rp = p / "report.json"
         doc[p.name] = analyze_cell(reqs, json.loads(rp.read_text()) if rp.exists() else None, traces)
+        if a.accounting == "corrected":
+            try:
+                import gridlock_accounting as ga
+                doc[p.name]["corrected_accounting"] = ga.analyze_cell(reqs, (p / "server.stdout").read_text())
+            except OSError:
+                print(f"gridlock_report: --accounting corrected needs server.stdout in {d}", file=sys.stderr)
+                return 2
     if a.out:
         pathlib.Path(a.out).write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     if a.markdown:
