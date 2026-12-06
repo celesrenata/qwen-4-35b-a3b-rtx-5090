@@ -9235,3 +9235,67 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-06T01:02:05Z"
 }
 ```
+## Entry 2026-12-06T06:41:26Z (run)
+```json
+{
+  "command": "FOXFIRE Stage E: Campaign H prepared, host-frozen on esnixi and a NOT AUTHORIZED request written (CPU generator and tests; read-only and staging ssh to esnixi: archive install, UPGL nix copy from gremlin-1, campaign.env UPGL lines, campaign.py freeze, bound stage scripts, validate; no GPU, no engine run, no production stop or traffic, no chat request)",
+  "duration_s": 0.0,
+  "inputs": {
+    "archive_sha256": "02b90956dddd1212cf258f6c228c1d7e2e7d04acd8240af20a2ca1b8c6742797",
+    "controller_sha256": "d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5",
+    "generator": {
+      "path": "tools/wildfire/gen_campaign_h.py",
+      "sha256": "1a2b6138e7a0bbbc542174d1ad095a758b5205723e8ee544d07c7f05866b9b01"
+    },
+    "host_manifest_copy": {
+      "path": "results/wildfire/campaign-h/host/ch-host-frozen-plans.json",
+      "sha256": "149abbd64db8e7b8c107c4081b8a6b09cf4659866fb9db1837dc89c7b86ab135"
+    },
+    "host_staging": {
+      "path": "results/wildfire/campaign-h/host/host-staging.json",
+      "sha256": "300a9606c41226847fcafb5e0294fcfb341547aeeca30f6128bad5e1a79cbe8b"
+    },
+    "manifest": {
+      "path": "results/wildfire/gridlock-h/frozen-plans.json",
+      "sha256": "a73534fb411b98858c93acad46e6de54360dc85dcbd7b599975bb9622ebced2f"
+    },
+    "staged_source_commit": "7a7ea9f3ed3ebdd32c2f7ddbfad0ab8e4069c395"
+  },
+  "kind": "run",
+  "outcome": "prepared, host-frozen, requested, not authorized",
+  "outputs": {
+    "authorizations_recorded": 0,
+    "campaign": "foxfire-gridlock-h-v1",
+    "dflash2_performance_window": "HELD (Campaign F window 2: F-03, F-04)",
+    "doc": {
+      "path": "docs/FOXFIRE_CAMPAIGN_H_HOST_FROZEN_AUTHORIZATION_REQUEST.md",
+      "sha256": "1b1f1ccc62e11cff211c9eafae91f713d360026beb9cad35be12329e58dc3a92"
+    },
+    "gpu_actions": 0,
+    "host_ledger_decision": "the live host ledger (743,621 B, 153 entries incl. Campaign G authorizations and runs, sha256 e8e88e0f...) was carried forward byte for byte into the new repository; this CPU ledger lacks those entries and was not merged; neither is a prefix of the other",
+    "host_plan_sha256": {
+      "h-01-instrumentation-validation-v1": "cad6f8a6d3c68ad8ad3e5ce1c9c6fdd76dd95577145a8bc14e212d52d5fab9f8",
+      "h-02-dflash2-natural-gate-v1": "6882b175997b578309794982b4078936761139a45bd6fc46cbd3be157947026e",
+      "h-03-first-draft-capture-v1": "a723f3316a3f40ce3be1690c48bf0334a5806201c10c3c9afff6c3f67a7a8124",
+      "h-04-concurrency-s0-v1": "bc59f5323dee1bed1763da556fc89a299c8ec6eb6c8cc160e5e3c7f2bd7364a9",
+      "h-05-concurrency-mtp2-v1": "03b9ca83e983e8395a806d2b3607e38018076dc5c5b5d895f1f4c476ae89daca",
+      "h-06-mtp-8k-corrected-v1": "7acafe070808879feec83a0e83940f681fc8737c8011ded8df09b0871af80e70",
+      "h-07-mtp-128k-corrected-v1": "1230367e9ee0e3c2670a093bf2213141f9f058d3d0a2bcbbc656f5dbf9e66a1c",
+      "h-08-level6-confirmation-v1": "7b1d84bcc2df89115cb88e7540a14b53a2d820e96fed614d100547a66b6f7d28"
+    },
+    "note": "staging entry; this commit is not staged on the host (host repo is 7a7ea9f). It records no authorization.",
+    "plans": 8,
+    "single_window_cap_s": 11200,
+    "test": {
+      "path": "tests/wildfire/test_foxfire_campaign_h_request.py",
+      "sha256": "c61506a8e220211d69de1ce5d0196d8cb5798bc5a8d21bda7ebdfc38857481c1"
+    },
+    "windows": 1
+  },
+  "revisions": {
+    "ledger_base_commit": "fa1f797",
+    "python": "3.13 (.venv)"
+  },
+  "timestamp": "2026-12-06T06:41:26Z"
+}
+```
