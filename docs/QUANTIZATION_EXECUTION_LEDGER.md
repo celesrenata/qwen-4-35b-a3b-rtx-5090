@@ -9192,3 +9192,46 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-05T23:13:56Z"
 }
 ```
+
+## Entry 2026-12-06T01:02:05Z (run)
+
+```json
+{
+  "command": "FOXFIRE Campaign G host-frozen authorization request (CPU doc and test; read-only ssh inspection only; no GPU, no engine, no production stop, no chat request)",
+  "duration_s": 0.0,
+  "inputs": {
+    "archive_sha256": "6d70cd718770a44e73b3a57510d3112690c48e8a9400f10bed06ce4a86758f96",
+    "host_manifest_copy": {
+      "path": "results/wildfire/campaign-g/host/cg-host-frozen-plans.json",
+      "sha256": "c8b18204dd1734d8c5aa4f5c2acc66c6e0e8194afcd511d627086a45b5539a8b"
+    },
+    "host_manifest_sha256": "c8b18204dd1734d8c5aa4f5c2acc66c6e0e8194afcd511d627086a45b5539a8b",
+    "host_staging": {
+      "path": "results/wildfire/campaign-g/host/host-staging.json",
+      "sha256": "f58a7e7ddaa6a7b5cb46e5468f5c3ce49ebaab4990d83d09e9f3b58775b318f3"
+    },
+    "staged_source_commit": "768d4029a0ab4ed161b32df066987fa874881ad3"
+  },
+  "kind": "run",
+  "outcome": "requested, not authorized",
+  "outputs": {
+    "authorizations_recorded": 0,
+    "dflash2_performance_window": "HELD (Campaign F window 2: F-03, F-04)",
+    "doc": {
+      "path": "docs/FOXFIRE_CAMPAIGN_G_HOST_FROZEN_AUTHORIZATION_REQUEST.md",
+      "sha256": "209a5df6cb5034fef99936109ad8020d4ebcf42673acc4ea48e12a4b039d40b0"
+    },
+    "note": "staging entry; this commit is not staged on the host (host repo is 768d402)",
+    "plans": 12,
+    "test": {
+      "path": "tests/wildfire/test_foxfire_host_frozen_request.py",
+      "sha256": "006cc6cd8eaba398c15562542d9c35ccef20cbb1879cb1ac977f7d4df1e6f4f0"
+    },
+    "windows": 6
+  },
+  "revisions": {
+    "python": "3.13 (.venv)"
+  },
+  "timestamp": "2026-12-06T01:02:05Z"
+}
+```
