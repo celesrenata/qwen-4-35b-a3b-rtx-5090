@@ -1,5 +1,6 @@
 # Foxfire Campaign H: final execution request
 **Status: NOT AUTHORIZED.**
+> Superseded by the targeted re-freeze: see `docs/FOXFIRE_CAMPAIGN_H_REVISED_EXECUTION_REQUEST.md`. This text describes the first freeze (host manifest `149abbd6...`, kept in `results/wildfire/campaign-h/host-superseded-149abbd6/`).
 
 No authorization is recorded, no GPU was used, nothing is pushed. This request needs the owner's explicit approval of the 11,200 s outage ceiling before any authorization is recorded or the window launches.
 
