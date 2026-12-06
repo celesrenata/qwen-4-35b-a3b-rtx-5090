@@ -1,0 +1,96 @@
+{
+ "arm": "s0",
+ "base_url": "http://127.0.0.1:18190",
+ "done_gate": {
+  "gate": "server-done-line",
+  "reasons": [
+   "3 of 3 requests have no matching `[server] sN done` line (missing line, a count of lines different from the requests, or delivered tokens differ from usage): ['debugging-128K-0', 'novel_code-128K-0', 'repo_copy-128K-0']"
+  ],
+  "requests": 3,
+  "result": "fail",
+  "unmatched_ids": [
+   "debugging-128K-0",
+   "novel_code-128K-0",
+   "repo_copy-128K-0"
+  ]
+ },
+ "draft_log": "/var/lib/foxfire/runs/cg-w1-r1/gl-m128k-s0-up/gl-m128k-s0-up.draft.log",
+ "n_items": 3,
+ "note": "per-request records; spec_report.py aggregates them",
+ "requests": [
+  {
+   "arm": "s0",
+   "cls": "debugging",
+   "completion_text": "## Root cause\n\n`rollup_hourly` writes into `out[ts // 3600]` without checking that the bucket index is inside the `hours`-sized list. Any sample whose timestamp falls at or beyond `hours * 3600` produces an index that is out of range, so instead of being dropped it raises `IndexError`. The second test (`test_rollup_drops_late_sample`) documents the intended behaviour \u2014 out-of-window samples are ignored \u2014 but the code never implements that guard.\n\n## Fix\n\n```python\n# metering/rollup.py\ndef rollup_hourly(samples, hours):\n    out = [0] * hours\n    for ts, value in samples:\n        bucket = ts // 3600\n        if bucket >= hours:\n            continue\n        out[bucket] += value\n    return out\n```\n\n## Regression test",
+   "completion_tokens": 384,
+   "content_events": 192,
+   "copy_heavy": false,
+   "counts_valid": true,
+   "decode_tok_s": 578.37177683426,
+   "done_matched": false,
+   "elapsed_s": 47.74181719099579,
+   "error": null,
+   "expected_prompt_tokens": 130528,
+   "finish_reason": "length",
+   "id": "debugging-128K-0",
+   "k": 0,
+   "label": "128K",
+   "max_new": 384,
+   "prompt_tokens": 130528,
+   "prompt_tokens_deviation": 0.0,
+   "status": 200,
+   "ttft_s": 47.07853658699605
+  },
+  {
+   "arm": "s0",
+   "cls": "novel_code",
+   "completion_text": "```python\n\"\"\"Sliding-window quota for the sensor service.\n\n`QuotaWindow` tracks how many units each tenant has consumed inside a rolling\nwindow of `span_s` seconds and refuses any take that would push a tenant past\n`limit` units.  Refusals are side-effect free: the window is left untouched.\n\"\"\"\nfrom __future__ import annotations\n\nfrom collections import defaultdict, deque\n\n\nclass QuotaWindow:\n    \"\"\"A sliding-window unit quota shared by many tenants.\"\"\"\n\n    def __init__(self, limit: int, span_s: float):\n        if not isinstance(limit, int) or isinstance(limit, bool):\n            raise ValueError(f'limit must be an int, got {limit!r}')\n        if limit <= 0:\n            raise ValueError(f'limit must be positive, got {limit}')\n        if not isinstance(span_s, (int, float)) or isinstance(span_s, bool):\n            raise ValueError(f'span_s must be a number, got {span_s!r}')\n        if span_s <= 0:\n            raise ValueError(f'span_s must be positive, got {span_s}')\n        self.limit = limit\n        self.span_s = float",
+   "completion_tokens": 512,
+   "content_events": 256,
+   "copy_heavy": false,
+   "counts_valid": true,
+   "decode_tok_s": 572.6952920746334,
+   "done_matched": false,
+   "elapsed_s": 40.23828829500417,
+   "error": null,
+   "expected_prompt_tokens": 130546,
+   "finish_reason": "length",
+   "id": "novel_code-128K-0",
+   "k": 0,
+   "label": "128K",
+   "max_new": 512,
+   "prompt_tokens": 130546,
+   "prompt_tokens_deviation": 0.0,
+   "status": 200,
+   "ttft_s": 39.34498337400146
+  },
+  {
+   "arm": "s0",
+   "cls": "repo_copy",
+   "completion_text": "```python\n# file: services/forecast/bundle_escalate_150.py\n\"\"\"Escalate stage 150 of the forecast service: applies 9 passes over each bundle before it is handed to the bundle queue.\"\"\"\nfrom __future__ import annotations\nimport logging\nfrom collections import defaultdict\n\nLOG = logging.getLogger('forecast.bundle_150')\nLIMIT_150 = 129\nSTEP_150 = 9\nBASE_150 = 6327\n\n\nclass BundleEscalate150:\n    \"\"\"Holds the bundle counters of one forecast shard (shard key 6477).\"\"\"\n\n    def __init__(self, shard: int = 7):\n        self.shard = shard\n        self.counts: dict[str, int] = defaultdict(int)\n        self.dirty = False\n\n    def escalate(self, key: str, amount: int = 9) -> int:\n        if amount <= 0:\n            raise ValueError(f'bundle {key} needs a positive amount, got {amount}')\n        self.counts[key] += amount * STEP_150\n        self.dirty = True\n       ",
+   "completion_tokens": 512,
+   "content_events": 256,
+   "copy_heavy": true,
+   "counts_valid": true,
+   "decode_tok_s": 588.4177009005806,
+   "done_matched": false,
+   "elapsed_s": 40.21040744500351,
+   "error": null,
+   "expected_prompt_tokens": 130535,
+   "finish_reason": "length",
+   "id": "repo_copy-128K-0",
+   "k": 0,
+   "label": "128K",
+   "max_new": 512,
+   "prompt_tokens": 130535,
+   "prompt_tokens_deviation": 0.0,
+   "status": 200,
+   "ttft_s": 39.341127664010855
+  }
+ ],
+ "server_stop": {
+  "exit_latency_s": 1.57,
+  "killed_after_grace": false,
+  "returncode": 0
+ }
+}

@@ -140,3 +140,4 @@ The restoration verifier exited 3 (evidence refused): it was not started before 
 2. Fix the done-line parser mismatch for server-mode `[server] sN done` lines, then rerun GL-M8K and GL-M128K including the mtp arm.
 3. Re-trace with L1, L2 and L4 and a scheduler event log (patch-0007 counters) under a lower-overhead Nsight setting, to separate packed from serialized at the levels where the plateau starts, and to measure expert scheduling and verification geometry.
 4. Run the next verifier window with the verifier started first and a launch log, so restoration can be certified.
+Superseded in part: see correction 1 (`docs/CAMPAIGN_G_ANALYSIS_CORRECTION_1.md`).

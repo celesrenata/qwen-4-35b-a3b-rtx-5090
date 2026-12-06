@@ -127,7 +127,9 @@ def attach_done(recs: list[dict], done_text: str) -> None:
     for r, d in zip(ok, done):
         r["done_matched"] = d["generated"] == r["completion_tokens"]
         r["done"] = d
-        if d.get("decode_ms"):
+        if d.get("format") == "server":
+            r["engine_decode_tok_s"] = d["decode_tok_s"]      # the printed rate; the server prints no decode milliseconds
+        elif d.get("decode_ms"):
             r["engine_decode_tok_s"] = d["generated"] / (d["decode_ms"] / 1000.0)
 def done_gate(recs: list[dict], server_expected: bool, done_text: str | None) -> dict:
     """server-done-line gate (pass / fail / inconclusive / not_applicable): every valid request needs its own server DONE line with the delivered token count equal to the client's usage."""
