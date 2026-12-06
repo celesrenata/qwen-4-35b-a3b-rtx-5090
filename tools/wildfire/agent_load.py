@@ -13,10 +13,11 @@ Report (report.json): per-agent tok/s, aggregate tok/s, Jain fairness of the per
 validated tasks (the task_eval checkers; novel_code is ungraded and never counts) per GPU-hour from the harness wall time, and with --draft-log the fraction of
 verify windows wider than 1. On a speculative arm a fraction below 25 % marks the cell `not_speculative_concurrency`: it measured batching, not concurrent speculation.
 GRIDLOCK additions (FOXFIRE; the F-06 sustained loop and compute_metrics are unchanged, so cell C repeats F-06 exactly):
-  --burst decode|arrival --levels 1,2,4,6 [--repeats N]   one server, a sequence of synchronized bursts: at each level L, L clients submit at one barrier.
+  --burst decode|conc|arrival --levels 1,2,4,6 [--repeats N]   one server, a sequence of synchronized bursts: at each level L, L clients submit at one barrier.
       decode   short prompts (DECODE_PROMPTS, under 100 tokens) with long outputs: every prompt is prefilled within the first rounds, then the window from the LAST first
                token to the FIRST completion has all L sequences decoding and no prefill. This is the nearest valid equivalent of decode-only saturation: the server has
                no decode-only switch, and a request's prefill cannot be separated from its admission.
+      conc     (Campaign H) the decode prompts with sequence i always sending prompt i and the same 512-token budget at every level and repeat: the matched per-sequence workload of the 1/2/4/6 concurrency transition.
       arrival  the F-06 request mix (graded tasks and novel_code-8K) arriving together: batched prefill competing with decode.
   separated_metrics() (report.json `separated`, also for the sustained run when the server stdout is present) keeps apart: output tokens per wall second, per
   decode-active second (union of [first token, end] intervals, never their sum), input tokens per second, combined, the per-request server decode rate of the
@@ -200,8 +201,11 @@ def burst_requests(pattern: str, level: int, rep: int, seed: int, workloads=WORK
     if pattern == "decode":
         return [(f"decode-{(rep * level + i) % len(DECODE_PROMPTS)}", [{"role": "user", "content": DECODE_PROMPTS[(rep * level + i) % len(DECODE_PROMPTS)]}], DECODE_MAX_NEW)
                 for i in range(level)]
+    if pattern == "conc":
+        # Campaign H: the same prompt and token budget for sequence i at every level and repeat (decode prompt i, DECODE_MAX_NEW), so the per-sequence context is matched across levels
+        return [(f"decode-{i % len(DECODE_PROMPTS)}", [{"role": "user", "content": DECODE_PROMPTS[i % len(DECODE_PROMPTS)]}], DECODE_MAX_NEW) for i in range(level)]
     if pattern != "arrival":
-        raise ValueError(f"burst pattern {pattern!r} is not decode or arrival")
+        raise ValueError(f"burst pattern {pattern!r} is not decode, conc or arrival")
     out = []
     for i in range(level):
         item = agent_schedule(seed, i)[rep]["item"]
@@ -322,8 +326,8 @@ def main(argv=None) -> int:
     if a.burst:
         levels = [int(x) for x in a.levels.split(",")]
         patterns = a.burst.split(",")
-        if not all(p in ("decode", "arrival") for p in patterns):
-            print(f"agent_load: --burst must be decode, arrival or a comma list of them, not {a.burst!r}", file=sys.stderr)
+        if not all(p in ("decode", "conc", "arrival") for p in patterns):
+            print(f"agent_load: --burst must be decode, conc, arrival or a comma list of them, not {a.burst!r}", file=sys.stderr)
             if proc:
                 proc.stop()
             return 2

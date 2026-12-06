@@ -36,9 +36,14 @@ def test_campaign_h_scripts_differ_from_campaign_g_only_by_names_placeholders_an
     removed = [l[2:] for l in difflib.ndiff(old, new) if l.startswith("- ")]
     added = [l[2:] for l in difflib.ndiff(old, new) if l.startswith("+ ")]
     guard_old = 'case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA" in'
-    assert all(l.startswith("#") or l.startswith(guard_old) for l in removed), removed        # only comments and the placeholder guard changed
+    # Campaign H (stage E) changes, besides names: one window instead of six (usage, window case), the UPGL engine identity (line, loop, ID, campaign.env check), the derived outage cap in the exec
+    h_removed = (guard_old, "W=${1:?usage", 'case "$W" in 1|2|3|4|5|6)', "for e in A UP UPDF UPDIAG;", 'ID="manifest=', "for v in FOXFIRE_ENGINE_BIN_UP FOXFIRE_ENGINE_BIN_UPDF",
+                 'exec bash tools/deploy/qwen4-campaign.sh run "$M" "$W" 2700', "ON_FAIL=", "[ \"$(h $M)\"")
+    assert all(l.startswith("#") or l.startswith(h_removed) for l in removed), removed        # only comments, the placeholder guard and the stage E lines changed
     allowed = ("VERIFIER_SHA=@VERIFIER_SHA@", "EVIDENCE_SHA=@EVIDENCE_SHA@", "ARM_RECORD=/var/lib/foxfire/stage/ch-arm-record-w${W}.json",
-               'case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA$VERIFIER_SHA$EVIDENCE_SHA" in')
+               'case "$MANIFEST_SHA$ARCHIVE_SHA$TREE_SHA$VERIFIER_SHA$EVIDENCE_SHA" in', "ENG_UPGL=/nix/store/", "W=${1:?usage", 'case "$W" in 1) ;;', "for e in A UP UPDF UPDIAG UPGL;",
+               'ID="manifest=', "for v in FOXFIRE_ENGINE_BIN_UP FOXFIRE_ENGINE_BIN_UPDF FOXFIRE_ENGINE_BIN_UPDIAG FOXFIRE_ENGINE_BIN_UPGL", 'exec bash tools/deploy/qwen4-campaign.sh run "$M" "$W" 11200',
+               "ON_FAIL=", "[ \"$(h $M)\"")
     assert all(l.startswith("#") or l.startswith(allowed) for l in added), added
 @pytest.mark.parametrize("name", ["ch-window.sh", "ch-authorize.sh"])
 def test_the_stage_templates_pass_the_arm_gate_check(name):

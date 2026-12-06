@@ -22,7 +22,7 @@ import sys
 
 PASS, FAIL, INCONCLUSIVE, NOT_APPLICABLE = "pass", "fail", "inconclusive", "not_applicable"
 GATES = ("engine-log-lines", "proposal-log-in-serve", "no-pool-residency", "server-done-line", "ctx-allocation", "nsys-overhead")
-CAMPAIGN_H_GATES = ("expert-residency-lines",)   # only the cells of RESIDENCY_LINES_CELL_PREFIXES; the frozen Campaign G plans have none of them
+CAMPAIGN_H_GATES = ("expert-residency-lines", "decode-overlap")   # only the cells of RESIDENCY_LINES_CELL_PREFIXES; the frozen Campaign G plans have none of them
 MIN_WINDOWS = 3
 CTX_PROOF_FRACTION = 0.85          # a request this close to the configured context proves the allocation; less proves only a lower bound
 CTX_REQUIRED_FROM = 65536          # below this the allocation is not the risk (16K and 8K contexts ran in Campaign F); the gate is reported, not required
@@ -107,6 +107,21 @@ def gate_expert_residency_lines(engine_log: str | None) -> dict:
     if vb.ERR_RE.search(engine_log):
         return _g("expert-residency-lines", FAIL, ["the engine refused the verifier: no profile-filled VRAM expert tier"], **r["facts"])
     return _g("expert-residency-lines", PASS if r["pass"] else FAIL, [f"missing or unequal: {w}" for w in r["missing_or_unequal"]], **r["facts"])
+OVERLAP_MIN = 0.80
+def gate_decode_overlap(report: dict | None, minimum: float = OVERLAP_MIN) -> dict:
+    """Campaign H concurrency cells: every burst of level >= 2 must have all its sessions decoding together for at least `minimum` of the union of their active intervals
+    (agent_load.burst_metrics `overlap`: saturation window / union of [first token, end]). A burst without an overlap value (no saturation window: a session ended before the
+    last first token) fails; level 1 is trivially overlapped and not counted."""
+    if report is None:
+        return _g("decode-overlap", INCONCLUSIVE, ["report.json is missing"])
+    bursts = [b for b in report.get("bursts") or [] if (b.get("level") or 0) >= 2]
+    if not bursts:
+        return _g("decode-overlap", INCONCLUSIVE, ["no burst of level >= 2 in the report"])
+    low = [(b["level"], b.get("overlap")) for b in bursts if b.get("overlap") is None or b["overlap"] < minimum]
+    facts = {"minimum": minimum, "bursts": len(bursts), "lowest": min((b.get("overlap") if b.get("overlap") is not None else 0.0) for b in bursts)}
+    if low:
+        return _g("decode-overlap", FAIL, [f"level {lv}: overlap {ov if ov is not None else 'none'} < {minimum}: the sessions did not decode together, the level is not a concurrency measurement" for lv, ov in low], **facts)
+    return _g("decode-overlap", PASS, [], **facts)
 def gate_server_done_line(doc: dict | None) -> dict:
     if doc is None:
         return _g("server-done-line", INCONCLUSIVE, ["no report: the server accounting was not produced"])
@@ -205,7 +220,10 @@ def plan_gates(spec: dict, run_root: str) -> list[dict]:
                 out.append({**gate_expert_residency_lines(text), **tag})
         elif "agent_load.py" in names:
             d = _flag(w, "--out")
-            out.append({**gate_server_done_line(_load(pathlib.Path(_sub(d, run_root)) / "report.json") if d else None), **tag})
+            rep = _load(pathlib.Path(_sub(d, run_root)) / "report.json") if d else None
+            out.append({**gate_server_done_line(rep), **tag})
+            if _flag(w, "--burst") == "conc":
+                out.append({**gate_decode_overlap(rep), **tag})
         elif "spec_bench_client.py" in names:
             o = _flag(w, "--out")
             p = pathlib.Path(_sub(o, run_root)) if o else None

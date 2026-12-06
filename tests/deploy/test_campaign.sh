@@ -85,7 +85,7 @@ LP=$(cat "$GT/loop.pid")
 python3 "$GT/R/tools/wildfire/window_evidence.py" arm-record --out "$GT/arm.json" --pid "$LP" --pid-starttime "$(ps -o lstart= -p "$LP" | tr -s ' ' | sed 's/^ //;s/ $//')" --since "$(( $(date +%s) - 3 ))" --window 1 \
   --manifest "$GT/m.json" --snapshot "$GT/snap" --launch-log "$GT/launch.log" --verdict-out "$GT/verdict.json" >/dev/null
 (cd "$GT" && bash gate.sh >"$GT/out" 2>&1); rc=$?
-[ "$rc" = 0 ] && [ -e "$GT/reached-wrapper" ] && grep -q "wrapper run $GT/m.json 1 2700" "$GT/out"; ok $? "a valid arm record with a live verifier loop: the window reaches the (stubbed) wrapper exec unchanged"
+[ "$rc" = 0 ] && [ -e "$GT/reached-wrapper" ] && grep -q "wrapper run $GT/m.json 1 11200" "$GT/out"; ok $? "a valid arm record with a live verifier loop: the window reaches the (stubbed) wrapper exec unchanged"
 rm -f "$GT/reached-wrapper"; kill "$LP" 2>/dev/null; sleep 2.2
 (cd "$GT" && bash gate.sh >"$GT/out" 2>&1); rc=$?
 [ "$rc" = 1 ] && grep -q "has not armed" "$GT/out" && [ ! -e "$GT/reached-wrapper" ]; ok $? "the verifier loop died after arming: the window refuses"
