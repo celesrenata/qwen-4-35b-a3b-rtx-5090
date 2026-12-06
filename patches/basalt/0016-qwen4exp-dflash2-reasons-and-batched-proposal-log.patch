@@ -1,0 +1,400 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9da59418..6dae37ba 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -238,6 +238,11 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_sched_events_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(qwen4exp_sched_events_test PRIVATE warnings Threads::Threads)
+   basalt_cpu_test(NAME qwen4exp_sched_events_test COMMAND qwen4exp_sched_events_test)
++  # FOXFIRE DFlash 2 reasons log: the window verdicts and the record format (host only)
++  add_executable(qwen4exp_dflash2_reasons_test tests/models/qwen4exp/dflash2_reasons_test.cpp)
++  target_include_directories(qwen4exp_dflash2_reasons_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_dflash2_reasons_test PRIVATE warnings Threads::Threads)
++  basalt_cpu_test(NAME qwen4exp_dflash2_reasons_test COMMAND qwen4exp_dflash2_reasons_test)
+ endif()
+ endif()
+ 
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2.hpp b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+index daa2cdd0..c3dfbaee 100644
+--- a/include/basalt/models/qwen4exp/decode/dflash2.hpp
++++ b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+@@ -74,6 +74,8 @@ public:
+     const Dflash2LoadReport& load_report() const { return report_; }
+     const Dflash2Config& config() const { return c_; }
+     int drafts() const { return c_.block - 1; }
++    /// FOXFIRE: the tap rows committed into the session's context since load (the feature history the next draft attends over, up to the window).
++    int64_t context_rows(int sess) const { return sess >= 0 && (size_t) sess < ctx_rows_.size() ? ctx_rows_[(size_t) sess] : 0; }
+ 
+     /// The taps: [kTapRows][targets][n_embd] fp32 on the device, one set a lane: lane 0 the windows' (the serving thread's
+     /// drafts), lane 1 the prompt reads' (a read may run beside other slots' windows).  Row r's tap of target slot k is at
+@@ -132,6 +134,8 @@ private:
+     float *hidden_norm_ = nullptr, *norm_ = nullptr;
+     std::vector<Layer> L_;
+     std::vector<std::vector<Ring>> rings_;   // [session][layer]
++    std::vector<int64_t> ctx_rows_;          // [session] rows committed (FOXFIRE reasons log)
++    int last_sess_ = -1;                     // the session of the last draft (its take is logged against it)
+     const NativeHead* head_ = nullptr;
+     // scratch: a lane's taps and commit buffers, lane 0's also the draft's
+     struct Lane {
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2_reasons.hpp b/include/basalt/models/qwen4exp/decode/dflash2_reasons.hpp
+new file mode 100644
+index 00000000..eb15ed0b
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/decode/dflash2_reasons.hpp
+@@ -0,0 +1,109 @@
++// include/basalt/models/qwen4exp/decode/dflash2_reasons.hpp - why a DFlash 2 window carried the proposals it carried (host only).
++//
++// BASALT_QWEN4_DFLASH2_REASONS=<file>   JSONL, one record per decision; unset: nothing is opened and every hook is one branch.
++//
++// Records (all carry t_ns, CLOCK_MONOTONIC):
++//   draft_call     the drafter was asked for a block: slot, anchor, pos, eligible (+ reason), history_rows (tap rows committed into the slot's
++//                  context so far), history_window (the drafter's sliding window), history_short (rows < window)
++//   draft_skipped  the slot's drafts were not computed this round (draft_batch's share rule: only `nfull` slots draft in full)
++//   drafts         the block as taken: n, ids, conf (the candidate path's chances), conf_min/conf_max
++//   own_window     (in the decision record) the drafter's own length rule: cap, th (the cumulative threshold), the index where draft_keep
++//                  stopped it (stop = "cap"|"drafts_exhausted"|"draft_keep"), the chances it saw
++//   window_decision  the runtime's window for the slot: n_dr offered, limit, most (the tightest bound), own, policy_window, T, proposals
++//                  submitted (= T - 1), the verdict `reason`, `early_terminated` + `early_at`, and whether a lookup proposal took the window
++// A natural window = a window_decision with submitted >= 1 and reason "submitted" whose slot and pos match a proposal-log record of source
++// "dflash2" (tools/wildfire/dflash2_zero_proposals.py joins them): nothing here proposes, forces or changes a draft.
++#pragma once
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++namespace basalt::core::reasons {
++/// The drafter's own length rule as QfnSession::own_window applied it (thread-local: the decode loop is one thread).
++struct OwnWindow {
++    int slot = -1, n = 0, cap = 0, T = 1, stop_at = -1;
++    float th = 0.0f;
++    const char* stop = "none";   ///< "cap" | "drafts_exhausted" | "draft_keep"
++    int nconf = 0;
++    float conf[8] = {};
++};
++inline OwnWindow& last_own() {
++    static thread_local OwnWindow o;
++    return o;
++}
++struct Decision {
++    int slot = 0;
++    int64_t pos = 0;
++    int n_dr = 0, limit = 0, own_limit = 0, most = 0, max_window = 0, own = 0, policy_window = -1, T = 1, match = 0;
++    bool is_tree = false, confident = false, lookup = false;
++    OwnWindow own_info;   ///< valid when own_info.slot == slot
++};
++/// The verdict for a window of `d.T` rows. T > 1 is "submitted"; T == 1 is named by the first rule that holds, in the order the runtime applies them.
++inline const char* classify(const Decision& d) {
++    if (d.T > 1) return d.lookup ? "submitted_lookup" : "submitted";
++    if (d.n_dr <= 0) return "no_draft_available";
++    if (d.limit <= 1) return "round_share_limit";
++    if (d.most <= 1) return "bound_context_or_window";
++    if (d.own_info.slot == d.slot && d.own == 1 && d.own_info.stop_at == 0) return "draft_keep_rejected_first_draft";
++    if (d.own == 1) return "own_window_one";
++    if (d.policy_window == 1) return "policy_cost_rejected";
++    return "other";
++}
++inline std::string format_ids(const float* v, int n) {
++    std::string s = "[";
++    char b[32];
++    for (int i = 0; i < n; ++i) {
++        std::snprintf(b, sizeof b, "%s%.4f", i ? "," : "", (double) v[i]);
++        s += b;
++    }
++    return s + "]";
++}
++inline std::string format_decision(const Decision& d, uint64_t t_ns) {
++    const OwnWindow& o = d.own_info;
++    const bool have = o.slot == d.slot;
++    std::string s = "{\"ev\":\"window_decision\",\"t_ns\":" + std::to_string((unsigned long long) t_ns) + ",\"slot\":" + std::to_string(d.slot) +
++                    ",\"pos\":" + std::to_string((long long) d.pos) + ",\"n_dr\":" + std::to_string(d.n_dr) + ",\"limit\":" + std::to_string(d.limit) +
++                    ",\"own_limit\":" + std::to_string(d.own_limit) + ",\"most\":" + std::to_string(d.most) + ",\"max_window\":" + std::to_string(d.max_window) +
++                    ",\"own\":" + std::to_string(d.own) + ",\"policy_window\":" + std::to_string(d.policy_window) + ",\"is_tree\":" + (d.is_tree ? "true" : "false") +
++                    ",\"confident\":" + (d.confident ? "true" : "false") + ",\"T\":" + std::to_string(d.T) + ",\"submitted\":" + std::to_string(d.T - 1) +
++                    ",\"lookup\":" + (d.lookup ? "true" : "false") + ",\"reason\":\"" + classify(d) + "\"";
++    const bool early = have && d.T > 1 && std::string(o.stop) == "draft_keep";
++    s += std::string(",\"early_terminated\":") + (early ? "true" : "false") + ",\"early_at\":" + std::to_string(early ? o.stop_at : -1);
++    if (have)
++        s += ",\"own_window\":{\"cap\":" + std::to_string(o.cap) + ",\"n\":" + std::to_string(o.n) + ",\"th\":" + std::to_string((double) o.th) +
++             ",\"stop\":\"" + o.stop + "\",\"stop_at\":" + std::to_string(o.stop_at) + ",\"conf\":" + format_ids(o.conf, o.nconf) + "}";
++    return s + "}";
++}
++class Log {
++public:
++    static Log& get() {
++        static Log l;
++        return l;
++    }
++    bool on() const { return f_ != nullptr; }
++    void write(const std::string& line) {
++        if (f_ == nullptr) return;
++        std::lock_guard<std::mutex> g(m_);
++        std::fputs(line.c_str(), f_);
++        std::fputc('\n', f_);
++        if (++n_ % 8 == 0) std::fflush(f_);   // buffered: a record is not a per-token synchronous write
++    }
++    ~Log() {
++        if (f_ != nullptr) std::fclose(f_);
++    }
++private:
++    Log() {
++        if (const char* p = std::getenv("BASALT_QWEN4_DFLASH2_REASONS"); p != nullptr && *p != 0) f_ = std::fopen(p, "a");
++    }
++    std::FILE* f_ = nullptr;
++    std::mutex m_;
++    uint64_t n_ = 0;
++};
++inline bool on() { return Log::get().on(); }
++inline void write_decision(const Decision& d) {
++    if (on()) Log::get().write(format_decision(d, sched::now_ns()));
++}
++inline std::string ids_json(const int32_t* v, int n) { return sched::json_ids(v, n); }
++}  // namespace basalt::core::reasons
+diff --git a/include/basalt/models/qwen4exp/decode/proposal_log.hpp b/include/basalt/models/qwen4exp/decode/proposal_log.hpp
+index a4895c74..98f9bdf9 100644
+--- a/include/basalt/models/qwen4exp/decode/proposal_log.hpp
++++ b/include/basalt/models/qwen4exp/decode/proposal_log.hpp
+@@ -57,6 +57,8 @@ public:
+         return log;
+     }
+     bool on() const { return f_ != nullptr; }
++    /// One counter for every writer (the solo loop and the batch rounds), so `window` is unique in the file.
++    int64_t next_window() { return n_windows_++; }
+     /// The drafter the run loaded ("mtp", "dflash2" or ""), set once at start by the loader: the serve loop is model-generic and does not know.
+     void set_drafter(const std::string& d) { drafter_ = d; }
+     const std::string& drafter() const { return drafter_; }
+@@ -78,5 +80,6 @@ private:
+     std::FILE* f_ = nullptr;
+     std::mutex m_;
+     std::string drafter_;
++    int64_t n_windows_ = 0;
+ };
+ }  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/dflash2.cpp b/src/models/qwen4exp/decode/dflash2.cpp
+index 883d7ad1..9b096083 100644
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -1,5 +1,6 @@
+ // src/models/qwen4exp/decode/dflash2.cpp - see the header.
+ #include "basalt/models/qwen4exp/decode/dflash2.hpp"
++#include "basalt/models/qwen4exp/decode/dflash2_reasons.hpp"
+ 
+ #include "basalt/core/loader.hpp"
+ #include "basalt/core/on_device.hpp"
+@@ -374,6 +375,7 @@ bool Dflash2Drafter::load(const FileRange& section, const Json& meta, const Mode
+     // the rings: a window and a block past it, so a block's own cells never cover a position the window still reads
+     cap_ = c_.window + 64;
+     rings_.assign((size_t) sessions, std::vector<Ring>((size_t) c_.layers));
++    ctx_rows_.assign((size_t) sessions, 0);
+     for (auto& rs : rings_)
+         for (Ring& r : rs) {
+             r.k = (uint16_t*) dev((size_t) cap_ * KV * 2, ok);
+@@ -490,6 +492,7 @@ bool Dflash2Drafter::commit(int lane, int sess, int row0, int n, int64_t pos, cu
+         err = "dflash2: a commit outside the drafter's rows";
+         return false;
+     }
++    ctx_rows_[(size_t) sess] += n;
+     Lane& ln = lane_[lane];
+     if (lane == 1) s = own_;
+     const int64_t N = n_embd_, KV = (int64_t) c_.n_kv * c_.head_dim, K = tap_ld();
+@@ -538,6 +541,7 @@ bool Dflash2Drafter::commit_window(const int* sess, const int* row0, const int*
+         T = std::max(T, row0[i] + n[i]);
+     }
+     if (T == 0) return true;
++    for (int i = 0; i < count; ++i) ctx_rows_[(size_t) sess[i]] += n[i];
+     Lane& ln = lane_[0];
+     const int64_t N = n_embd_, KV = (int64_t) c_.n_kv * c_.head_dim, K = tap_ld();
+     if (ln.at + T > (int64_t) kStages * kTapRows) ln.at = 0;
+@@ -588,6 +592,14 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+         dispatch_logged_ = true;
+         basalt::log::info("basalt generate", "%s", dflash2_dispatch_line(format_name(big_), format_name(small_)).c_str());
+     }
++    last_sess_ = sess;
++    if (reasons::on()) {   // FOXFIRE (BASALT_QWEN4_DFLASH2_REASONS): the drafter was called, with what feature history
++        const int64_t rows = context_rows(sess);
++        reasons::Log::get().write("{\"ev\":\"draft_call\",\"t_ns\":" + std::to_string((unsigned long long) sched::now_ns()) + ",\"slot\":" + std::to_string(sess) +
++                                  ",\"anchor\":" + std::to_string(anchor) + ",\"pos\":" + std::to_string((long long) pos) + ",\"eligible\":true,\"eligible_reason\":\"head_bound\"" +
++                                  ",\"history_rows\":" + std::to_string((long long) rows) + ",\"history_window\":" + std::to_string(c_.window) +
++                                  ",\"history_short\":" + (rows < c_.window ? "true" : "false") + ",\"rounds\":" + std::to_string((long long) rounds) + "}");
++    }
+     Dflash2Dump& dmp = Dflash2Dump::get();
+     const bool dumping = dmp.begin_call(sess, s);   // FIREBREAK opt-in dump of this call's stages (never under graph capture)
+     const auto t0 = std::chrono::steady_clock::now();
+@@ -732,6 +744,13 @@ int Dflash2Drafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n) {
+     const int n = std::min(drafts(), max_n);
+     std::copy(h_ids_, h_ids_ + n, ids);
+     std::copy(h_conf_, h_conf_ + n, conf);
++    if (reasons::on()) {
++        float lo = n > 0 ? conf[0] : 0.0f, hi = lo;
++        for (int i = 0; i < n; ++i) lo = std::min(lo, conf[i]), hi = std::max(hi, conf[i]);
++        reasons::Log::get().write("{\"ev\":\"drafts\",\"t_ns\":" + std::to_string((unsigned long long) sched::now_ns()) + ",\"slot\":" + std::to_string(last_sess_) + ",\"n\":" + std::to_string(n) +
++                                  ",\"offered\":" + std::to_string(drafts()) + ",\"truncated_by_max_n\":" + (n < drafts() ? "true" : "false") + ",\"ids\":" + reasons::ids_json(ids, n) +
++                                  ",\"conf\":" + reasons::format_ids(conf, n) + ",\"conf_min\":" + std::to_string((double) lo) + ",\"conf_max\":" + std::to_string((double) hi) + "}");
++    }
+     return n;
+ }
+ 
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index 7ae4e887..99f5e4de 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -1,6 +1,7 @@
+ // src/models/qwen4exp/serve/qfn_session.cpp - a slot as a session of the shared engine: its windows on the verifier, its kept
+ // rows committed at once, its drafts from the drafter's store of the slot, its cells, state and prompt reads.
+ #include "basalt/models/qwen4exp/shared_names.hpp"
++#include "basalt/models/qwen4exp/decode/dflash2_reasons.hpp"
+ #include "qfn_session.hpp"
+ 
+ namespace basalt::models::qwen4exp::serve {
+@@ -167,6 +168,8 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const
+                 s.since_draft_ = 0;
+             } else {
+                 ++s.since_draft_;
++                if (basalt::core::reasons::on())
++                    basalt::core::reasons::Log::get().write("{\"ev\":\"draft_skipped\",\"t_ns\":" + std::to_string((unsigned long long) basalt::core::sched::now_ns()) + ",\"slot\":" + std::to_string(s.b_) + ",\"reason\":\"outside_full_draft_share\",\"nfull\":" + std::to_string(nfull) + ",\"count\":" + std::to_string(count) + ",\"since_draft\":" + std::to_string(s.since_draft_) + "}");
+             }
+         }
+         rt.bt_draft += std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+@@ -217,6 +220,14 @@ int QfnSession::own_window(const float* chance, int n) const {
+     const int cap = e_.df_on ? e_.S : e_.S_mtp;
+     int T = 1;
+     while (T < cap && T - 1 < n && basalt::core::draft_keep(chance, T - 1, solo_now() ? e_.solo_cum_.th() : cum_.th())) ++T;
++    if (basalt::core::reasons::on()) {   // FOXFIRE (BASALT_QWEN4_DFLASH2_REASONS): where the drafter's own rule stopped
++        basalt::core::reasons::OwnWindow& o = basalt::core::reasons::last_own();
++        o.slot = b_, o.n = n, o.cap = cap, o.T = T, o.th = (float) (solo_now() ? e_.solo_cum_.th() : cum_.th());
++        o.stop = T >= cap ? "cap" : T - 1 >= n ? "drafts_exhausted" : "draft_keep";
++        o.stop_at = T >= cap || T - 1 >= n ? -1 : T - 1;
++        o.nconf = std::min(n, 8);
++        for (int i = 0; i < o.nconf; ++i) o.conf[i] = chance[i];
++    }
+     return T;
+ }
+ 
+diff --git a/src/program/serve/batch_round.cpp b/src/program/serve/batch_round.cpp
+index ac08ac67..eb9a5f04 100644
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -2,6 +2,8 @@
+ // window, the rows the windows share, the groups that run as one batch through the model's sessions, then each slot's
+ // accepted drafts, grammar, logprobs, tokens out and next drafts.
+ #include "batch_plan.hpp"
++#include "basalt/models/qwen4exp/decode/dflash2_reasons.hpp"
++#include "basalt/models/qwen4exp/decode/proposal_log.hpp"
+ #include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "logprobs.hpp"
+ #include "state.hpp"
+@@ -68,6 +70,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
+     const int own_limit = s.window_limit(sl.p);
+     const int most = (int) std::min<int64_t>({(int64_t) s.max_window(), slot_context(b) - sl.p, (int64_t) std::size(sl.dr) + 1, (int64_t) limit,
+                                               own_limit > 0 ? (int64_t) own_limit : INT64_MAX});
++    if (basalt::core::reasons::on()) basalt::core::reasons::last_own().slot = -1;   // the drafter sets it again when it applies its own rule
+     const int own = s.own_window(sl.dprob, sl.n_dr);
+     const bool is_tree = sl.n_dr > 0 && sl.dprob[0] > 1.5f;
+     w.T = std::max(1, std::min(is_tree ? sl.n_dr + 1 : own > 0 ? own : w.confident ? sl.n_dr + 1 : bpolicy->window(sl.dprob, sl.n_dr), most));
+@@ -87,6 +90,14 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
+         }
+     }
+     const int T = w.T;
++    if (basalt::core::reasons::on()) {   // FOXFIRE (BASALT_QWEN4_DFLASH2_REASONS): why this window carries the proposals it carries
++        basalt::core::reasons::Decision d;
++        d.slot = b, d.pos = sl.p, d.n_dr = sl.n_dr, d.limit = limit, d.own_limit = own_limit, d.most = most, d.max_window = s.max_window();
++        d.own = own, d.is_tree = is_tree, d.confident = w.confident, d.T = T, d.lookup = w.from_sfx, d.match = w.match;
++        d.policy_window = (is_tree || own > 0 || w.confident) ? -1 : bpolicy->window(sl.dprob, sl.n_dr);
++        d.own_info = basalt::core::reasons::last_own();
++        basalt::core::reasons::write_decision(d);
++    }
+     std::copy(sl.dprob, sl.dprob + (T - 1), w.chance);
+     w.win.assign((size_t) T, 0);
+     w.out.assign((size_t) T, -1);
+@@ -342,6 +353,19 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
+     } else {
+         sl.n_dr = 0;   // drafts are the next window's only: a round that drafted nothing leaves none behind
+     }
++    if (!w.reading) {   // FIREBREAK proposal log for the batch rounds (the solo loop writes its own in session_engine.cpp window_timing)
++        basalt::core::ProposalLog& plog = basalt::core::ProposalLog::instance();
++        if (plog.on()) {
++            basalt::core::ProposalRecord r;
++            r.window = plog.next_window(), r.session = b, r.pos = w.d.pos, r.T = T, r.anchor = w.win[0], r.accepted = a;
++            r.proposals.assign(w.win.begin() + 1, w.win.begin() + T);
++            r.target_rows.assign(w.out.begin(), w.out.begin() + T);
++            r.sampled = r.target_rows;
++            r.committed.assign(w.out.begin(), w.out.begin() + a + 1);
++            r.source = basalt::core::proposal_source(w.from_sfx, false, plog.drafter() == "mtp", plog.drafter() == "dflash2");
++            plog.write(r);
++        }
++    }
+     if (!basalt::core::diagnostics().draft_log.empty()) {
+         static FILE* const f = basalt::platform::open_file_utf8(basalt::core::diagnostics().draft_log, "a");
+         if (f != nullptr) {
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index 137d8468..a75e7dd1 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -1040,8 +1040,7 @@ public:
+         basalt::core::ProposalLog& log = basalt::core::ProposalLog::instance();
+         if (!log.on()) return;
+         basalt::core::ProposalRecord r;
+-        static int64_t n_windows = 0;
+-        r.window = n_windows++, r.session = slot_b < 0 ? 0 : slot_b, r.pos = p, r.T = T, r.anchor = window[0], r.accepted = a;
++        r.window = log.next_window(), r.session = slot_b < 0 ? 0 : slot_b, r.pos = p, r.T = T, r.anchor = window[0], r.accepted = a;
+         r.proposals.assign(window.begin() + 1, window.begin() + T);
+         r.target_rows.assign(outv.begin(), outv.begin() + T);
+         r.sampled = r.target_rows;
+diff --git a/tests/models/qwen4exp/dflash2_reasons_test.cpp b/tests/models/qwen4exp/dflash2_reasons_test.cpp
+new file mode 100644
+index 00000000..6c661cfe
+--- /dev/null
++++ b/tests/models/qwen4exp/dflash2_reasons_test.cpp
+@@ -0,0 +1,51 @@
++// tests/models/qwen4exp/dflash2_reasons_test.cpp - the window-decision verdicts and record format of the DFlash 2 reasons log (host only).
++// The record layout is golden: tools/wildfire/dflash2_zero_proposals.py parses it.
++#include "basalt/models/qwen4exp/decode/dflash2_reasons.hpp"
++#include "basalt/models/qwen4exp/decode/proposal_log.hpp"
++#include <cstdio>
++#include <string>
++using namespace basalt::core;
++static int failures = 0;
++static void check(bool ok, const char* what) {
++    std::printf("%s   %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) ++failures;
++}
++static reasons::Decision base() {
++    reasons::Decision d;
++    d.slot = 0, d.pos = 120, d.n_dr = 7, d.limit = 8, d.own_limit = 0, d.most = 8, d.max_window = 8, d.own = 8, d.T = 8;
++    return d;
++}
++int main() {
++    reasons::Decision d = base();
++    check(std::string(reasons::classify(d)) == "submitted", "T = 8 is submitted");
++    d.lookup = true;
++    check(std::string(reasons::classify(d)) == "submitted_lookup", "a lookup window is not a drafter window");
++    d = base(), d.T = 1, d.n_dr = 0;
++    check(std::string(reasons::classify(d)) == "no_draft_available", "no drafts offered");
++    d = base(), d.T = 1, d.limit = 1;
++    check(std::string(reasons::classify(d)) == "round_share_limit", "the round's share left no draft row");
++    d = base(), d.T = 1, d.most = 1;
++    check(std::string(reasons::classify(d)) == "bound_context_or_window", "the tightest bound is one row");
++    d = base(), d.T = 1, d.own = 1, d.own_info.slot = 0, d.own_info.stop_at = 0, d.own_info.stop = "draft_keep";
++    check(std::string(reasons::classify(d)) == "draft_keep_rejected_first_draft", "the drafter's own rule rejected the first draft");
++    d = base(), d.T = 1, d.own = 0, d.policy_window = 1;
++    check(std::string(reasons::classify(d)) == "policy_cost_rejected", "the cost policy chose one row");
++    d = base(), d.T = 1, d.own = 1, d.own_info.slot = 3;
++    check(std::string(reasons::classify(d)) == "own_window_one", "another slot's own-window record is not used");
++    d = base(), d.T = 4, d.own = 4, d.own_info.slot = 0, d.own_info.n = 7, d.own_info.cap = 8, d.own_info.T = 4, d.own_info.th = 0.5f, d.own_info.stop = "draft_keep",
++    d.own_info.stop_at = 3, d.own_info.nconf = 3, d.own_info.conf[0] = 0.9f, d.own_info.conf[1] = 0.8f, d.own_info.conf[2] = 0.7f;
++    d.policy_window = -1;
++    check(reasons::format_decision(d, 5) ==
++              "{\"ev\":\"window_decision\",\"t_ns\":5,\"slot\":0,\"pos\":120,\"n_dr\":7,\"limit\":8,\"own_limit\":0,\"most\":8,\"max_window\":8,\"own\":4,"
++              "\"policy_window\":-1,\"is_tree\":false,\"confident\":false,\"T\":4,\"submitted\":3,\"lookup\":false,\"reason\":\"submitted\","
++              "\"early_terminated\":true,\"early_at\":3,\"own_window\":{\"cap\":8,\"n\":7,\"th\":0.500000,\"stop\":\"draft_keep\",\"stop_at\":3,"
++              "\"conf\":[0.9000,0.8000,0.7000]}}",
++          "the decision record, golden (an early-terminated window)");
++    // the shared window counter
++    ProposalLog& pl = ProposalLog::instance();
++    const int64_t a = pl.next_window(), b = pl.next_window();
++    check(b == a + 1, "one counter for the solo loop and the batch rounds");
++    check(!reasons::on(), "unset: the log is off");
++    std::printf("%s\n", failures == 0 ? "ALL OK" : "FAILURES");
++    return failures == 0 ? 0 : 1;
++}

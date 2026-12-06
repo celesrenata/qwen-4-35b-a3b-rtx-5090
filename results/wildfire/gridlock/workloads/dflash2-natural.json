@@ -1,0 +1,19 @@
+{
+ "id": "dflash2-natural-v1",
+ "purpose": "Foxfire Stage C: a generation workload that gives the DFlash 2 drafter many natural opportunities without forcing, corrupting, replaying or looking anything up. Natural windows come from the drafter's own proposals under the engine's own length rule; the gate counts only those.",
+ "tasks": ["co-merge", "co-roman", "co-wordfreq", "co-fizz"],
+ "task_source": "tools/wildfire/task_eval.py (coding tasks; one python block each, 100 to 400 generated tokens)",
+ "order": "sequential, one request at a time (max-running 1), greedy (temperature 0), max_new 512 each",
+ "engine_flags_required": ["--drafter dflash2", "--dflash2-weights bf16", "--suffix-draft 0", "--spec 8"],
+ "engine_flags_forbidden": ["--spec-oracle", "--spec-corrupt", "--no-capture", "--no-pool"],
+ "env_required": ["BASALT_QWEN4_PROPOSAL_LOG", "BASALT_QWEN4_DFLASH2_REASONS"],
+ "opportunity_floor": {
+  "min_draft_calls": 24,
+  "min_generated_tokens_per_request": 64,
+  "min_history_rows_at_first_call": 8,
+  "rule": "the reasons log must show at least 24 draft calls (a call per decode window with the drafter eligible) and the first call's feature history at least one block (8 rows); below that the run is a short workload, not evidence about the drafter (INCONCLUSIVE, not REPAIR)"
+ },
+ "natural_window_required": 3,
+ "natural_window_definition": "proposal-log record with source dflash2, not corrupted, T > 1, T-1 proposals, T verifier rows (target_rows), committed = accepted + 1 ids; lookup, forced_oracle and placeholder windows never count",
+ "forced_proposals_as_evidence": false
+}

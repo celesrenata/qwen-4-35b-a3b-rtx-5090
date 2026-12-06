@@ -243,3 +243,36 @@ def test_inkling_design_amendments_and_separate_unauthorized_request():
     assert req.splitlines()[0].endswith("(NOT AUTHORIZED, NOT FROZEN, NOT RECORDED)") and "Status: **NOT AUTHORIZED**" in req
     for needle in ("Load limits", "unrelated production traffic", "Service-health checks", "d1d79869788401f4", "5090.lock", "/v1/models", "not a prerequisite for Campaign G", "No routing change"):
         assert needle in req, needle
+# ---- Stage C (FOXFIRE): the verifier's tier, the flag relationship, and the residency lines of the corrected first-draft cell
+G01_LOG = next((ROOT / "results/campaign-g-cg-w1-r1/raw/cg-w1-r1/g01-bf16-updf/home/.cache/basalt").glob("*/engine.log"))
+G02_LOG = next((ROOT / "results/campaign-g-cg-w1-r1/raw/cg-w1-r1/g02-dump-short-updf/home/.cache/basalt").glob("*/engine.log"))
+def test_diagnostic_flag_relationship():
+    srv = ["basalt", "--serve", "--drafter", "dflash2", "--spec", "8"]
+    assert rg.check_diagnostic_flags(srv) == []
+    assert any("without --no-pool" in w for w in rg.check_diagnostic_flags(["basalt", "--serve", "--no-capture", "--spec", "0"]))
+    assert rg.check_diagnostic_flags(["basalt", "--serve", "--no-capture", "--no-pool", "--spec", "0"]) == []          # the GPU-only floor, no drafter: allowed
+    w = rg.check_diagnostic_flags(srv + ["--no-capture", "--no-pool"])
+    assert len(w) == 1 and "profile-filled VRAM expert tier" in w[0]                                                   # G-02's configuration
+    assert rg.check_diagnostic_flags(srv + ["--no-pool"]) != []
+def test_g02_cell_flags_are_what_the_gate_rejects():
+    banner = [l for l in (ROOT / "results/campaign-g-cg-w1-r1/raw/cg-w1-r1/g02-dump-short-updf/server.stdout").read_text().splitlines() if "no-capture" in l][0]
+    argv = ["--drafter", "dflash2"] + ["--" + t for t in ("no-capture", "no-pool") if t in banner.split()]
+    assert rg.check_diagnostic_flags(argv)
+def test_expert_residency_lines_pass_on_the_working_run_and_fail_on_g02():
+    ok = rg.gate_expert_residency_lines(G01_LOG.read_text(errors="replace"))
+    assert ok["result"] == rg.PASS and ok["cache_slots"] == 10240 and ok["prefilled"] == ok["prefilled_of"] == 10240
+    bad = rg.gate_expert_residency_lines(G02_LOG.read_text(errors="replace"))
+    assert bad["result"] == rg.FAIL and any("no profile-filled VRAM expert tier" in r for r in bad["reasons"])
+    assert rg.gate_expert_residency_lines(None)["result"] == rg.INCONCLUSIVE
+def test_residency_gate_needs_all_three_lines():
+    text = G01_LOG.read_text(errors="replace")
+    for drops in (("pre-filled 10240 of 10240 slots from the profile",), ("100% VRAM resident", "experts live in VRAM")):
+        drop = drops[0]
+        broken = "\n".join(l for l in text.splitlines() if not any(d in l for d in drops))
+        assert rg.gate_expert_residency_lines(broken)["result"] == rg.FAIL, drop
+def test_h03_cells_get_the_residency_gate(tmp_path):
+    (tmp_path / "e.log").write_text(G01_LOG.read_text(errors="replace"))
+    (tmp_path / "r.json").write_text(json.dumps({"verdict": "pass", "facts": {"load_lines": 1, "engine_log": str(tmp_path / "e.log")}}))
+    spec = {"commands": [{"id": "h03-first-draft-repr", "argv": ["python3", "dflash2_repr_check.py", "serve-check", "--json", str(tmp_path / "r.json")]}]}
+    gates = {g["gate"]: g for g in rg.plan_gates(spec, str(tmp_path))}
+    assert gates["expert-residency-lines"]["result"] == rg.PASS
