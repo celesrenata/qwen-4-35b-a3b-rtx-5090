@@ -90,6 +90,23 @@ CODE = {
 }
 
 
+# Prompt lengths the real tokenizer gave these task_eval prompts (Plan C evidence results/wildfire2-c-r1: report.json usage.prompt_tokens). The stub has no tokenizer; every other prompt
+# is estimated as len/4. The plan's provenance step checks the first request's length against the done line, so these three must match the real counts.
+KNOWN_PROMPT_TOKENS = {"co-fizz": 84, "co-merge": 85, "co-wordfreq": 78}
+
+
+def task_id_of(messages: list[dict], tools_dir: str | None) -> str | None:
+    if not tools_dir:
+        return None
+    text = "\n".join(str(m.get("content")) for m in messages)
+    sys.path.insert(0, tools_dir)
+    import task_eval as te  # noqa: E402
+    for t in te.CODING + te.TOOL_CALLS + te.STRUCTURED:
+        if t["prompt"] in text:
+            return t["id"]
+    return None
+
+
 def canned_answer(messages: list[dict], tools_dir: str | None) -> str | None:
     """The correct reply to a task_eval task (identified by its prompt text), else None. The stub never solves anything else."""
     text = "\n".join(str(m.get("content")) for m in messages)
@@ -175,6 +192,7 @@ class Child:
         self.sched_log = env.get("BASALT_QWEN4_SCHED_EVENTS")
         self.draft_log = flags.get("--draft-log")
         self.live: dict[int, dict] = {}
+        self.dispatch_logged = False
 
     # -- output to the supervisor
     def emit(self, **ev) -> None:
@@ -249,7 +267,8 @@ class Child:
         with self.slot_lock:
             self.req_no += 1
             rq = self.req_no - 1
-        n0 = count_tokens(req["prompt"])
+        tid = task_id_of(req["messages"], cfg.get("tools_dir"))
+        n0 = KNOWN_PROMPT_TOKENS.get(tid) or count_tokens(req["prompt"])
         canned = canned_answer(req["messages"], cfg.get("tools_dir")) if cfg.get("tools_dir") else None
         vis, think, seed = self.script(req, n0, canned)
         cap = max(1, min(int(req["max_tokens"]), cfg["output_cap"]) if req.get("max_tokens") else cfg["output_cap"])
@@ -305,6 +324,10 @@ class Child:
                      "sampled": rows, "accepted": acc, "reject_row": (acc if acc < T - 1 else None), "committed": committed, "verify_rows": list(range(T)), "v": 2, "req": rq,
                      "seq": slot - 1, "pass": pn, "iter": it, "t_ns": time.monotonic_ns(), "kept": kept, "emitted": kept, "ends": ends, "entry": prefill or entry2, "fallback": fallback}
                 self._log_window(w)
+                if not prefill and props and not self.dispatch_logged and self.drafter == "dflash2":
+                    self.dispatch_logged = True
+                    wq = self.f.get("--dflash2-weights", "nvfp4")
+                    self._append(os.environ.get("STUB_ENGINE_LOG"), f"{time.strftime('%m-%d %H:%M:%S')} basalt generate: dflash2: dispatch big={wq} small={'bf16' if wq == 'bf16' else 'q8'} selector={wq}")
                 if not prefill:
                     self._append(self.reasons_log, {"ev": "window_decision", "t_ns": time.monotonic_ns(), "slot": slot - 1, "pos": pos, "T": T, "submitted": len(props),
                                                     "lookup": False, "reason": "drafted" if props else "no_draft_available"})
@@ -496,10 +519,12 @@ class Supervisor:
                  f"serve: {cfg['vram_free_report_mib']} MiB of VRAM free with everything loaded"]
         if f.get("--drafter") == "dflash2":
             w = f.get("--dflash2-weights", "nvfp4")
-            lines += [f"basalt generate: dflash2: weights requested={w} loaded={w} big={w} small={w} tensors {w}=81 q8=0",
-                      "basalt generate: dflash2: dispatch graph" if w == "bf16" else "basalt generate: dflash2: dispatch nvfp4"]
+            small = "bf16" if w == "bf16" else "q8"
+            tens = "bf16=81 q8=0 nvfp4=0" if w == "bf16" else "bf16=0 q8=46 nvfp4=35"
+            lines += [f"basalt generate: dflash2: weights requested={w} loaded={w} big={w} small={small} tensors {tens} section_bytes=790326352 device_weight_bytes=790757456"]
         stamp = time.strftime("%m-%d %H:%M:%S")
         pathlib.Path(path).write_text("".join(f"{stamp} {x}\n" for x in lines))
+        os.environ["STUB_ENGINE_LOG"] = path                         # inherited by the engine child (the supervisor's own environment, never the plan's)
 
     def start(self) -> int:
         import queue

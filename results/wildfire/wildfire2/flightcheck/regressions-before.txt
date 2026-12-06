@@ -1,0 +1,62 @@
+# FOXFIRE FLIGHTCHECK regressions BEFORE the repairs (commit 1ff246d + the new test file; pytest -q -p no:cacheprovider tests/wildfire/test_flightcheck_regressions.py)
+# the fixture test failed once in this run on a loaded host (another pytest was running); it is re-run alone below and passes 3 of 3 (it documents the failure mechanism and does not depend on the repair)
+FFFFF                                                                    [100%]
+=================================== FAILURES ===================================
+___ test_plan_c_runs_to_the_end_and_reconciles_prefill_and_decode_sub_passes ___
+tests/wildfire/test_flightcheck_regressions.py:42: in test_plan_c_runs_to_the_end_and_reconciles_prefill_and_decode_sub_passes
+    assert {s: c["returncode"] for s, c in rr.commands.items()} == {s: 0 for s in rr.commands}, f"failed steps: {[s for s, c in rr.commands.items() if c['returncode']]}"
+E   AssertionError: failed steps: ['wf2c-requests']
+E   assert {'version_UPW...repr': 0, ...} == {'version_UPW...repr': 0, ...}
+E     
+E     Omitting 7 identical items, use -vv to show
+E     Differing items:
+E     {'wf2c-requests': 1} != {'wf2c-requests': 0}
+E     Use -v to get more diff
+____ test_ea_vram_step_resolves_the_samples_and_engine_log_of_its_own_cell _____
+tests/wildfire/test_flightcheck_regressions.py:55: in test_ea_vram_step_resolves_the_samples_and_engine_log_of_its_own_cell
+    assert rr.rc("wf2e-32k-c256-upgl-vram") == 0, rr.path(rr.plan_id, "wf2e-32k-c256-upgl-vram.stdout").read_text()
+E   AssertionError: {
+E      "pass": false,
+E      "reasons": [
+E       "/private/var/folders/jn/8x91690n3dd5qmnvl86v2mq80000gn/T/pytest-of-celes/pytest-487/test_ea_vram_step_resolves_the0/runs/w1/wf2-e-prefill-v1/wf2e-32k-c256-upgl.stdout.gpu.jsonl does not exist: the step was not sampled"
+E      ]
+E     }
+E     
+E   assert 1 == 0
+E    +  where 1 = rc('wf2e-32k-c256-upgl-vram')
+E    +    where rc = RunResult(code=1, campaign={'acceptance_evaluated': False, 'campaign': 'flightcheck-rehearsal', 'deadline_epoch': 1797...86v2mq80000gn/T/pytest-of-celes/pytest-487/test_ea_vram_step_resolves_the0/runs/w1'), plan_id='wf2-e1a-prefill-32k-v1').rc
+_______ test_ea_sweep_of_five_chunks_resolves_every_step_to_its_own_cell _______
+tests/wildfire/test_flightcheck_regressions.py:69: in test_ea_sweep_of_five_chunks_resolves_every_step_to_its_own_cell
+    assert not failed, failed
+E   AssertionError: {'wf2e-32k-c256-upgl-vram': 1}
+E   assert not {'wf2e-32k-c256-upgl-vram': 1}
+__ test_b1_each_profiled_server_ends_with_its_supervisor_before_the_next_cell __
+tests/wildfire/test_flightcheck_regressions.py:91: in test_b1_each_profiled_server_ends_with_its_supervisor_before_the_next_cell
+    assert {c: rr.rc(c) for c in cells} == {c: 0 for c in cells}, {c: rr.rc(c) for c in cells}
+E   AssertionError: {'wf2b-b1-graph-s0-l1-upgl': 0, 'wf2b-b1-node-s0-l1-upgl': 1}
+E   assert {'wf2b-b1-gra...0-l1-upgl': 1} == {'wf2b-b1-gra...0-l1-upgl': 0}
+E     
+E     Omitting 1 identical items, use -vv to show
+E     Differing items:
+E     {'wf2b-b1-node-s0-l1-upgl': 1} != {'wf2b-b1-node-s0-l1-upgl': 0}
+E     Use -v to get more diff
+___________ test_wildfire_ii_b1_failure_is_reproduced_by_the_fixture ___________
+tests/wildfire/test_flightcheck_regressions.py:113: in test_wildfire_ii_b1_failure_is_reproduced_by_the_fixture
+    assert p.poll() is None and ident["pid"] == p.pid and ident["child_starts"] == 2 and ident["child_pid"] != first["child_pid"], "the supervisor survived and restarted its engine"
+E   AssertionError: the supervisor survived and restarted its engine
+E   assert (None is None and 62957 == 62957 and 1 == 2)
+E    +  where None = poll()
+E    +    where poll = <Popen: returncode: None args: ['/private/var/folders/jn/8x91690n3dd5qmnvl86...>.poll
+E    +  and   62957 = <Popen: returncode: None args: ['/private/var/folders/jn/8x91690n3dd5qmnvl86...>.pid
+=========================== short test summary info ============================
+FAILED tests/wildfire/test_flightcheck_regressions.py::test_plan_c_runs_to_the_end_and_reconciles_prefill_and_decode_sub_passes
+FAILED tests/wildfire/test_flightcheck_regressions.py::test_ea_vram_step_resolves_the_samples_and_engine_log_of_its_own_cell
+FAILED tests/wildfire/test_flightcheck_regressions.py::test_ea_sweep_of_five_chunks_resolves_every_step_to_its_own_cell
+FAILED tests/wildfire/test_flightcheck_regressions.py::test_b1_each_profiled_server_ends_with_its_supervisor_before_the_next_cell
+FAILED tests/wildfire/test_flightcheck_regressions.py::test_wildfire_ii_b1_failure_is_reproduced_by_the_fixture
+5 failed in 469.74s (0:07:49)
+pytest exit=1
+
+# fixture test re-run alone:
+.                                                                        [100%]
+1 passed, 4 deselected in 3.32s

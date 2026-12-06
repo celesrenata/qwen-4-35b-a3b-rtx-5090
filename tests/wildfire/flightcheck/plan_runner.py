@@ -86,7 +86,7 @@ class Sandbox:
     engine_cfg: dict = field(default_factory=dict)       # stub-config.json overrides, for every engine
 
     def __post_init__(self):
-        t = self.tmp
+        t = self.tmp = self.tmp.resolve()          # the controller resolves its cwd: a symlinked temporary directory would be a different plan
         self.root, self.bin, self.run_root = t / "repo", t / "bin", t / "runs" / "w1"
         self.state, self.calls = t / "gpu-state.json", t / "prod-calls.log"
         self.manifest_path, self.ledger_path = t / "manifest.json", t / "repo" / "docs" / "QUANTIZATION_EXECUTION_LEDGER.md"
@@ -278,10 +278,10 @@ class RunResult:
 
 def run(sb: Sandbox, gate: str, steps: list[str] | None = None, revision: str | None = None, *, deadline_s: float = 10 ** 6) -> RunResult:
     """Execute the plan of `gate` (or the listed steps of it; every `version_*` step is kept) through the real controller. Never raises on a failing step: the result says what happened."""
-    manifest = prepare(sb, gate, steps, revision)
     saved = dict(os.environ)
     os.environ.update(sb.env)
     try:
+        manifest = prepare(sb, gate, steps, revision)
         rt = cp.Runtime(gpu_pids=sb.gpu_pids, gpu_mib=sb.gpu_used, poll_s=0.05)
         ctl = cp.Controller(manifest, 1, sb.root, sb.run_root, sb.ledger_path, time.time() + deadline_s, rt, environ=dict(os.environ))
         code = ctl.run()
