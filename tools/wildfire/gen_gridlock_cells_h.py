@@ -6,11 +6,13 @@ expert counters, dump status; every variable unset dispatches as UPDF, so the of
         and the DFlash 2 reasons log) and expert-on (category expert, perturbing). `sched_events.py control` decides after the window (token ids, proposal content, width histogram, 0.97 floor).
   H-02  corrected DFlash 2 loader and proposal gate: BF16 R0D, prompt lookup off, no forced proposal, four sequential coding tasks; needs >= 3 natural windows with verifier consumption.
   H-03  corrected first-draft capture: no --no-capture/--no-pool, explicit --expert-cache 10240 (docs/FOXFIRE_G02_VRAM_BUDGET.md), smallest valid context 4096, residency lines required, dump on.
-  H-04  concurrency s0 at 1, 2, 4 (pattern conc: sequence i sends the same prompt and 512-token budget at every level), fp16 KV, off / host-on / expert-on arms and the bounded Nsight pair at level 2.
-  H-05  concurrency MTP 2 at 1, 2, 4, the same three arms.
+  H-04  concurrency s0 at 1, 2, 4 (pattern conc: sequence i sends the same prompt and 512-token budget at every level), fp16 KV: an off sweep (the uninstrumented control), an expert-counter
+        sweep, and per level a matched trio on the host-side arm: the unprofiled control, a bounded graph-level Nsight cell (timing) and, at the transition levels, a node-level cell
+        (kernel names inside the graphs: dispatch families), all on the same workload. A label step reads the H-01 verdict (h_evidence.py classify).
+  H-05  concurrency MTP 2 at 1, 2, 4, the same cells; the node-level pass also runs at level 4 (12 packed rows, above the 8-row path boundary).
   H-06  corrected 8K MTP 2 (fp16 KV, as Campaign G) plus the precision-matched pair 8K nvfp4 KV (s0 and MTP 2); the 8K and 128K s0 evidence is recovered offline (Stage A), not rerun.
   H-07  corrected 128K MTP 2 (nvfp4 KV).
-  H-08  level 6 confirmation (s0 and MTP 2, host-on arm).
+  H-08  level 6 confirmation (s0 and MTP 2, host-on arm) and the numeric comparison with the lower-level controls of H-04/H-05 (h_evidence.py h08-compare).
 Why 8K-prompt concurrency cells were rejected: an 8K prompt prefills in 2.5 s at 3,021 tok/s (the Campaign G server line), while 512 tokens decode in about 1.7 s, so the first sequence of a four-session
 burst finishes before the last one has its first token and the decode-active intervals cannot overlap. The conc pattern uses the short decode prompts: per-sequence context, token budget, precision
 and residency are identical at every level, and agent_load's own `overlap` field (saturation window over union of active intervals) is the overlap evidence (gate decode-overlap, minimum 0.80)."""
@@ -34,9 +36,22 @@ WL2 = ggc.WL2
 RUNROOT, PORT = gf.RUNROOT, gf.PORT
 EXPERT_CACHE = 10240                    # docs/FOXFIRE_G02_VRAM_BUDGET.md: the profile's full size, equal to what `auto` resolved to
 H03_CONTEXT = 4096                      # smallest valid context for the natural-workload prompts (same document)
-CONC_LEVELS, CONC_REPEATS, CONC_CTX, CONC_KV, MAX_RUNNING, SEED = [1, 2, 4], 3, 8192, "fp16", 6, 20260101
-LO_LEVEL, LO_REPEATS, LO_DELAY_S, LO_DURATION_S = 2, 8, 80, 20     # bounded nsys interval at level 2: server load 65 s, decode bursts from about 70 s
+CONC_LEVELS, CONC_CTX, CONC_KV, MAX_RUNNING, SEED = [1, 2, 4], 8192, "fp16", 6, 20260101
+OFF_REPEATS, HOST_REPEATS, EXPERT_REPEATS = 2, 1, 1    # off: the uninstrumented throughput control; host: the 1 -> 2 -> 4 transition on ONE server (graph captures, kernel paths); expert: exact counters, one pass is enough
+# Matched trace cells (one server per cell, one level per cell). Timings are Campaign G's own, from results/campaign-g-cg-w1-r1 (gl-a-s0-up, gl-a-mtp2-up requests.json and gpu.jsonl): weights placed in 4 s, ready and
+# first decode by about 10 s, the first burst of a fresh server about 8 s slower than the next (initialisation), and a 512-token burst of 1 / 2 / 4 / 6 sessions takes 1.8 / 12.6 / 25 / 37.6 s without speculation and
+# 1.4 / 8.0 / 16.5 / 24.8 s with MTP 2. The Campaign H plan's 80 s delay would have missed a level-2 burst train that ends near 40 s. The interval starts at TR_DELAY_S (the first burst's initialisation is over,
+# graphs are captured) and lasts TR_DURATION_S; TR_REPEATS gives every burst train at least 20 s of margin past the interval's end (tests/wildfire/test_campaign_h_refreeze.py).
+BURST_MEASURED_S = {"s0": {1: 1.8, 2: 12.6, 4: 25.0, 6: 37.6}, "mtp2": {1: 1.4, 2: 8.0, 4: 16.5, 6: 24.8}}
+FIRST_BURST_EXTRA_S, SERVER_READY_S = 8.5, 10.0
+TR_REPEATS = {"s0": {1: 12, 2: 3, 4: 2}, "mtp2": {1: 13, 2: 5, 4: 3}}
+TR_DELAY_S, TR_DURATION_S = 32, 10
+NODE_LEVELS = {"s0": (1, 2), "mtp2": (1, 2, 4)}        # node-level enumeration pass: the 1 -> 2 transition for both arms, and 4 sessions for MTP 2 (12 packed rows, above the 8-row path boundary)
+GRAPH_LEVELS = (1, 2, 4)
 OVERLAP_MIN = 0.80
+CONC_LOAD_S, CONC_SLACK_S = 40, 30                     # server start (Campaign G: ready in about 10 s, so 4x) and the client and shutdown allowance on top of load, stop and the bursts
+BURST_FACTOR, BURST_GAP_S, BURST_SLACK_S = 1.75, 2, 1  # a burst is bounded by 1.75x its measured time + the 2 s gap + 1 s
+TRACE_EXTRA_S = 90                                     # nsys finalizes the report and exports the sqlite after the server stops
 HOST_CATEGORIES = "iter,rows,graph,state,prefill,sync,kpath"
 NATURAL_TASKS = ["co-fizz", "co-merge", "co-roman", "co-wordfreq"]     # co-fizz first: its 84 prompt tokens bind the provenance stamp (gen_dflash2_cells_g.CO_FIZZ_PROMPT_TOKENS)
 # ---------------------------------------------------------------- UPGL engine registration (additive: no existing key or value changes)
@@ -50,6 +65,11 @@ def register_upgl() -> dict:
                                               "closure_manifest_sha256": ident["closure_manifest_sha256"], "series": ident["series"]})
     return ident
 IDENT_UPGL = register_upgl()
+def controls_h() -> dict:
+    """ggc.controls() with the engine identity stated correctly: the Campaign G text names UP 91d60ed1, the engine of every Campaign H cell is UPGL (19c488ac...)."""
+    c = ggc.controls()
+    c["engine_identity"] = "UPGL 19c488ac (series upstream-gridlock: UPDF + patches 0015-0018) on every Campaign H cell; every instrumentation variable unset dispatches as UPDF"
+    return c
 def host_vars_h() -> dict[str, str]:
     """Campaign F's host variables plus the UPGL engine's three (the base dict is not modified)."""
     out = dict(gcf.HOST_VARS_F)
@@ -92,12 +112,27 @@ def h01_cell(variant: str) -> dict:
     ev = [f"{RUNROOT}/{cid}/report.json", f"{RUNROOT}/{cid}/outputs.json", f"{RUNROOT}/{cid}/proposals.jsonl", dl] + [v for k, v in env.items() if k.endswith(("EVENTS", "REASONS"))]
     return {"id": cid, "feat": "FOXFIRE-H-01", "kind": "instrumentation-control", "comparison": True, "engine_key": "UPGL", "mode": "serve", "plan": "H-01", "argv": argv, "env": env,
             "arm": "mtp2", "kv": "fp16", "instrumentation": arm_label(variant), "inputs": ["tools/wildfire/task_eval.py", gsc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")],
-            "est_s": est, "worst_s": worst, "evidence_class": "runtime dispatch", "controls": ggc.controls() | {"control_identity": "the three H-01 arms differ only in the instrumentation variables; same binary, flags, tasks (greedy), fresh server each"},
+            "est_s": est, "worst_s": worst, "evidence_class": "runtime dispatch", "controls": controls_h() | {"control_identity": "the three H-01 arms differ only in the instrumentation variables; same binary, flags, tasks (greedy), fresh server each"},
             "assertions": ["server healthy, SIGINT exit 0", f"{len(NATURAL_TASKS)} greedy tasks graded, outputs.json written (token text of every request)",
                            "events file ends with an `end` record and has no dropped records (sched_events.py check)" if variant != "off" else "no BASALT_QWEN4_SCHED_* variable is set"],
-            "acceptance": ["offline: `sched_events.py control --off <off dir> --on <on dir>` (--perturbing for expert): tokens_equal, proposal_content_equal, window_width_hist_equal and, for the host-side arm, on/off decode tok/s >= 0.97"],
+            "acceptance": ["after the three arms the step h01-verdict runs sched_events.control_verdict for both on arms (tokens_equal, proposal_content_equal, window_width_hist_equal, and for the host-side arm on/off decode tok/s >= 0.97) and the events checks, and writes ${FOXFIRE_RUN_ROOT}/h01-verdict/verdict.json; a failure sets instrumented_throughput_qualified false and every later instrumented cell is labelled diagnostic_only by h_evidence.py classify"],
             "workload": {"spec": 2, "drafter": "mtp", "kv": "fp16", "max_context": 8192, "max_running": 1, "tasks": NATURAL_TASKS, "task": NATURAL_TASKS[0]},
             "preflight": dict(ggc.DECLARE, evidence=ev)}
+H01_VERDICT = f"{RUNROOT}/h01-verdict/verdict.json"
+H_EVIDENCE_INPUTS = ["tools/wildfire/h_evidence.py", "tools/wildfire/sched_events.py", "tools/wildfire/profiling_plan.py", "tools/wildfire/spec_counters.py"]
+def cpu_h(*a, **k) -> dict:
+    """A CPU check of the UPGL engine's plan (gcf.cpu_cell defaults to UPDF, which would add a second engine to the plan)."""
+    c = gcf.cpu_cell(*a, **k)
+    c["engine_key"] = "UPGL"
+    return c
+def h01_verdict_cell() -> dict:
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/h_evidence.py", "h01-verdict", "--root", RUNROOT, "--out", H01_VERDICT]
+    return cpu_h("h01-verdict", "FOXFIRE-H-01", "H-01", argv,
+                        ["writes the H-01 instrumentation verdict (control_verdict of the host-side and the expert arm against the off arm, plus the events checks) and exits 0 whatever the verdict is",
+                         "instrumented_throughput_qualified is true only when both on arms passed: a false value makes h_evidence.py classify label every later instrumented cell diagnostic_only; a missing file does the same"],
+                        H_EVIDENCE_INPUTS, [H01_VERDICT])
+def h01_cells() -> list[dict]:
+    return [h01_cell(v) for v in ("off", "host", "expert")] + [h01_verdict_cell()]
 # ---------------------------------------------------------------- H-02 and H-03
 def _dflash2_server(cid: str, plan: str, ctx: int, extra_flags: list[str], env: dict, tasks: list[str], kind: str, acceptance: list[str], assertions: list[str], expert_cache: int | None = None) -> dict:
     spec_tasks = {t["id"]: t for t in gf.te.all_tasks()}
@@ -127,6 +162,15 @@ def _with_cpu_checks(c: dict) -> list[dict]:
         x["engine_key"] = "UPGL"
     pre["argv"] = [a.replace(gcf.IDENT["engines"]["UPDF"]["bin_sha256"], IDENT_UPGL["bin_sha256"]).replace("_UPDF}", "_UPGL}") for a in pre["argv"]]
     return [pre, c, post]
+def reconcile_cell(server: dict) -> dict:
+    cid, d = server["id"], f"{RUNROOT}/{server['id']}"
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/dflash2_reconcile.py", "check", "--draft-log", f"{d}/{cid}.draft.log", "--report", f"{d}/report.json", "--stdout", f"{d}/server.stdout",
+            "--proposals", f"{d}/proposals.jsonl", "--reasons", f"{d}/reasons.jsonl", "--json", f"{RUNROOT}/{cid}-reconcile/reconcile.json"]
+    return cpu_h(f"{cid}-reconcile", server["feat"], server["plan"], argv,
+                 ["exit 0 only when the run reconciles: no prompt-lookup window, accepted <= offered, committed = accepted + windows, the server's done lines deliver what the clients counted, "
+                  "and committed - delivered (the EOS and budget truncation) lies between 0 and the sum over requests of the widest window - 1",
+                  "the proposal log, when it has records, names only the dflash2 source and no corrupted proposal"],
+                 ["tools/wildfire/dflash2_reconcile.py", "tools/wildfire/spec_counters.py"], [f"{RUNROOT}/{cid}-reconcile/reconcile.json"])
 def h02_cells() -> list[dict]:
     c = _dflash2_server("h02-natural-gate-upgl", "H-02", 8192, [], {}, NATURAL_TASKS, "loader-verification",
                         ["the engine logs `dflash2: weights requested=bf16 loaded=bf16` and the dispatch line; the reasons log (patch 0016) holds a record for every drafter decision (eligibility, feature history, suppression, early termination, confidence rejection, submission)",
@@ -135,7 +179,18 @@ def h02_cells() -> list[dict]:
                         ["server healthy, SIGINT exit 0", "no --spec-oracle, --spec-corrupt, --no-capture or --no-pool in argv (preflight rule); no forced proposal is evidence of natural drafting",
                          f"{len(NATURAL_TASKS)} coding tasks, greedy, sequential"])
     c["gate"] = "natural-windows"
-    return _with_cpu_checks(c)
+    c["acceptance"].append("the step h02-natural-gate-upgl-reconcile (dflash2_reconcile.py) reconciles the draft log, the proposal log and the report: windows, drafts offered and accepted, prompt-lookup windows "
+                           "(must be 0), committed = accepted + windows, delivered = the clients' completion tokens (equal to the server's tg), and the EOS truncation = committed - delivered (0 .. sum of widest-window - 1)")
+    return _with_cpu_checks(c) + [reconcile_cell(c)]
+H03_PLAN_ID = "h-03-first-draft-capture-v1"
+def vram_cell(server: dict) -> dict:
+    cid = server["id"]
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/vram_measure.py", "check", "--gpu-jsonl", f"{RUNROOT}/{H03_PLAN_ID}/{cid}.stdout.gpu.jsonl", "--home", f"{RUNROOT}/{cid}/home",
+            "--json", f"{RUNROOT}/{cid}-vram/vram.json"]
+    return cpu_h(f"{cid}-vram", server["feat"], server["plan"], argv,
+                 ["exit 0 only when the step was sampled (>= 20 samples), the engine's load shows as an allocation change, and the minimum free VRAM is at least the 1,024 MiB safety reserve",
+                  "vram.json holds the baseline, the allocation changes with their times, peak and minimum free, the steady level and the engine's reported free VRAM; the difference to nvidia-smi is a measurement, not an attribution of the 411.2 MiB row"],
+                 ["tools/wildfire/vram_measure.py"], [f"{RUNROOT}/{cid}-vram/vram.json"])
 def h03_cells() -> list[dict]:
     cid = "h03-first-draft-upgl"
     env = {"BASALT_QWEN4_DFLASH2_DUMP": f"{RUNROOT}/{cid}/dump", "BASALT_QWEN4_DFLASH2_DUMP_DRAFTS": "4"}
@@ -146,9 +201,17 @@ def h03_cells() -> list[dict]:
                         ["server healthy, SIGINT exit 0", f"argv has --expert-cache {EXPERT_CACHE} and --max-context {H03_CONTEXT}, no --no-capture, no --no-pool",
                          "dump directory holds call-0..call-3"], expert_cache=EXPERT_CACHE)
     c["diagnostic_note"] = "the verifier keeps its profile-filled VRAM tier (graph capture and CPU pool on); VRAM budget: docs/FOXFIRE_G02_VRAM_BUDGET.md (margin +8,632.5 MiB)"
-    return _with_cpu_checks(c)
+    c["acceptance"].append("the step h03-first-draft-upgl-vram (vram_measure.py) turns the step's 0.5 s nvidia-smi samples into the measured VRAM: baseline, every allocation change of at least 128 MiB, "
+                           "peak used and the minimum free VRAM (must stay at or above the 1,024 MiB reserve), the steady level, and the engine's own `MiB of VRAM free with everything loaded` beside it")
+    return _with_cpu_checks(c) + [vram_cell(c)]
 # ---------------------------------------------------------------- concurrency cells (H-04, H-05, H-08)
-def conc_cell(plan: str, arm: str, variant: str, levels: list[int], repeats: int, cid: str, trace: tuple[int, int] | None = None) -> dict:
+def burst_bound_s(arm: str, level: int) -> float:
+    """Worst time of one burst of `level` sessions: BURST_FACTOR x its measured time in Campaign G + the gap + a second."""
+    return BURST_FACTOR * BURST_MEASURED_S[arm][level] + BURST_GAP_S + BURST_SLACK_S
+def conc_worst_s(arm: str, levels: list[int], repeats: dict[int, int] | int, trace: bool) -> int:
+    rep = (lambda L: repeats) if isinstance(repeats, int) else (lambda L: repeats[L])
+    return int(round(CONC_LOAD_S + gf.STOP_S + sum(burst_bound_s(arm, L) * rep(L) for L in levels) + FIRST_BURST_EXTRA_S * len(levels) + CONC_SLACK_S + (TRACE_EXTRA_S if trace else 0), -1))
+def conc_cell(plan: str, arm: str, variant: str, levels: list[int], repeats: int, cid: str, trace: tuple[int, int, str] | None = None, isolate: bool = False) -> dict:
     wrapper, nsys_out = (None, [])
     if trace:
         wrapper, nsys_out = pp.nsys_wrapper(cid, RUNROOT, *trace)
@@ -160,42 +223,93 @@ def conc_cell(plan: str, arm: str, variant: str, levels: list[int], repeats: int
     argv += ["--"] + srv
     spec = gf.ARMS[arm][0]
     reqs = [ggc.al.burst_requests("conc", L, r, SEED, ROOT / gf.WL) for L in levels for r in range(repeats)]
-    per_burst = max(gf.request_seconds(100, x) for rq in reqs for _, _, x in rq) + 30
-    worst = int(round(gf.LOAD_S + gf.STOP_S + per_burst * len(levels) * repeats + 60 + (120 if trace else 0), -1))
+    worst = conc_worst_s(arm, levels, repeats, bool(trace))
     inline = {i: {"id": i, "messages": m, "max_new": x} for rq in reqs for i, m, x in rq}
     env = arm_env(cid, variant)
-    ev = [f"{RUNROOT}/{cid}/report.json", f"{RUNROOT}/{cid}/requests.json", f"{RUNROOT}/{cid}/server.stdout"] + ([dl] if dl else []) + [v for k, v in env.items() if k.endswith(("EVENTS", "REASONS"))] + nsys_out
+    mkdirs: list[str] = []
+    if isolate:
+        env = dict(env, HOME=f"{RUNROOT}/{cid}/home", XDG_CACHE_HOME=f"{RUNROOT}/{cid}/home/.cache")
+        mkdirs = [f"{RUNROOT}/{cid}/home/.cache"]
+    ev = [f"{RUNROOT}/{cid}/report.json", f"{RUNROOT}/{cid}/requests.json", f"{RUNROOT}/{cid}/server.stdout"] + ([dl] if dl else []) + [v for k, v in env.items() if k.endswith(("EVENTS", "REASONS"))] + nsys_out \
+        + ([f"{RUNROOT}/{cid}/home/.cache/basalt"] if isolate else [])
     c = {"id": cid, "feat": "FOXFIRE-GRIDLOCK-H", "kind": "gridlock-trace" if trace else "gridlock-concurrency", "comparison": not trace, "engine_key": "UPGL", "mode": "serve", "plan": plan,
-         "argv": argv, "env": env, "arm": gf.ARM_NAME[arm], "kv": CONC_KV, "instrumentation": arm_label(variant) if not trace else {"instrumentation": "off", "note": "profiled cell: no scheduler events (the unprofiled control is the same cell without nsys)"},
+         "argv": argv, "env": env, "arm": gf.ARM_NAME[arm], "kv": CONC_KV, "instrumentation": arm_label(variant) if not trace else dict(arm_label(variant), note="profiled cell: " + arm_label(variant)["note"] + "; the unprofiled control is the same cell without nsys"),
          "inputs": ["tools/wildfire/agent_load.py", "tools/wildfire/spec_bench_client.py", "tools/wildfire/task_eval.py", f"{gf.WL}/workloads.json", gf.PROFILE],
-         "est_s": worst // 2, "worst_s": worst, "evidence_class": "runtime dispatch" if trace else "qualified performance", "controls": ggc.controls() | {"engine_identity": "UPGL on every Campaign H cell",
+         "est_s": worst // 2, "worst_s": worst, "evidence_class": "runtime dispatch" if trace else "qualified performance", "controls": controls_h() | {"engine_identity": "UPGL 19c488ac on every Campaign H cell",
                   "matched_per_sequence": f"sequence i sends decode prompt i and a 512-token budget at every level; fp16 KV, --max-context {CONC_CTX}, 10,240-slot residency, --max-running {MAX_RUNNING}"},
          "assertions": ["server healthy, SIGINT exit 0 (server_stop in report.json)", f"{sum(levels) * repeats} requests, every one counts_valid", "every request has its `[server] sN done` line (done_gate pass)",
                         f"gate decode-overlap: every burst of level >= 2 has overlap >= {OVERLAP_MIN} (saturation window over the union of active intervals)"],
-         "acceptance": ["per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm, not from this cell's rates"],
+         "acceptance": ["per level: server decode tok/s per request, aggregate in the saturation window, overlap; the 1 -> 2 transition is read from the events (kernel path, graph key, rows) of the host arm and from the node-level kernel enumeration, not from this cell's rates"],
          "workload": {"pattern": "conc", "levels": levels, "repeats": repeats, "seed": SEED, "spec": spec, "drafter": gf.ARMS[arm][1], "kv": CONC_KV, "max_context": CONC_CTX, "max_running": MAX_RUNNING,
                       "concurrency": max(levels), "workloads": gf.WL, "inline_requests": list(inline.values()), "agent_items": [], "overlap_min": OVERLAP_MIN},
          "preflight": dict(ggc.DECLARE, evidence=ev)}
+    if mkdirs:
+        c["mkdirs"] = mkdirs
     if trace:
-        c["trace"] = {"tool": "Nsight Systems (no Nsight Compute)", "delay_s": trace[0], "duration_s": trace[1], "domains": "cuda only", "graph_trace": "graph", "recipe": {k: v["decision"] for k, v in pp.RECIPE.items()},
-                      "overhead_limit_ratio": pp.OVERHEAD_LIMIT_RATIO, "analyzer": "tools/wildfire/gridlock_trace.py analyze --workers 16; gridlock_critical_path.py",
-                      "label_rule": "quantitative only when profiled/unprofiled decode tok/s >= 0.80 with a clean shutdown (profiling_plan.py evidence_label), else diagnostic_only"}
+        node = trace[2] == "node"
+        c["trace"] = {"tool": "Nsight Systems (no Nsight Compute)", "delay_s": trace[0], "duration_s": trace[1], "domains": "cuda only", "graph_trace": trace[2],
+                      "recipe": {k: v["decision"] for k, v in pp.RECIPE.items()}, "overhead_limit_ratio": pp.OVERHEAD_LIMIT_RATIO,
+                      "analyzer": ("tools/wildfire/dispatch_families.py enumerate (kernel names inside the captured graphs -> dispatch families)" if node else
+                                   "tools/wildfire/gridlock_trace.py analyze --workers 16 with the cell's scheduler events; gridlock_critical_path.py"),
+                      "label_rule": ("diagnostic_only by declaration before it runs (profiling_plan RECIPE graph_trace: node-level is a separate enumeration pass): it says which kernels ran, never how fast; the ratio to its control is reported"
+                                     if node else "quantitative only when profiled/unprofiled decode tok/s >= 0.80 with a clean shutdown (profiling_plan.py evidence_label), else diagnostic_only"),
+                      "interval": f"warm: starts {trace[0]} s after the profiler launches the server (the first burst, with graph capture, is over); bounded: {trace[1]} s"}
     return c
-def conc_arm_cells(plan: str, arm: str) -> list[dict]:
-    tag = {"s0": "s0", "mtp2": "mtp2"}[arm]
-    return [conc_cell(plan, arm, v, CONC_LEVELS, CONC_REPEATS, f"{plan.lower().replace('-', '')}-conc-{tag}-{v}-upgl") for v in ("off", "host", "expert")]
+def conc_trio(plan: str, q: str, arm: str, tag: str) -> list[dict]:
+    """The matched cells of one arm: per level an unprofiled host-side control and its graph-level profiled cell, plus the node-level enumeration cell at NODE_LEVELS."""
+    out: list[dict] = []
+    for L in GRAPH_LEVELS:
+        R = TR_REPEATS[arm][L]
+        ctl = conc_cell(plan, arm, "host", [L], R, f"{q}-ctl-{tag}-l{L}-upgl", isolate=True)
+        gr = conc_cell(plan, arm, "host", [L], R, f"{q}-trace-{tag}-l{L}-upgl", trace=(TR_DELAY_S, TR_DURATION_S, "graph"), isolate=True)
+        ctl["profiling_role"] = {"role": "unprofiled_control", "pair": gr["id"]}
+        gr["profiling_role"] = {"role": "profiled", "pair": ctl["id"], "overhead_limit_ratio": pp.OVERHEAD_LIMIT_RATIO}
+        gr["assertions"] = gr["assertions"] + ["server_stop returncode 0, killed_after_grace false and `[server] stopped` in server.stdout (clean shutdown evidence)"]
+        out += [ctl, gr]
+        if L in NODE_LEVELS[tag]:
+            nd = conc_cell(plan, arm, "host", [L], R, f"{q}-node-{tag}-l{L}-upgl", trace=(TR_DELAY_S, TR_DURATION_S, "node"), isolate=True)
+            nd["profiling_role"] = {"role": "profiled", "pair": ctl["id"], "overhead_limit_ratio": pp.OVERHEAD_LIMIT_RATIO, "declared_label": "diagnostic_only"}
+            nd["assertions"] = nd["assertions"] + ["server_stop returncode 0, killed_after_grace false and `[server] stopped` in server.stdout (clean shutdown evidence)"]
+            out.append(nd)
+    return out
+def label_cell(plan: str, q: str, kinds: list[str]) -> dict:
+    """The step that reads the H-01 verdict and labels the plan's instrumented cells (fail closed)."""
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/h_evidence.py", "classify", "--verdict", H01_VERDICT, "--root", RUNROOT, "--plan", plan]
+    for k in kinds:
+        argv += ["--cell", k]
+    argv += ["--out", f"{RUNROOT}/{q}-labels/labels.json"]
+    return cpu_h(f"{q}-labels", f"FOXFIRE-{plan}", plan, argv,
+                 ["writes labels.json: `qualified` for the uninstrumented cell; for every instrumented cell `qualified` only when the H-01 verdict file exists and says instrumented_throughput_qualified, "
+                  "else `diagnostic_only` (a missing or unreadable verdict also gives `diagnostic_only`); expert and node-level cells are `diagnostic_only` by declaration; a graph-level trace also needs the "
+                  "0.80 rate ratio to its control and a clean shutdown", "exits 0 whatever the labels are"], H_EVIDENCE_INPUTS, [f"{RUNROOT}/{q}-labels/labels.json"])
+def conc_plan_cells(plan: str, arm: str) -> list[dict]:
+    q, tag = plan.lower().replace("-", ""), {"s0": "s0", "mtp2": "mtp2"}[arm]
+    ex = conc_cell(plan, arm, "expert", CONC_LEVELS, EXPERT_REPEATS, f"{q}-conc-{tag}-expert-upgl", isolate=True)
+    hs = conc_cell(plan, arm, "host", CONC_LEVELS, HOST_REPEATS, f"{q}-conc-{tag}-host-upgl", isolate=True)
+    off = conc_cell(plan, arm, "off", CONC_LEVELS, OFF_REPEATS, f"{q}-conc-{tag}-off-upgl")
+    trio = conc_trio(plan, q, arm, tag)
+    kinds = [f"{off['id']}:off", f"{hs['id']}:host", f"{ex['id']}:expert"]
+    for c in trio:
+        role = c["profiling_role"]
+        kinds.append(f"{c['id']}:" + ("ctl" if role["role"] == "unprofiled_control" else ("node" if c["trace"]["graph_trace"] == "node" else "trace") + f":{role['pair']}"))
+    return [ex, hs, off] + trio + [label_cell(plan, q, kinds)]
 def h04_cells() -> list[dict]:
-    out = conc_arm_cells("H-04", "s0")
-    ctl = conc_cell("H-04", "s0", "off", [LO_LEVEL], LO_REPEATS, "h04-lo-ctl-s0-upgl")
-    tr = conc_cell("H-04", "s0", "off", [LO_LEVEL], LO_REPEATS, "h04-lo-trace-s0-upgl", trace=(LO_DELAY_S, LO_DURATION_S))
-    ctl["profiling_role"] = {"role": "unprofiled_control", "pair": tr["id"]}
-    tr["profiling_role"] = {"role": "profiled", "pair": ctl["id"], "overhead_limit_ratio": pp.OVERHEAD_LIMIT_RATIO}
-    tr["assertions"] += ["server_stop returncode 0, killed_after_grace false and `[server] stopped` in server.stdout (clean shutdown evidence)"]
-    return out + [ctl, tr]
+    return conc_plan_cells("H-04", "s0")
 def h05_cells() -> list[dict]:
-    return conc_arm_cells("H-05", "mtp2")
+    return conc_plan_cells("H-05", "mtp2")
+H08_REPEATS = 3
 def h08_cells() -> list[dict]:
-    return [conc_cell("H-08", arm, "host", [6], 3, f"h08-conc6-{arm}-host-upgl") for arm in ("s0", "mtp2")]
+    cells = [conc_cell("H-08", arm, "host", [6], H08_REPEATS, f"h08-conc6-{arm}-host-upgl") for arm in ("s0", "mtp2")]
+    refs = {"s0": ("h04", "s0"), "mtp2": ("h05", "mtp2")}
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/h_evidence.py", "h08-compare", "--verdict", H01_VERDICT, "--root", RUNROOT]
+    for arm, (q, tag) in refs.items():
+        argv += ["--arm", f"{arm}:h08-conc6-{arm}-host-upgl:" + ",".join(f"{q}-ctl-{tag}-l{L}-upgl" for L in GRAPH_LEVELS)]
+    argv += ["--out", f"{RUNROOT}/h08-compare/compare.json"]
+    cmp_ = cpu_h("h08-compare", "FOXFIRE-H-08", "H-08", argv,
+                 ["writes compare.json: per arm the median aggregate decode tok/s in the saturation windows at levels 1, 2, 4 (the unprofiled host-side controls of H-04/H-05) and 6, R = aggregate(6)/aggregate(4) and the verdict "
+                  "plateau_confirmed (0.90 <= R <= 1.10 and 0.90 <= aggregate(4)/aggregate(2) <= 1.10), plateau_contradicted_scaling (R >= 1.25), plateau_contradicted_decline (R < 0.90) or inconclusive",
+                  "a level needs >= 2 bursts with overlap >= 0.80; the label is `qualified` only with a passing H-01 verdict, else `diagnostic_only`; exits 0 whatever the verdict is"], H_EVIDENCE_INPUTS, [f"{RUNROOT}/h08-compare/compare.json"])
+    return cells + [cmp_]
 # ---------------------------------------------------------------- H-06 and H-07: corrected MTP
 def mtp_cell_h(label: str, arm: str, classes: list[str], kv: str, cid: str, plan: str) -> dict:
     idx = json.loads((ROOT / WL2 / "workloads.json").read_text())["items"]
@@ -225,7 +339,7 @@ def h07_cells() -> list[dict]:
     return [mtp_cell_h("128K", "mtp2", ["novel_code", "debugging", "repo_copy"], "nvfp4", "h07-128k-mtp2-nvfp4-upgl", "H-07")]
 # ---------------------------------------------------------------- the document
 def cells_by_plan() -> dict[str, list[dict]]:
-    return {"H-01": [h01_cell(v) for v in ("off", "host", "expert")], "H-02": h02_cells(), "H-03": h03_cells(), "H-04": h04_cells(), "H-05": h05_cells(),
+    return {"H-01": h01_cells(), "H-02": h02_cells(), "H-03": h03_cells(), "H-04": h04_cells(), "H-05": h05_cells(),
             "H-06": h06_cells(), "H-07": h07_cells(), "H-08": h08_cells()}
 def document() -> dict:
     by = cells_by_plan()

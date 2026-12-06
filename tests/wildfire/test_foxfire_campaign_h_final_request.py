@@ -1,11 +1,11 @@
 """docs/FOXFIRE_CAMPAIGN_H_FINAL_EXECUTION_REQUEST.md is bound to the frozen host manifest: its host manifest hash, its eight plan rows
-(gate, id, admission, full plan hash, order) and its NOT AUTHORIZED marking must equal results/wildfire/campaign-h/host/ch-host-frozen-plans.json."""
+(gate, id, admission, full plan hash, order) and its NOT AUTHORIZED marking must equal results/wildfire/campaign-h/host-superseded-149abbd6/ch-host-frozen-plans.json."""
 import hashlib
 import json
 import pathlib
 import re
 REPO = pathlib.Path(__file__).resolve().parents[2]
-MP = REPO / "results/wildfire/campaign-h/host/ch-host-frozen-plans.json"
+MP = REPO / "results/wildfire/campaign-h/host-superseded-149abbd6/ch-host-frozen-plans.json"      # the first freeze, superseded by docs/FOXFIRE_CAMPAIGN_H_REVISED_EXECUTION_REQUEST.md
 M = json.loads(MP.read_text())
 DOC = (REPO / "docs/FOXFIRE_CAMPAIGN_H_FINAL_EXECUTION_REQUEST.md").read_text()
 ROW = re.compile(r"^\| (\d) \| (H-\d\d) \| `([^`]+)` \| ([\d,]+) s \| `([0-9a-f]{64})` \|$", re.M)

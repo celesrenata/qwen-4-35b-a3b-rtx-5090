@@ -66,13 +66,38 @@ def test_concurrency_needs_enough_slots_overlap_and_matched_precision():
     c["workload"]["kv"] = "nvfp4"
     assert any("fp16 KV" in e for e in errs([c]))
 def test_a_profiled_cell_needs_an_identical_control_and_the_080_limit():
-    cs = [cell("h04-lo-ctl-s0-upgl"), cell("h04-lo-trace-s0-upgl")]
+    cs = [cell("h04-ctl-s0-l2-upgl"), cell("h04-trace-s0-l2-upgl")]
     cs[0]["workload"]["levels"] = [4]
     assert any("identical workload" in e for e in errs(cs))
-    cs = [cell("h04-lo-ctl-s0-upgl"), cell("h04-lo-trace-s0-upgl")]
+    cs = [cell("h04-ctl-s0-l2-upgl"), cell("h04-trace-s0-l2-upgl")]
     cs[1]["profiling_role"]["overhead_limit_ratio"] = 0.5
     assert any("overhead limit ratio" in e for e in errs(cs))
-    assert any("is not among the cells" in e for e in errs([cell("h04-lo-trace-s0-upgl")]))
+    assert any("is not among the cells" in e for e in errs([cell("h04-trace-s0-l2-upgl")]))
+def test_a_node_level_trace_must_be_declared_diagnostic_before_it_runs():
+    cs = [cell("h04-ctl-s0-l2-upgl"), cell("h04-node-s0-l2-upgl")]
+    assert [e for e in errs(cs) if "node-level" in e] == []
+    del cs[1]["profiling_role"]["declared_label"]
+    assert any("diagnostic_only before it runs" in e for e in errs(cs))
+def plan_cells(plan):
+    return [copy.deepcopy(c) for c in CELLS if c["plan"] == plan]
+def test_h01_must_write_the_verdict_and_later_instrumented_plans_must_read_it():
+    h1 = plan_cells("H-01")
+    assert errs(h1) == []
+    assert any("no h01-verdict step" in e for e in errs([c for c in h1 if c["id"] != "h01-verdict"]))
+    for plan in ("H-04", "H-05", "H-08"):
+        cs = plan_cells(plan)
+        assert [e for e in errs(h1 + cs) if "verdict" in e or "classif" in e] == [], plan
+        no_reader = [c for c in cs if not (c["mode"] == "cpu" and any(str(x).endswith("h_evidence.py") for x in c["argv"]))]
+        assert any("would not label them diagnostic_only" in e for e in errs(h1 + no_reader)), plan
+        wrong = copy.deepcopy(cs)
+        r = next(c for c in wrong if c["mode"] == "cpu")
+        r["argv"][r["argv"].index("--verdict") + 1] = "/tmp/other.json"
+        assert any("does not read H-01's verdict file" in e for e in errs(h1 + wrong)), plan
+    cs = plan_cells("H-04")
+    r = next(c for c in cs if c["mode"] == "cpu")
+    i = next(n for n, x in enumerate(r["argv"]) if str(x).startswith("h04-conc-s0-host-upgl:"))
+    del r["argv"][i - 1:i + 1]
+    assert any("are not classified" in e for e in errs(plan_cells("H-01") + cs))
 def test_decode_overlap_gate_passes_fails_and_is_inconclusive():
     ok = {"bursts": [{"level": 1, "overlap": 1.0}, {"level": 2, "overlap": 0.93}, {"level": 4, "overlap": 0.85}]}
     assert rg.gate_decode_overlap(ok)["result"] == rg.PASS

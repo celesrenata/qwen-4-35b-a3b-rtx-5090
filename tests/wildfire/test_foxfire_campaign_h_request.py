@@ -6,11 +6,11 @@ import pathlib
 import re
 import pytest
 REPO = pathlib.Path(__file__).resolve().parents[2]
-HOST = REPO / "results/wildfire/campaign-h/host"
+HOST = REPO / "results/wildfire/campaign-h/host-superseded-149abbd6"      # the first freeze (superseded by the targeted re-freeze; kept as the record this document states)
 S = json.loads((HOST / "host-staging.json").read_text())
 MP = HOST / "ch-host-frozen-plans.json"
 M = json.loads(MP.read_text())
-CPU = json.loads((REPO / "results/wildfire/gridlock-h/frozen-plans.json").read_text())
+CPU = json.loads((REPO / "results/wildfire/gridlock-h/superseded-a73534fb/frozen-plans.json").read_text())
 DOC_PATH = REPO / "docs/FOXFIRE_CAMPAIGN_H_HOST_FROZEN_AUTHORIZATION_REQUEST.md"
 DOC = DOC_PATH.read_text()
 GATES = ["H-01", "H-02", "H-03", "H-04", "H-05", "H-06", "H-07", "H-08"]

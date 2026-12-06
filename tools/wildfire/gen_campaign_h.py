@@ -5,10 +5,10 @@ The plan schema, controller, step wrapper and the Campaign F/G machinery are imp
 Plans (one experiment id, one single-use authorization, one run root each); cells come from gen_gridlock_cells_h.py:
   H-01 instrumentation validation   H-02 DFlash 2 loader and natural-proposal gate   H-03 first-draft capture   H-04 concurrency s0 at 1/2/4 (+ bounded Nsight pair)
   H-05 concurrency MTP 2 at 1/2/4   H-06 corrected 8K MTP (+ nvfp4 precision pair)   H-07 corrected 128K MTP   H-08 level-6 confirmation
-Window decision (owner, this workflow: a homelab with no user load, outages do not matter): ONE continuous window holds every plan, as Campaign G's single-session input did. The outage cap
-is not Campaign G's 2,700 s: it is derived as the sum of the plans' full admission budgets plus the 210 s restoration reserve and 30 s start margin, plus a 10 % allowance for the unmeasured
-est_s assumption, rounded up to 100 s. The controller admits each plan only when its own full budget plus the reserve still fits before that deadline, exactly as before; the plans stay
-separately authorized, single-use and independently hashed, and the order inside the window is the priority order (validation, DFlash 2, concurrency, MTP, level 6 last).
+Window decision (owner, this workflow: a homelab with no user load, outages do not matter): ONE continuous window holds every plan, as Campaign G's single-session input did. The outage ceiling is
+the owner's absolute 11,200 s (re-freeze approval): the sum of the plans' full admission budgets plus the 210 s restoration reserve and 30 s start margin must fit inside it (asserted, not derived with
+a margin). The controller admits each plan only when its own full budget plus the reserve still fits before that deadline, exactly as before; the plans stay separately authorized, single-use and
+independently hashed, and the order inside the window is the priority order (instrumentation qualification, DFlash 2, concurrency 1 -> 2 then 4, corrected MTP, level 6 last).
 Before any plan is written, preflight.py certifies every cell and the manifest (cli_conformance.gate with preflight_cells and manifest)."""
 from __future__ import annotations
 import argparse
@@ -40,7 +40,7 @@ IDENTITIES = RES_DIR / "frozen-identities.json"
 SHA_DIR = ROOT / "results" / "campaign-h"
 LEDGER = ROOT / "docs" / "QUANTIZATION_EXECUTION_LEDGER.md"
 G_CAP_S = gfc.CAP_S                      # Campaign G's per-window cap (2,700 s); Campaign H does not use it
-MARGIN = 0.10
+OWNER_CEILING_S = 11200                  # the owner's absolute outage ceiling for the one window (re-freeze approval); never raised by this generator
 PID = {"H-01": "h-01-instrumentation-validation-v1", "H-02": "h-02-dflash2-natural-gate-v1", "H-03": "h-03-first-draft-capture-v1", "H-04": "h-04-concurrency-s0-v1",
        "H-05": "h-05-concurrency-mtp2-v1", "H-06": "h-06-mtp-8k-corrected-v1", "H-07": "h-07-mtp-128k-corrected-v1", "H-08": "h-08-level6-confirmation-v1"}
 PLAN_ORDER = list(PID)
@@ -51,24 +51,35 @@ assert len(CELLS) == sum(len(v) for v in BY_PLAN.values()) and set(BY_PLAN) == s
 _errs = [e for c in CELLS.values() for e in o2_cells.validate_cell(c, set(gfc.IDENT["engines"])) if "mode 'cpu'" not in e]
 assert not _errs, _errs
 PLAN_DOC = {
-    "H-01": ("Scheduler instrumentation validation on UPGL: MTP 2, four greedy coding tasks, three fresh servers: instrumentation off (variables unset), host-side categories on, expert counters on (perturbing).",
+    "H-01": ("Scheduler instrumentation validation on UPGL (engine UPGL 19c488ac, series upstream-gridlock): MTP 2, four greedy coding tasks, three fresh servers: instrumentation off (variables unset), host-side categories on, "
+             "expert counters on (perturbing); then the verdict step writes verdict.json, which gates every later instrumented throughput.",
              "the off arm is the control of both on arms (same binary, flags and tasks).",
-             ["every step exits 0", "events files end with an `end` record without drops", "offline `sched_events.py control` verdicts: host-on tokens, proposal content and width histogram equal, throughput ratio >= 0.97; expert-on token ids equal"]),
-    "H-02": ("Corrected DFlash 2 loader and proposal gate (BF16, R0D, UPGL): prompt lookup off, no forced proposal, four sequential coding tasks, reasons log and the batched-round proposal log on.",
+             ["every step exits 0", "events files end with an `end` record without drops", "verdict.json: host-on tokens, proposal content and width histogram equal, throughput ratio >= 0.97; expert-on token ids equal; "
+              "instrumented_throughput_qualified false makes every later instrumented cell diagnostic_only"]),
+    "H-02": ("Corrected DFlash 2 loader and proposal gate (BF16, R0D, UPGL): prompt lookup off, no forced proposal, four sequential coding tasks, reasons log and the batched-round proposal log on; "
+             "a reconcile step ties proposals, accepted drafts, prompt lookup, committed and delivered tokens and the EOS truncation together.",
              "the provenance and serve-check steps are the controls of the arm.",
-             ["BF16 loads and dispatches (engine log)", ">= 3 natural dflash2 windows with nonzero proposals and verifier consumption", "reasons log holds a record for every drafter decision (opportunity floor 24 draft calls)"]),
-    "H-03": ("Corrected first-draft capture: capture and CPU pool on, explicit --expert-cache 10240, context 4096, residency lines required, first four draft calls dumped.",
+             ["BF16 loads and dispatches (engine log)", ">= 3 natural dflash2 windows with nonzero proposals and verifier consumption", "reasons log holds a record for every drafter decision (opportunity floor 24 draft calls)",
+              "reconcile.json passes: no lookup window, committed = accepted + windows, delivered = counted tokens, EOS truncation within its bound"]),
+    "H-03": ("Corrected first-draft capture: capture and CPU pool on, explicit --expert-cache 10240, context 4096, residency lines required, first four draft calls dumped; a VRAM step measures the step's allocation changes and minimum free VRAM.",
              "the provenance and serve-check steps; the dump is read offline by the independent NumPy replay.",
-             ["residency lines present and equal; no verifier-tier refusal", "dump holds four draft calls", "offline replay complete before any PROCEED/REPAIR/INCONCLUSIVE verdict"]),
-    "H-04": ("Concurrency transition without speculation: 1, 2 and 4 matched sessions (fp16 KV, 8,192 context, 512 tokens, 10,240-slot residency) on three arms (off, host events, expert counters) "
-             "and one bounded Nsight Systems pair at level 2 (profiled and unprofiled, identical workload).", "the off arm is the throughput control; the unprofiled cell is the control of the profiled one.",
-             ["every request counts_valid with its server done line", "decode-overlap >= 0.80 at levels 2 and 4", "profiled/unprofiled ratio decides quantitative versus diagnostic_only (0.80)"]),
-    "H-05": ("Concurrency transition with MTP 2: the same levels, workload and arms as H-04.", "H-04 (same engine, workload and levels, speculation off).", ["as H-04"]),
+             ["residency lines present and equal; no verifier-tier refusal", "dump holds four draft calls", "vram.json: baseline, allocation changes, peak used and minimum free VRAM >= the 1,024 MiB reserve",
+              "offline replay complete before any PROCEED/REPAIR/INCONCLUSIVE verdict"]),
+    "H-04": ("Concurrency transition without speculation: 1, 2 and 4 matched sessions (fp16 KV, 8,192 context, 512 tokens, 10,240-slot residency). Sweeps: expert counters, host-side events (one server through 1 -> 2 -> 4) and the "
+             "uninstrumented off control. Per level a matched trio on the host-side arm: the unprofiled control, a bounded graph-level Nsight Systems cell (timing) and, at levels 1 and 2, a node-level cell (kernel names inside the graphs: "
+             "dispatch families). A label step reads the H-01 verdict.", "the off sweep is the throughput control; each unprofiled control is the control of its profiled cells.",
+             ["every request counts_valid with its server done line", "decode-overlap >= 0.80 at levels 2 and 4", "profiled/unprofiled ratio decides quantitative versus diagnostic_only (0.80); node-level cells are diagnostic_only by declaration",
+              "labels.json written; an H-01 failure gives diagnostic_only for every instrumented cell"]),
+    "H-05": ("Concurrency transition with MTP 2: the same cells as H-04; the node-level pass also runs at level 4 (12 packed rows, above the 8-row boundary of the fused GDN recurrence and the screened head).",
+             "H-04 (same engine, workload and levels, speculation off).", ["as H-04"]),
     "H-06": ("Corrected 8K MTP 2 on workloads-v2 (fp16 KV, as Campaign G) and the precision-matched pair at nvfp4 KV (s0 and MTP 2). 8K s0 at fp16 is recovered offline (Stage A), not rerun.",
              "s0 nvfp4 is the control of MTP 2 nvfp4; the recovered Campaign G s0 fp16 figures are the control of MTP 2 fp16.", ["every request counts_valid and workload-valid; decode rates from the server's done lines (done gate pass)"]),
     "H-07": ("Corrected 128K MTP 2 (nvfp4 KV) on novel_code, debugging and repo_copy. 128K s0 is recovered offline (Stage A).", "the recovered Campaign G 128K s0 figures (same KV precision).",
              ["every request counts_valid and workload-valid; the 128K peak is recorded"]),
-    "H-08": ("Level 6 confirmation of the concurrency transition: s0 and MTP 2, host events arm, same matched workload.", "H-04 and H-05 (levels 1, 2, 4).", ["as H-04; confirms or contradicts the plateau seen at 4"]),
+    "H-08": ("Level 6 confirmation of the concurrency transition: s0 and MTP 2, host events arm, same matched workload; a compare step applies the numeric criterion against the unprofiled host-side controls of H-04/H-05 at levels 1, 2 and 4.",
+             "the unprofiled host-side controls of H-04 and H-05 (levels 1, 2, 4) are the lower-concurrency reference.",
+             ["as H-04", "compare.json verdict per arm: plateau_confirmed (0.90 <= aggregate(6)/aggregate(4) <= 1.10 and 0.90 <= aggregate(4)/aggregate(2) <= 1.10), plateau_contradicted_scaling (>= 1.25), "
+              "plateau_contradicted_decline (< 0.90) or inconclusive; label qualified only with a passing H-01 verdict"]),
 }
 PLAN_DEFS = [{"gate": g, "id": PID[g], "group": "diagnosis" if g in ("H-01", "H-02", "H-03") else "gridlock", "depends_on": None, "desc": PLAN_DOC[g][0], "control": PLAN_DOC[g][1],
               "acceptance": PLAN_DOC[g][2], "cells": [c["id"] for c in BY_PLAN[g]], "feat": "FOXFIRE-" + g} for g in PLAN_ORDER]
@@ -130,20 +141,28 @@ def precompute(spec_: dict, rr: str) -> str:
         gcs.HOST_VARS.clear()
         gcs.HOST_VARS.update(saved)
 def window_cap(total_admission_s: float) -> int:
-    """The single window's outage cap: every plan's full admission + the restoration reserve and start margin, + 10 % for the unmeasured est_s assumption, rounded up to 100 s."""
+    """The single window's outage cap: the owner's absolute ceiling. Every plan's full admission + the restoration reserve and start margin must fit inside it (ValueError otherwise)."""
     need = total_admission_s + gfc.reserve_s()
-    return int(math.ceil(need * (1 + MARGIN) / 100.0) * 100)
+    if need > OWNER_CEILING_S:
+        raise ValueError(f"worst case {need} s (admissions {total_admission_s} + reserve and start margin {gfc.reserve_s()}) exceeds the owner's {OWNER_CEILING_S} s ceiling")
+    return OWNER_CEILING_S
 LEDGER_BASE = "fa1f797"      # the last commit before Campaign H's ledger entries; the manifest binds that prefix, so appending later entries never changes the manifest
 def ledger_state() -> dict:
     b = subprocess.run(["git", "-C", str(ROOT), "show", f"{LEDGER_BASE}:docs/QUANTIZATION_EXECUTION_LEDGER.md"], check=True, capture_output=True).stdout
     return {"base_commit": LEDGER_BASE, "bytes": len(b), "sha256": hashlib.sha256(b).hexdigest(),
             "note": "the generator never opens the ledger for writing; the ledger at base_commit must be a byte prefix of the current ledger (tested): append-only"}
 DECISIONS = [
-    {"id": "single-window", "decision": "all eight plans share one continuous window with a derived outage cap (see windows[0].cap_s)",
+    {"id": "single-window", "decision": "all eight plans share one continuous window with the owner's absolute 11,200 s ceiling (see windows[0].cap_s)",
      "evidence": "owner instruction in this workflow: homelab, no user load, outages do not matter, group everything into a single window (Campaign G's cg-all-input.json is the precedent). "
                  "Authorizations stay single-use per plan and per host plan_sha256; the controller still admits a plan only when its full budget plus the 210 s reserve fits before the deadline"},
     {"id": "priority-order", "decision": "order inside the window: H-01, H-02, H-03, H-04, H-05, H-06, H-07, H-08",
-     "evidence": "directive section 10: the concurrency transition and the DFlash 2 diagnostic capture come before the MTP re-measurements; H-01 validates the instrumentation the later plans read; level 6 is last"},
+     "evidence": "owner re-freeze directive section 3: instrumentation qualification, DFlash 2 natural proposals and first-draft capture, the 1 -> 2 transition, concurrency 4, corrected 8K/128K MTP, six sessions last. Inside H-04/H-05 the "
+                 "level-1 and level-2 cells run before level 4. The worst case fits the ceiling with every plan, so no plan is dropped; if a plan ran long the controller would defer the LAST plans first"},
+    {"id": "h01-gates-later-instrumented-throughput", "decision": "an H-01 failure automatically labels every later instrumented throughput diagnostic_only",
+     "evidence": "H-01's last step writes verdict.json (h_evidence.py h01-verdict); the last step of H-04, H-05 and H-08 reads it (h_evidence.py classify / h08-compare) and fails closed: a missing or failing verdict gives diagnostic_only. "
+                 "No controller change: the labels are written by CPU steps inside the frozen plans"},
+    {"id": "trace-interval-from-measured-load-time", "decision": "Nsight cells start collecting 40 s after launch for 10 s, one level per cell, with a matched unprofiled control",
+     "evidence": "Campaign G's gl-a-s0-up gpu.jsonl: weights resident at 4 s and first decode at about 10 s; the Campaign H plan's 80 s delay would have missed a level-2 burst train that ends near 60 s"},
     {"id": "matched-concurrency-prompts", "decision": "concurrency cells use the short decode prompts (pattern conc), not 8K prompts",
      "evidence": "an 8K prompt prefills in 2.5 s (Campaign G server line, 3,021 tok/s) and 512 tokens decode in about 1.7 s: sessions of an 8K burst cannot overlap their decode-active intervals"},
     {"id": "no-rerun-of-recoverable-evidence", "decision": "8K and 128K s0 and the GL-A/GL-B corrected accounting are not rerun", "evidence": "recovered offline in Stage A (analysis correction 1)"},
@@ -192,7 +211,7 @@ def make(write: bool = False, out_dir: pathlib.Path = OUT_DIR) -> dict:
               "semantics": "total_s is the absolute outage cap of the one window; a plan whose full admission budget no longer fits is not started (deferred, authorization unconsumed)",
               "core_plans": [r["experiment_id"] for r in records], "core_worst_case_admission_s": round(adm, 1), "core_slack_s": round(cap - adm, 1),
               "restoration_reserve_s": b.restore_s + b.kill_grace_s, "start_margin_s": gfc.go.START_MARGIN_S,
-              "expected_s": round(sum(r["expected_s"] for r in records) + 15, 1), "cap_basis": f"sum of full admissions + reserve + start margin, +{int(MARGIN * 100)} %, rounded up to 100 s"}
+              "expected_s": round(sum(r["expected_s"] for r in records) + 15, 1), "cap_basis": f"the owner's absolute ceiling of {OWNER_CEILING_S:,} s; the sum of full admissions + reserve + start margin must fit inside it"}
     used = sorted({e for r in records for e in r["also_uses_engines"]} | {"A"})
     ident = ghc.gcf.IDENT
     identity = {"pack_sha256": ident["pack"]["r0"]["sha256"], "pack_bytes": ident["pack"]["r0"]["bytes"], "pack_dflash2_sha256": ident["pack"]["r0_dflash2"]["sha256"],
@@ -200,7 +219,7 @@ def make(write: bool = False, out_dir: pathlib.Path = OUT_DIR) -> dict:
                 "engines": {k: {"variable_suffix": gfc.SUFFIX[k], "out": gfc.engine_out(k), "bin_sha256": ident["engines"][k]["bin_sha256"], "what": gfc.LABEL[k], "closure_manifest": gfc.CLOSURE[k],
                                 "requested": k in used} for k in sorted(gfc.SUFFIX) if k in used}}
     m = {"schema": 1, "campaign_id": CAMPAIGN_ID, "base_campaign": "foxfire-gridlock-g-v1", "precomputed": True, "host_frozen": False, "host": gcr.HOST,
-         "cap": {"default_s": G_CAP_S, "used_s": cap, "owner_may_change": True, "basis": "owner: homelab, no user load, outages do not matter; one continuous window (derived cap: " + window["cap_basis"] + ")"},
+         "cap": {"default_s": G_CAP_S, "used_s": cap, "owner_may_change": True, "basis": "owner: homelab, no user load; one continuous window; absolute ceiling approved at re-freeze (" + window["cap_basis"] + ")"},
          "budgets": {"stop_s": b.stop_s, "gpu_free_s": b.gpu_free_s, "kill_grace_s": b.kill_grace_s, "restore_s": b.restore_s, "overhead_s": b.overhead_s, "freeze_s": gfc.FREEZE_S,
                      "plan_release_s": gfc.RELEASE_S, "max_window_s": part.MAX_WINDOW_S, "exec_allowance_s": cp.EXEC_ALLOWANCE_S, "admission_s": gf.ADMISSION_S, "reserve_s": preflight.RESERVE_S,
                      "estimate": "step timeout = the cell's worst_s; est_s = half of worst_s is an ASSUMPTION until a window measures it"},

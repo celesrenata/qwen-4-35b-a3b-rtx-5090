@@ -433,6 +433,8 @@ def campaign_h_errors(cells: list[dict]) -> list[str]:
                 errs.append(f"{cid}: decode-active overlap requirement {w.get('overlap_min')} < {OVERLAP_MIN}")
             if w.get("kv") != "fp16" and c.get("plan") not in ("H-08",):
                 errs.append(f"{cid}: matched concurrency cells use fp16 KV (declared {w.get('kv')})")
+        if str(c.get("plan", "")).startswith("H-") and "--cuda-graph-trace=node" in (c.get("argv") or []) and (c.get("profiling_role") or {}).get("declared_label") != "diagnostic_only":
+            errs.append(f"{cid}: a node-level graph trace is a separate enumeration pass and must be declared diagnostic_only before it runs (profiling_plan RECIPE graph_trace)")
         role = c.get("profiling_role")
         if role:
             pair = by.get(role.get("pair"))
@@ -446,6 +448,34 @@ def campaign_h_errors(cells: list[dict]) -> list[str]:
                     errs.append(f"{cid}: profiled and unprofiled cells differ in {diff}: the overhead comparison needs the identical workload")
                 if role.get("role") == "profiled" and float(role.get("overhead_limit_ratio") or 0) < NSYS_RATIO_MIN:
                     errs.append(f"{cid}: profiling overhead limit ratio {role.get('overhead_limit_ratio')} < {NSYS_RATIO_MIN}")
+    errs += h_gate_errors(cells)
+    return errs
+def _uses(cell: dict, script: str, *words: str) -> bool:
+    a = cell.get("argv") or []
+    return cell.get("mode") == "cpu" and any(isinstance(x, str) and x.endswith(script) for x in a) and all(w in a for w in words)
+def h_gate_errors(cells: list[dict]) -> list[str]:
+    """H-01's verdict must be written by a step of H-01, and every later plan with an instrumented cell must read it (h_evidence.py classify, or h08-compare for H-08), so an H-01 failure
+    cannot leave instrumented throughput unlabelled."""
+    errs: list[str] = []
+    plans = {c.get("plan") for c in cells}
+    if "H-01" in plans and not any(c.get("plan") == "H-01" and _uses(c, "h_evidence.py", "h01-verdict") for c in cells):
+        errs.append("H-01 has no h01-verdict step: an instrumentation failure would not reach the later plans")
+    verdict = next((c["argv"][c["argv"].index("--out") + 1] for c in cells if _uses(c, "h_evidence.py", "h01-verdict")), None)
+    for plan in sorted(p for p in plans if p and p != "H-01"):
+        inst = [c["id"] for c in cells if c.get("plan") == plan and any(k in (c.get("env") or {}) for k in ("BASALT_QWEN4_SCHED_EVENTS", "BASALT_QWEN4_SCHED_CATEGORIES"))]
+        if not inst:
+            continue
+        readers = [c for c in cells if c.get("plan") == plan and (_uses(c, "h_evidence.py", "classify") or _uses(c, "h_evidence.py", "h08-compare"))]
+        if not readers:
+            errs.append(f"{plan}: instrumented cells {inst} have no h_evidence.py classify / h08-compare step: an H-01 failure would not label them diagnostic_only")
+        for r in readers:
+            if "--verdict" not in r["argv"] or (verdict and r["argv"][r["argv"].index("--verdict") + 1] != verdict):
+                errs.append(f"{r['id']}: does not read H-01's verdict file {verdict}")
+        named = {x.split(":")[0] for r in readers for x in r["argv"] if isinstance(x, str) and ":" in x and x.startswith(plan.lower().replace("-", ""))}
+        if _uses(readers[0], "h_evidence.py", "classify") if readers else False:
+            missing = [i for i in inst if i not in named]
+            if missing:
+                errs.append(f"{readers[0]['id']}: instrumented cells {missing} are not classified")
     return errs
 def checks_of(cells: list[dict], cid: str) -> list[dict]:
     return [k for k in cells if any(isinstance(x, str) and x.endswith("dflash2_repr_check.py") for x in (k.get("argv") or [])) and "serve-check" in k["argv"] and any(cid in str(x) for x in k["argv"])]
