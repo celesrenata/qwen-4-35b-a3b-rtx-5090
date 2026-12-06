@@ -191,11 +191,17 @@ _CACHE: dict = {}
 def generated(gate: str, revision: str | None = None):
     """-> (spec, manifest record) of the plan of `gate` exactly as the generators emit it now (not the committed recipe file)."""
     g = {"A1": "a", "A2": "a", "A3": "a", "B1": "b", "B2": "b", "B3": "b", "C": "c", "D1-A": "d1", "D2-A": "d2", "E-A": "e", "E-B": "e", "E-C": "e", "E2": "e"}[gate]
+    if revision is None:                                   # the plan as the generators emit it now: the repaired revision where there is one
+        revision = "v2" if g == "e" else "v1"
     key = (g, revision)
     if key not in _CACHE:
         spec = gwc.GROUPS[g]
-        defs = spec["plans"]()
-        src_cells = {c["id"]: c for c in gwc.SRC[g]["cells"]}
+        if g == "e" and revision != "v1":
+            defs = gwc.plans_e(revision)
+            src_cells = {c["id"]: c for c in gwc.ge.doc(revision)["cells"]}
+        else:
+            defs = spec["plans"]()
+            src_cells = {c["id"]: c for c in gwc.SRC[g]["cells"]}
         built = {}
         for defn in defs:
             s, _exp, _meta = gwc.strip_private(gwc.build_spec(defn, src_cells), src_cells)
