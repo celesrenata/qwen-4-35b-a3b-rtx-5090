@@ -1,0 +1,1002 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6b15662a..9da59418 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -232,6 +232,12 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_dflash2_report_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(qwen4exp_dflash2_report_test PRIVATE warnings)
+   basalt_cpu_test(NAME qwen4exp_dflash2_report_test COMMAND qwen4exp_dflash2_report_test)
++  # FOXFIRE scheduler events: record format, ring, category masks, the off state (host only)
++  find_package(Threads REQUIRED)
++  add_executable(qwen4exp_sched_events_test tests/models/qwen4exp/sched_events_test.cpp)
++  target_include_directories(qwen4exp_sched_events_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_sched_events_test PRIVATE warnings Threads::Threads)
++  basalt_cpu_test(NAME qwen4exp_sched_events_test COMMAND qwen4exp_sched_events_test)
+ endif()
+ endif()
+ 
+diff --git a/include/basalt/models/qwen4exp/decode/sched_events.hpp b/include/basalt/models/qwen4exp/decode/sched_events.hpp
+new file mode 100644
+index 00000000..39fae41c
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/decode/sched_events.hpp
+@@ -0,0 +1,411 @@
++// include/basalt/models/qwen4exp/decode/sched_events.hpp - authoritative scheduler events (FOXFIRE / GRIDLOCK), host only.
++//
++// BASALT_QWEN4_SCHED_EVENTS=<file>        JSONL output; unset: nothing is opened, every hook below is one load and a branch.
++// BASALT_QWEN4_SCHED_CATEGORIES=a,b,...   independent bits from iter,rows,graph,state,prefill,sync,kpath,expert; empty or unset: nothing.
++//
++// One record per target invocation (a solo window or a batch window), `iter` = the scheduler round it ran in (batch_round), `window` = its
++// index inside the round. Fields by category (a field of a category that is not selected is absent):
++//   iter    iter, window, path ("solo"|"batch"), t_ns, t_end_ns (CLOCK_MONOTONIC ns, the clock Nsight Systems reports), active (ids), active_count
++//   rows    scheduled (the round's plan), serviced (slot ids of this window), rows ({"<slot>": verify rows}), packed_rows, target_calls (nested stage calls, normally 1)
++//   graph   graph (true when a CUDA graph ran the window), graph_key, graph_mode ("replay"|"capture"|"eager")
++//   state   state_snapshot, state_commit, state_restore (counts of state snapshot/commit operations this window launched or settled)
++//   prefill prefill_tokens (prompt tokens read since the previous record)
++//   sync    sync: [{"reason","site","ns"}] one entry per host synchronisation inside the window, ns = host wall time spent in the call
++//   kpath   a separate {"ev":"kpath",...} record, once per graph capture (never per replay): which kernel path the graph was recorded with
++//   expert  a separate {"ev":"expert",...} record per window (patch 0017; adds one counting kernel per MoE layer, so it perturbs the graph)
++// The hot path takes no lock and no allocation: a record is built on the stack, copied into a preallocated ring and a background thread
++// formats and writes it. A full ring drops the record and counts it (`dropped` in the closing record). Nothing here calls CUDA.
++#pragma once
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <string>
++#include <thread>
++#include <vector>
++namespace basalt::core::sched {
++enum Cat : uint32_t { kIter = 1, kRows = 2, kGraph = 4, kState = 8, kPrefill = 16, kSync = 32, kKpath = 64, kExpert = 128 };
++/// "iter,rows" -> bits; unknown names are ignored (and counted in *unknown when given).
++inline uint32_t parse_categories(const char* s, int* unknown = nullptr) {
++    static const struct { const char* n; uint32_t b; } names[] = {{"iter", kIter}, {"rows", kRows}, {"graph", kGraph}, {"state", kState},
++                                                                  {"prefill", kPrefill}, {"sync", kSync}, {"kpath", kKpath}, {"expert", kExpert}};
++    uint32_t m = 0;
++    if (unknown != nullptr) *unknown = 0;
++    if (s == nullptr) return 0;
++    const std::string all(s);
++    size_t i = 0;
++    while (i <= all.size()) {
++        size_t j = all.find(',', i);
++        if (j == std::string::npos) j = all.size();
++        std::string t = all.substr(i, j - i);
++        while (!t.empty() && (t.front() == ' ' || t.front() == '\t')) t.erase(t.begin());
++        while (!t.empty() && (t.back() == ' ' || t.back() == '\t')) t.pop_back();
++        if (!t.empty()) {
++            bool hit = false;
++            for (const auto& n : names)
++                if (t == n.n) { m |= n.b; hit = true; }
++            if (!hit && unknown != nullptr) ++*unknown;
++        }
++        i = j + 1;
++    }
++    return m;
++}
++enum class Reason : uint8_t { window_result, accept_readback, doorbell, state_commit, graph_capture, prefill_barrier, other };
++inline const char* reason_name(Reason r) {
++    switch (r) {
++        case Reason::window_result: return "window_result";
++        case Reason::accept_readback: return "accept_readback";
++        case Reason::doorbell: return "doorbell";
++        case Reason::state_commit: return "state_commit";
++        case Reason::graph_capture: return "graph_capture";
++        case Reason::prefill_barrier: return "prefill_barrier";
++        default: return "other";
++    }
++}
++enum class GraphMode : uint8_t { none, replay, capture, eager };
++inline const char* graph_mode_name(GraphMode m) { return m == GraphMode::replay ? "replay" : m == GraphMode::capture ? "capture" : m == GraphMode::eager ? "eager" : "none"; }
++constexpr int kMaxSeg = 64, kMaxSync = 24;
++struct SyncRec {
++    Reason reason = Reason::other;
++    const char* site = "";   ///< a string literal: the call site's file and function
++    uint64_t ns = 0;
++    bool pre = false;   ///< made between windows (a commit's settle, a readback), attributed to the next window
++};
++struct Event {
++    uint8_t kind = 0;                    ///< 0 iteration record, 1 kpath record, 2 expert record (text already formed)
++    uint64_t iter = 0;
++    uint32_t window = 0;
++    bool batch = false;
++    uint64_t t_ns = 0, t_end_ns = 0;
++    int n_active = 0, n_seg = 0, packed_rows = 0, target_calls = 0, n_sync = 0;
++    int32_t active[kMaxSeg] = {};
++    int n_sched = 0;
++    int32_t sched[kMaxSeg] = {};         ///< the slots the round's plan scheduled (the ready slots, or the one the serial rule kept)
++    int32_t seg_slot[kMaxSeg] = {};
++    int32_t seg_rows[kMaxSeg] = {};
++    int64_t prefill_tokens = 0;
++    GraphMode gmode = GraphMode::none;
++    uint64_t gkey = 0;
++    int state_snapshot = 0, state_commit = 0, state_restore = 0;
++    SyncRec sync[kMaxSync];
++    char text[1536] = {};                ///< kind 1 and 2: the record body after the fixed header, a JSON object tail
++};
++inline uint64_t now_ns() {
++    return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++inline std::string json_ids(const int32_t* v, int n) {
++    std::string s = "[";
++    for (int i = 0; i < n; ++i) s += (i ? "," : "") + std::to_string(v[i]);
++    return s + "]";
++}
++/// One JSON line (no newline). The key order is fixed; the golden test pins it and tools/wildfire/sched_events.py reads it.
++inline std::string format_event(const Event& e, uint32_t mask) {
++    if (e.kind != 0) return std::string("{\"ev\":\"") + (e.kind == 1 ? "kpath" : "expert") + "\",\"iter\":" + std::to_string((unsigned long long) e.iter) + "," + e.text + "}";
++    std::string s = "{\"ev\":\"iter\",\"iter\":" + std::to_string((unsigned long long) e.iter) + ",\"window\":" + std::to_string(e.window) +
++                    ",\"path\":\"" + (e.batch ? "batch" : "solo") + "\"";
++    if (mask & kIter)
++        s += ",\"t_ns\":" + std::to_string((unsigned long long) e.t_ns) + ",\"t_end_ns\":" + std::to_string((unsigned long long) e.t_end_ns) +
++             ",\"active\":" + json_ids(e.active, e.n_active) + ",\"active_count\":" + std::to_string(e.n_active);
++    if (mask & kRows) {
++        s += ",\"scheduled\":" + json_ids(e.sched, e.n_sched) + ",\"serviced\":" + json_ids(e.seg_slot, e.n_seg) + ",\"rows\":{";
++        for (int i = 0; i < e.n_seg; ++i) s += (i ? ",\"" : "\"") + std::to_string(e.seg_slot[i]) + "\":" + std::to_string(e.seg_rows[i]);
++        s += "},\"packed_rows\":" + std::to_string(e.packed_rows) + ",\"target_calls\":" + std::to_string(e.target_calls);
++    }
++    if (mask & kGraph)
++        s += std::string(",\"graph\":") + (e.gmode == GraphMode::replay || e.gmode == GraphMode::capture ? "true" : "false") +
++             ",\"graph_key\":" + std::to_string((unsigned long long) e.gkey) + ",\"graph_mode\":\"" + graph_mode_name(e.gmode) + "\"";
++    if (mask & kState) s += ",\"state_snapshot\":" + std::to_string(e.state_snapshot) + ",\"state_commit\":" + std::to_string(e.state_commit) + ",\"state_restore\":" + std::to_string(e.state_restore);
++    if (mask & kPrefill) s += ",\"prefill_tokens\":" + std::to_string((long long) e.prefill_tokens);
++    if (mask & kSync) {
++        s += ",\"sync\":[";
++        for (int i = 0; i < e.n_sync; ++i)
++            s += std::string(i ? "," : "") + "{\"reason\":\"" + reason_name(e.sync[i].reason) + "\",\"site\":\"" + e.sync[i].site + "\",\"ns\":" +
++                 std::to_string((unsigned long long) e.sync[i].ns) + (e.sync[i].pre ? ",\"pre\":true" : "") + "}";
++        s += "]";
++    }
++    return s + "}";
++}
++/// A bounded multi-producer ring (no lock, no allocation after construction) drained by one consumer.
++class Ring {
++public:
++    explicit Ring(size_t n) : n_(n), slots_(new Event[n]), seq_(new std::atomic<uint64_t>[n]) {
++        for (size_t i = 0; i < n; ++i) seq_[i].store(0, std::memory_order_relaxed);
++    }
++    bool push(const Event& e) {
++        uint64_t h = head_.load(std::memory_order_relaxed);
++        for (;;) {
++            if (h - tail_.load(std::memory_order_acquire) >= n_) {
++                dropped_.fetch_add(1, std::memory_order_relaxed);
++                return false;
++            }
++            if (head_.compare_exchange_weak(h, h + 1, std::memory_order_relaxed)) break;
++        }
++        slots_[h % n_] = e;
++        seq_[h % n_].store(h + 1, std::memory_order_release);
++        return true;
++    }
++    bool pop(Event& out) {
++        const uint64_t t = tail_.load(std::memory_order_relaxed);
++        if (seq_[t % n_].load(std::memory_order_acquire) != t + 1) return false;
++        out = slots_[t % n_];
++        tail_.store(t + 1, std::memory_order_release);
++        return true;
++    }
++    uint64_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
++    size_t capacity() const { return n_; }
++private:
++    size_t n_;
++    std::unique_ptr<Event[]> slots_;
++    std::unique_ptr<std::atomic<uint64_t>[]> seq_;
++    std::atomic<uint64_t> head_{0}, tail_{0}, dropped_{0};
++};
++/// The process-wide sink: reads the two environment variables once, owns the ring and the writer thread.
++class Sink {
++public:
++    static Sink& get() {
++        static Sink s;
++        return s;
++    }
++    uint32_t mask() const { return mask_; }
++    bool on(Cat c) const { return (mask_ & c) != 0; }
++    void push(const Event& e) {
++        if (mask_ != 0) ring_->push(e);
++    }
++    /// Test hook: a sink on a stream with a given mask, not the environment's.
++    static std::unique_ptr<Sink> for_test(std::FILE* f, uint32_t mask, size_t ring) {
++        return std::unique_ptr<Sink>(new Sink(f, mask, ring));
++    }
++    void finish() {   // drains, writes the closing record, joins the writer (idempotent)
++        if (!ring_ || done_.exchange(true)) return;
++        stop_.store(true, std::memory_order_release);
++        if (th_.joinable()) th_.join();
++        drain();
++        if (f_ != nullptr) {
++            std::fprintf(f_, "{\"ev\":\"end\",\"dropped\":%llu,\"mask\":%u}\n", (unsigned long long) ring_->dropped(), mask_);
++            std::fflush(f_);
++            if (owns_) std::fclose(f_);
++            f_ = nullptr;
++        }
++    }
++    ~Sink() { finish(); }
++    uint64_t dropped() const { return ring_ ? ring_->dropped() : 0; }
++private:
++    Sink() {
++        const char* path = std::getenv("BASALT_QWEN4_SCHED_EVENTS");
++        const uint32_t m = parse_categories(std::getenv("BASALT_QWEN4_SCHED_CATEGORIES"));
++        if (path == nullptr || *path == 0 || m == 0) return;
++        f_ = std::fopen(path, "a");
++        if (f_ == nullptr) return;
++        owns_ = true;
++        start(m, 1u << 14);
++    }
++    Sink(std::FILE* f, uint32_t m, size_t ring) : f_(f) { start(m, ring); }
++    void start(uint32_t m, size_t ring) {
++        mask_ = m;
++        ring_.reset(new Ring(ring));
++        std::fprintf(f_, "{\"ev\":\"begin\",\"mask\":%u,\"ring\":%zu,\"clock\":\"CLOCK_MONOTONIC\"}\n", m, ring);
++        th_ = std::thread([this] {
++            while (!stop_.load(std::memory_order_acquire)) {
++                drain();
++                std::this_thread::sleep_for(std::chrono::milliseconds(5));
++            }
++        });
++    }
++    void drain() {
++        Event e;
++        while (ring_->pop(e)) {
++            const std::string line = format_event(e, mask_);
++            std::fputs(line.c_str(), f_);
++            std::fputc('\n', f_);
++        }
++        std::fflush(f_);
++    }
++    uint32_t mask_ = 0;
++    std::FILE* f_ = nullptr;
++    bool owns_ = false;
++    std::unique_ptr<Ring> ring_;
++    std::thread th_;
++    std::atomic<bool> stop_{false}, done_{false};
++};
++/// The sink the hooks write to: the environment's, unless a test installs its own (set_test_sink).
++inline Sink*& test_sink() {
++    static Sink* s = nullptr;
++    return s;
++}
++inline Sink& cur_sink() { return test_sink() != nullptr ? *test_sink() : Sink::get(); }
++inline bool on(Cat c) { return cur_sink().on(c); }
++inline bool any() { return cur_sink().mask() != 0; }
++// ---- per-thread accumulation: the decode loop runs on one thread; a window's sites add to `cur`, the window's scope emits it
++struct Thread {
++    Event cur;
++    int depth = 0;
++    uint64_t round = 0, next_iter = 0;
++    uint32_t window = 0;
++    bool in_round = false;
++    int32_t round_active[kMaxSeg] = {};
++    int n_round_active = 0;
++    int32_t round_sched[kMaxSeg] = {};
++    int n_round_sched = 0;
++    Event pend;   ///< state operations and synchronisations made outside a window: they join the next window's record
++};
++inline Thread& th() {
++    static thread_local Thread t;
++    return t;
++}
++inline std::atomic<int64_t>& prefill_pending() {
++    static std::atomic<int64_t> p{0};
++    return p;
++}
++/// The scheduler round (Runtime::batch_round): the active sequence ids. Windows run until round_end belong to it.
++inline void round_begin(const int32_t* active, int n) {
++    if (!any()) return;
++    Thread& t = th();
++    t.round = ++t.next_iter;
++    t.window = 0;
++    t.in_round = true;
++    t.n_round_active = n < kMaxSeg ? n : kMaxSeg;
++    for (int i = 0; i < t.n_round_active; ++i) t.round_active[i] = active[i];
++    t.n_round_sched = t.n_round_active;   // until round_scheduled says the plan kept fewer
++    for (int i = 0; i < t.n_round_sched; ++i) t.round_sched[i] = active[i];
++}
++/// The slots the round's plan scheduled, when that is fewer than the ready ones (the serial rule serves one ready slot).
++inline void round_scheduled(const int32_t* sched, int n) {
++    if (!any() || !th().in_round) return;
++    Thread& t = th();
++    t.n_round_sched = n < kMaxSeg ? n : kMaxSeg;
++    for (int i = 0; i < t.n_round_sched; ++i) t.round_sched[i] = sched[i];
++}
++inline void round_end() {
++    if (!any()) return;
++    th().in_round = false;
++}
++inline void note_prefill(int64_t tokens) {
++    if (on(kPrefill)) prefill_pending().fetch_add(tokens, std::memory_order_relaxed);
++}
++/// One window (a scheduler iteration's unit of target work). Constructed around the window's call, emits in its destructor (every return
++/// path). target_calls counts the verifier stage calls the window made (note_target_call).
++class Window {
++public:
++    explicit Window(bool batch) {
++        if (!any()) return;
++        Thread& t = th();
++        if (t.depth++ > 0) return;   // a nested scope folds into the outermost
++        live_ = true;
++        t.cur = Event();
++        t.cur.state_snapshot = t.pend.state_snapshot, t.cur.state_commit = t.pend.state_commit, t.cur.state_restore = t.pend.state_restore;
++        t.cur.n_sync = t.pend.n_sync;
++        for (int i = 0; i < t.pend.n_sync; ++i) t.cur.sync[i] = t.pend.sync[i];
++        t.pend.state_snapshot = t.pend.state_commit = t.pend.state_restore = t.pend.n_sync = 0;
++        t.cur.batch = batch;
++        t.cur.t_ns = now_ns();
++        if (t.in_round) {
++            t.cur.iter = t.round;
++            t.cur.window = t.window++;
++            t.cur.n_active = t.n_round_active;
++            for (int i = 0; i < t.n_round_active; ++i) t.cur.active[i] = t.round_active[i];
++            t.cur.n_sched = t.n_round_sched;
++            for (int i = 0; i < t.n_round_sched; ++i) t.cur.sched[i] = t.round_sched[i];
++        } else {
++            t.cur.iter = ++t.next_iter;   // no scheduler round: a solo request's own window is its iteration
++        }
++    }
++    ~Window() {
++        if (!any()) return;
++        Thread& t = th();
++        if (--t.depth > 0 || !live_) return;
++        t.cur.t_end_ns = now_ns();
++        t.cur.prefill_tokens = prefill_pending().exchange(0, std::memory_order_relaxed);
++        if (t.cur.n_active == 0) {   // no round told the active set: the serviced slots are what is known
++            t.cur.n_active = t.cur.n_seg;
++            for (int i = 0; i < t.cur.n_seg; ++i) t.cur.active[i] = t.cur.seg_slot[i];
++        }
++        if (t.cur.n_sched == 0) {
++            t.cur.n_sched = t.cur.n_seg;
++            for (int i = 0; i < t.cur.n_seg; ++i) t.cur.sched[i] = t.cur.seg_slot[i];
++        }
++        cur_sink().push(t.cur);
++    }
++    Window(const Window&) = delete;
++    Window& operator=(const Window&) = delete;
++private:
++    bool live_ = false;
++};
++inline bool in_window() { return any() && th().depth > 0; }
++inline void note_rows(const int* slots, const int* lens, int n) {
++    if (!in_window()) return;
++    Event& c = th().cur;
++    c.n_seg = n < kMaxSeg ? n : kMaxSeg;
++    c.packed_rows = 0;
++    for (int i = 0; i < c.n_seg; ++i) {
++        c.seg_slot[i] = slots[i];
++        c.seg_rows[i] = lens[i];
++        c.packed_rows += lens[i];
++    }
++}
++inline void note_graph(uint64_t key, GraphMode m) {
++    if (!in_window()) return;
++    th().cur.gkey = key;
++    th().cur.gmode = m;
++}
++inline void note_state(int snapshot, int commit, int restore = 0) {
++    if (!on(kState)) return;
++    Event& c = in_window() ? th().cur : th().pend;   // outside a window: counted for the next one
++    c.state_snapshot += snapshot;
++    c.state_commit += commit;
++    c.state_restore += restore;
++}
++inline void note_target_call() {
++    if (in_window()) ++th().cur.target_calls;
++}
++/// RAII around one host synchronisation: records the reason, the call site and the host time spent in it. Outside a window the record
++/// waits and joins the next window's (`pre`).
++class Sync {
++public:
++    Sync(Reason r, const char* site, bool enabled = true) {
++        if (!enabled || !on(kSync)) return;
++        live_ = true;
++        r_ = r;
++        site_ = site;
++        t0_ = now_ns();
++    }
++    ~Sync() {
++        if (!live_) return;
++        const bool in = in_window();
++        Event& c = in ? th().cur : th().pend;
++        if (c.n_sync < kMaxSync) c.sync[c.n_sync++] = SyncRec{r_, site_, now_ns() - t0_, !in};
++    }
++    Sync(const Sync&) = delete;
++    Sync& operator=(const Sync&) = delete;
++private:
++    bool live_ = false;
++    Reason r_ = Reason::other;
++    const char* site_ = "";
++    uint64_t t0_ = 0;
++};
++/// A kpath record: `body` is a JSON object tail without braces, e.g. "\"graph_key\":1,\"dm\":true".
++inline void kpath(const std::string& body) {
++    if (!on(kKpath)) return;
++    Event e;
++    e.kind = 1;
++    e.iter = th().next_iter;
++    std::snprintf(e.text, sizeof(e.text), "%s", ("\"t_ns\":" + std::to_string((unsigned long long) now_ns()) + "," + body).c_str());
++    cur_sink().push(e);
++}
++inline void expert_record(const std::string& body) {
++    if (!on(kExpert)) return;
++    Event e;
++    e.kind = 2;
++    e.iter = th().in_round ? th().round : th().next_iter;
++    std::snprintf(e.text, sizeof(e.text), "%s", body.c_str());
++    cur_sink().push(e);
++}
++}  // namespace basalt::core::sched
++/// A host synchronisation call (an expression returning its result) with its reason and site recorded; one load and a branch when off.
++#define BASALT_SCHED_SYNC(reason, site, call)                                                                                  \
++    ([&]() {                                                                                                                   \
++        ::basalt::core::sched::Sync basalt_sched_sync_(::basalt::core::sched::Reason::reason, site);                           \
++        return (call);                                                                                                         \
++    }())
+diff --git a/src/models/qwen4exp/decode/verify/batch_capture.cpp b/src/models/qwen4exp/decode/verify/batch_capture.cpp
+index 65d9ab17..87bf43e9 100644
+--- a/src/models/qwen4exp/decode/verify/batch_capture.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_capture.cpp
+@@ -1,4 +1,5 @@
+ #include "common.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "basalt/core/load_progress.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+@@ -20,7 +21,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
+     cudaGraphExec_t& ex = exec_bm_[key];
+     if (ex != nullptr) return true;
+     size_t free_before = 0, total_b = 0;
+-    cudaDeviceSynchronize();
++    BASALT_SCHED_SYNC(graph_capture, "batch_capture.cpp:capture_batch:device_sync", cudaDeviceSynchronize());
+     basalt::core::gpu_mem_info(&free_before, &total_b);
+     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
+     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
+@@ -58,6 +59,12 @@ bool Verifier::capture_batch(int R, std::string& err) {
+     }
+     size_t free_after = 0;
+     basalt::core::gpu_mem_info(&free_after, &total_b);
++    if (basalt::core::sched::on(basalt::core::sched::kKpath))
++        basalt::core::sched::kpath("\"path\":\"batch\",\"graph_key\":" + std::to_string((unsigned long long) key) + ",\"rows\":" + std::to_string(R) +
++                                   ",\"zero_doorbell\":" + (ar_on() ? "true" : "false") + ",\"device_planned_tail\":" + (dm_ != nullptr && batch_dm_ && R <= dm_rows_ ? "true" : "false") +
++                                   ",\"dm_rows\":" + std::to_string(dm_rows()) + ",\"pdl\":" + (pdl_try ? "true" : "false") +
++                                   ",\"layers_in_graph\":" + std::to_string((long long) (le_ - lb_)) + ",\"head_screened\":" + (head_screened_ ? "true" : "false") +
++                                   ",\"graph_mib\":" + std::to_string(free_before > free_after ? (double) (free_before - free_after) / 1048576.0 : 0.0));
+     basalt::log::info("basalt verify", "captured the batch window for %d rows (%.1f MiB)", R,
+                       free_before > free_after ? (double) (free_before - free_after) / 1048576.0 : 0.0);
+     return true;
+@@ -69,7 +76,7 @@ bool Verifier::instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::st
+     cudaGraphDestroy(graph);
+     if (ie != cudaSuccess) { ex = nullptr; err = std::string("verify: batch instantiate: ") + cudaGetErrorString(ie); return false; }
+     cudaGraphUpload(ex, cs_);
+-    cudaStreamSynchronize(cs_);
++    BASALT_SCHED_SYNC(graph_capture, "batch_capture.cpp:instantiate_batch:upload", cudaStreamSynchronize(cs_));
+     return true;
+ }
+ 
+diff --git a/src/models/qwen4exp/decode/verify/batch_execution.cpp b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+index 6a635571..3c9a8089 100644
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -1,4 +1,5 @@
+ #include "common.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "expert_plan.hpp"
+ #include "diagnostics.hpp"
+ #include "basalt/core/load_progress.hpp"
+@@ -57,6 +58,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
+             return false;
+         }
+     refresh_ar();
++    const bool sched_cold = exec_bm_[bkey(R)] == nullptr || commit_bm_[R] == nullptr;   // FOXFIRE scheduler events: this row count's first window captures
+     // a row count's graphs are captured by its first window, with room made for them first (they are never warmed)
+     if (graph_room && (exec_bm_[bkey(R)] == nullptr || commit_bm_[R] == nullptr) && !graph_room(kBatchGraphBytes, err)) {
+         // the cache cannot give more: a row count that has not run lately gives up its graphs instead
+@@ -65,6 +67,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
+     }
+     if (!capture_batch(R, err) || !capture_commit_batch(R, err)) return false;
+     bm_used_[R] = ++bm_tick_;
++    basalt::core::sched::note_graph(bkey(R), sched_cold ? basalt::core::sched::GraphMode::capture : basalt::core::sched::GraphMode::replay);
+     const Clock::time_point t0 = Clock::now();
+     const QsaShapes s = shapes_of(g);
+     const int64_t CB = 2 + max_t_;
+@@ -154,6 +157,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+     using namespace basalt::kernels;
+     const OnDevice on_device(device_);
+     const ModelGeometry& g = *g_;
++    basalt::core::sched::note_target_call();
+     if (gs_live_ && !gs_move(false, err)) return false;
+     gs_split_ = false;
+     if (!stage_batch(rows, lens, S, tokens, pos, err)) return false;
+@@ -179,6 +183,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+     volatile uint32_t* const flag = h_flag_;
+     const int64_t steps = ar_on() ? 0 : le_ - lb_;   // the zero-doorbell graph rings no layer
+     if (ar_on()) ar_handoff();
++    basalt::core::sched::Sync sched_ring(basalt::core::sched::Reason::doorbell, "batch_execution.cpp:run_slot_segs:layer_rings", steps > 0);   // only a graph that rings layers
+     for (int64_t k = 0; k < steps; ++k) {
+         const int64_t l = lb_ + k;
+         const uint32_t want = (uint32_t) (k + 1);
+@@ -236,7 +241,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+         ms_pool += ms_since(b);
+     }
+     progress_at("verify batch: waiting for the GPU to finish the window", R);
+-    const cudaError_t se = cudaStreamSynchronize(cs_);
++    const cudaError_t se = BASALT_SCHED_SYNC(window_result, "batch_execution.cpp:run_slot_segs:window_end", cudaStreamSynchronize(cs_));
+     const bool dm_ok = !dm || dm_end(err);
+     if (!window_intact(err) || !dm_ok) return false;
+     if (se != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(se); return false; }
+@@ -277,6 +282,7 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
+     order_after_commit();
+     const cudaError_t le = cudaGraphLaunch(commit_bm_[last_t_], cs_);
+     if (le != cudaSuccess) { err = std::string("verify: batch commit launch: ") + cudaGetErrorString(le); return false; }
++    basalt::core::sched::note_state(0, last_nseg_);   // one commit graph for the window's segments: `state_commit` counts segments committed
+     // (the PLE history the commit leaves is known from the tokens: it advances now, the graph runs beside the caller)
+     if (ple_stage())
+         for (int sg = 0, r0 = 0; sg < last_nseg_; r0 += last_seg_len_[sg], ++sg) {
+@@ -293,7 +299,7 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
+ 
+ bool Verifier::commit_slots_end(std::string& err) {
+     const OnDevice on_device(device_);
+-    const cudaError_t se = cudaStreamSynchronize(cs_);
++    const cudaError_t se = BASALT_SCHED_SYNC(state_commit, "batch_execution.cpp:commit_slots_end", cudaStreamSynchronize(cs_));
+     if (se != cudaSuccess) { err = std::string("verify: batch commit: ") + cudaGetErrorString(se); return false; }
+     ms_commit += ms_since(commit_t0_);
+     return next_ == nullptr || next_->commit_slots(commit_next_keep_.empty() ? nullptr : commit_next_keep_.data(), err);
+@@ -318,7 +324,7 @@ bool Verifier::sample_rows(int S, std::string& err) {
+                                        m_out_ + t, cs_);
+         any = true;
+     }
+-    if (any && cudaStreamSynchronize(cs_) != cudaSuccess) { err = "verify batch: the row sampling failed"; return false; }
++    if (any && BASALT_SCHED_SYNC(accept_readback, "batch_execution.cpp:sample_rows", cudaStreamSynchronize(cs_)) != cudaSuccess) { err = "verify batch: the row sampling failed"; return false; }
+     return true;
+ }
+ 
+diff --git a/src/models/qwen4exp/decode/verify/capture.cpp b/src/models/qwen4exp/decode/verify/capture.cpp
+index 8c41cb2a..667a9bed 100644
+--- a/src/models/qwen4exp/decode/verify/capture.cpp
++++ b/src/models/qwen4exp/decode/verify/capture.cpp
+@@ -1,4 +1,5 @@
+ #include "common.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "basalt/core/load_progress.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+ #include "basalt/kernels/pdl.hpp"
+@@ -75,8 +76,13 @@ bool Verifier::capture(int T, std::string& err) {
+         return false;
+     }
+     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
+-    const cudaError_t us = cudaStreamSynchronize(cs_);
+-    if (updated) return true;   // (a graph pointed at another session: no new capture to report)
++    const cudaError_t us = BASALT_SCHED_SYNC(graph_capture, "capture.cpp:capture:upload", cudaStreamSynchronize(cs_));
++    if (updated) return true;
++    if (basalt::core::sched::on(basalt::core::sched::kKpath))
++        basalt::core::sched::kpath("\"path\":\"solo\",\"graph_key\":" + std::to_string((unsigned long long) ((uint64_t) T | (ar_off_ ? (1ull << 63) : 0ull))) + ",\"rows\":" + std::to_string(T) +
++                                   ",\"zero_doorbell\":" + (ar_on() ? "true" : "false") + ",\"device_planned_tail\":" + (dm_ != nullptr ? "true" : "false") +
++                                   ",\"dm_rows\":" + std::to_string(dm_rows()) + ",\"pdl\":" + (pdl_try ? "true" : "false") + ",\"pdl_launches\":" + std::to_string(pdl_n) +
++                                   ",\"layers_in_graph\":" + std::to_string((long long) (le_ - lb_)) + ",\"head_screened\":" + (head_screened_ ? "true" : "false"));   // (a graph pointed at another session: no new capture to report)
+     if (pdl_try)
+         basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s), %ld programmatic "
+                              "dependent launches", T, cudaGetErrorString(ue), cudaGetErrorString(us), pdl_n);
+diff --git a/src/models/qwen4exp/decode/verify/commit.cpp b/src/models/qwen4exp/decode/verify/commit.cpp
+index 87c012ad..c4fd7053 100644
+--- a/src/models/qwen4exp/decode/verify/commit.cpp
++++ b/src/models/qwen4exp/decode/verify/commit.cpp
+@@ -1,4 +1,5 @@
+ #include "common.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "expert_plan.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+ #include "basalt/core/on_device.hpp"
+@@ -182,7 +183,7 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
+         if (gs_commit_pending_) {
+             const OnDevice on(gs_dev_);
+             gs_commit_pending_ = false;
+-            const cudaError_t pe = gs_commit_done_ != nullptr ? cudaEventSynchronize(gs_commit_done_) : cudaStreamSynchronize(dm_->ps);
++            const cudaError_t pe = BASALT_SCHED_SYNC(state_commit, "commit.cpp:commit:peer_prior", gs_commit_done_ != nullptr ? cudaEventSynchronize(gs_commit_done_) : cudaStreamSynchronize(dm_->ps));
+             if (pe != cudaSuccess) { err = std::string("verify: peer commit: ") + cudaGetErrorString(pe); return false; }
+         }
+         h_commit_[0] = n_keep;
+@@ -198,6 +199,7 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
+         const cudaError_t le = cudaGraphLaunch(commit_exec_, cm_);
+         decode_events().record(DecodeEvents::kCommitPost, cm_);
+         if (le != cudaSuccess) { err = std::string("verify: commit launch: ") + cudaGetErrorString(le); return false; }
++        basalt::core::sched::note_state(0, 1);
+         if (gs_split_ && gs_live_) {   // the peer's heads, on its stream behind its window
+             const OnDevice on(gs_dev_);
+             gs_ca_.n_keep = h_commit_;
+@@ -208,11 +210,11 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
+         // next written after the next window's results are read, i.e. after this graph has run.  Everything else waits
+         // on commit_done_ (wait_commit).
+         if (!g_commit_async || next_ != nullptr) {
+-            const cudaError_t se = cudaStreamSynchronize(cm_);
++            const cudaError_t se = BASALT_SCHED_SYNC(state_commit, "commit.cpp:commit:inline_commit", cudaStreamSynchronize(cm_));
+             if (se != cudaSuccess) { err = std::string("verify: commit: ") + cudaGetErrorString(se); return false; }
+             if (gs_split_ && gs_live_) {
+                 const OnDevice on(gs_dev_);
+-                const cudaError_t pe = cudaStreamSynchronize(dm_->ps);
++                const cudaError_t pe = BASALT_SCHED_SYNC(state_commit, "commit.cpp:commit:peer_inline", cudaStreamSynchronize(dm_->ps));
+                 if (pe != cudaSuccess) { err = std::string("verify: peer commit: ") + cudaGetErrorString(pe); return false; }
+             }
+         } else {
+@@ -253,13 +255,13 @@ bool Verifier::wait_commit(std::string& err) {
+         const OnDevice on_device(device_);
+         apply_lazy();
+         commit_pending_ = false;
+-        const cudaError_t se = cudaEventSynchronize(commit_done_);
++        const cudaError_t se = BASALT_SCHED_SYNC(state_commit, "commit.cpp:wait_commit:commit_done", cudaEventSynchronize(commit_done_));
+         if (se != cudaSuccess) { err = std::string("verify: commit: ") + cudaGetErrorString(se); return false; }
+     }
+     if (gs_commit_pending_) {
+         const OnDevice on(gs_dev_);
+         gs_commit_pending_ = false;
+-        const cudaError_t pe = gs_commit_done_ != nullptr ? cudaEventSynchronize(gs_commit_done_) : cudaStreamSynchronize(dm_->ps);
++        const cudaError_t pe = BASALT_SCHED_SYNC(state_commit, "commit.cpp:wait_commit:peer", gs_commit_done_ != nullptr ? cudaEventSynchronize(gs_commit_done_) : cudaStreamSynchronize(dm_->ps));
+         if (pe != cudaSuccess) { err = std::string("verify: peer commit: ") + cudaGetErrorString(pe); return false; }
+     }
+     if (gs_live_ && !gs_move(false, err)) return false;
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 5f95a04d..43cbe784 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -1,4 +1,5 @@
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "common.hpp"
+ #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+ #include "expert_plan.hpp"
+@@ -110,7 +111,10 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+     SessionState& ss = *ss_;
+     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
+     refresh_ar();
++    const bool sched_cold = (ar_off_ ? exec_nr_[T] : exec_[T]) == nullptr || (ar_off_ ? stale_nr_[T] : stale_[T]);   // FOXFIRE scheduler events
+     if (!capture(T, err) || !capture_commit(err)) return false;
++    basalt::core::sched::note_target_call();
++    basalt::core::sched::note_graph((uint64_t) T | (ar_off_ ? (1ull << 63) : 0ull), sched_cold ? basalt::core::sched::GraphMode::capture : basalt::core::sched::GraphMode::replay);
+     DecodeGaps& gm = decode_gaps();
+     gm.mark(11);
+     const Clock::time_point t0 = Clock::now();
+@@ -237,6 +241,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+ 
+ // The host's side of the window: each layer's ring, served as the GPU reaches it.
+ bool Verifier::run_serve(PoolMultiFn pool, void* user, std::string& err) {
++    basalt::core::sched::Sync sched_ring(basalt::core::sched::Reason::doorbell, "execution.cpp:run_serve:layer_rings", !ar_on());   // the host serves each layer's ring
+     for (;;) {
+         const int r = serve_poll(pool, user, err);
+         if (r != 0) return r > 0;
+@@ -394,7 +399,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+     // then releases every verifier's GPU waits (release_live_verifiers) before it ends the engine, so no spin kernel
+     // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
+     // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
+-    const cudaError_t se = cudaStreamSynchronize(cs_);
++    const cudaError_t se = BASALT_SCHED_SYNC(window_result, "execution.cpp:run_serve:window_end", cudaStreamSynchronize(cs_));
+     gm.mark(-1);
+     const bool dm_ok = dm_end(err);
+     if (!window_intact(err) || !dm_ok) return false;
+@@ -439,7 +444,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+             return false;
+         sample_tokens_probe(head_logits_, T, (int) n_vocab_, hist_d_, hist_len_, sp, m_out_, probe ? m_q_ : nullptr,
+                             probe ? T - 1 : 0, probe ? m_qp_ : nullptr, cs_);
+-        if (cudaStreamSynchronize(cs_) != cudaSuccess) {   // m_out_ is the mapped h_out_: synced, it is readable
++        if (BASALT_SCHED_SYNC(accept_readback, "execution.cpp:run_end:head_sampling", cudaStreamSynchronize(cs_)) != cudaSuccess) {   // m_out_ is the mapped h_out_: synced, it is readable
+             err = "verify: the head sampling failed";
+             return false;
+         }
+diff --git a/src/models/qwen4exp/decode/verify/pipeline.cpp b/src/models/qwen4exp/decode/verify/pipeline.cpp
+index 23046a59..1ad56593 100644
+--- a/src/models/qwen4exp/decode/verify/pipeline.cpp
++++ b/src/models/qwen4exp/decode/verify/pipeline.cpp
+@@ -1,4 +1,5 @@
+ #include "common.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+ #include "basalt/core/on_device.hpp"
+ #include "basalt/platform/compiler.hpp"
+@@ -43,6 +44,7 @@ bool Verifier::pl_save(std::string& err) {
+         err = "verify: the pair's state snapshot";
+         return false;
+     }
++    basalt::core::sched::note_state(1, 0);
+     snap_pos0_ = last_pos0_;
+     snap_ple_[0] = ss.ple_prev[0];
+     snap_ple_[1] = ss.ple_prev[1];
+@@ -66,7 +68,8 @@ bool Verifier::pl_restore(std::string& err) {
+         return false;
+     }
+     if (!pl_qsa_copy(false, err)) return false;
+-    const cudaError_t se = cudaStreamSynchronize(cs_);
++    basalt::core::sched::note_state(0, 0, 1);
++    const cudaError_t se = BASALT_SCHED_SYNC(state_commit, "pipeline.cpp:pl_restore", cudaStreamSynchronize(cs_));
+     if (se != cudaSuccess) { err = std::string("verify: the pair's state restore: ") + cudaGetErrorString(se); return false; }
+     ss.ple_prev[0] = snap_ple_[0];
+     ss.ple_prev[1] = snap_ple_[1];
+diff --git a/src/models/qwen4exp/decode/verify/sampling.cpp b/src/models/qwen4exp/decode/verify/sampling.cpp
+index a235d5bc..d9f81147 100644
+--- a/src/models/qwen4exp/decode/verify/sampling.cpp
++++ b/src/models/qwen4exp/decode/verify/sampling.cpp
+@@ -1,4 +1,5 @@
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "common.hpp"
+ #include "expert_plan.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+@@ -133,7 +134,7 @@ bool Verifier::resample_row(int t, int64_t pos0, const std::vector<float>& bias,
+     sp.logit_bias = row_bias_device_;
+     basalt::kernels::sample_tokens(head_logits_ + (size_t) t * (size_t) n_vocab_, 1, (int) n_vocab_, hist, hist_n, sp,
+                   m_out_, cs_);
+-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = "resample_row: the sampling failed"; return false; }
++    if (BASALT_SCHED_SYNC(accept_readback, "sampling.cpp:resample_row", cudaStreamSynchronize(cs_)) != cudaSuccess) { err = "resample_row: the sampling failed"; return false; }
+     token = ((volatile int32_t*) h_out_)[0];
+     return true;
+ }
+@@ -165,7 +166,7 @@ bool Verifier::copy_logits(int t, float* host) const {
+     if (next_ != nullptr) return next_->copy_logits(t, host);   // a layer split: the head is on the last stage
+     if (head_logits_ == nullptr || host == nullptr || t < 0 || n_vocab_ <= 0) return false;
+     const OnDevice on_device(device_);
+-    if (head_screened_ && (!head_exact_again() || cudaStreamSynchronize(cs_) != cudaSuccess)) return false;
++    if (head_screened_ && (!head_exact_again() || BASALT_SCHED_SYNC(accept_readback, "sampling.cpp:copy_logits", cudaStreamSynchronize(cs_)) != cudaSuccess)) return false;
+     return basalt::core::device_copy(host, head_logits_ + (size_t) t * (size_t) n_vocab_, (size_t) n_vocab_ * sizeof(float),
+                       cudaMemcpyDeviceToHost) == cudaSuccess;
+ }
+diff --git a/src/models/qwen4exp/serve/batch.cpp b/src/models/qwen4exp/serve/batch.cpp
+index 3cd5acf4..877da201 100644
+--- a/src/models/qwen4exp/serve/batch.cpp
++++ b/src/models/qwen4exp/serve/batch.cpp
+@@ -1,6 +1,7 @@
+ // src/models/qwen4exp/serve/batch.cpp - the batch slots' rounds on Flash-Next: the shared rounds (batch_round.cpp) over
+ // the slots' sessions (slot_session.cpp), with the elastic KV and the adaptive tier between rounds.
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "qfn_session.hpp"
+ 
+@@ -99,6 +100,7 @@ bool QfnEngine::round_begin(int running, std::string& e) {
+ // commit lands first; each row's pick goes to win_out.
+ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeRequest* reqs, int n, std::string& e) {
+     constexpr int MR = basalt::kernels::kVerifyMaxT;
++    basalt::core::sched::Window sched_win(true);   // FOXFIRE scheduler events: this target invocation (the settle of the last commit is in it)
+     solo_leave(e);
+     if (!commit_settle(e)) return false;
+     int slots[MR] = {}, lens[MR] = {};
+@@ -150,6 +152,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
+     drive.d.experts = 0;
+     drive.d.failed = false;
+     const Clock::time_point w0 = Clock::now();
++    basalt::core::sched::note_rows(slots, lens, n);
+     if (!ver.run_slot_segs(slots, lens, n, tok, pos, win_pool_fn, win_pool_user, win_out, e) || drive.d.failed) {
+         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
+         return false;
+diff --git a/src/models/qwen4exp/serve/qfn_solo.cpp b/src/models/qwen4exp/serve/qfn_solo.cpp
+index bf04f47a..fe79af08 100644
+--- a/src/models/qwen4exp/serve/qfn_solo.cpp
++++ b/src/models/qwen4exp/serve/qfn_solo.cpp
+@@ -2,6 +2,7 @@
+ // one conversation's windows run on the verifier's solo path, its kept rows commit at once, and the draft layer drafts from
+ // the window's rows, all behind the same session hooks as a slot.
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "qfn_session.hpp"
+@@ -113,9 +114,14 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
+     drive.d.layers = 0;
+     drive.d.experts = 0;
+     drive.d.failed = false;
+-    if (!ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e) || drive.d.failed) {
+-        if (drive.d.failed && drive.d.fail) e = drive.d.fail;
+-        return {Status::Error, e};
++    {
++        basalt::core::sched::Window sched_win(false);   // FOXFIRE scheduler events: the solo window is one target invocation
++        const int sched_slot = b, sched_rows = r.n_tokens;
++        basalt::core::sched::note_rows(&sched_slot, &sched_rows, 1);
++        if (!ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e) || drive.d.failed) {
++            if (drive.d.failed && drive.d.fail) e = drive.d.fail;
++            return {Status::Error, e};
++        }
+     }
+     solo_T_ = r.n_tokens;
+     solo_pos_ = r.pos;
+diff --git a/src/program/serve/batch_round.cpp b/src/program/serve/batch_round.cpp
+index 3e9e8200..ac08ac67 100644
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -2,6 +2,7 @@
+ // window, the rows the windows share, the groups that run as one batch through the model's sessions, then each slot's
+ // accepted drafts, grammar, logprobs, tokens out and next drafts.
+ #include "batch_plan.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "logprobs.hpp"
+ #include "state.hpp"
+ 
+@@ -592,7 +593,7 @@ bool Runtime::batch_round() {
+         gap_between_ms += std::chrono::duration<double, std::milli>(Clock::now() - round_end_).count();
+     struct RoundOut {
+         Runtime& rt;
+-        ~RoundOut() { rt.round_end_ = Clock::now(); }   // the round ends on the way out, at any return point
++        ~RoundOut() { rt.round_end_ = Clock::now(); basalt::core::sched::round_end(); }   // the round ends on the way out, at any return point
+     } const round_out{*this};
+     const auto failed = [&](const std::string& m) {
+         std::printf("ERR %s\n", m.c_str());
+@@ -816,6 +817,9 @@ bool Runtime::batch_round() {
+     // a model that measures its rounds serves one ready slot while the others wait where that measured more tokens a ms: the
+     // slot served last keeps its turn while it runs (its solo windows stay bound), else the one that started first
+     const int n_ready = (int) act.size();
++    if (basalt::core::sched::any()) {   // FOXFIRE scheduler events: the ready slots are the round's active set
++        basalt::core::sched::round_begin(act.data(), n_ready);
++    }
+     const bool serial_measured = n_ready >= 2 && !any_reading && slot_session(act[0]).measured_rounds() &&
+                                  slot_session(act[0]).batch_rows() > 0;
+     if (serial_measured && !serial_policy.batch(n_ready)) {
+@@ -831,6 +835,7 @@ bool Runtime::batch_round() {
+             if (b != one) bs[(size_t) b].gap_armed = false;   // a wait for its turn is not a judged gap
+         act.assign(1, one);
+         serial_b_ = one;
++        if (basalt::core::sched::any()) basalt::core::sched::round_scheduled(act.data(), 1);
+     }
+     lone_round = act.size() == 1;
+     const auto all_act_pipe_ok = [&] {
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index 347a02b1..137d8468 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -1,5 +1,6 @@
+ // src/program/serve/session_engine.cpp - the shared server over a model's ModelSession: one token per window.
+ #include "basalt/core/gpu_mem_info.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "session_engine.hpp"
+ 
+ #include "batch_plan.hpp"
+@@ -1513,6 +1514,7 @@ Flow SessionRequest::read_to(int64_t to) {
+                 pr.next_n = gs.next_n;
+             }
+             const int64_t base = at;
++            basalt::core::sched::note_prefill(end - at);   // FOXFIRE scheduler events: prompt tokens read, attributed to the next window
+             pr.progress = [this, base](int k) {
+                 runtime_.pp_reached = std::max(runtime_.pp_reached, base + k);
+                 progress_line("PP", base + k);
+diff --git a/tests/models/qwen4exp/sched_events_test.cpp b/tests/models/qwen4exp/sched_events_test.cpp
+new file mode 100644
+index 00000000..c727b850
+--- /dev/null
++++ b/tests/models/qwen4exp/sched_events_test.cpp
+@@ -0,0 +1,142 @@
++// tests/models/qwen4exp/sched_events_test.cpp - the scheduler event format, ring, category masks and the off state (host only).
++// The record layout is golden: tools/wildfire/sched_events.py parses it.
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++using namespace basalt::core::sched;
++static int failures = 0;
++static void check(bool ok, const char* what) {
++    std::printf("%s   %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) ++failures;
++}
++static std::string slurp(std::FILE* f) {
++    std::fflush(f);
++    std::rewind(f);
++    std::string s;
++    char b[4096];
++    size_t n;
++    while ((n = std::fread(b, 1, sizeof b, f)) > 0) s.append(b, n);
++    return s;
++}
++static Event sample() {
++    Event e;
++    e.iter = 7, e.window = 1, e.batch = true, e.t_ns = 1000, e.t_end_ns = 2500;
++    e.n_active = 3, e.active[0] = 0, e.active[1] = 1, e.active[2] = 2;
++    e.n_sched = 3, e.sched[0] = 0, e.sched[1] = 1, e.sched[2] = 2;
++    e.n_seg = 2, e.seg_slot[0] = 0, e.seg_slot[1] = 2, e.seg_rows[0] = 3, e.seg_rows[1] = 1, e.packed_rows = 4, e.target_calls = 1;
++    e.prefill_tokens = 256, e.gmode = GraphMode::replay, e.gkey = 4ull << 32, e.state_snapshot = 0, e.state_commit = 1, e.state_restore = 0, e.target_calls = 1;
++    e.n_sync = 1, e.sync[0] = SyncRec{Reason::window_result, "batch_execution.cpp:run_slot_segs", 900};
++    return e;
++}
++int main() {
++    // categories: independent bits, unknown names counted, empty means nothing
++    int unk = 0;
++    check(parse_categories("iter,rows", &unk) == (kIter | kRows) && unk == 0, "iter,rows -> two bits");
++    check(parse_categories("sync, kpath ,bogus", &unk) == (kSync | kKpath) && unk == 1, "spaces trimmed, unknown counted");
++    check(parse_categories("") == 0 && parse_categories(nullptr) == 0, "empty and null select nothing");
++    check(parse_categories("iter,rows,graph,state,prefill,sync,kpath,expert") == 255u, "all eight categories");
++    // format golden
++    const Event e = sample();
++    check(format_event(e, 255u) ==
++              "{\"ev\":\"iter\",\"iter\":7,\"window\":1,\"path\":\"batch\",\"t_ns\":1000,\"t_end_ns\":2500,\"active\":[0,1,2],\"active_count\":3,"
++              "\"scheduled\":[0,1,2],\"serviced\":[0,2],\"rows\":{\"0\":3,\"2\":1},\"packed_rows\":4,\"target_calls\":1,\"graph\":true,\"graph_key\":17179869184,"
++              "\"graph_mode\":\"replay\",\"state_snapshot\":0,\"state_commit\":1,\"state_restore\":0,\"prefill_tokens\":256,"
++              "\"sync\":[{\"reason\":\"window_result\",\"site\":\"batch_execution.cpp:run_slot_segs\",\"ns\":900}]}",
++          "the full record, golden");
++    check(format_event(e, kRows) ==
++              "{\"ev\":\"iter\",\"iter\":7,\"window\":1,\"path\":\"batch\",\"scheduled\":[0,1,2],\"serviced\":[0,2],\"rows\":{\"0\":3,\"2\":1},\"packed_rows\":4,\"target_calls\":1}",
++          "a rows-only mask drops every other category's fields");
++    check(format_event(e, kIter).find("sync") == std::string::npos && format_event(e, kIter).find("rows") == std::string::npos, "iter-only mask");
++    // ring: wrap and drop
++    {
++        Ring r(4);
++        Event x;
++        int pushed = 0, popped = 0;
++        for (int i = 0; i < 4; ++i) { x.iter = (uint64_t) i; pushed += r.push(x) ? 1 : 0; }
++        check(pushed == 4 && !r.push(x) && r.dropped() == 1, "a full ring drops and counts");
++        bool order = true;
++        Event y;
++        for (int i = 0; i < 4; ++i) { if (!r.pop(y) || y.iter != (uint64_t) i) order = false; ++popped; }
++        check(order && popped == 4 && !r.pop(y), "FIFO order, empty after the drain");
++        for (int round = 0; round < 10; ++round) {   // wrap many times
++            for (int i = 0; i < 3; ++i) { x.iter = (uint64_t) (100 + round * 3 + i); r.push(x); }
++            for (int i = 0; i < 3; ++i) { if (!r.pop(y) || y.iter != (uint64_t) (100 + round * 3 + i)) order = false; }
++        }
++        check(order && r.dropped() == 1, "wraps ten times without loss");
++    }
++    // off state: the environment's sink (variables unset in this test) writes nothing and the hooks are inert
++    check(!any() && !on(kIter) && cur_sink().dropped() == 0, "unset environment: no category on");
++    {
++        round_begin(nullptr, 0);
++        Window w(true);
++        int s[1] = {0}, l[1] = {1};
++        note_rows(s, l, 1);
++        note_graph(1, GraphMode::replay);
++        { Sync sy(Reason::window_result, "x"); }
++        note_prefill(10);
++        check(!in_window() && prefill_pending().load() == 0, "hooks do nothing when off");
++        round_end();
++    }
++    // on: a test sink with a mask, a window through the hooks, the file content
++    {
++        std::FILE* f = std::tmpfile();
++        auto sink = Sink::for_test(f, kIter | kRows | kGraph | kSync | kPrefill | kState | kKpath, 64);
++        test_sink() = sink.get();
++        int act[3] = {0, 1, 2};
++        round_begin(act, 3);
++        int one[1] = {1};
++        round_scheduled(one, 1);
++        note_prefill(64);
++        {
++            Window w(true);
++            int s[2] = {0, 2}, l[2] = {3, 1};
++            note_rows(s, l, 2);
++            note_graph(8, GraphMode::capture);
++            note_state(1, 1, 1);
++            note_target_call();
++            { Sync sy(Reason::graph_capture, "capture"); }
++        }
++        { Sync pre(Reason::state_commit, "between"); note_state(0, 2); }   // between windows: joins the next one
++        { Window w(false); int s[1] = {1}, l[1] = {2}; note_rows(s, l, 1); note_graph(2, GraphMode::replay); }
++        round_end();
++        check(true, "round ended");
++        kpath("\"graph_key\":8,\"dm\":true");
++        { Window w(false); int s[1] = {1}, l[1] = {1}; note_rows(s, l, 1); }   // no round: its own iteration, active = serviced
++        test_sink() = nullptr;
++        sink->finish();
++        const std::string out = slurp(f);
++        check(out.find("{\"ev\":\"begin\"") == 0, "the stream opens with a begin record");
++        check(out.find("\"iter\":1,\"window\":0,\"path\":\"batch\"") != std::string::npos && out.find("\"iter\":1,\"window\":1,\"path\":\"solo\"") != std::string::npos,
++              "two windows of one round share iter, windows 0 and 1");
++        check(out.find("\"active\":[0,1,2],\"active_count\":3") != std::string::npos, "the round's active set is on its windows");
++        check(out.find("\"scheduled\":[1],\"serviced\":[0,2]") != std::string::npos, "scheduled (the plan) differs from serviced (the window)");
++        check(out.find("\"graph_mode\":\"capture\"") != std::string::npos && out.find("\"graph_mode\":\"replay\"") != std::string::npos, "capture and replay both named");
++        check(out.find("\"prefill_tokens\":64") != std::string::npos, "prefill tokens attach to the next window");
++        check(out.find("\"state_snapshot\":1,\"state_commit\":1,\"state_restore\":1") != std::string::npos && out.find("\"target_calls\":1") != std::string::npos, "state ops and target calls counted");
++        int rv = BASALT_SCHED_SYNC(other, "t", 5);
++        check(rv == 5, "the sync macro returns the call's value");
++        check(out.find("\"state_commit\":2") != std::string::npos && out.find("\"site\":\"between\",\"ns\":") != std::string::npos && out.find(",\"pre\":true}") != std::string::npos, "between-window state ops and syncs join the next window, marked pre");
++        check(out.find("\"reason\":\"graph_capture\"") != std::string::npos, "the sync reason is recorded");
++        check(out.find("{\"ev\":\"kpath\",\"iter\":1,\"t_ns\":") != std::string::npos || out.find("{\"ev\":\"kpath\"") != std::string::npos, "the kpath record");
++        check(out.find("\"iter\":2,\"window\":0,\"path\":\"solo\"") != std::string::npos && out.find("\"active\":[1],\"active_count\":1") != std::string::npos,
++              "a window outside a round is its own iteration with active = serviced");
++        check(out.find("{\"ev\":\"end\",\"dropped\":0") != std::string::npos, "closing record, nothing dropped");
++        std::fclose(f);
++    }
++    // overflow through the hooks is counted, never blocking
++    {
++        std::FILE* f = std::tmpfile();
++        auto sink = Sink::for_test(f, kIter, 2);
++        test_sink() = sink.get();
++        for (int i = 0; i < 2000; ++i) { Window w(false); }
++        test_sink() = nullptr;
++        sink->finish();
++        const std::string out = slurp(f);
++        check(out.find("{\"ev\":\"end\",\"dropped\":0") == std::string::npos, "2000 windows into a 2-slot ring: drops are reported");
++        std::fclose(f);
++    }
++    std::printf("%s\n", failures == 0 ? "ALL OK" : "FAILURES");
++    return failures == 0 ? 0 : 1;
++}

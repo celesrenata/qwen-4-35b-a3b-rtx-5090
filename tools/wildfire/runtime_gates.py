@@ -22,6 +22,7 @@ import sys
 
 PASS, FAIL, INCONCLUSIVE, NOT_APPLICABLE = "pass", "fail", "inconclusive", "not_applicable"
 GATES = ("engine-log-lines", "proposal-log-in-serve", "no-pool-residency", "server-done-line", "ctx-allocation", "nsys-overhead")
+CAMPAIGN_H_GATES = ("expert-residency-lines",)   # only the cells of RESIDENCY_LINES_CELL_PREFIXES; the frozen Campaign G plans have none of them
 MIN_WINDOWS = 3
 CTX_PROOF_FRACTION = 0.85          # a request this close to the configured context proves the allocation; less proves only a lower bound
 CTX_REQUIRED_FROM = 65536          # below this the allocation is not the risk (16K and 8K contexts ran in Campaign F); the gate is reported, not required
@@ -30,6 +31,10 @@ ALLOC_FAIL_RE = re.compile(r"out of memory|cudaErrorMemoryAllocation|CUDA_ERROR_
 # a failed gate of this kind invalidates the accounting of every later plan of the window (same server, same done-line parser): the window ends.
 STOP_WINDOW_GATES = ("server-done-line",)
 NO_POOL_CELL_PREFIXES = ("g02-dump",)
+# FOXFIRE Stage C: cells that need the verifier's profile-filled VRAM expert tier (the captured first-draft cell) prove it from the engine log, not from --no-pool's message
+RESIDENCY_LINES_CELL_PREFIXES = ("h03-first-draft",)
+# a cell that runs the verifier (a dflash2 or mtp drafter with spec >= 2 under --serve) cannot carry these flags: token_path.cpp leaves the device residency table null
+VERIFIER_INCOMPATIBLE_FLAGS = ("--no-capture", "--no-pool")
 
 
 def _g(gate: str, result: str, reasons: list[str], **facts) -> dict:
@@ -75,6 +80,33 @@ def gate_no_pool_residency(repr_doc: dict | None) -> dict:
     return _g("no-pool-residency", FAIL, ["no `every expert is resident` line: the --no-pool cell did not run with every expert resident"])
 
 
+def check_diagnostic_flags(argv: list[str]) -> list[str]:
+    """Problems with a server command's diagnostic flags (static, no artifact). `--no-capture` without `--no-pool` is refused by the engine (generate/token_path.cpp: the
+    routed experts would silently contribute nothing); either flag with a drafter runs the verifier without its VRAM expert tier (the tier's table is filled only
+    when graphs are captured with the pool on), and the engine stops with a message that blames VRAM. The relationship is kept: a cell may use --no-capture only with
+    --no-pool and only without a drafter."""
+    a = [str(x) for x in argv]
+    why = []
+    if "--no-capture" in a and "--no-pool" not in a:
+        why.append("--no-capture without --no-pool: the engine refuses it (no CPU expert pool hook in the uncaptured token path)")
+    drafter = _flag(a, "--drafter")
+    spec = _flag(a, "--spec")
+    uses_verifier = drafter in ("dflash2", "mtp") and not (spec is not None and spec.isdigit() and int(spec) < 2)
+    bad = [f for f in VERIFIER_INCOMPATIBLE_FLAGS if f in a]
+    if uses_verifier and bad:
+        why.append(f"{' and '.join(bad)} with --drafter {drafter}: the verifier needs the profile-filled VRAM expert tier, which these flags leave null "
+                   "(the engine then stops with `verify: needs the profile-filled VRAM expert tier`, whatever --expert-cache says)")
+    return why
+def gate_expert_residency_lines(engine_log: str | None) -> dict:
+    """The corrected first-draft cell's residency proof from the engine log: `expert cache N slots`, `pre-filled N of N slots from the profile`, `100% VRAM resident`,
+    the fill equal to the cache, and no `verify: needs the profile-filled VRAM expert tier` line."""
+    if engine_log is None:
+        return _g("expert-residency-lines", INCONCLUSIVE, ["the engine log is absent"])
+    import dflash2_vram_budget as vb                      # sibling module (same directory)
+    r = vb.residency_check(engine_log)
+    if vb.ERR_RE.search(engine_log):
+        return _g("expert-residency-lines", FAIL, ["the engine refused the verifier: no profile-filled VRAM expert tier"], **r["facts"])
+    return _g("expert-residency-lines", PASS if r["pass"] else FAIL, [f"missing or unequal: {w}" for w in r["missing_or_unequal"]], **r["facts"])
 def gate_server_done_line(doc: dict | None) -> dict:
     if doc is None:
         return _g("server-done-line", INCONCLUSIVE, ["no report: the server accounting was not produced"])
@@ -164,6 +196,13 @@ def plan_gates(spec: dict, run_root: str) -> list[dict]:
             out += [{**gate_engine_log_lines(doc), **tag}, {**gate_proposal_log(doc), **tag}]
             if c["id"].startswith(NO_POOL_CELL_PREFIXES):
                 out.append({**gate_no_pool_residency(doc), **tag})
+            if c["id"].startswith(RESIDENCY_LINES_CELL_PREFIXES):
+                log = (doc or {}).get("facts", {}).get("engine_log")
+                try:
+                    text = pathlib.Path(_sub(log, run_root)).read_text(errors="replace") if log else None
+                except OSError:
+                    text = None
+                out.append({**gate_expert_residency_lines(text), **tag})
         elif "agent_load.py" in names:
             d = _flag(w, "--out")
             out.append({**gate_server_done_line(_load(pathlib.Path(_sub(d, run_root)) / "report.json") if d else None), **tag})

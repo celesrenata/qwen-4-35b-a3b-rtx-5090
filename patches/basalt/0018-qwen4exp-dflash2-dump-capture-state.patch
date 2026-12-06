@@ -1,0 +1,62 @@
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2_dump.hpp b/include/basalt/models/qwen4exp/decode/dflash2_dump.hpp
+index 5b2afea5..95044c23 100644
+--- a/include/basalt/models/qwen4exp/decode/dflash2_dump.hpp
++++ b/include/basalt/models/qwen4exp/decode/dflash2_dump.hpp
+@@ -4,7 +4,9 @@
+ // Unset: nothing is allocated, copied or synchronised. Set: every tap row committed for session 0 is copied to the host (rows are kept for the
+ // drafter's window), and for the first n draft() calls of session 0 the drafter's intermediates are copied after each stage, with a stream
+ // synchronisation per copy, so the run is slow and must not be captured: a call made while the stream is capturing a graph is skipped and
+-// said so (run the cell with --no-capture). Files per call: <dir>/call-<k>/{meta.json, taps_engine.npy, stages_engine/<stage>.npy}; the
++// said so. FOXFIRE: the capture state is judged per call, so the dump runs in a normal (captured) serve run: the verifier needs its VRAM expert tier,
++// which --no-capture and --no-pool remove (token_path.cpp), so a cell that dumps must not use them. Every call, taken or skipped, is one line in
++// <dir>/dump-status.jsonl with its reason. Files per call: <dir>/call-<k>/{meta.json, taps_engine.npy, stages_engine/<stage>.npy}; the
+ // stage names are the oracle's (dflash2_oracle.stage_names). Not captured: fc_out, hidden_norm_out (the context is projected at commit,
+ // not at draft), the top-k stages (the head's candidate buffer layout is internal), and the hyper-connection streams, so the stream-mean
+ // feature definition cannot be replayed from this dump.
+@@ -35,6 +37,7 @@ public:
+         cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
+         if (cudaStreamIsCapturing(s, &st) == cudaSuccess && st != cudaStreamCaptureStatusNone) {
+             warn_capture();
++            status("tap_rows_skipped", "stream_capturing", pos);
+             return;
+         }
+         std::vector<float> h((size_t) n * (size_t) K);
+@@ -53,8 +56,10 @@ public:
+         cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
+         if (cudaStreamIsCapturing(s, &st) == cudaSuccess && st != cudaStreamCaptureStatusNone) {
+             warn_capture();
++            status("call_skipped", "stream_capturing", calls_);
+             return false;
+         }
++        status("call_started", "ok", calls_);
+         call_dir_ = dir_ + "/call-" + std::to_string(calls_);
+         ::mkdir(dir_.c_str(), 0755);
+         ::mkdir(call_dir_.c_str(), 0755);
+@@ -99,10 +104,18 @@ public:
+             std::fwrite(j.data(), 1, j.size(), f);
+             std::fclose(f);
+         }
++        status("call_written", "ok", calls_);
+         ++calls_;
+         active_ = false;
+     }
+ private:
++    void status(const char* what, const char* why, int64_t at) {
++        if (!on()) return;
++        if (std::FILE* f = std::fopen((dir_ + "/dump-status.jsonl").c_str(), "a")) {
++            std::fprintf(f, "{\"event\":\"%s\",\"reason\":\"%s\",\"at\":%lld,\"calls_done\":%d}\n", what, why, (long long) at, calls_);
++            std::fclose(f);
++        }
++    }
+     Dflash2Dump() {
+         if (const char* d = std::getenv("BASALT_QWEN4_DFLASH2_DUMP"); d != nullptr && *d != 0) dir_ = d;
+         if (const char* n = std::getenv("BASALT_QWEN4_DFLASH2_DUMP_DRAFTS"); n != nullptr && *n != 0) max_calls_ = std::max(1, std::atoi(n));
+@@ -111,7 +124,7 @@ private:
+     void warn_capture() {
+         if (warned_) return;
+         warned_ = true;
+-        std::fprintf(stderr, "basalt dflash2 dump: the stream is capturing a graph; nothing is dumped (run with --no-capture)\n");
++        std::fprintf(stderr, "basalt dflash2 dump: the stream is capturing a graph; this call is not dumped (see dump-status.jsonl)\n");
+     }
+     std::string dir_, call_dir_;
+     int max_calls_ = 4, calls_ = 0;

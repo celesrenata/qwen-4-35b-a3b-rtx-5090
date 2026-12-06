@@ -1,0 +1,365 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6dae37ba..fcbea1b0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -243,6 +243,11 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_dflash2_reasons_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(qwen4exp_dflash2_reasons_test PRIVATE warnings Threads::Threads)
+   basalt_cpu_test(NAME qwen4exp_dflash2_reasons_test COMMAND qwen4exp_dflash2_reasons_test)
++  # FOXFIRE expert routing summary (host only)
++  add_executable(qwen4exp_expert_stats_test tests/models/qwen4exp/expert_stats_test.cpp)
++  target_include_directories(qwen4exp_expert_stats_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_expert_stats_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_expert_stats_test COMMAND qwen4exp_expert_stats_test)
+ endif()
+ endif()
+ 
+diff --git a/include/basalt/models/qwen4exp/kernels/expert_counters.hpp b/include/basalt/models/qwen4exp/kernels/expert_counters.hpp
+new file mode 100644
+index 00000000..d7656ecf
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/kernels/expert_counters.hpp
+@@ -0,0 +1,14 @@
++// include/basalt/models/qwen4exp/kernels/expert_counters.hpp - device counters of the experts each MoE layer routes (FOXFIRE / TENSORFIRE).
++// Enabled only by BASALT_QWEN4_SCHED_CATEGORIES=expert (with BASALT_QWEN4_SCHED_EVENTS). PERTURBING: one small counting kernel after each
++// layer's router is recorded into the window's graph, so the graph has 40 more nodes; a run with it is its own control arm and is never
++// used for a throughput claim. Unset: nothing is allocated, recorded or launched.
++#pragma once
++#include <cstdint>
++namespace basalt::kernels {
++/// Allocates the counters once (before any graph capture: cudaMalloc cannot run inside one). False when the model is too wide for them.
++bool expert_counters_ensure(int n_layers, int n_expert);
++/// Records, on `stream`, the counting kernel for `layer`'s router output: ids[n_rows * k] (int32 expert ids).
++void expert_counters_record(const int32_t* ids, int n_rows, int k, int layer, void* stream);
++/// After a window's stream has been synchronised: reads and zeroes the counters, writes one `expert` scheduler record. False if the counters are off.
++bool expert_counters_collect(void* stream, int rows, const int* seg_rows, int nseg, int64_t blob, bool dm, bool batch);
++}  // namespace basalt::kernels
+diff --git a/include/basalt/models/qwen4exp/kernels/expert_stats.hpp b/include/basalt/models/qwen4exp/kernels/expert_stats.hpp
+new file mode 100644
+index 00000000..bb97eb33
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/kernels/expert_stats.hpp
+@@ -0,0 +1,114 @@
++// include/basalt/models/qwen4exp/kernels/expert_stats.hpp - the per-window expert routing summary (FOXFIRE / TENSORFIRE), host only.
++//
++// Input: for each MoE layer the number of rows that selected each expert (`counts`) and, per row, the bitmask of the experts it selected
++// (`masks`, rows x ceil(n_expert / 32) words). Output: one JSON object tail for sched::expert_record. Nothing here touches the GPU.
++//   unique_per_layer      experts selected by at least one row of the window, per layer (the weights a grouped kernel reads once)
++//   entries               rows x k routed entries per layer
++//   tokens_per_expert     histogram over (layer, expert) pairs with at least one entry: [1, 2, 3-4, 5-8, 9+] entries per expert
++//   seg_selected_mean     per segment (sequence), the mean over layers of its distinct selected experts
++//   overlap_mean          mean over layers and segment pairs of |A and B| / min(|A|, |B|); null with one segment
++//   shared_mean           mean over layers of the experts selected by two or more segments; null with one segment
++//   weight_bytes_unique   sum over layers of unique experts x blob (each expert's weights read once for the window)
++//   weight_bytes_per_entry sum over layers of entries x blob (every routed entry reads its expert: the per-row GEMV bound)
++//   repeat_bytes_avoided  the difference: reads a grouped kernel does not repeat, a per-row kernel does
++// `blob` is the engine's largest expert blob, so the byte figures are an upper bound for mixed blob sizes.
++// Padding: the device-planned tail holds `cap` entries per window (kDmCap); pad_entries = cap - entries when that path runs, else null.
++#pragma once
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <vector>
++namespace basalt::kernels {
++struct ExpertWindow {
++    int n_layers = 0, n_expert = 0, rows = 0, k = 0, words = 0;
++    const uint32_t* counts = nullptr;   ///< [n_layers][n_expert]
++    const uint32_t* masks = nullptr;    ///< [n_layers][max_rows][words]
++    int max_rows = 64;
++    std::vector<int> seg_rows;          ///< verify rows of each segment, in row order
++    int64_t blob = 0;
++    bool dm = false;                    ///< the device-planned tail ran the window
++    int cap = 128;
++    bool batch = false;
++};
++inline int popcount32(uint32_t v) {
++    int n = 0;
++    for (; v != 0; v &= v - 1) ++n;
++    return n;
++}
++inline std::string summarize_experts(const ExpertWindow& w) {
++    const int S = (int) w.seg_rows.size();
++    std::vector<int> uniq((size_t) w.n_layers, 0);
++    std::vector<int> hist(5, 0);
++    int tmax = 0;
++    std::vector<double> seg_sum((size_t) std::max(S, 1), 0.0);
++    double overlap_sum = 0.0, shared_sum = 0.0;
++    long overlap_n = 0;
++    int64_t unique_total = 0;
++    for (int l = 0; l < w.n_layers; ++l) {
++        for (int e = 0; e < w.n_expert; ++e) {
++            const uint32_t c = w.counts[(size_t) l * (size_t) w.n_expert + (size_t) e];
++            if (c == 0) continue;
++            ++uniq[(size_t) l];
++            tmax = std::max(tmax, (int) c);
++            ++hist[c == 1 ? 0 : c == 2 ? 1 : c <= 4 ? 2 : c <= 8 ? 3 : 4];
++        }
++        unique_total += uniq[(size_t) l];
++        // segment sets: the OR of the segment's rows
++        std::vector<std::vector<uint32_t>> set((size_t) S, std::vector<uint32_t>((size_t) w.words, 0u));
++        for (int s = 0, r0 = 0; s < S; r0 += w.seg_rows[(size_t) s], ++s)
++            for (int r = r0; r < r0 + w.seg_rows[(size_t) s] && r < w.max_rows; ++r)
++                for (int x = 0; x < w.words; ++x) set[(size_t) s][(size_t) x] |= w.masks[((size_t) l * (size_t) w.max_rows + (size_t) r) * (size_t) w.words + (size_t) x];
++        std::vector<int> sz((size_t) S, 0);
++        for (int s = 0; s < S; ++s) {
++            for (int x = 0; x < w.words; ++x) sz[(size_t) s] += popcount32(set[(size_t) s][(size_t) x]);
++            seg_sum[(size_t) s] += sz[(size_t) s];
++        }
++        if (S >= 2) {
++            for (int a = 0; a < S; ++a)
++                for (int b = a + 1; b < S; ++b) {
++                    int inter = 0;
++                    for (int x = 0; x < w.words; ++x) inter += popcount32(set[(size_t) a][(size_t) x] & set[(size_t) b][(size_t) x]);
++                    const int m = std::min(sz[(size_t) a], sz[(size_t) b]);
++                    if (m > 0) overlap_sum += (double) inter / (double) m;
++                    ++overlap_n;
++                }
++            int shared = 0;
++            for (int x = 0; x < w.words; ++x) {
++                uint32_t once = 0, twice = 0;
++                for (int s = 0; s < S; ++s) {
++                    twice |= once & set[(size_t) s][(size_t) x];
++                    once |= set[(size_t) s][(size_t) x];
++                }
++                shared += popcount32(twice);
++            }
++            shared_sum += shared;
++        }
++    }
++    const int L = std::max(w.n_layers, 1);
++    const int64_t entries = (int64_t) w.rows * w.k;
++    const int64_t bytes_unique = unique_total * w.blob, bytes_entry = entries * w.n_layers * w.blob;
++    const auto f = [](double v) {
++        char b[32];
++        std::snprintf(b, sizeof b, "%.3f", v);
++        return std::string(b);
++    };
++    std::string s = std::string("\"path\":\"") + (w.batch ? "batch" : "solo") + "\",\"rows\":" + std::to_string(w.rows) + ",\"k\":" + std::to_string(w.k) +
++                    ",\"layers\":" + std::to_string(w.n_layers) + ",\"segs\":" + std::to_string(S) + ",\"seg_rows\":[";
++    for (int i = 0; i < S; ++i) s += (i ? "," : "") + std::to_string(w.seg_rows[(size_t) i]);
++    s += "],\"entries\":" + std::to_string((long long) entries) + ",\"unique_per_layer\":[";
++    for (int l = 0; l < w.n_layers; ++l) s += (l ? "," : "") + std::to_string(uniq[(size_t) l]);
++    s += "],\"unique_total\":" + std::to_string((long long) unique_total) + ",\"unique_mean\":" + f((double) unique_total / L) +
++         ",\"tokens_per_expert\":[" + std::to_string(hist[0]) + "," + std::to_string(hist[1]) + "," + std::to_string(hist[2]) + "," + std::to_string(hist[3]) + "," +
++         std::to_string(hist[4]) + "],\"tokens_per_expert_max\":" + std::to_string(tmax) + ",\"occupancy_mean\":" +
++         f(unique_total > 0 ? (double) entries * w.n_layers / (double) unique_total : 0.0) + ",\"seg_selected_mean\":[";
++    for (int i = 0; i < S; ++i) s += (i ? "," : "") + f(seg_sum[(size_t) i] / L);
++    s += "],\"overlap_mean\":" + (overlap_n > 0 ? f(overlap_sum / (double) overlap_n) : std::string("null")) +
++         ",\"shared_mean\":" + (S >= 2 ? f(shared_sum / L) : std::string("null")) + ",\"dm\":" + (w.dm ? "true" : "false") +
++         ",\"cap\":" + std::to_string(w.cap) + ",\"pad_entries\":" + (w.dm ? std::to_string(std::max<int64_t>(0, w.cap - entries)) : std::string("null")) +
++         ",\"blob\":" + std::to_string((long long) w.blob) + ",\"weight_bytes_unique\":" + std::to_string((long long) bytes_unique) +
++         ",\"weight_bytes_per_entry\":" + std::to_string((long long) bytes_entry) + ",\"repeat_bytes_avoided\":" +
++         std::to_string((long long) (bytes_entry - bytes_unique));
++    return s;
++}
++}  // namespace basalt::kernels
+diff --git a/src/models/qwen4exp/decode/verify/batch_execution.cpp b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+index 3c9a8089..527665d5 100644
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -1,4 +1,5 @@
+ #include "common.hpp"
++#include "basalt/models/qwen4exp/kernels/expert_counters.hpp"
+ #include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "expert_plan.hpp"
+ #include "diagnostics.hpp"
+@@ -246,6 +247,8 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+     if (!window_intact(err) || !dm_ok) return false;
+     if (se != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(se); return false; }
+     if (!ar_plan_intact(err)) return false;
++    if (le_ >= g.n_layers && basalt::core::sched::on(basalt::core::sched::kExpert))   // FOXFIRE, perturbing: the window's routing counters, read after the sync above
++        basalt::kernels::expert_counters_collect(cs_, R, lens, S, (int64_t) hits_.blob, dm, true);
+     if (prof_on_) collect_profile();
+     ++windows;
+     if (le_ < g.n_layers) return next_ == nullptr || next_->run_slot_segs(rows, lens, S, tokens, pos, pool, next_user_, out, err);
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 43cbe784..f1ce4300 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -1,4 +1,5 @@
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/models/qwen4exp/kernels/expert_counters.hpp"
+ #include "basalt/models/qwen4exp/decode/sched_events.hpp"
+ #include "common.hpp"
+ #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+@@ -449,6 +450,10 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+             return false;
+         }
+     }
++    if (le_ >= g_->n_layers && basalt::core::sched::on(basalt::core::sched::kExpert)) {   // FOXFIRE, perturbing: the solo window's routing counters
++        const int one_seg = T;
++        basalt::kernels::expert_counters_collect(cs_, T, &one_seg, 1, (int64_t) hits_.blob, dm_ != nullptr && T <= dm_rows_, false);
++    }
+     gm.mark(2);
+     for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
+     gm.mark(3);
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index 1a2faead..171a232c 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -1,4 +1,6 @@
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
++#include "basalt/models/qwen4exp/kernels/expert_counters.hpp"
+ #include "common.hpp"
+ #include "expert_plan.hpp"
+ #include "diagnostics.hpp"
+@@ -126,6 +128,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+     basalt::kernels::fused_gr_check();   // once per card: which bitwise-equal hyper-connection read runs there
+     basalt::kernels::hc_fused_init();
+     basalt::kernels::wait_abort_init();
++    if (basalt::core::sched::on(basalt::core::sched::kExpert) && !g.dense() && !basalt::kernels::expert_counters_ensure((int) g.n_layers, (int) g.n_expert))
++        basalt::log::warn("basalt verify", "BASALT_QWEN4_SCHED_CATEGORIES=expert: the routing counters could not be allocated; no expert records");
+     basalt::kernels::mid_chain_init();
+     wt_ = &wt;
+     g_ = &g;
+diff --git a/src/models/qwen4exp/decode/verify/record_layer.cpp b/src/models/qwen4exp/decode/verify/record_layer.cpp
+index c6fdde25..16787fac 100644
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -1,4 +1,6 @@
+ #include "common.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
++#include "basalt/models/qwen4exp/kernels/expert_counters.hpp"
+ #include "record.hpp"
+ #include "expert_plan.hpp"
+ #include "basalt/core/load_progress.hpp"
+@@ -323,6 +325,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+         mb.logits = v_.logits_ + t * NE; mb.ids = v_.ids_ + t * K; mb.weights = v_.w_ + t * K;
+         if (!moe_route(wt, g, l, K, mb, v_.mixed_ + t * N, cs, err, nullptr)) return false;
+     }
++    if (basalt::core::sched::on(basalt::core::sched::kExpert)) basalt::kernels::expert_counters_record(v_.ids_, n, (int) K, (int) l, cs);   // FOXFIRE, perturbing: one counting kernel a layer
+     if (dm && (v_.route_prior_ > 0.0f || v_.route_tail_skip_ > 0) && n * (int) K <= kDmCap) {   // opt-in routing changes
+         ResidentTabs held;
+         held.add(v_.dm_->res0 + l * g.n_expert);
+diff --git a/src/models/qwen4exp/kernels/expert_counters.cu b/src/models/qwen4exp/kernels/expert_counters.cu
+new file mode 100644
+index 00000000..b826d1fe
+--- /dev/null
++++ b/src/models/qwen4exp/kernels/expert_counters.cu
+@@ -0,0 +1,63 @@
++// src/models/qwen4exp/kernels/expert_counters.cu - FOXFIRE expert routing counters (see the header). Host-visible results only at a window's end.
++#include "basalt/models/qwen4exp/kernels/expert_counters.hpp"
++#include "basalt/models/qwen4exp/kernels/expert_stats.hpp"
++#include "basalt/models/qwen4exp/decode/sched_events.hpp"
++#include <cuda_runtime.h>
++#include <cstdio>
++#include <vector>
++namespace basalt::kernels {
++namespace {
++constexpr int kMaxRows = 64;   // kVerifyMaxT
++constexpr int kMaxWords = 8;   // 256 experts
++uint32_t* g_counts = nullptr;
++uint32_t* g_masks = nullptr;
++int g_layers = 0, g_experts = 0, g_words = 0, g_k = 0;
++__global__ void expert_count_kernel(const int32_t* ids, int n_entries, int k, int layer, int n_expert, int words, uint32_t* counts, uint32_t* masks) {
++    for (int i = (int) (blockIdx.x * blockDim.x + threadIdx.x); i < n_entries; i += (int) (gridDim.x * blockDim.x)) {
++        const int e = ids[i];
++        if (e < 0 || e >= n_expert) continue;
++        const int row = i / k;
++        atomicAdd(&counts[layer * n_expert + e], 1u);
++        atomicOr(&masks[((size_t) layer * kMaxRows + (size_t) row) * (size_t) words + (size_t) (e >> 5)], 1u << (e & 31));
++    }
++}
++}  // namespace
++bool expert_counters_ensure(int n_layers, int n_expert) {
++    if (g_counts != nullptr) return g_layers == n_layers && g_experts == n_expert;
++    const int words = (n_expert + 31) / 32;
++    if (n_layers <= 0 || n_expert <= 0 || words > kMaxWords) return false;
++    const size_t cb = (size_t) n_layers * (size_t) n_expert * sizeof(uint32_t), mb = (size_t) n_layers * kMaxRows * (size_t) words * sizeof(uint32_t);
++    if (cudaMalloc((void**) &g_counts, cb) != cudaSuccess || cudaMalloc((void**) &g_masks, mb) != cudaSuccess) {
++        (void) cudaGetLastError();
++        g_counts = g_masks = nullptr;
++        return false;
++    }
++    cudaMemset(g_counts, 0, cb);
++    cudaMemset(g_masks, 0, mb);
++    g_layers = n_layers, g_experts = n_expert, g_words = words;
++    return true;
++}
++void expert_counters_record(const int32_t* ids, int n_rows, int k, int layer, void* stream) {
++    if (g_counts == nullptr || n_rows <= 0 || n_rows > kMaxRows || layer < 0 || layer >= g_layers) return;
++    g_k = k;
++    expert_count_kernel<<<1, 256, 0, (cudaStream_t) stream>>>(ids, n_rows * k, k, layer, g_experts, g_words, g_counts, g_masks);
++}
++bool expert_counters_collect(void* stream, int rows, const int* seg_rows, int nseg, int64_t blob, bool dm, bool batch) {
++    if (g_counts == nullptr || g_k <= 0) return false;
++    const cudaStream_t s = (cudaStream_t) stream;
++    const size_t cn = (size_t) g_layers * (size_t) g_experts, mn = (size_t) g_layers * kMaxRows * (size_t) g_words;
++    std::vector<uint32_t> counts(cn), masks(mn);
++    if (cudaMemcpyAsync(counts.data(), g_counts, cn * 4, cudaMemcpyDeviceToHost, s) != cudaSuccess ||
++        cudaMemcpyAsync(masks.data(), g_masks, mn * 4, cudaMemcpyDeviceToHost, s) != cudaSuccess || cudaStreamSynchronize(s) != cudaSuccess) {
++        (void) cudaGetLastError();
++        return false;
++    }
++    cudaMemsetAsync(g_counts, 0, cn * 4, s);
++    cudaMemsetAsync(g_masks, 0, mn * 4, s);
++    ExpertWindow w;
++    w.n_layers = g_layers, w.n_expert = g_experts, w.rows = rows, w.k = g_k, w.words = g_words, w.counts = counts.data(), w.masks = masks.data();
++    w.max_rows = kMaxRows, w.seg_rows.assign(seg_rows, seg_rows + nseg), w.blob = blob, w.dm = dm, w.batch = batch;
++    basalt::core::sched::expert_record(summarize_experts(w));
++    return true;
++}
++}  // namespace basalt::kernels
+diff --git a/src/models/qwen4exp/qwen4exp.cmake b/src/models/qwen4exp/qwen4exp.cmake
+index ea84d052..2761cc2a 100644
+--- a/src/models/qwen4exp/qwen4exp.cmake
++++ b/src/models/qwen4exp/qwen4exp.cmake
+@@ -22,6 +22,7 @@ add_library(model_qwen4exp_kernels STATIC
+   src/models/qwen4exp/kernels/native_gdn.cu
+   src/models/qwen4exp/kernels/native_gr_postops.cu
+   src/models/qwen4exp/kernels/native_router.cu
++  src/models/qwen4exp/kernels/expert_counters.cu
+   src/models/qwen4exp/kernels/native_gdn_preprocess.cu
+   src/models/qwen4exp/kernels/native_qsa.cu
+   src/models/qwen4exp/kernels/native_rope.cu
+diff --git a/tests/models/qwen4exp/expert_stats_test.cpp b/tests/models/qwen4exp/expert_stats_test.cpp
+new file mode 100644
+index 00000000..278ddb8f
+--- /dev/null
++++ b/tests/models/qwen4exp/expert_stats_test.cpp
+@@ -0,0 +1,43 @@
++// tests/models/qwen4exp/expert_stats_test.cpp - the expert routing summary on synthetic routing (host only; golden numbers worked by hand).
++#include "basalt/models/qwen4exp/kernels/expert_stats.hpp"
++#include <cstdio>
++#include <cstring>
++#include <string>
++using namespace basalt::kernels;
++static int failures = 0;
++static void check(bool ok, const char* what) {
++    std::printf("%s   %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) ++failures;
++}
++int main() {
++    // 2 layers, 8 experts (1 word), 3 rows of k = 2: row 0 -> {1,2}, row 1 -> {2,3}, row 2 -> {1,5}; segment A = rows 0-1, segment B = row 2.
++    const int L = 2, NE = 8, W = 1, MR = 64;
++    uint32_t counts[L * NE] = {}, masks[L * MR * W] = {};
++    const int rows[3][2] = {{1, 2}, {2, 3}, {1, 5}};
++    for (int l = 0; l < L; ++l)
++        for (int r = 0; r < 3; ++r)
++            for (int j = 0; j < 2; ++j) {
++                ++counts[l * NE + rows[r][j]];
++                masks[(l * MR + r) * W] |= 1u << rows[r][j];
++            }
++    ExpertWindow w;
++    w.n_layers = L, w.n_expert = NE, w.rows = 3, w.k = 2, w.words = W, w.counts = counts, w.masks = masks, w.max_rows = MR;
++    w.seg_rows = {2, 1}, w.blob = 1000, w.dm = true, w.cap = 128, w.batch = true;
++    const std::string s = summarize_experts(w);
++    // per layer: experts 1 (2 rows), 2 (2 rows), 3 (1), 5 (1) -> 4 unique, 6 entries; A = {1,2,3}, B = {1,5}: overlap 1 / min(3,2) = 0.5, shared = {1} = 1
++    check(s.find("\"unique_per_layer\":[4,4]") != std::string::npos && s.find("\"unique_total\":8") != std::string::npos, "unique experts per layer");
++    check(s.find("\"entries\":6") != std::string::npos && s.find("\"occupancy_mean\":1.500") != std::string::npos, "12 routed entries over 8 (layer, expert) pairs: 1.5 entries per expert");
++    check(s.find("\"tokens_per_expert\":[4,4,0,0,0]") != std::string::npos && s.find("\"tokens_per_expert_max\":2") != std::string::npos, "tokens per expert histogram");
++    check(s.find("\"seg_selected_mean\":[3.000,2.000]") != std::string::npos, "experts per segment");
++    check(s.find("\"overlap_mean\":0.500") != std::string::npos && s.find("\"shared_mean\":1.000") != std::string::npos, "overlap and shared experts across segments");
++    check(s.find("\"pad_entries\":122") != std::string::npos, "padding: 128 - 6 entries on the device-planned tail");
++    check(s.find("\"weight_bytes_unique\":8000") != std::string::npos && s.find("\"weight_bytes_per_entry\":12000") != std::string::npos &&
++              s.find("\"repeat_bytes_avoided\":4000") != std::string::npos,
++          "bytes: 8 unique reads vs 12 per-entry reads, 4 avoided");
++    w.seg_rows = {3}, w.dm = false;
++    const std::string one = summarize_experts(w);
++    check(one.find("\"overlap_mean\":null") != std::string::npos && one.find("\"shared_mean\":null") != std::string::npos && one.find("\"pad_entries\":null") != std::string::npos,
++          "one segment: no overlap; no padding off the device-planned tail");
++    std::printf("%s\n", failures == 0 ? "ALL OK" : "FAILURES");
++    return failures == 0 ? 0 : 1;
++}
