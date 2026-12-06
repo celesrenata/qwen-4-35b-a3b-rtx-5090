@@ -1,0 +1,334 @@
+diff --git a/include/basalt/models/qwen4exp/decode/proposal_log.hpp b/include/basalt/models/qwen4exp/decode/proposal_log.hpp
+index 98f9bdf..89637fa 100644
+--- a/include/basalt/models/qwen4exp/decode/proposal_log.hpp
++++ b/include/basalt/models/qwen4exp/decode/proposal_log.hpp
+@@ -7,16 +7,32 @@
+ // drew there; in this engine both are the window's `outv` row, so they agree, and under greedy decoding they are the target argmax.
+ // `placeholder` marks a window slot that no drafter filled (the generate loop fills token 0), `forced_oracle` a teacher-forced or
+ // --spec-oracle window: neither is a natural proposal, and tools/wildfire/spec_counters.py never counts them as natural acceptance.
++// Identities (FOXFIRE WILDFIRE II, BASALT_QWEN4_PROPOSAL_IDS=1 beside the log; unset: the lines are byte-identical to the ones above): a window
++// line then ends with ,"v":2,"req":R,"seq":Q,"pass":P,"iter":I,"t_ns":N,"kept":K,"emitted":E,"ends":b,"entry":b,"fallback":b} and the file also holds
++// {"ev":"pass_begin",...} and {"ev":"pass_end",...} lines. `req` is the logical request (a pass that continues a reply, reply=N, keeps the
++// request of the slot's previous pass), `pass` its ordinal inside the request, `seq` the KV sequence of the slot (a new one whenever the pass reads
++// its prompt from position 0), `iter` the scheduler iteration (one per batch round, one per solo window), `t_ns` steady-clock nanoseconds.
++// `kept` is how many rows the session kept (committed.size() when the window is not cut), `emitted` the picks the server sent, `ends` whether this
++// window ended the pass (end token or max_new: the picks past `emitted` are not kept, the next pass derives them again), `entry` the first window of
++// a pass (a prompt-tail or injected-token window, not decided by the drafter), `fallback` a one-row window of a drafting run after the entry.
+ // Unset: nothing is opened and nothing is written, so the engine dispatches as before.
+ #pragma once
+ #include <cstdint>
+ #include <cstdio>
++#include <chrono>
+ #include <cstdlib>
+ #include <mutex>
+ #include <string>
+ #include <vector>
+ namespace basalt::core {
++struct PassIdent {
++    int64_t req = -1, seq = -1, pass = -1;
++};
+ struct ProposalRecord {
++    PassIdent id;
++    int64_t iter = -1, t_ns = 0;
++    int kept = -1, emitted = -1;
++    bool ends = false, entry = false, fallback = false, ids = false;   // ids: write the v2 fields
+     int64_t window = 0, session = 0, pos = 0;
+     int T = 1;
+     std::string source;
+@@ -50,6 +66,43 @@ inline std::string format_proposal_record(const ProposalRecord& r) {
+            ",\"reject_row\":" + (cut ? std::to_string(r.accepted) : std::string("null")) + ",\"committed\":" + format_ids(r.committed) +
+            ",\"verify_rows\":[" + verify + "]}";
+ }
++/// The v1 line with the identity fields appended; the v1 text is its exact prefix, so a reader of the old fields is unaffected.
++inline std::string format_proposal_record_v2(const ProposalRecord& r) {
++    std::string s = format_proposal_record(r);
++    s.pop_back();   // the closing brace
++    return s + ",\"v\":2,\"req\":" + std::to_string((long long) r.id.req) + ",\"seq\":" + std::to_string((long long) r.id.seq) +
++           ",\"pass\":" + std::to_string((long long) r.id.pass) + ",\"iter\":" + std::to_string((long long) r.iter) +
++           ",\"t_ns\":" + std::to_string((long long) r.t_ns) + ",\"kept\":" + std::to_string(r.kept) +
++           ",\"emitted\":" + std::to_string(r.emitted) + ",\"ends\":" + (r.ends ? "true" : "false") +
++           ",\"entry\":" + (r.entry ? "true" : "false") + ",\"fallback\":" + (r.fallback ? "true" : "false") + "}";
++}
++/// A pass boundary: `begin` carries the prompt (n tokens, the first window's anchor at fold_p0, reply_from = reply=N or -1), `end` the position
++/// the next pass's anchor continues from (end_p), how the pass finished and its totals. Injected server tokens are n - 1 - end_p of the previous pass.
++struct PassEvent {
++    bool begin = true;
++    PassIdent id;
++    int64_t session = 0, t_ns = 0, n = 0, fold_p0 = 0, reply_from = -1;
++    int64_t end_p = 0, produced = 0, windows = 0, offered = 0, accepted = 0;
++    std::string finish;
++    bool batch = false;
++};
++inline std::string format_pass_event(const PassEvent& e) {
++    std::string s = std::string("{\"ev\":\"") + (e.begin ? "pass_begin" : "pass_end") + "\",\"req\":" + std::to_string((long long) e.id.req) +
++                    ",\"seq\":" + std::to_string((long long) e.id.seq) + ",\"pass\":" + std::to_string((long long) e.id.pass) +
++                    ",\"session\":" + std::to_string((long long) e.session) + ",\"t_ns\":" + std::to_string((long long) e.t_ns) +
++                    ",\"batch\":" + (e.batch ? "true" : "false");
++    if (e.begin)
++        s += ",\"n\":" + std::to_string((long long) e.n) + ",\"fold_p0\":" + std::to_string((long long) e.fold_p0) +
++             ",\"reply_from\":" + std::to_string((long long) e.reply_from);
++    else
++        s += ",\"end_p\":" + std::to_string((long long) e.end_p) + ",\"produced\":" + std::to_string((long long) e.produced) +
++             ",\"windows\":" + std::to_string((long long) e.windows) + ",\"offered\":" + std::to_string((long long) e.offered) +
++             ",\"accepted\":" + std::to_string((long long) e.accepted) + ",\"finish\":\"" + e.finish + "\"";
++    return s + "}";
++}
++inline int64_t steady_ns() {
++    return (int64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
+ class ProposalLog {
+ public:
+     static ProposalLog& instance() {
+@@ -64,15 +117,55 @@ public:
+     const std::string& drafter() const { return drafter_; }
+     void write(const ProposalRecord& r) {
+         if (f_ == nullptr) return;
+-        const std::string line = format_proposal_record(r);
++        write_line(r.ids ? format_proposal_record_v2(r) : format_proposal_record(r));
++    }
++    void write_line(const std::string& line) {
++        if (f_ == nullptr) return;
+         std::lock_guard<std::mutex> g(m_);
+         std::fputs(line.c_str(), f_);
+         std::fputc('\n', f_);
+         std::fflush(f_);
+     }
++    /// BASALT_QWEN4_PROPOSAL_IDS=1 (beside the log): the identity fields and the pass lines. Nothing here touches a token, a draft or a kernel.
++    bool ids_on() const { return f_ != nullptr && ids_; }
++    /// The identity of a pass starting in `slot`: a pass that continues a reply (reply=N >= 0) keeps the slot's request and counts on; any other
++    /// starts a request. A pass reading from position 0 starts a KV sequence; otherwise the slot's sequence goes on.
++    PassIdent assign_pass(int slot, bool continues, bool from_zero) {
++        std::lock_guard<std::mutex> g(m_);
++        if (slot < 0) slot = 0;
++        if ((size_t) slot >= slots_.size()) slots_.resize((size_t) slot + 1);
++        Slot& s = slots_[(size_t) slot];
++        PassIdent id;
++        if (continues && s.req >= 0) {
++            id.req = s.req, id.pass = s.pass + 1;
++        } else {
++            id.req = next_req_++, id.pass = 0;
++        }
++        if (from_zero || s.seq < 0) s.seq = next_seq_++;
++        id.seq = s.seq;
++        s.req = id.req, s.pass = id.pass;
++        return id;
++    }
++    /// The scheduler iteration: one per batch round, and one per solo window (a window outside a round is its own iteration).
++    void round_begin() {
++        if (f_ == nullptr || !ids_) return;
++        std::lock_guard<std::mutex> g(m_);
++        round_ = ++iter_;
++        in_round_ = true;
++    }
++    void round_end() {
++        if (f_ == nullptr || !ids_) return;
++        std::lock_guard<std::mutex> g(m_);
++        in_round_ = false;
++    }
++    int64_t window_iter() {
++        std::lock_guard<std::mutex> g(m_);
++        return in_round_ ? round_ : ++iter_;
++    }
+ private:
+     ProposalLog() {
+         if (const char* path = std::getenv("BASALT_QWEN4_PROPOSAL_LOG"); path != nullptr && *path != 0) f_ = std::fopen(path, "a");
++        if (const char* v = std::getenv("BASALT_QWEN4_PROPOSAL_IDS"); v != nullptr && *v != 0 && std::string(v) != "0") ids_ = true;
+     }
+     ~ProposalLog() {
+         if (f_ != nullptr) std::fclose(f_);
+@@ -81,5 +174,11 @@ private:
+     std::mutex m_;
+     std::string drafter_;
+     int64_t n_windows_ = 0;
++    struct Slot {
++        int64_t req = -1, pass = -1, seq = -1;
++    };
++    std::vector<Slot> slots_;
++    bool ids_ = false, in_round_ = false;
++    int64_t next_req_ = 0, next_seq_ = 0, iter_ = 0, round_ = 0;
+ };
+ }  // namespace basalt::core
+diff --git a/src/program/serve/batch_round.cpp b/src/program/serve/batch_round.cpp
+index eb9a5f0..f10cf46 100644
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -363,6 +363,10 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
+             r.sampled = r.target_rows;
+             r.committed.assign(w.out.begin(), w.out.begin() + a + 1);
+             r.source = basalt::core::proposal_source(w.from_sfx, false, plog.drafter() == "mtp", plog.drafter() == "dflash2");
++            if (plog.ids_on()) {
++                r.ids = true, r.id = sl.pid, r.iter = plog.window_iter(), r.t_ns = basalt::core::steady_ns();
++                r.kept = w.kept, r.emitted = w.kept, r.ends = fin != nullptr, r.entry = sl.windows == 1, r.fallback = T == 1 && sl.windows > 1;
++            }
+             plog.write(r);
+         }
+     }
+@@ -394,6 +398,12 @@ void Runtime::end_slot(int b, const char* fin) {
+     const SlotTally* tl = stats.slot(b);
+     const LookupCounts lc = tl != nullptr ? tl->look : LookupCounts{};
+     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
++    if (basalt::core::ProposalLog& plog = basalt::core::ProposalLog::instance(); plog.ids_on() && sl.pid.req >= 0) {
++        basalt::core::PassEvent e;
++        e.begin = false, e.id = sl.pid, e.session = b, e.t_ns = basalt::core::steady_ns(), e.end_p = sl.p, e.produced = sl.produced,
++        e.windows = sl.windows, e.offered = sl.drafts_offered, e.accepted = sl.drafts_accepted, e.finish = fin != nullptr ? fin : "", e.batch = true;
++        plog.write_line(basalt::core::format_pass_event(e));
++    }
+     std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld\n", b, (long long) sl.produced, fin, ms,
+                 (long long) sl.drafts_accepted, (long long) sl.drafts_offered, (long long) sl.windows,
+                 (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded);
+@@ -617,8 +627,9 @@ bool Runtime::batch_round() {
+         gap_between_ms += std::chrono::duration<double, std::milli>(Clock::now() - round_end_).count();
+     struct RoundOut {
+         Runtime& rt;
+-        ~RoundOut() { rt.round_end_ = Clock::now(); basalt::core::sched::round_end(); }   // the round ends on the way out, at any return point
++        ~RoundOut() { rt.round_end_ = Clock::now(); basalt::core::sched::round_end(); basalt::core::ProposalLog::instance().round_end(); }   // the round ends on the way out, at any return point
+     } const round_out{*this};
++    basalt::core::ProposalLog::instance().round_begin();   // the scheduler iteration of the proposal log's identities (a no-op unless IDS is on)
+     const auto failed = [&](const std::string& m) {
+         std::printf("ERR %s\n", m.c_str());
+         return false;
+diff --git a/src/program/serve/decode_loop.hpp b/src/program/serve/decode_loop.hpp
+index 10dce49..9aad1ad 100644
+--- a/src/program/serve/decode_loop.hpp
++++ b/src/program/serve/decode_loop.hpp
+@@ -17,6 +17,7 @@ Flow Request::decode_loop(B& b) {
+     if (const Flow flow = b.decode_begin(); flow != Flow::proceed) return flow;
+     p = fold_p0;
+     x = (int32_t) ids[(size_t) fold_p0];
++    stamp_pass(false);   // proposal-log identity (BASALT_QWEN4_PROPOSAL_IDS; a no-op otherwise)
+     b.seed_tiers();
+     first_window = true;
+     produced_n = 0;
+@@ -216,6 +217,8 @@ Flow Request::decode_loop(B& b) {
+             if (!drafted && b.draft_fatal()) return Flow::error;
+         }
+         if (!after_ran) after_launch();
++        win_out.keep = keep, win_out.emit = rr.emit, win_out.e0 = e0, win_out.ends = rr.ends || eos, win_out.entry = first_win;
++        win_out.fallback = kSpec && !first_win && T == 1;
+         b.window_timing(T, a, from_sfx, round0, tw0, tw1, tw2);
+         // the decode gap warnings: judge this window's gap since the last emit, and keep this slot's baselines
+         rec.slot = slot_b < 0 ? 0 : slot_b;   // a plain solo GEN has no slot: the ConsoleStats mapping
+@@ -271,6 +274,7 @@ Flow Request::decode_loop(B& b) {
+         basalt::log::info("basalt grammar", "%lld windows checked, %lld masked resamples, %.3f ms in grammar code (%.2f us/window)",
+                      (long long) gguard->windows(), (long long) grammar_resamples, gguard->ms(),
+                      gguard->windows() > 0 ? gguard->ms() * 1000.0 / (double) gguard->windows() : 0.0);
++    pass_end_record(finish, p);   // the position the next pass's anchor continues from
+     b.decode_end();
+     if (ppl != nullptr && !ppl->finish(runtime_.err)) {
+         std::printf("ERR %s\n", runtime_.err.c_str());
+diff --git a/src/program/serve/request.hpp b/src/program/serve/request.hpp
+index 48f01d0..6f5d9fe 100644
+--- a/src/program/serve/request.hpp
++++ b/src/program/serve/request.hpp
+@@ -119,6 +119,32 @@ protected:
+     int64_t draft_offered{};
+     int64_t draft_accepted{};
+     int64_t windows{};   ///< the decode windows this run took, for DONE (the server's tokens per window)
++    // proposal-log identities (BASALT_QWEN4_PROPOSAL_IDS): this pass's request, sequence and pass numbers, and what the last window did
++    basalt::core::PassIdent pid{};
++    bool pid_set{};
++    struct WinOut {
++        int keep = -1, emit = -1, e0 = 0;
++        bool ends = false, entry = false, fallback = false;
++    } win_out{};
++    /// Names the pass in the proposal log once (the solo loop and a batch admission both call it; only the first call does anything).
++    void stamp_pass(bool batch) {
++        basalt::core::ProposalLog& log = basalt::core::ProposalLog::instance();
++        if (pid_set || !log.ids_on()) return;
++        pid_set = true;
++        pid = log.assign_pass(slot_b, req_reply >= 0, fold_p0 == 0);
++        basalt::core::PassEvent e;
++        e.begin = true, e.id = pid, e.session = slot_b < 0 ? 0 : slot_b, e.t_ns = basalt::core::steady_ns(), e.n = n, e.fold_p0 = fold_p0,
++        e.reply_from = req_reply, e.batch = batch;
++        log.write_line(basalt::core::format_pass_event(e));
++    }
++    void pass_end_record(const char* fin, int64_t end_p) {
++        basalt::core::ProposalLog& log = basalt::core::ProposalLog::instance();
++        if (!pid_set || !log.ids_on()) return;
++        basalt::core::PassEvent e;
++        e.begin = false, e.id = pid, e.session = slot_b < 0 ? 0 : slot_b, e.t_ns = basalt::core::steady_ns(), e.end_p = end_p,
++        e.produced = produced_n, e.windows = windows, e.offered = draft_offered, e.accepted = draft_accepted, e.finish = fin != nullptr ? fin : "";
++        log.write_line(basalt::core::format_pass_event(e));
++    }
+     double decode_ms{};
+     Clock::time_point d0{};
+     int64_t fresh{};
+diff --git a/src/program/serve/request_finish.cpp b/src/program/serve/request_finish.cpp
+index 02e6e9c..b5a5207 100644
+--- a/src/program/serve/request_finish.cpp
++++ b/src/program/serve/request_finish.cpp
+@@ -162,6 +162,8 @@ Flow Request::complete() {
+             sl = BSlot{};
+             sl.sfx = std::move(sfx);
+             sl.active = true;
++            stamp_pass(true);   // proposal-log identity of the slot's pass (a no-op unless BASALT_QWEN4_PROPOSAL_IDS)
++            sl.pid = pid;
+             sl.pen_n = req_sp.penalty_last_n;
+             slot_init(sl);
+             sl.x = x;
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index a75e7dd..0b10a9c 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -1046,6 +1046,10 @@ public:
+         r.sampled = r.target_rows;
+         r.committed.assign(outv.begin(), outv.begin() + a + 1);
+         r.source = basalt::core::proposal_source(from_sfx, ppl != nullptr, log.drafter() == "mtp", log.drafter() == "dflash2");
++        if (log.ids_on()) {
++            r.ids = true, r.id = pid, r.iter = log.window_iter(), r.t_ns = basalt::core::steady_ns();
++            r.kept = win_out.keep, r.emitted = win_out.emit, r.ends = win_out.ends, r.entry = win_out.entry, r.fallback = win_out.fallback;
++        }
+         log.write(r);
+     }
+     void window_timing(int T, int a, bool from_sfx, Clock::time_point round0, Clock::time_point tw0, Clock::time_point tw1, Clock::time_point) {
+diff --git a/src/program/serve/state.hpp b/src/program/serve/state.hpp
+index dc60322..34fa313 100644
+--- a/src/program/serve/state.hpp
++++ b/src/program/serve/state.hpp
+@@ -14,6 +14,7 @@
+ #include "basalt/core/logit_bias.hpp"
+ #include "basalt/core/model_file.hpp"
+ #include "basalt/core/progress.hpp"
++#include "basalt/models/qwen4exp/decode/proposal_log.hpp"
+ #include "basalt/core/trace_recorder.hpp"
+ #include "basalt/kernels/sampler.hpp"
+ #include "basalt/log.hpp"
+@@ -386,6 +387,7 @@ public:
+         int32_t sbuf[basalt::spec::DraftPolicy::kMaxT] = {};
+         int pen_n = 0;                 ///< the request's penalty window (penalty_last_n; 0: no penalties)
+         int64_t windows = 0;   ///< the request's windows in this slot, for BDONE
++        basalt::core::PassIdent pid{};   ///< the pass's identity in the proposal log (BASALT_QWEN4_PROPOSAL_IDS), -1 when off
+         int64_t drafts_accepted = 0, drafts_offered = 0;   ///< the request's draft tokens, for BDONE
+         // the request's part before the slot, for the summary line its end prints (as a solo request's): the prompt clause,
+         // the decode time, drafts and expert lookups of its first window
+diff --git a/tests/models/qwen4exp/dflash2_report_test.cpp b/tests/models/qwen4exp/dflash2_report_test.cpp
+index 3e95343..cf8f02c 100644
+--- a/tests/models/qwen4exp/dflash2_report_test.cpp
++++ b/tests/models/qwen4exp/dflash2_report_test.cpp
+@@ -88,6 +88,26 @@ int main() {
+         if (f) std::fclose(f);
+         std::remove(path.c_str());
+     }
++    // WILDFIRE II identities: the v2 line keeps the v1 line as its exact prefix (a reader of the old fields, and the drafter, see no change)
++    {
++        ProposalRecord q = pr;
++        q.ids = true, q.id.req = 3, q.id.seq = 2, q.id.pass = 1, q.iter = 41, q.t_ns = 99, q.kept = 3, q.emitted = 3, q.ends = true, q.entry = false, q.fallback = false;
++        const std::string v1 = format_proposal_record(q), v2 = format_proposal_record_v2(q);
++        check(v2.compare(0, v1.size() - 1, v1, 0, v1.size() - 1) == 0, "the v2 line begins with the v1 line, byte for byte");
++        check(v2.substr(v1.size() - 1) == ",\"v\":2,\"req\":3,\"seq\":2,\"pass\":1,\"iter\":41,\"t_ns\":99,\"kept\":3,\"emitted\":3,"
++                                         "\"ends\":true,\"entry\":false,\"fallback\":false}",
++              "the identity tail of a window line, golden");
++        PassEvent pb;
++        pb.begin = true, pb.id.req = 3, pb.id.seq = 2, pb.id.pass = 1, pb.session = 0, pb.t_ns = 7, pb.n = 341, pb.fold_p0 = 340, pb.reply_from = 325;
++        check(format_pass_event(pb) == "{\"ev\":\"pass_begin\",\"req\":3,\"seq\":2,\"pass\":1,\"session\":0,\"t_ns\":7,\"batch\":false,"
++                                      "\"n\":341,\"fold_p0\":340,\"reply_from\":325}",
++              "a pass_begin line, golden");
++        PassEvent pe;
++        pe.begin = false, pe.id = pb.id, pe.t_ns = 9, pe.end_p = 324, pe.produced = 240, pe.windows = 77, pe.offered = 400, pe.accepted = 350, pe.finish = "length";
++        check(format_pass_event(pe) == "{\"ev\":\"pass_end\",\"req\":3,\"seq\":2,\"pass\":1,\"session\":0,\"t_ns\":9,\"batch\":false,"
++                                      "\"end_p\":324,\"produced\":240,\"windows\":77,\"offered\":400,\"accepted\":350,\"finish\":\"length\"}",
++              "a pass_end line, golden");
++    }
+     if (failures != 0) std::printf("%d FAILED\n", failures);
+     return failures == 0 ? 0 : 1;
+ }

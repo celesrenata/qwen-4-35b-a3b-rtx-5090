@@ -95,6 +95,9 @@
       # a --serve run dispatches as UPDF. Compiled on gremlin-1, never run on a GPU here.
       engineUpstreamGridlock = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-gridlock; pname = "basalt-qwen4-upstream-gridlock"; jobs = fastJobs; };
       engineUpstreamGridlockCpuTests = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-gridlock; withTests = true; pname = "basalt-qwen4-upstream-gridlock-cpu-tests"; jobs = fastJobs; };
+      # WILDFIRE II: UPGL + 0019 (proposal identities). A new engine identity; compiled on gremlin-1, never run on a GPU.
+      engineUpstreamWildfire2 = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-wildfire2; pname = "basalt-qwen4-upstream-wildfire2"; jobs = fastJobs; };
+      engineUpstreamWildfire2CpuTests = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-wildfire2; withTests = true; pname = "basalt-qwen4-upstream-wildfire2-cpu-tests"; jobs = fastJobs; };
       # OVERDRIVE phase 2 FEAT-008 step 4: the end-to-end expert benchmark (patch 0008, Option A: it links the engine's own kernel translation units). UP source with tests and no
       # check phase; bin/qwen4exp_expert_e2e_bench is the harness (compiled only, never run by the build: it needs a GPU and the pack). bin/basalt is UP's source, not a candidate.
       engineExpertE2e = (mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-e2e; withTests = true; pname = "basalt-qwen4-expert-e2e"; jobs = fastJobs; }).overrideAttrs (old: {
@@ -141,6 +144,8 @@
         basalt-upstream-dflash2-cpu-tests = engineUpstreamDflash2CpuTests;
         basalt-upstream-gridlock = engineUpstreamGridlock;
         basalt-upstream-gridlock-cpu-tests = engineUpstreamGridlockCpuTests;
+        basalt-upstream-wildfire2 = engineUpstreamWildfire2;
+        basalt-upstream-wildfire2-cpu-tests = engineUpstreamWildfire2CpuTests;
         basalt-expert-e2e = engineExpertE2e;
         basalt-ghostwire-candidate = engineGhostwire;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window

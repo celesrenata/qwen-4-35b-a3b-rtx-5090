@@ -1,0 +1,3080 @@
+{
+ "arms": {
+  "dflash2": {
+   "drafter": "dflash2",
+   "spec": 8
+  },
+  "direct": {
+   "drafter": null,
+   "spec": 0
+  },
+  "direct-ctl": {
+   "drafter": null,
+   "spec": 0
+  },
+  "mtp2": {
+   "drafter": "mtp",
+   "spec": 2
+  }
+ },
+ "campaign": "FOXFIRE WILDFIRE II section 6",
+ "cells": [
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/wildfire2_gates.py",
+    "precondition",
+    "--c-verdict",
+    "/var/lib/foxfire/stage/wf2c-verdict.json",
+    "--numerical",
+    "results/wildfire/wildfire2/numerical-bf16.json",
+    "--weights",
+    "bf16",
+    "--plan",
+    "wf2-d1-dflash2-bf16-v1"
+   ],
+   "assertions": [
+    "exit 0 only when /var/lib/foxfire/stage/wf2c-verdict.json (Plan C: per-request proposal reconciliation closed and the drafter unchanged by the identities) is `proceed` AND results/wildfire/wildfire2/numerical-bf16.json names weights 'bf16' and is `proceed`",
+    "exit 5 refuses the whole plan before any server starts; the held F-03/F-04 authorizations and the F-02 verdict file are neither read nor consumed"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-precondition",
+   "inputs": [
+    "tools/wildfire/wildfire2_gates.py",
+    "results/wildfire/wildfire2/numerical-bf16.json"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "precondition": {
+    "numerical": "results/wildfire/wildfire2/numerical-bf16.json",
+    "numerical_exists_now": true,
+    "plan_c_verdict": "/var/lib/foxfire/stage/wf2c-verdict.json"
+   },
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "task_eval grades every task by its kind: the pass rate per kind and per arm is the task-quality measure",
+    "outputs.json is the input of spec_equivalence.py: direct is the reference, direct-ctl its reproducibility control, dflash2 the candidate"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct",
+    "--tasks",
+    "st-person,st-invoice,st-ticket,tc-weather,tc-stock,tc-event,co-fizz,co-merge,co-roman,co-wordfreq,rt-8k-d25-v2,rt-8k-d75-v2,rt-32k-d25-v2,rt-32k-d75-v2",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "direct",
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "14 graded tasks (structured, tool call, coding, retrieval needles at 8K and 32K), greedy, sequential; a missing output is a failed task, never skipped"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16 KV, context 32768 for every arm",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 230,
+   "evidence_class": "measured numerical correctness",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-direct",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "kind": "task-quality",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "preflight": {
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct/outputs.json"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "server_log": "${RUN}/server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": null,
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "spec": 0,
+    "tasks": [
+     "st-person",
+     "st-invoice",
+     "st-ticket",
+     "tc-weather",
+     "tc-stock",
+     "tc-event",
+     "co-fizz",
+     "co-merge",
+     "co-roman",
+     "co-wordfreq",
+     "rt-8k-d25-v2",
+     "rt-8k-d75-v2",
+     "rt-32k-d25-v2",
+     "rt-32k-d75-v2"
+    ]
+   },
+   "worst_s": 460
+  },
+  {
+   "acceptance": [
+    "task_eval grades every task by its kind: the pass rate per kind and per arm is the task-quality measure",
+    "outputs.json is the input of spec_equivalence.py: direct is the reference, direct-ctl its reproducibility control, dflash2 the candidate"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-ctl",
+    "--tasks",
+    "st-person,st-invoice,st-ticket,tc-weather,tc-stock,tc-event,co-fizz,co-merge,co-roman,co-wordfreq,rt-8k-d25-v2,rt-8k-d75-v2,rt-32k-d25-v2,rt-32k-d75-v2",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "direct-ctl",
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "14 graded tasks (structured, tool call, coding, retrieval needles at 8K and 32K), greedy, sequential; a missing output is a failed task, never skipped"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16 KV, context 32768 for every arm",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 230,
+   "evidence_class": "measured numerical correctness",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-direct-ctl",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "kind": "task-quality",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "preflight": {
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-ctl/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-ctl/outputs.json"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "server_log": "${RUN}/server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": null,
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "spec": 0,
+    "tasks": [
+     "st-person",
+     "st-invoice",
+     "st-ticket",
+     "tc-weather",
+     "tc-stock",
+     "tc-event",
+     "co-fizz",
+     "co-merge",
+     "co-roman",
+     "co-wordfreq",
+     "rt-8k-d25-v2",
+     "rt-8k-d75-v2",
+     "rt-32k-d25-v2",
+     "rt-32k-d75-v2"
+    ]
+   },
+   "worst_s": 460
+  },
+  {
+   "acceptance": [
+    "task_eval grades every task by its kind: the pass rate per kind and per arm is the task-quality measure",
+    "outputs.json is the input of spec_equivalence.py: direct is the reference, direct-ctl its reproducibility control, dflash2 the candidate"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-mtp2",
+    "--tasks",
+    "st-person,st-invoice,st-ticket,tc-weather,tc-stock,tc-event,co-fizz,co-merge,co-roman,co-wordfreq,rt-8k-d25-v2,rt-8k-d75-v2,rt-32k-d25-v2,rt-32k-d75-v2",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "mtp",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-mtp2/wf2d1-q-mtp2.draft.log"
+   ],
+   "arm": "mtp2",
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "14 graded tasks (structured, tool call, coding, retrieval needles at 8K and 32K), greedy, sequential; a missing output is a failed task, never skipped"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16 KV, context 32768 for every arm",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 230,
+   "evidence_class": "measured numerical correctness",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-mtp2",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "kind": "task-quality",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "preflight": {
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-mtp2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-mtp2/outputs.json"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "server_log": "${RUN}/server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": "mtp",
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "spec": 2,
+    "tasks": [
+     "st-person",
+     "st-invoice",
+     "st-ticket",
+     "tc-weather",
+     "tc-stock",
+     "tc-event",
+     "co-fizz",
+     "co-merge",
+     "co-roman",
+     "co-wordfreq",
+     "rt-8k-d25-v2",
+     "rt-8k-d75-v2",
+     "rt-32k-d25-v2",
+     "rt-32k-d75-v2"
+    ]
+   },
+   "worst_s": 460
+  },
+  {
+   "acceptance": [
+    "task_eval grades every task by its kind: the pass rate per kind and per arm is the task-quality measure",
+    "outputs.json is the input of spec_equivalence.py: direct is the reference, direct-ctl its reproducibility control, dflash2 the candidate"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2",
+    "--tasks",
+    "st-person,st-invoice,st-ticket,tc-weather,tc-stock,tc-event,co-fizz,co-merge,co-roman,co-wordfreq,rt-8k-d25-v2,rt-8k-d75-v2,rt-32k-d25-v2,rt-32k-d75-v2",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/wf2d1-q-dflash2.draft.log"
+   ],
+   "arm": "dflash2",
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "14 graded tasks (structured, tool call, coding, retrieval needles at 8K and 32K), greedy, sequential; a missing output is a failed task, never skipped",
+    "the proposal log holds v2 window lines and pass lines (the identities are what lets `requests` close every request); no forced or corrupted proposal; prompt lookup off",
+    "the engine log names `requested=bf16 loaded=bf16`"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16 KV, context 32768 for every arm",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {
+    "BASALT_QWEN4_DFLASH2_REASONS": "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/reasons.jsonl",
+    "BASALT_QWEN4_PROPOSAL_IDS": "1",
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/proposals.jsonl",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
+   "est_s": 230,
+   "evidence_class": "measured numerical correctness",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-dflash2",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof"
+   ],
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/home",
+   "kind": "task-quality",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/home/.cache"
+   ],
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "preflight": {
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/outputs.json",
+     "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/proposals.jsonl"
+    ],
+    "output_tokens": "usage.completion_tokens"
+   },
+   "server_log": "${RUN}/server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": "bf16",
+    "drafter": "dflash2",
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "spec": 8,
+    "tasks": [
+     "st-person",
+     "st-invoice",
+     "st-ticket",
+     "tc-weather",
+     "tc-stock",
+     "tc-event",
+     "co-fizz",
+     "co-merge",
+     "co-roman",
+     "co-wordfreq",
+     "rt-8k-d25-v2",
+     "rt-8k-d75-v2",
+     "rt-32k-d25-v2",
+     "rt-32k-d75-v2"
+    ]
+   },
+   "worst_s": 460
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "check",
+    "--stderr",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/server.stderr",
+    "--also",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/server.stdout",
+    "--want",
+    "bf16",
+    "--engine",
+    "updf",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2-repr/repr.json"
+   ],
+   "assertions": [
+    "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+    "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-dflash2-repr",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2-repr/repr.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_reconcile.py",
+    "requests",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/proposals.jsonl",
+    "--report",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/report.json",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/server.stdout",
+    "--reasons",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/reasons.jsonl",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-requests/requests.json"
+   ],
+   "assertions": [
+    "exit 0 only when every request of the instrumented DFlash2 task run closes exactly (v2 mode): delivered = picks sent + injected, every pass begun and ended, no skipped or overlapping record"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-requests",
+   "inputs": [
+    "tools/wildfire/dflash2_reconcile.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-requests/requests.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_equivalence.py",
+    "check",
+    "--reference",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct/outputs.json",
+    "--candidate",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/outputs.json",
+    "--control",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-ctl/outputs.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/proposals.jsonl",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-tasks/equiv.json"
+   ],
+   "assertions": [
+    "exit 0 only for verdict `equivalent`: every DFlash2 output equals direct decoding of the same target configuration, the direct-control run reproduces the reference, and every window of the instrumented DFlash2 task run obeys the verification invariants (committed = the verifier's picks; accepted = the longest agreeing prefix)",
+    "a `divergent` or `inconclusive` verdict is reported with the first differing character; it is never averaged away and never closes the correctness gate"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-equiv-tasks",
+   "inputs": [
+    "tools/wildfire/spec_equivalence.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-tasks/equiv.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "direct",
+    "--label",
+    "8K",
+    "--items",
+    "debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct/wf2d1-8k-direct.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "direct",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+   ],
+   "comparison": true,
+   "context": "8K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 115,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-direct",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-8K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-8K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-8K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-8K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-8K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": null,
+    "kv": "fp16",
+    "max_context": 8192,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-8K-0": 384,
+     "multi_file_edit-8K-0": 384,
+     "novel_code-8K-0": 512,
+     "reasoning-8K-0": 384,
+     "repo_copy-8K-0": 512,
+     "structured_json-8K-0": 512,
+     "tool_selection-8K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+     "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+     "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+     "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+     "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+     "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+     "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+    },
+    "prompt_lookup": false,
+    "prompt_tokens": {
+     "debugging-8K-0": 7661,
+     "multi_file_edit-8K-0": 7667,
+     "novel_code-8K-0": 7668,
+     "reasoning-8K-0": 7667,
+     "repo_copy-8K-0": 7667,
+     "structured_json-8K-0": 7673,
+     "tool_selection-8K-0": 7668
+    },
+    "requests": [
+     "debugging-8K-0",
+     "multi_file_edit-8K-0",
+     "novel_code-8K-0",
+     "reasoning-8K-0",
+     "repo_copy-8K-0",
+     "structured_json-8K-0",
+     "tool_selection-8K-0"
+    ],
+    "spec": 0
+   },
+   "worst_s": 230
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "direct-ctl",
+    "--label",
+    "8K",
+    "--items",
+    "debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-ctl/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-ctl/wf2d1-8k-direct-ctl.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "direct-ctl",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+   ],
+   "comparison": true,
+   "context": "8K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 115,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-direct-ctl",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-8K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-8K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-8K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-8K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-8K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": null,
+    "kv": "fp16",
+    "max_context": 8192,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-8K-0": 384,
+     "multi_file_edit-8K-0": 384,
+     "novel_code-8K-0": 512,
+     "reasoning-8K-0": 384,
+     "repo_copy-8K-0": 512,
+     "structured_json-8K-0": 512,
+     "tool_selection-8K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+     "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+     "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+     "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+     "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+     "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+     "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+    },
+    "prompt_lookup": false,
+    "prompt_tokens": {
+     "debugging-8K-0": 7661,
+     "multi_file_edit-8K-0": 7667,
+     "novel_code-8K-0": 7668,
+     "reasoning-8K-0": 7667,
+     "repo_copy-8K-0": 7667,
+     "structured_json-8K-0": 7673,
+     "tool_selection-8K-0": 7668
+    },
+    "requests": [
+     "debugging-8K-0",
+     "multi_file_edit-8K-0",
+     "novel_code-8K-0",
+     "reasoning-8K-0",
+     "repo_copy-8K-0",
+     "structured_json-8K-0",
+     "tool_selection-8K-0"
+    ],
+    "spec": 0
+   },
+   "worst_s": 230
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "mtp2",
+    "--label",
+    "8K",
+    "--items",
+    "debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-mtp2/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-mtp2/wf2d1-8k-mtp2.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "mtp",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-mtp2/wf2d1-8k-mtp2.draft.log"
+   ],
+   "arm": "mtp2",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "largest W in the draft log <= 4"
+   ],
+   "comparison": true,
+   "context": "8K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 115,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-mtp2",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-8K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-8K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-8K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-8K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-8K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": "mtp",
+    "kv": "fp16",
+    "max_context": 8192,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-8K-0": 384,
+     "multi_file_edit-8K-0": 384,
+     "novel_code-8K-0": 512,
+     "reasoning-8K-0": 384,
+     "repo_copy-8K-0": 512,
+     "structured_json-8K-0": 512,
+     "tool_selection-8K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+     "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+     "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+     "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+     "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+     "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+     "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+    },
+    "prompt_lookup": true,
+    "prompt_tokens": {
+     "debugging-8K-0": 7661,
+     "multi_file_edit-8K-0": 7667,
+     "novel_code-8K-0": 7668,
+     "reasoning-8K-0": 7667,
+     "repo_copy-8K-0": 7667,
+     "structured_json-8K-0": 7673,
+     "tool_selection-8K-0": 7668
+    },
+    "requests": [
+     "debugging-8K-0",
+     "multi_file_edit-8K-0",
+     "novel_code-8K-0",
+     "reasoning-8K-0",
+     "repo_copy-8K-0",
+     "structured_json-8K-0",
+     "tool_selection-8K-0"
+    ],
+    "spec": 2
+   },
+   "worst_s": 230
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "dflash2-bf16",
+    "--label",
+    "8K",
+    "--items",
+    "debugging-8K-0,multi_file_edit-8K-0,novel_code-8K-0,reasoning-8K-0,repo_copy-8K-0,structured_json-8K-0,tool_selection-8K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2/wf2d1-8k-dflash2.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2/wf2d1-8k-dflash2.draft.log"
+   ],
+   "arm": "dflash2",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no prompt-lookup window (`--suffix-draft 0`): the third column of every draft-log window is 0",
+    "largest W in the draft log <= 8",
+    "the engine log names `requested=bf16 loaded=bf16` (the step wf2d1-8k-dflash2-repr)"
+   ],
+   "comparison": true,
+   "context": "8K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 115,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-dflash2",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-8K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-8K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-8K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-8K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-8K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-8K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-8K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": "bf16",
+    "drafter": "dflash2",
+    "kv": "fp16",
+    "max_context": 8192,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-8K-0": 384,
+     "multi_file_edit-8K-0": 384,
+     "novel_code-8K-0": 512,
+     "reasoning-8K-0": 384,
+     "repo_copy-8K-0": 512,
+     "structured_json-8K-0": 512,
+     "tool_selection-8K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-8K-0": "27a6559091ea0d1315c68f47f11a526854ae2b52e0c05b1c1ad8e70ad8aa657f",
+     "multi_file_edit-8K-0": "608c1d4a3e8213534ce1d0c84450d3900e32eefa1895b76cdf6330fc21fa25fb",
+     "novel_code-8K-0": "56df9ac75c706be8664d8c14414e7ba9a4c7ca2293c3e3976e9edac0c52e838e",
+     "reasoning-8K-0": "18c1c663024fce2fa9196c6d05fbf1eb42976adf9b62958f8996cb9e54d46b4c",
+     "repo_copy-8K-0": "95bb4f24c56b7fb37fb72af3f3fc1fc45bb5c674a814b9a739d1f7777cbbcb09",
+     "structured_json-8K-0": "06e4e3a83692d489425a6c7260c4c2c2f46142c9d7193d2ef574f940b2dcb8bf",
+     "tool_selection-8K-0": "d500d2ef6300283f4aa3c7cce5a04406610e58ff59c734fa014e13db3e7ea6c1"
+    },
+    "prompt_lookup": false,
+    "prompt_tokens": {
+     "debugging-8K-0": 7661,
+     "multi_file_edit-8K-0": 7667,
+     "novel_code-8K-0": 7668,
+     "reasoning-8K-0": 7667,
+     "repo_copy-8K-0": 7667,
+     "structured_json-8K-0": 7673,
+     "tool_selection-8K-0": 7668
+    },
+    "requests": [
+     "debugging-8K-0",
+     "multi_file_edit-8K-0",
+     "novel_code-8K-0",
+     "reasoning-8K-0",
+     "repo_copy-8K-0",
+     "structured_json-8K-0",
+     "tool_selection-8K-0"
+    ],
+    "spec": 8
+   },
+   "worst_s": 230
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "check",
+    "--stderr",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2/bench.server.stderr",
+    "--also",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2/bench.server.stdout",
+    "--want",
+    "bf16",
+    "--engine",
+    "updf",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2-repr/repr.json"
+   ],
+   "assertions": [
+    "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+    "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-dflash2-repr",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2-repr/repr.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_equivalence.py",
+    "check",
+    "--reference",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct/bench.json",
+    "--candidate",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2/bench.json",
+    "--control",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-ctl/bench.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/proposals.jsonl",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-8k/equiv.json"
+   ],
+   "assertions": [
+    "exit 0 only for verdict `equivalent`: every DFlash2 output equals direct decoding of the same target configuration, the direct-control run reproduces the reference, and every window of the instrumented DFlash2 task run obeys the verification invariants (committed = the verifier's picks; accepted = the longest agreeing prefix)",
+    "a `divergent` or `inconclusive` verdict is reported with the first differing character; it is never averaged away and never closes the correctness gate"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-equiv-8k",
+   "inputs": [
+    "tools/wildfire/spec_equivalence.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-8k/equiv.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "direct",
+    "--label",
+    "32K",
+    "--items",
+    "debugging-32K-0,multi_file_edit-32K-0,novel_code-32K-0,reasoning-32K-0,repo_copy-32K-0,structured_json-32K-0,tool_selection-32K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct/wf2d1-32k-direct.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "direct",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+   ],
+   "comparison": true,
+   "context": "32K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 205,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-direct",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": null,
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-32K-0": 384,
+     "multi_file_edit-32K-0": 384,
+     "novel_code-32K-0": 512,
+     "reasoning-32K-0": 384,
+     "repo_copy-32K-0": 512,
+     "structured_json-32K-0": 512,
+     "tool_selection-32K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
+     "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
+     "novel_code-32K-0": "2d1aa80c1114ae85b3bcaa331a3bbae453ef506b267b40ff99d190b107e32171",
+     "reasoning-32K-0": "3067f2ea85054bcbc5418e22bf03fc4a9f2aafed19f44ec60f8704a82076b8d1",
+     "repo_copy-32K-0": "0fc4d2b835ffa1407f59a87dfeba7e7d8967c01858970a130349e8976bf7b1ae",
+     "structured_json-32K-0": "fd08946c4fa853492bfe9115c30d2395ba502fb16e1103d2c01d93c7eb707f60",
+     "tool_selection-32K-0": "fda84449c9b346b47d8603eba8ba30942262e91df1703b95f85b9c03f7025f0d"
+    },
+    "prompt_lookup": false,
+    "prompt_tokens": {
+     "debugging-32K-0": 32238,
+     "multi_file_edit-32K-0": 32244,
+     "novel_code-32K-0": 32233,
+     "reasoning-32K-0": 32245,
+     "repo_copy-32K-0": 32246,
+     "structured_json-32K-0": 32241,
+     "tool_selection-32K-0": 32254
+    },
+    "requests": [
+     "debugging-32K-0",
+     "multi_file_edit-32K-0",
+     "novel_code-32K-0",
+     "reasoning-32K-0",
+     "repo_copy-32K-0",
+     "structured_json-32K-0",
+     "tool_selection-32K-0"
+    ],
+    "spec": 0
+   },
+   "worst_s": 410
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "direct-ctl",
+    "--label",
+    "32K",
+    "--items",
+    "debugging-32K-0,multi_file_edit-32K-0,novel_code-32K-0,reasoning-32K-0,repo_copy-32K-0,structured_json-32K-0,tool_selection-32K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-ctl/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-ctl/wf2d1-32k-direct-ctl.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "arm": "direct-ctl",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+   ],
+   "comparison": true,
+   "context": "32K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 205,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-direct-ctl",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": null,
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-32K-0": 384,
+     "multi_file_edit-32K-0": 384,
+     "novel_code-32K-0": 512,
+     "reasoning-32K-0": 384,
+     "repo_copy-32K-0": 512,
+     "structured_json-32K-0": 512,
+     "tool_selection-32K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
+     "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
+     "novel_code-32K-0": "2d1aa80c1114ae85b3bcaa331a3bbae453ef506b267b40ff99d190b107e32171",
+     "reasoning-32K-0": "3067f2ea85054bcbc5418e22bf03fc4a9f2aafed19f44ec60f8704a82076b8d1",
+     "repo_copy-32K-0": "0fc4d2b835ffa1407f59a87dfeba7e7d8967c01858970a130349e8976bf7b1ae",
+     "structured_json-32K-0": "fd08946c4fa853492bfe9115c30d2395ba502fb16e1103d2c01d93c7eb707f60",
+     "tool_selection-32K-0": "fda84449c9b346b47d8603eba8ba30942262e91df1703b95f85b9c03f7025f0d"
+    },
+    "prompt_lookup": false,
+    "prompt_tokens": {
+     "debugging-32K-0": 32238,
+     "multi_file_edit-32K-0": 32244,
+     "novel_code-32K-0": 32233,
+     "reasoning-32K-0": 32245,
+     "repo_copy-32K-0": 32246,
+     "structured_json-32K-0": 32241,
+     "tool_selection-32K-0": 32254
+    },
+    "requests": [
+     "debugging-32K-0",
+     "multi_file_edit-32K-0",
+     "novel_code-32K-0",
+     "reasoning-32K-0",
+     "repo_copy-32K-0",
+     "structured_json-32K-0",
+     "tool_selection-32K-0"
+    ],
+    "spec": 0
+   },
+   "worst_s": 410
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "mtp2",
+    "--label",
+    "32K",
+    "--items",
+    "debugging-32K-0,multi_file_edit-32K-0,novel_code-32K-0,reasoning-32K-0,repo_copy-32K-0,structured_json-32K-0,tool_selection-32K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-mtp2/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-mtp2/wf2d1-32k-mtp2.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "mtp",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-mtp2/wf2d1-32k-mtp2.draft.log"
+   ],
+   "arm": "mtp2",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "largest W in the draft log <= 4"
+   ],
+   "comparison": true,
+   "context": "32K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 205,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-mtp2",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": "mtp",
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-32K-0": 384,
+     "multi_file_edit-32K-0": 384,
+     "novel_code-32K-0": 512,
+     "reasoning-32K-0": 384,
+     "repo_copy-32K-0": 512,
+     "structured_json-32K-0": 512,
+     "tool_selection-32K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
+     "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
+     "novel_code-32K-0": "2d1aa80c1114ae85b3bcaa331a3bbae453ef506b267b40ff99d190b107e32171",
+     "reasoning-32K-0": "3067f2ea85054bcbc5418e22bf03fc4a9f2aafed19f44ec60f8704a82076b8d1",
+     "repo_copy-32K-0": "0fc4d2b835ffa1407f59a87dfeba7e7d8967c01858970a130349e8976bf7b1ae",
+     "structured_json-32K-0": "fd08946c4fa853492bfe9115c30d2395ba502fb16e1103d2c01d93c7eb707f60",
+     "tool_selection-32K-0": "fda84449c9b346b47d8603eba8ba30942262e91df1703b95f85b9c03f7025f0d"
+    },
+    "prompt_lookup": true,
+    "prompt_tokens": {
+     "debugging-32K-0": 32238,
+     "multi_file_edit-32K-0": 32244,
+     "novel_code-32K-0": 32233,
+     "reasoning-32K-0": 32245,
+     "repo_copy-32K-0": 32246,
+     "structured_json-32K-0": 32241,
+     "tool_selection-32K-0": 32254
+    },
+    "requests": [
+     "debugging-32K-0",
+     "multi_file_edit-32K-0",
+     "novel_code-32K-0",
+     "reasoning-32K-0",
+     "repo_copy-32K-0",
+     "structured_json-32K-0",
+     "tool_selection-32K-0"
+    ],
+    "spec": 2
+   },
+   "worst_s": 410
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "dflash2-bf16",
+    "--label",
+    "32K",
+    "--items",
+    "debugging-32K-0,multi_file_edit-32K-0,novel_code-32K-0,reasoning-32K-0,repo_copy-32K-0,structured_json-32K-0,tool_selection-32K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2/wf2d1-32k-dflash2.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "32768",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2/wf2d1-32k-dflash2.draft.log"
+   ],
+   "arm": "dflash2",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no prompt-lookup window (`--suffix-draft 0`): the third column of every draft-log window is 0",
+    "largest W in the draft log <= 8",
+    "the engine log names `requested=bf16 loaded=bf16` (the step wf2d1-32k-dflash2-repr)"
+   ],
+   "comparison": true,
+   "context": "32K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "fp16",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 205,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-dflash2",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-32K-0.json",
+    "results/wildfire/firebreak/workloads/multi_file_edit-32K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-32K-0.json",
+    "results/wildfire/firebreak/workloads/reasoning-32K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-32K-0.json",
+    "results/wildfire/firebreak/workloads/structured_json-32K-0.json",
+    "results/wildfire/firebreak/workloads/tool_selection-32K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "fp16",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D-A",
+   "workload": {
+    "dflash2_weights": "bf16",
+    "drafter": "dflash2",
+    "kv": "fp16",
+    "max_context": 32768,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-32K-0": 384,
+     "multi_file_edit-32K-0": 384,
+     "novel_code-32K-0": 512,
+     "reasoning-32K-0": 384,
+     "repo_copy-32K-0": 512,
+     "structured_json-32K-0": 512,
+     "tool_selection-32K-0": 128
+    },
+    "prompt_ids_sha256": {
+     "debugging-32K-0": "aeb165762cd6b0a958ad090a0cddc41af5a7c2696d218929eb9685fb94ea4589",
+     "multi_file_edit-32K-0": "52ba0bd93a04799c5c94585f8a7709709dd8e9ac1e1458e08a228cfa1278b949",
+     "novel_code-32K-0": "2d1aa80c1114ae85b3bcaa331a3bbae453ef506b267b40ff99d190b107e32171",
+     "reasoning-32K-0": "3067f2ea85054bcbc5418e22bf03fc4a9f2aafed19f44ec60f8704a82076b8d1",
+     "repo_copy-32K-0": "0fc4d2b835ffa1407f59a87dfeba7e7d8967c01858970a130349e8976bf7b1ae",
+     "structured_json-32K-0": "fd08946c4fa853492bfe9115c30d2395ba502fb16e1103d2c01d93c7eb707f60",
+     "tool_selection-32K-0": "fda84449c9b346b47d8603eba8ba30942262e91df1703b95f85b9c03f7025f0d"
+    },
+    "prompt_lookup": false,
+    "prompt_tokens": {
+     "debugging-32K-0": 32238,
+     "multi_file_edit-32K-0": 32244,
+     "novel_code-32K-0": 32233,
+     "reasoning-32K-0": 32245,
+     "repo_copy-32K-0": 32246,
+     "structured_json-32K-0": 32241,
+     "tool_selection-32K-0": 32254
+    },
+    "requests": [
+     "debugging-32K-0",
+     "multi_file_edit-32K-0",
+     "novel_code-32K-0",
+     "reasoning-32K-0",
+     "repo_copy-32K-0",
+     "structured_json-32K-0",
+     "tool_selection-32K-0"
+    ],
+    "spec": 8
+   },
+   "worst_s": 410
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "check",
+    "--stderr",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2/bench.server.stderr",
+    "--also",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2/bench.server.stdout",
+    "--want",
+    "bf16",
+    "--engine",
+    "updf",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2-repr/repr.json"
+   ],
+   "assertions": [
+    "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+    "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-dflash2-repr",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2-repr/repr.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_equivalence.py",
+    "check",
+    "--reference",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct/bench.json",
+    "--candidate",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2/bench.json",
+    "--control",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-ctl/bench.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/proposals.jsonl",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-32k/equiv.json"
+   ],
+   "assertions": [
+    "exit 0 only for verdict `equivalent`: every DFlash2 output equals direct decoding of the same target configuration, the direct-control run reproduces the reference, and every window of the instrumented DFlash2 task run obeys the verification invariants (committed = the verifier's picks; accepted = the longest agreeing prefix)",
+    "a `divergent` or `inconclusive` verdict is reported with the first differing character; it is never averaged away and never closes the correctness gate"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-equiv-32k",
+   "inputs": [
+    "tools/wildfire/spec_equivalence.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-32k/equiv.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-q-direct.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-direct-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-q-direct-ctl.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-ctl/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-ctl-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-direct-ctl-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-direct-ctl-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-q-mtp2.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-mtp2/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-mtp2-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-mtp2-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-mtp2-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-q-dflash2.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-q-dflash2-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-q-dflash2-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-8k-direct.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-direct-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-8k-direct-ctl.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-ctl/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-ctl-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-direct-ctl-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-ctl-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-8k-mtp2.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-mtp2/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-mtp2-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-mtp2-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-mtp2-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-8k-dflash2.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-8k-dflash2-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-32k-direct.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-direct-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-32k-direct-ctl.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-ctl/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-ctl-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-direct-ctl-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-ctl-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-32k-mtp2.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-mtp2/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-mtp2-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-mtp2-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-mtp2-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-32k-dflash2.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-32k-dflash2-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/wildfire2_gates.py",
+    "d3-gate",
+    "--equivalence",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-tasks/equiv.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-8k/equiv.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-equiv-32k/equiv.json",
+    "--bench",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct/bench.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-direct-ctl/bench.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-mtp2/bench.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-8k-dflash2/bench.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct/bench.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-direct-ctl/bench.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-mtp2/bench.json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-32k-dflash2/bench.json"
+   ],
+   "assertions": [
+    "exit 0 only when every 8K and 32K equivalence verdict is `equivalent` and every 8K and 32K bench has valid counts, matched done lines and a clean server stop; exit 5 skips stage D3"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-d3-gate",
+   "inputs": [
+    "tools/wildfire/wildfire2_gates.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "direct",
+    "--label",
+    "128K",
+    "--items",
+    "debugging-128K-0,novel_code-128K-0,repo_copy-128K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-direct/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-direct/wf2d1-128k-direct.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "131072",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4"
+   ],
+   "arm": "direct",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no drafter is loaded (--spec 0); every DONE line has 0 drafts offered"
+   ],
+   "comparison": true,
+   "context": "128K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "nvfp4",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 260,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-128k-direct",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-128K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-128K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-128K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "nvfp4",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D3",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": null,
+    "kv": "nvfp4",
+    "max_context": 131072,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-128K-0": 384,
+     "novel_code-128K-0": 512,
+     "repo_copy-128K-0": 512
+    },
+    "prompt_ids_sha256": {
+     "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+     "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+     "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
+    },
+    "prompt_lookup": false,
+    "prompt_tokens": {
+     "debugging-128K-0": 130528,
+     "novel_code-128K-0": 130559,
+     "repo_copy-128K-0": 130535
+    },
+    "requests": [
+     "debugging-128K-0",
+     "novel_code-128K-0",
+     "repo_copy-128K-0"
+    ],
+    "spec": 0
+   },
+   "worst_s": 520
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "mtp2",
+    "--label",
+    "128K",
+    "--items",
+    "debugging-128K-0,novel_code-128K-0,repo_copy-128K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-mtp2/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-mtp2/wf2d1-128k-mtp2.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "131072",
+    "--spec",
+    "2",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4",
+    "--drafter",
+    "mtp",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-mtp2/wf2d1-128k-mtp2.draft.log"
+   ],
+   "arm": "mtp2",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "largest W in the draft log <= 4"
+   ],
+   "comparison": true,
+   "context": "128K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "nvfp4",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 260,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-128k-mtp2",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-128K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-128K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-128K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "nvfp4",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D3",
+   "workload": {
+    "dflash2_weights": null,
+    "drafter": "mtp",
+    "kv": "nvfp4",
+    "max_context": 131072,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-128K-0": 384,
+     "novel_code-128K-0": 512,
+     "repo_copy-128K-0": 512
+    },
+    "prompt_ids_sha256": {
+     "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+     "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+     "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
+    },
+    "prompt_lookup": true,
+    "prompt_tokens": {
+     "debugging-128K-0": 130528,
+     "novel_code-128K-0": 130559,
+     "repo_copy-128K-0": 130535
+    },
+    "requests": [
+     "debugging-128K-0",
+     "novel_code-128K-0",
+     "repo_copy-128K-0"
+    ],
+    "spec": 2
+   },
+   "worst_s": 520
+  },
+  {
+   "acceptance": [
+    "per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, finish reason; from the draft log (spec_counters.parse_draft_log): natural acceptance, committed tokens per round (accepted + 1), and the full round cost = pre + window + post ms of every round",
+    "the six novel classes and repo_copy are separate tables; a novel request measured copy-like (4-gram recoverability >= 0.5) is reclassified, not averaged"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/spec_bench_client.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--arm",
+    "dflash2-bf16",
+    "--label",
+    "128K",
+    "--items",
+    "debugging-128K-0,novel_code-128K-0,repo_copy-128K-0",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2/bench.json",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2/wf2d1-128k-dflash2.draft.log",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "131072",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2/wf2d1-128k-dflash2.draft.log"
+   ],
+   "arm": "dflash2",
+   "assertions": [
+    "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+    "every request counts_valid (usage present, status 200); actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+    "workload identity valid for every request; done_matched true for every request",
+    "no instrumentation variable in the environment (`env` is empty): the arm is measured as deployed",
+    "no prompt-lookup window (`--suffix-draft 0`): the third column of every draft-log window is 0",
+    "largest W in the draft log <= 8",
+    "the engine log names `requested=bf16 loaded=bf16` (the step wf2d1-128k-dflash2-repr)"
+   ],
+   "comparison": true,
+   "context": "128K",
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "nvfp4",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "engine_identity": "UPW2 (UPGL + patch 0019); every instrumentation variable unset in the throughput cells, so the dispatch is UPGL's, which is UPDF's (H-01 off/host 1.0004)",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "matched_arms": "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {},
+   "est_s": 260,
+   "evidence_class": "qualified performance",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-128k-dflash2",
+   "inputs": [
+    "tools/wildfire/spec_bench_client.py",
+    "tools/wildfire/gen_spec_workloads.py",
+    "tools/wildfire/spec_counters.py",
+    "tools/wildfire/throughput_accounting.py",
+    "results/wildfire/firebreak/workloads/workloads.json",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "results/wildfire/firebreak/workloads/debugging-128K-0.json",
+    "results/wildfire/firebreak/workloads/novel_code-128K-0.json",
+    "results/wildfire/firebreak/workloads/repo_copy-128K-0.json"
+   ],
+   "kind": "spec-benchmark",
+   "kv": "nvfp4",
+   "mode": "serve",
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "server_log": "${RUN}/bench.server",
+   "stage": "D3",
+   "workload": {
+    "dflash2_weights": "bf16",
+    "drafter": "dflash2",
+    "kv": "nvfp4",
+    "max_context": 131072,
+    "max_running": 1,
+    "max_tokens": {
+     "debugging-128K-0": 384,
+     "novel_code-128K-0": 512,
+     "repo_copy-128K-0": 512
+    },
+    "prompt_ids_sha256": {
+     "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+     "novel_code-128K-0": "91603dd8b51c6fe4fc65d96674ad6bbcd0ddfe68376bbd453396e4b3991d85d5",
+     "repo_copy-128K-0": "510692726a3a887b2a512f24a3ada03cbb15ce9bce91f29f67301f0256a3ffcf"
+    },
+    "prompt_lookup": false,
+    "prompt_tokens": {
+     "debugging-128K-0": 130528,
+     "novel_code-128K-0": 130559,
+     "repo_copy-128K-0": 130535
+    },
+    "requests": [
+     "debugging-128K-0",
+     "novel_code-128K-0",
+     "repo_copy-128K-0"
+    ],
+    "spec": 8
+   },
+   "worst_s": 520
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "check",
+    "--stderr",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2/bench.server.stderr",
+    "--also",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2/bench.server.stdout",
+    "--want",
+    "bf16",
+    "--engine",
+    "updf",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2-repr/repr.json"
+   ],
+   "assertions": [
+    "stderr: `dflash2_repr_check.py check --engine updf --want bf16` exits 0: 'dflash2: weights requested=bf16 loaded=bf16 big=bf16 small=bf16' and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
+    "argv names --dflash2-weights bf16 explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-128k-dflash2-repr",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2-repr/repr.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-128k-direct.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-direct/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-direct-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-128k-direct-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-direct-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-128k-mtp2.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-mtp2/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-mtp2-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-128k-mtp2-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-mtp2-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/vram_measure.py",
+    "check",
+    "--gpu-jsonl",
+    "${FOXFIRE_RUN_ROOT}/wf2-d1-dflash2-bf16-v1/wf2d1-128k-dflash2.stdout.gpu.jsonl",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2/home",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2-vram/vram.json"
+   ],
+   "assertions": [
+    "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-D1",
+   "id": "wf2d1-128k-dflash2-vram",
+   "inputs": [
+    "tools/wildfire/vram_measure.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2d1-128k-dflash2-vram/vram.json"
+   ],
+   "plan": "D1",
+   "plan_id": "wf2-d1-dflash2-bf16-v1",
+   "workload": {},
+   "worst_s": 30
+  }
+ ],
+ "engine": {
+  "bin_sha256": "910e21da34e47a53aff17fce8e937176b95bbb1cb430596bbae41c147fd7955b",
+  "key": "UPW2",
+  "store_path": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2"
+ },
+ "measures": {
+  "committed_tokens_per_round": "draft log: (sum(accepted) + windows) / windows, before any end-of-request cut",
+  "full_round_cost": "draft log: pre_ms + window_ms + post_ms of every round (draft launch, verify, commit and emit); the draft cost in the commit's shadow is inside post_ms and is not subtracted",
+  "latency": "TTFT (server) and end-to-end request time per request",
+  "natural_acceptance": "draft log: sum(accepted) / sum(T-1) over windows with from_lookup = 0 (spec_counters.parse_draft_log)",
+  "speculative_correctness": "spec_equivalence.py against direct decoding of the same target configuration (not arithmetic replay)",
+  "task_quality": "task_eval pass rate per kind per arm; spec_equivalence for every other class",
+  "throughput": "server done line committed tokens over the server decode interval (throughput_accounting.account_bench_request); never the client event-span rate",
+  "vram": "vram_measure.py: peak and minimum free VRAM per arm from the executor's GPU sampler"
+ },
+ "pack": "R0D 7782d445",
+ "plan": "D1",
+ "plan_id": "wf2-d1-dflash2-bf16-v1",
+ "preconditions": {
+  "meaning": "execution is conditional: the first cell refuses the plan unless Plan C proved per-request proposal reconciliation and the numerical qualification of THIS weight representation is `proceed`",
+  "numerical_exists_now": true,
+  "numerical_qualification": "results/wildfire/wildfire2/numerical-bf16.json",
+  "plan_c_verdict": "/var/lib/foxfire/stage/wf2c-verdict.json"
+ },
+ "run": "never run by this tool; frozen by campaign.py after preflight, authorized separately and independently of the other plan. No GPU use on this host.",
+ "schema": 1,
+ "stages": {
+  "D-A": {
+   "budget_s": 4200,
+   "cells": [
+    "wf2d1-precondition",
+    "wf2d1-q-direct",
+    "wf2d1-q-direct-ctl",
+    "wf2d1-q-mtp2",
+    "wf2d1-q-dflash2",
+    "wf2d1-q-dflash2-repr",
+    "wf2d1-requests",
+    "wf2d1-equiv-tasks",
+    "wf2d1-8k-direct",
+    "wf2d1-8k-direct-ctl",
+    "wf2d1-8k-mtp2",
+    "wf2d1-8k-dflash2",
+    "wf2d1-8k-dflash2-repr",
+    "wf2d1-equiv-8k",
+    "wf2d1-32k-direct",
+    "wf2d1-32k-direct-ctl",
+    "wf2d1-32k-mtp2",
+    "wf2d1-32k-dflash2",
+    "wf2d1-32k-dflash2-repr",
+    "wf2d1-equiv-32k",
+    "wf2d1-q-direct-vram",
+    "wf2d1-q-direct-ctl-vram",
+    "wf2d1-q-mtp2-vram",
+    "wf2d1-q-dflash2-vram",
+    "wf2d1-8k-direct-vram",
+    "wf2d1-8k-direct-ctl-vram",
+    "wf2d1-8k-mtp2-vram",
+    "wf2d1-8k-dflash2-vram",
+    "wf2d1-32k-direct-vram",
+    "wf2d1-32k-direct-ctl-vram",
+    "wf2d1-32k-mtp2-vram",
+    "wf2d1-32k-dflash2-vram"
+   ],
+   "est_s": 2400,
+   "optional": false
+  },
+  "D3": {
+   "budget_s": 2100,
+   "cells": [
+    "wf2d1-d3-gate",
+    "wf2d1-128k-direct",
+    "wf2d1-128k-mtp2",
+    "wf2d1-128k-dflash2",
+    "wf2d1-128k-dflash2-repr",
+    "wf2d1-128k-direct-vram",
+    "wf2d1-128k-mtp2-vram",
+    "wf2d1-128k-dflash2-vram"
+   ],
+   "est_s": 830,
+   "optional": true
+  }
+ },
+ "successor_of": {
+  "authorization_consumed": false,
+  "held_plan": "F-03 (BF16)",
+  "note": "the held authorization is neither read nor consumed; this plan has its own id, cells, engine and preconditions"
+ },
+ "validation_errors": [],
+ "weights": "bf16",
+ "workloads": {
+  "context_after": "128K (stage D3, gated)",
+  "contexts_first": [
+   "8K",
+   "32K"
+  ],
+  "copy_heavy_reported_separately": [
+   "repo_copy"
+  ],
+  "d3_classes": [
+   "novel_code",
+   "debugging",
+   "repo_copy"
+  ],
+  "graded_tasks": [
+   "st-person",
+   "st-invoice",
+   "st-ticket",
+   "tc-weather",
+   "tc-stock",
+   "tc-event",
+   "co-fizz",
+   "co-merge",
+   "co-roman",
+   "co-wordfreq",
+   "rt-8k-d25-v2",
+   "rt-8k-d75-v2",
+   "rt-32k-d25-v2",
+   "rt-32k-d75-v2"
+  ],
+  "novel_classes": [
+   "novel_code",
+   "multi_file_edit",
+   "debugging",
+   "tool_selection",
+   "structured_json",
+   "reasoning"
+  ]
+ }
+}
