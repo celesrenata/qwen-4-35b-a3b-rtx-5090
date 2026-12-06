@@ -75,7 +75,7 @@ Expected outage by the manifest's rule (`est_s` is half of each timeout, never m
 ## 8. Certification
 | Check | Result | Rerun or inherited |
 |---|---|---|
-| `bash tools/wildfire/run_checks.sh` (foreground) at commit 2384c6f | exit 0; pytest 1,630 passed, 2 skipped; deploy shell tests passed 23, failed 0 | rerun |
+| `bash tools/wildfire/run_checks.sh` (foreground) at commit 756e269 (this document and its test included) | exit 0; pytest 1,633 passed, 2 skipped; deploy shell tests passed 23, failed 0 | rerun |
 | Campaign H preflight gate (`cli_conformance.gate`, `campaign_h_errors`, `check_manifest`) | pass for all 8 plans, 44 cells | rerun |
 | Host `campaign.py freeze` | exit 0, 332 s | rerun |
 | Host `qwen4-campaign.sh validate` | re-froze all 8 plans; only `no unconsumed authorization` (8 of 8) | rerun |
