@@ -48,6 +48,7 @@ DEFAULT_PACK = ROOT / "work" / "packs" / "qwen4-radixark-nvfp4-text.basalt"
 DEFAULT_CHECKPOINT = ROOT / "work" / "models" / "radixark-nvfp4"
 DEFAULT_TOOLS = ROOT / "third_party" / "basalt" / "tools"
 LABEL_TOKENS = {"8K": 8192, "16K": 16384, "32K": 32768, "64K": 65536, "128K": 131072, "256K": 262144}
+STORED_REPR_ENGINES = ("U7",)                       # engines whose DFlash2 drafter weights are the pack's stored BF16 (PHOENIX UP07-R0D): no --dflash2-weights flag
 SERVER_RATE_KINDS = ("spec-benchmark", "agent-load", "gridlock-decode", "gridlock-arrival", "gridlock-f06", "gridlock-trace", "gridlock-concurrency")
 OUTPUT_COUNTING = ("usage.completion_tokens", "server_done_tg")
 EOS_SEMANTICS = ("stop_or_length", "length", "stop")
@@ -263,7 +264,10 @@ def argv_rule_errors(where: str, key: str | None, argv: list[str], mode: str) ->
     errs = []
     if "--no-capture" in argv and "--no-pool" not in argv:
         errs.append(f"{where}: --no-capture without --no-pool: the engine refuses ({NO_CAPTURE_SOURCE})")
-    if _flag(argv, "--drafter") == "dflash2":
+    if _flag(argv, "--drafter") == "dflash2" and key in STORED_REPR_ENGINES:
+        if "--dflash2-weights" in argv:                      # U7 (patch 0020): the loaded representation is read from the pack (requested=stored); the flag no longer exists
+            errs.append(f"{where}: engine {key} has no --dflash2-weights (requested=stored): a cell must not pass it (dflash2_repr_check.py argv --want stored)")
+    elif _flag(argv, "--drafter") == "dflash2":
         if _flag(argv, "--dflash2-weights") not in ("bf16", "nvfp4"):
             errs.append(f"{where}: a DFlash2 cell must name --dflash2-weights bf16|nvfp4 (the engine default is nvfp4: Campaign Q v2's 'BF16' arm ran NVFP4)")
         if mode == "generate":

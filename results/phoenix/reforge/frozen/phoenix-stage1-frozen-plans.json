@@ -1,0 +1,3219 @@
+{
+ "base_campaign": "foxfire-gridlock-h-v1",
+ "budgets": {
+  "admission_s": 2430,
+  "estimate": "step timeout = the cell's worst_s (admission); expected_s = sum of the cells' est_s (Campaign H-calibrated) + freeze; neither is a measurement of this plan",
+  "exec_allowance_s": 60,
+  "freeze_s": 60,
+  "gpu_free_s": 60,
+  "kill_grace_s": 30,
+  "max_window_s": 7200,
+  "overhead_s": 330,
+  "plan_release_s": 30,
+  "reserve_s": 210,
+  "restore_s": 180,
+  "stop_s": 60
+ },
+ "campaign_h_measured": {
+  "durations_s": {
+   "H-01": 78.4,
+   "H-02": 85.6,
+   "H-03": 80.5,
+   "H-04": 227.9,
+   "H-05": 221.8,
+   "H-06": 124.3,
+   "H-07": 158.6,
+   "H-08": 88.1
+  },
+  "total_admitted_s": 10814,
+  "total_used_s": 1065,
+  "used_over_admitted": 0.0985
+ },
+ "campaign_id": "foxfire-phoenix-stage1-v2",
+ "cap": {
+  "basis": "one plan per window; each cap_s explicit, validated against MAX_WINDOW 7,200 s; the sum stays within the 17,200 s combined planning ceiling",
+  "combined_cap_s": 17100,
+  "combined_ceiling_s": 17200,
+  "default_s": 7200,
+  "owner_may_change": false,
+  "used_s": 6500
+ },
+ "decisions": [
+  {
+   "decision": "every plan has its own window and its own single-use authorization",
+   "evidence": "plan.md Decision 4: each is short; a combined window gains nothing but a larger blast radius; the owner may batch consecutive authorizations",
+   "id": "one-plan-one-window"
+  },
+  {
+   "decision": "cap_s is explicit per window, validated 300 <= cap_s <= 7,200 and equal to the launcher's --max-window",
+   "evidence": "Campaign H needed an undocumented MAX_WINDOW=11200 override; qwen4-campaign-v2.sh refuses a mismatch before anything is stopped",
+   "id": "explicit-max-window"
+  },
+  {
+   "decision": "the plans of one group share the group run root",
+   "evidence": "D3 reads the D-A equivalence and bench outputs; plan ids and cell ids are unique, so no output collides",
+   "id": "shared-run-root-per-group"
+  },
+  {
+   "decision": "wf2e-select (chunk selection across the 32K and 128K windows) is not a frozen step",
+   "evidence": "it is a CPU join of summaries from two windows; running it offline on pulled evidence needs no outage",
+   "id": "select-offline"
+  },
+  {
+   "decision": "F-03, F-04, Q and every old authorization are neither referenced nor consumed",
+   "evidence": "new plan ids, new campaign ids, new run roots; the host ledger is not written",
+   "id": "no-held-plan-touched"
+  }
+ ],
+ "dflash2_performance_window": "plans D1 and D2 only; the held Campaign F plans F-03/F-04 are neither referenced nor consumed",
+ "gpu_only_contracts": [
+  {
+   "contract": "a serve-mode UPDF engine writes `dflash2: weights requested=...` and `dflash2: dispatch ...` to HOME/.cache/basalt/<id>/engine.log and names that file on stdout",
+   "cpu_evidence": "Campaign F window 1 engine log (tests/wildfire/fixtures/dflash2_serve); the format can change only with a new engine identity",
+   "gate_cell": "g01-bf16-updf-repr (serve-check) runs right after the first server cell; its failure stops the plan before any other DFlash2 cell",
+   "id": "engine-log-lines"
+  },
+  {
+   "contract": "BASALT_QWEN4_PROPOSAL_LOG is written by the serve engine for dflash2 windows (patch 0013)",
+   "cpu_evidence": "patch source only; Campaign F's F-02 never reached a draft",
+   "gate_cell": "g01-bf16-updf-repr demands >= 3 consumed dflash2 windows",
+   "id": "proposal-log-in-serve"
+  },
+  {
+   "contract": "--no-capture --no-pool runs with every expert resident and no CPU pool (diagnostic numerics, not production)",
+   "cpu_evidence": "token_path.cpp comment and refusal",
+   "gate_cell": "g02-dump-short-updf: the server log must show `every expert is resident`; the cell is diagnostic_only",
+   "id": "no-pool-residency"
+  },
+  {
+   "contract": "`[server] sN done pp=P/Cc ... tg=N R t/s` appears once per request with the delivered token count",
+   "cpu_evidence": "Campaign F raw stdout of every F-05 cell",
+   "gate_cell": "the first request of each GRIDLOCK cell; agent_load server_rates() refuses a request without its done line",
+   "id": "server-done-line"
+  },
+  {
+   "contract": "the KV and state allocation of the configured context succeeds on the 5090 next to the expert cache",
+   "cpu_evidence": "Campaign F 128K NVFP4 KV ran; KV model 73.6 MB + 7,310 B/position",
+   "gate_cell": "the s0 arm of each context runs first and stops the plan on failure",
+   "id": "ctx-allocation"
+  },
+  {
+   "contract": "Nsight Systems tracing keeps inter-token time within 10 % of the untraced cell",
+   "cpu_evidence": "none",
+   "gate_cell": "gl-trace-*: the untraced gl-a cell of the same concurrency is the reference",
+   "id": "nsys-overhead"
+  }
+ ],
+ "host": {
+  "booted_nixos_generation": 487,
+  "booted_system": "/nix/store/5456gnsknnsmda803sbymkzn0mzvb2ij-nixos-system-esnixi-27.05.20261201.c555305",
+  "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
+  "hostname": "esnixi",
+  "kernel": "7.3.7",
+  "nvidia_driver": "620.85.02",
+  "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline: driver 620.85.02), then into 487 at 13:40 (same driver and kernel); plan hashes do not depend on the generation, the window records production identity at T0"
+ },
+ "host_frozen": false,
+ "host_python": "3.14.10",
+ "host_vars": {
+  "FOXFIRE_CLOSURE_MANIFEST_135": "/var/lib/foxfire/repo/results/wildfire/closure/cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_GW": "/var/lib/foxfire/repo/results/wildfire/closure/ghostwire-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_U7": "/var/lib/foxfire/repo/results/phoenix/ignition/u7-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP135": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDF": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-dflash2-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDIAG": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-diag-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPGL": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-gridlock-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPW2": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-wildfire2-closure-manifest.txt",
+  "FOXFIRE_ENCODER_DIR": "/var/lib/foxfire/checkpoint/qwen4",
+  "FOXFIRE_ENGINE_BIN_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_U7": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPGL": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPW2": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_ROOT_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_U7": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0",
+  "FOXFIRE_ENGINE_ROOT_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPGL": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPW2": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2",
+  "FOXFIRE_NCU_BIN": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5/bin/ncu",
+  "FOXFIRE_NCU_ROOT": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5",
+  "FOXFIRE_NSYS_BIN": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+  "FOXFIRE_NSYS_ROOT": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+  "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+  "FOXFIRE_PACK_DFLASH2": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+  "FOXFIRE_REPO_ROOT": "/var/lib/foxfire/repo",
+  "FOXFIRE_SERVE_PY": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env"
+ },
+ "identity": {
+  "engines": {
+   "U7": {
+    "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+    "closure_manifest": "results/phoenix/ignition/u7-closure-manifest.txt",
+    "new_identity": false,
+    "out": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0",
+    "requested": true,
+    "variable_suffix": "_U7",
+    "what": "UP07-R0D (upstream a8c99e07 + series.up07-r0d), CUDA 13.3, B6 rebuild"
+   }
+  },
+  "new_pack": null,
+  "pack_bytes": 44442523556,
+  "pack_dflash2_bytes": 45241546237,
+  "pack_dflash2_host_path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "pack_dflash2_sha256": "7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141",
+  "pack_sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa",
+  "production_execstart_identity": "d1d79869788401f4"
+ },
+ "ledger_untouched": {
+  "base_commit": "ba19013",
+  "bytes": 553901,
+  "host_ledger_sha256_at_staging": "75eaf7e04919bb4bcdb0c9430265486f465b0dcce5b200f7fed75b34785c5282",
+  "note": "append-only and never written by this workflow: the generator and the host staging read it and write nothing; the host ledger is carried by copy into a new tree, the original stays in repo.prev-*",
+  "sha256": "e1896dcbb5de961be31d30a42c07a51355791998ba34d1c8a7b19c2781c3d577"
+ },
+ "phoenix": {
+  "engine": {
+   "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+   "closure_manifest": "results/phoenix/ignition/u7-closure-manifest.txt",
+   "closure_manifest_sha256": "18a8266301b55f1b541b23f7f16e80d737deb4626f24a7a56d33c2f22d59f405",
+   "key": "U7",
+   "store_path": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0"
+  },
+  "observation_rows": {
+   "M-01": "gate-L0",
+   "M-02": "gate-L0",
+   "M-03": "gate-L0",
+   "M-04": "gate-L0",
+   "M-05": "gate-L3",
+   "M-06": "gate-L5",
+   "M-07": "gate-L5",
+   "M-08": "gate-L3",
+   "M-09": "gate-L1",
+   "M-10": "gate-L0",
+   "M-11": "gate-L1",
+   "P-07": "gate-L10"
+  },
+  "partition": {
+   "cuts": [
+    20,
+    33
+   ],
+   "feasible": true,
+   "minimum_required_budget_s": 16964.0,
+   "spread_s": 1600,
+   "sum_cap_s": 17100,
+   "table": [
+    {
+     "admission_s": 6228.0,
+     "cap_s": 6500,
+     "estimate_s": 6060,
+     "first": "S1-01",
+     "last": "L3",
+     "layers": [
+      "L0",
+      "L1",
+      "L2",
+      "L3"
+     ],
+     "need_s": 6468.0,
+     "slack_s": 32.0,
+     "steps": 22,
+     "timeout_sum_s": 5970,
+     "window": 1
+    },
+    {
+     "admission_s": 4588.0,
+     "cap_s": 4900,
+     "estimate_s": 4420,
+     "first": "S1-08",
+     "last": "L7",
+     "layers": [
+      "L4",
+      "L5",
+      "L6",
+      "L7"
+     ],
+     "need_s": 4828.0,
+     "slack_s": 72.0,
+     "steps": 15,
+     "timeout_sum_s": 4330,
+     "window": 2
+    },
+    {
+     "admission_s": 5428.0,
+     "cap_s": 5700,
+     "estimate_s": 5260,
+     "first": "S1-17-256K",
+     "last": "L10",
+     "layers": [
+      "L8",
+      "L9",
+      "L10"
+     ],
+     "need_s": 5668.0,
+     "slack_s": 32.0,
+     "steps": 14,
+     "timeout_sum_s": 5170,
+     "window": 3
+    }
+   ]
+  },
+  "reading_choices": {
+   "a": "task_pass: the control pass set is the grader's own verdict per task (no recorded control result is invented); per-task outcomes are recorded",
+   "b": "overlap_repro: a divergence between the cell's arm and its reference arm is the recorded result (exit 0); only invalid or missing evidence fails",
+   "c": "cut_behaviour: the adapter's cut for a plain ids prompt is the prompt length (no cut); the engine's reported cut= must equal it",
+   "d": "S1-08 gets --max-new 16 and --diag-logits (evidence plumbing); width 1 and width 3 are --mtp-max-t 1 and 3 (generate mode refuses --spec < 2)",
+   "e": "S1-15's MTP-off arm is --mtp-max-t 1 (no draft tokens; generate mode refuses --spec < 2); S1-16's drafter-off arm is the same server with --spec 0 and without --drafter",
+   "f": "overlap reference arm: --prefill 128 (a different chunking of the same prompt); no 64K ids file exists, so results/phoenix/reforge/ids/coding_64K.txt is the first 65,000 ids of coding_128K (derived, hashed)",
+   "g": "serve cells keep every flag of the plan (including --max-new); --max-context is the context named by the cell, else 8192 (32768 for S1-18's 32K needles)",
+   "h": "S1-15 needs at least 100 prompts (min_prompts) and the tree holds 7 firstlight prompts: the validator fails closed on the count (see findings)",
+   "i": "S1-02 and S1-16 are serve cells (not generate): the certified preflight refuses a DFlash2 cell in generate mode (it never drafts there); each has a serve-check step <cell>-repr",
+   "j": "generate cells carry --max-context (certified preflight: prompt + max_new + CTX_SLACK must fit a configured context): the smallest multiple of 1,024 for the largest prompt of the cell",
+   "k": "retrieval tasks are the corrected v2 tasks of task_eval.py (the v1 `rt-8k-*` prompts are 15.7K tokens and fail the certified context preflight)"
+  },
+  "s1_20": {
+   "executed": false,
+   "reason": "the RATFIRE split hashes are not present locally (results/ignition_calibration/corpus_report.json: ratfire_split BLOCKED); no RATFIRE or FOXFIRE coding-agent transcript corpus was found under work/, results/ or recipes/. Not invented.",
+   "status": "blocked"
+  },
+  "windows": [
+   {
+    "first_step": "pre-w1",
+    "gate_steps": [
+     "gate-L0",
+     "gate-L1",
+     "gate-L2",
+     "gate-L3"
+    ],
+    "launching_cells": [
+     "S1-01",
+     "S1-02",
+     "S1-03",
+     "S1-04",
+     "S1-05",
+     "S1-06",
+     "S1-09",
+     "S1-14",
+     "S1-15",
+     "S1-17-8K",
+     "S1-12",
+     "S1-13",
+     "S1-07",
+     "S1-16"
+    ],
+    "window": 1
+   },
+   {
+    "first_step": "pre-w2",
+    "gate_steps": [
+     "gate-L4",
+     "gate-L5",
+     "gate-L6",
+     "gate-L7"
+    ],
+    "launching_cells": [
+     "S1-08",
+     "S1-17-16K",
+     "S1-18",
+     "S1-10",
+     "S1-17-32K",
+     "S1-19",
+     "S1-11",
+     "S1-17-64K",
+     "S1-17-128K"
+    ],
+    "window": 2
+   },
+   {
+    "first_step": "pre-w3",
+    "gate_steps": [
+     "gate-L8",
+     "gate-L9",
+     "gate-L10"
+    ],
+    "launching_cells": [
+     "S1-17-256K",
+     "P-01",
+     "P-02",
+     "P-03",
+     "P-04",
+     "P-05",
+     "P-06",
+     "P-08"
+    ],
+    "window": 3
+   }
+  ]
+ },
+ "plans": [
+  {
+   "acceptance": [
+    "every gate step exits 0 (gate-L0, gate-L1, gate-L2, gate-L3); per-cell thresholds are read from results/phoenix/ignition/stage1-plan.json"
+   ],
+   "admission_total_s": 6228.0,
+   "also_uses_engines": [
+    "U7"
+   ],
+   "authorization_step": "gpu:phoenix-stage1-w1-v2",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "U7",
+     "kind": "version",
+     "step": "version_U7",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "exit 0 writes gates/pre-wN.verdict.json; exit 5 refuses the plan"
+     ],
+     "assertions": [
+      "exit 5 (refused) unless runtime GPU capacity total - 1,024 >= 31,583 MiB and every earlier window's gate verdict exists for the same campaign and none is fail"
+     ],
+     "cell": "pre-w1",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "pre-w1",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold token_identity: generated or prompt token ids equal the reference token for token"
+     ],
+     "assertions": [
+      "loads without conversion",
+      "section hashes equal the headers in LOCAL_PATCH_COMPATIBILITY.md",
+      "baseline GPU memory read before load",
+      "gate-L0 runs `stage1_validate.py load` over this cell and writes gates/S1-01.verdict.json (threshold token_identity)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-01",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-load",
+     "mode": "generate",
+     "step": "S1-01",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 1,
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "L0",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-01, M-01, M-02, M-03, M-04, M-10 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L0",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L0",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold dflash2_gate: tools/wildfire/dflash2_repr_check.py exits 0 with requested=stored"
+     ],
+     "assertions": [
+      "tools/wildfire/dflash2_repr_check.py --requested stored exits 0",
+      "unknown representation rejected",
+      "tensor provenance from the engine log",
+      "gate-L1 runs `stage1_validate.py load` over this cell and writes gates/S1-02.verdict.json (threshold dflash2_gate)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-02",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-load",
+     "mode": "serve",
+     "step": "S1-02",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 1,
+      "depends_on": [
+       "S1-01"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--drafter",
+       "dflash2",
+       "--max-new",
+       "64"
+      ],
+      "layer": "L1",
+      "pack": "R0D",
+      "requests": [
+       "novel_code-8K-0"
+      ]
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "exit 0; a non-zero exit ends the plan"
+     ],
+     "assertions": [
+      "`dflash2_repr_check.py serve-check --want stored` exits 0: one load line under S1-02's isolated HOME, requested=stored loaded=bf16, dispatch seen, at least 3 natural dflash2 windows consumed by the verifier"
+     ],
+     "cell": "S1-02-repr",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "S1-02-repr",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold token_identity: generated or prompt token ids equal the reference token for token"
+     ],
+     "assertions": [
+      "engine log holds `every expert is resident` (dflash2_repr_check.RESIDENT_LINE)",
+      "10,240 experts resident",
+      "gate-L1 runs `stage1_validate.py load` over this cell and writes gates/S1-03.verdict.json (threshold token_identity)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-03",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-load",
+     "mode": "generate",
+     "step": "S1-03",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 1,
+      "depends_on": [
+       "S1-01"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "1"
+      ],
+      "layer": "L1",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold cut_behaviour: the cut= value the engine reports equals the adapter's"
+     ],
+     "assertions": [
+      "server /tokenize ids equal tools/phoenix/qwen4_token_identity.py ids",
+      "logged prompt token count equals the adapter's",
+      "cut= value reported",
+      "gate-L1 runs `stage1_validate.py cut` over this cell and writes gates/S1-04.verdict.json (threshold cut_behaviour)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-04",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-cut",
+     "mode": "generate",
+     "step": "S1-04",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 3,
+      "depends_on": [
+       "S1-01"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "1"
+      ],
+      "layer": "L1",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-02, S1-03, S1-04, M-09, M-11 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L1",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L1",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold token_identity: generated or prompt token ids equal the reference token for token"
+     ],
+     "assertions": [
+      "two runs equal",
+      "ids equal the stored CTRL ids or the first divergence is reported with logit margin",
+      "gate-L2 runs `stage1_validate.py ids` over this cell and writes gates/S1-05.verdict.json (threshold token_identity)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-05",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-ids",
+     "mode": "generate",
+     "step": "S1-05",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 2,
+      "depends_on": [
+       "S1-04"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "L2",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-05 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L2",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L2",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold forced_score: {\"kind\": \"bound\", \"metric\": \"max_abs_dnll_nats\", \"noise_max\": 0.05, \"report\": [\"margin_at_first_divergence\", \"kl_a_b\", \"max_abs_dlogit\"], \"source\": \"tools/wildfire/logits_compare.py verdict (below 0.05 nats noise, below 1.0 SUSPECT, else CORRUPTION); F6_NUMERICAL_CHARACTERIZATION.md covers writer-policy variants only [V]\", \"suspect_max\": 1.0, \"top1_must_agree\": true, \"written_before_run\": true}"
+     ],
+     "assertions": [
+      "tools/wildfire/logits_compare.py on fixed prompts, U7 against CTRL",
+      "gate-L3 runs `stage1_validate.py forced` over this cell and writes gates/S1-06.verdict.json (threshold forced_score)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-06",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-forced",
+     "mode": "generate",
+     "step": "S1-06",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 2,
+      "depends_on": [
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "16",
+       "--diag-logits",
+       "${OUT}/logits.bin"
+      ],
+      "layer": "L3",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold token_identity: generated or prompt token ids equal the reference token for token"
+     ],
+     "assertions": [
+      "ids equal across chunk sizes (GDN state carried across chunk boundaries)",
+      "97c10413 / 8d0062af interaction",
+      "gate-L3 runs `stage1_validate.py ids` over this cell and writes gates/S1-09.verdict.json (threshold token_identity)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-09",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-ids",
+     "mode": "generate",
+     "step": "S1-09",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 2,
+      "depends_on": [
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "1024",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "L3",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold task_pass: every graded task that the control passes is passed; per-task outcomes and seeds reported"
+     ],
+     "assertions": [
+      "reasoning on, two passes over the same context",
+      "gate-L3 runs `stage1_validate.py grade` over this cell and writes gates/S1-14.verdict.json (threshold task_pass)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-14",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-grade",
+     "mode": "serve",
+     "step": "S1-14",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 2,
+      "depends_on": [
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "256"
+      ],
+      "layer": "L3",
+      "pack": "R0",
+      "requests": [
+       "st-person",
+       "st-invoice",
+       "st-ticket"
+      ]
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold mtp_exact: MTP-on output equals MTP-off output at T=0, token for token"
+     ],
+     "assertions": [
+      "--spec-corrupt 3 against clean MTP and MTP-off at T=0, at least 100 prompts",
+      "gate-L3 runs `stage1_validate.py mtp` over this cell and writes gates/S1-15.verdict.json (threshold mtp_exact)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-15",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-mtp",
+     "mode": "generate",
+     "step": "S1-15",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 2,
+      "depends_on": [
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--spec-corrupt",
+       "3",
+       "--max-new",
+       "64"
+      ],
+      "layer": "L3",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold overlap_repro: output equals the non-overlapped reference; a divergence is the recorded result"
+     ],
+     "assertions": [
+      "older-pack scratch-overlap failure class of upstream issue #1540: prompt longer than the scratch layout at the context, R0 (older pack), not assumed fixed",
+      "gate-L3 runs `stage1_validate.py overlap` over this cell and writes gates/S1-17-8K.verdict.json (threshold overlap_repro)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-17-8K",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-overlap",
+     "mode": "generate",
+     "step": "S1-17-8K",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 4,
+      "depends_on": [
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-context",
+       "8192",
+       "--max-new",
+       "32"
+      ],
+      "layer": "L3",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold retrieval_exact: the instruction or fact is reproduced exactly"
+     ],
+     "assertions": [
+      "instruction placed last after a long body, 8K",
+      "gate-L3 runs `stage1_validate.py grade` over this cell and writes gates/S1-12.verdict.json (threshold retrieval_exact)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-12",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-grade",
+     "mode": "serve",
+     "step": "S1-12",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 5,
+      "depends_on": [
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "L3",
+      "pack": "R0",
+      "requests": [
+       "rt-8k-d25-v2",
+       "rt-8k-d75-v2"
+      ]
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold task_pass: every graded task that the control passes is passed; per-task outcomes and seeds reported"
+     ],
+     "assertions": [
+      "tool definitions in the last 10% of an 8K prompt",
+      "gate-L3 runs `stage1_validate.py grade` over this cell and writes gates/S1-13.verdict.json (threshold task_pass)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-13",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-grade",
+     "mode": "serve",
+     "step": "S1-13",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 5,
+      "depends_on": [
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "192"
+      ],
+      "layer": "L3",
+      "pack": "R0",
+      "requests": [
+       "tc-weather",
+       "tc-stock",
+       "tc-event"
+      ]
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold batch_vs_single: {\"kind\": \"bound\", \"metric\": \"max_abs_dnll_nats\", \"noise_max\": 0.05, \"suspect_max\": 1.0, \"top1_must_agree\": true, \"written_before_run\": true}"
+     ],
+     "assertions": [
+      "near ties reported with margins",
+      "gate-L3 runs `stage1_validate.py regress` over this cell and writes gates/S1-07.verdict.json (threshold batch_vs_single)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-07",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-regress",
+     "mode": "serve",
+     "step": "S1-07",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 6,
+      "depends_on": [
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-running",
+       "2"
+      ],
+      "layer": "L3",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold mtp_exact: MTP-on output equals MTP-off output at T=0, token for token"
+     ],
+     "assertions": [
+      "acceptance is reported but NOT compared with the historical 89 to 90% (draft-keep rule changed in 0.7.0)",
+      "tokens per window reported beside it",
+      "gate-L3 runs `stage1_validate.py mtp` over this cell and writes gates/S1-16.verdict.json (threshold mtp_exact)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-16",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-mtp",
+     "mode": "serve",
+     "step": "S1-16",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 7,
+      "depends_on": [
+       "S1-02",
+       "S1-05"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--drafter",
+       "dflash2",
+       "--max-new",
+       "64"
+      ],
+      "layer": "L3",
+      "pack": "R0D",
+      "requests": [
+       "novel_code-8K-0"
+      ]
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "exit 0; a non-zero exit ends the plan"
+     ],
+     "assertions": [
+      "`dflash2_repr_check.py serve-check --want stored` exits 0: one load line under S1-16's isolated HOME, requested=stored loaded=bf16, dispatch seen, at least 3 natural dflash2 windows consumed by the verifier"
+     ],
+     "cell": "S1-16-repr",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "S1-16-repr",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-06, S1-09, S1-14, S1-15, S1-17-8K, S1-12, S1-13, S1-07, S1-16, M-05, M-08 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L3",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L3",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    }
+   ],
+   "control": "the numerical control flags of the plan (chunk 256, fp16 KV, --spec 2) and the arms named in each cell",
+   "depends_on": [],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 6060,
+   "expected_s": 2014.0,
+   "experiment_id": "phoenix-stage1-w1-v2",
+   "feat": "FOXFIRE-PHOENIX-STAGE1",
+   "gate": "W1",
+   "group": "a",
+   "independent": true,
+   "mandatory": true,
+   "memory": {
+    "gpu_mib_max": 31583,
+    "host_mib_max": 49152
+   },
+   "order": 1,
+   "pack_variables": [
+    "FOXFIRE_PACK",
+    "FOXFIRE_PACK_DFLASH2"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "fa781fc49a23c7cf1fd4416b81ddad8dbd34ddaadd36a5273204652e5d0b493c",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "pre-w1",
+     "measure": "pre-w1"
+    },
+    {
+     "command": "S1-01",
+     "measure": "S1-01"
+    },
+    {
+     "command": "gate-L0",
+     "measure": "gate-L0"
+    },
+    {
+     "command": "S1-02",
+     "measure": "S1-02"
+    },
+    {
+     "command": "S1-02-repr",
+     "measure": "S1-02-repr"
+    },
+    {
+     "command": "S1-03",
+     "measure": "S1-03"
+    },
+    {
+     "command": "S1-04",
+     "measure": "S1-04"
+    },
+    {
+     "command": "gate-L1",
+     "measure": "gate-L1"
+    },
+    {
+     "command": "S1-05",
+     "measure": "S1-05"
+    },
+    {
+     "command": "gate-L2",
+     "measure": "gate-L2"
+    },
+    {
+     "command": "S1-06",
+     "measure": "S1-06"
+    },
+    {
+     "command": "S1-09",
+     "measure": "S1-09"
+    },
+    {
+     "command": "S1-14",
+     "measure": "S1-14"
+    },
+    {
+     "command": "S1-15",
+     "measure": "S1-15"
+    },
+    {
+     "command": "S1-17-8K",
+     "measure": "S1-17-8K"
+    },
+    {
+     "command": "S1-12",
+     "measure": "S1-12"
+    },
+    {
+     "command": "S1-13",
+     "measure": "S1-13"
+    },
+    {
+     "command": "S1-07",
+     "measure": "S1-07"
+    },
+    {
+     "command": "S1-16",
+     "measure": "S1-16"
+    },
+    {
+     "command": "S1-16-repr",
+     "measure": "S1-16-repr"
+    },
+    {
+     "command": "gate-L3",
+     "measure": "gate-L3"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/phoenix-s1-w1-r2/executor-phoenix-stage1-w1-v2",
+   "run_root": "/var/lib/foxfire/runs/phoenix-s1-w1-r2",
+   "single_use": true,
+   "spec_path": "recipes/foxfire/phoenix/phoenix-stage1-w1-v2.yaml",
+   "spec_sha256": "5321f0af013b12a4573daf830717e4e7086b751781996597f59a3cc14e3bf8cf",
+   "split_from": null,
+   "step_timeouts_s": {
+    "S1-01": 420,
+    "S1-02": 420,
+    "S1-02-repr": 10,
+    "S1-03": 420,
+    "S1-04": 420,
+    "S1-05": 420,
+    "S1-06": 420,
+    "S1-07": 420,
+    "S1-09": 420,
+    "S1-12": 420,
+    "S1-13": 420,
+    "S1-14": 420,
+    "S1-15": 420,
+    "S1-16": 420,
+    "S1-16-repr": 10,
+    "S1-17-8K": 420,
+    "gate-L0": 10,
+    "gate-L1": 10,
+    "gate-L2": 10,
+    "gate-L3": 10,
+    "pre-w1": 10,
+    "version_U7": 20
+   },
+   "steps": [
+    "version_U7",
+    "pre-w1",
+    "S1-01",
+    "gate-L0",
+    "S1-02",
+    "S1-02-repr",
+    "S1-03",
+    "S1-04",
+    "gate-L1",
+    "S1-05",
+    "gate-L2",
+    "S1-06",
+    "S1-09",
+    "S1-14",
+    "S1-15",
+    "S1-17-8K",
+    "S1-12",
+    "S1-13",
+    "S1-07",
+    "S1-16",
+    "S1-16-repr",
+    "gate-L3"
+   ],
+   "stop_conditions": [
+    "controller: a plan whose full admission budget plus the 210 s reserve no longer fits before the window deadline is not started (authorization unconsumed)",
+    "any step exits non-zero: the harness records it and the plan ends (the executor does not continue past a failed step)",
+    "production restoration is the watcher/deadman/verifier path of the window script; any restoration failure is RESTORE_FAILED and stops everything after it"
+   ],
+   "time_estimate": {
+    "campaign_h_analog": "Stage 1 step timeouts are hypotheses (no U7 measurement exists); admission uses the full timeouts",
+    "campaign_h_gate": "H-04",
+    "campaign_h_used_over_admitted": 0.0812,
+    "cell_est_sum_s": 1981.0,
+    "estimate_basis": "cells",
+    "estimate_s": 1981,
+    "expected_s_manifest_rule": 2014.0,
+    "h_calibrated_estimate_s": 506,
+    "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
+    "stage_budget_rule_s": 3600,
+    "worst_case_admission_s": 6228.0
+   },
+   "window": 1
+  },
+  {
+   "acceptance": [
+    "every gate step exits 0 (gate-L4, gate-L5, gate-L6, gate-L7); per-cell thresholds are read from results/phoenix/ignition/stage1-plan.json"
+   ],
+   "admission_total_s": 4588.0,
+   "also_uses_engines": [
+    "U7"
+   ],
+   "authorization_step": "gpu:phoenix-stage1-w2-v2",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "U7",
+     "kind": "version",
+     "step": "version_U7",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "exit 0 writes gates/pre-wN.verdict.json; exit 5 refuses the plan"
+     ],
+     "assertions": [
+      "exit 5 (refused) unless runtime GPU capacity total - 1,024 >= 31,583 MiB and every earlier window's gate verdict exists for the same campaign and none is fail"
+     ],
+     "cell": "pre-w2",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "pre-w2",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold width_agreement: {\"kind\": \"bound\", \"metric\": \"max_abs_dnll_nats\", \"noise_max\": 0.05, \"suspect_max\": 1.0, \"top1_must_agree\": true, \"written_before_run\": true}"
+     ],
+     "assertions": [
+      "decode width 1 against MTP verify width 3 on the same ids",
+      "gate-L4 runs `stage1_validate.py forced` over this cell and writes gates/S1-08.verdict.json (threshold width_agreement)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-08",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-forced",
+     "mode": "generate",
+     "step": "S1-08",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 2,
+      "depends_on": [
+       "S1-06"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16"
+      ],
+      "layer": "L4",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold overlap_repro: output equals the non-overlapped reference; a divergence is the recorded result"
+     ],
+     "assertions": [
+      "older-pack scratch-overlap failure class of upstream issue #1540: prompt longer than the scratch layout at the context, R0 (older pack), not assumed fixed",
+      "gate-L4 runs `stage1_validate.py overlap` over this cell and writes gates/S1-17-16K.verdict.json (threshold overlap_repro)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-17-16K",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-overlap",
+     "mode": "generate",
+     "step": "S1-17-16K",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 4,
+      "depends_on": [
+       "S1-17-8K"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-context",
+       "16384",
+       "--max-new",
+       "32"
+      ],
+      "layer": "L4",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold retrieval_exact: the instruction or fact is reproduced exactly"
+     ],
+     "assertions": [
+      "needle at depth, 8K and 32K; diagnostic only, never promotes",
+      "gate-L4 runs `stage1_validate.py grade` over this cell and writes gates/S1-18.verdict.json (threshold retrieval_exact)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-18",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-grade",
+     "mode": "serve",
+     "step": "S1-18",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 5,
+      "depends_on": [
+       "S1-12"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "L4",
+      "pack": "R0",
+      "requests": [
+       "rt-8k-d25-v2",
+       "rt-8k-d75-v2",
+       "rt-32k-d25-v2",
+       "rt-32k-d75-v2"
+      ]
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold slot_isolation: a sequence's output is identical alone and beside other slots, and after slot reuse"
+     ],
+     "assertions": [
+      "960fd62c, c1509cb3, 9ce39b07, 57fe74ee are slot-restore fixes after the baseline; the baseline's behaviour is the result, not an assumption",
+      "gate-L4 runs `stage1_validate.py regress` over this cell and writes gates/S1-10.verdict.json (threshold slot_isolation)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-10",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-regress",
+     "mode": "serve",
+     "step": "S1-10",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 6,
+      "depends_on": [
+       "S1-07"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-running",
+       "2"
+      ],
+      "layer": "L4",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-08, S1-17-16K, S1-18, S1-10 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L4",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L4",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold overlap_repro: output equals the non-overlapped reference; a divergence is the recorded result"
+     ],
+     "assertions": [
+      "older-pack scratch-overlap failure class of upstream issue #1540: prompt longer than the scratch layout at the context, R0 (older pack), not assumed fixed",
+      "gate-L5 runs `stage1_validate.py overlap` over this cell and writes gates/S1-17-32K.verdict.json (threshold overlap_repro)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-17-32K",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-overlap",
+     "mode": "generate",
+     "step": "S1-17-32K",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 4,
+      "depends_on": [
+       "S1-17-16K"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-context",
+       "32768",
+       "--max-new",
+       "32"
+      ],
+      "layer": "L5",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold task_pass: every graded task that the control passes is passed; per-task outcomes and seeds reported"
+     ],
+     "assertions": [
+      "debugging, multi_file_edit, novel_code at 8K and 32K; graded by task_eval.py",
+      "gate-L5 runs `stage1_validate.py grade` over this cell and writes gates/S1-19.verdict.json (threshold task_pass)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-19",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-grade",
+     "mode": "serve",
+     "step": "S1-19",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 5,
+      "depends_on": [
+       "S1-13",
+       "S1-18"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "512"
+      ],
+      "layer": "L5",
+      "pack": "R0",
+      "requests": [
+       "co-fizz",
+       "co-merge",
+       "co-roman",
+       "co-wordfreq"
+      ]
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "threshold token_identity: generated or prompt token ids equal the reference token for token"
+     ],
+     "assertions": [
+      "same long prefix twice, second served from restored prefix",
+      "gate-L5 runs `stage1_validate.py regress` over this cell and writes gates/S1-11.verdict.json (threshold token_identity)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-11",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-regress",
+     "mode": "serve",
+     "step": "S1-11",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 6,
+      "depends_on": [
+       "S1-10"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-running",
+       "2"
+      ],
+      "layer": "L5",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-17-32K, S1-19, S1-11, M-06, M-07 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L5",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L5",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold overlap_repro: output equals the non-overlapped reference; a divergence is the recorded result"
+     ],
+     "assertions": [
+      "older-pack scratch-overlap failure class of upstream issue #1540: prompt longer than the scratch layout at the context, R0 (older pack), not assumed fixed",
+      "gate-L6 runs `stage1_validate.py overlap` over this cell and writes gates/S1-17-64K.verdict.json (threshold overlap_repro)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-17-64K",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 140,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-overlap",
+     "mode": "generate",
+     "step": "S1-17-64K",
+     "timeout_s": 420,
+     "workload": {
+      "b7_own_priority": 4,
+      "depends_on": [
+       "S1-17-32K"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-context",
+       "65536",
+       "--max-new",
+       "32"
+      ],
+      "layer": "L6",
+      "pack": "R0"
+     },
+     "worst_s": 420
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-17-64K with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L6",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L6",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold overlap_repro: output equals the non-overlapped reference; a divergence is the recorded result"
+     ],
+     "assertions": [
+      "same as the shorter rungs; runs only when every shorter numerical cell passed",
+      "gate-L7 runs `stage1_validate.py overlap` over this cell and writes gates/S1-17-128K.verdict.json (threshold overlap_repro)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-17-128K",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 300,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-overlap",
+     "mode": "generate",
+     "step": "S1-17-128K",
+     "timeout_s": 900,
+     "workload": {
+      "b7_own_priority": 4,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "nvfp4",
+       "--max-context",
+       "131072",
+       "--max-new",
+       "32"
+      ],
+      "layer": "L7",
+      "pack": "R0"
+     },
+     "worst_s": 900
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-17-128K with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L7",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L7",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    }
+   ],
+   "control": "the numerical control flags of the plan (chunk 256, fp16 KV, --spec 2) and the arms named in each cell",
+   "depends_on": [
+    "pre-w2 (first step): every earlier window's gate verdicts exist and none is fail; runtime GPU capacity total - 1,024 >= 31,583 MiB"
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 4420,
+   "expected_s": 1468.0,
+   "experiment_id": "phoenix-stage1-w2-v2",
+   "feat": "FOXFIRE-PHOENIX-STAGE1",
+   "gate": "W2",
+   "group": "a",
+   "independent": false,
+   "mandatory": true,
+   "memory": {
+    "gpu_mib_max": 31583,
+    "host_mib_max": 49152
+   },
+   "order": 2,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "312471553185f7b679fd4edff4f61d371f7ef1cf2f6b34356d9d5d76ff247eab",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "pre-w2",
+     "measure": "pre-w2"
+    },
+    {
+     "command": "S1-08",
+     "measure": "S1-08"
+    },
+    {
+     "command": "S1-17-16K",
+     "measure": "S1-17-16K"
+    },
+    {
+     "command": "S1-18",
+     "measure": "S1-18"
+    },
+    {
+     "command": "S1-10",
+     "measure": "S1-10"
+    },
+    {
+     "command": "gate-L4",
+     "measure": "gate-L4"
+    },
+    {
+     "command": "S1-17-32K",
+     "measure": "S1-17-32K"
+    },
+    {
+     "command": "S1-19",
+     "measure": "S1-19"
+    },
+    {
+     "command": "S1-11",
+     "measure": "S1-11"
+    },
+    {
+     "command": "gate-L5",
+     "measure": "gate-L5"
+    },
+    {
+     "command": "S1-17-64K",
+     "measure": "S1-17-64K"
+    },
+    {
+     "command": "gate-L6",
+     "measure": "gate-L6"
+    },
+    {
+     "command": "S1-17-128K",
+     "measure": "S1-17-128K"
+    },
+    {
+     "command": "gate-L7",
+     "measure": "gate-L7"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/phoenix-s1-w2-r2/executor-phoenix-stage1-w2-v2",
+   "run_root": "/var/lib/foxfire/runs/phoenix-s1-w2-r2",
+   "single_use": true,
+   "spec_path": "recipes/foxfire/phoenix/phoenix-stage1-w2-v2.yaml",
+   "spec_sha256": "ef323f85d18867dbd7d05c50cdc6b9f94622797a97688a83691ff516420e2c5d",
+   "split_from": null,
+   "step_timeouts_s": {
+    "S1-08": 420,
+    "S1-10": 420,
+    "S1-11": 420,
+    "S1-17-128K": 900,
+    "S1-17-16K": 420,
+    "S1-17-32K": 420,
+    "S1-17-64K": 420,
+    "S1-18": 420,
+    "S1-19": 420,
+    "gate-L4": 10,
+    "gate-L5": 10,
+    "gate-L6": 10,
+    "gate-L7": 10,
+    "pre-w2": 10,
+    "version_U7": 20
+   },
+   "steps": [
+    "version_U7",
+    "pre-w2",
+    "S1-08",
+    "S1-17-16K",
+    "S1-18",
+    "S1-10",
+    "gate-L4",
+    "S1-17-32K",
+    "S1-19",
+    "S1-11",
+    "gate-L5",
+    "S1-17-64K",
+    "gate-L6",
+    "S1-17-128K",
+    "gate-L7"
+   ],
+   "stop_conditions": [
+    "controller: a plan whose full admission budget plus the 210 s reserve no longer fits before the window deadline is not started (authorization unconsumed)",
+    "any step exits non-zero: the harness records it and the plan ends (the executor does not continue past a failed step)",
+    "production restoration is the watcher/deadman/verifier path of the window script; any restoration failure is RESTORE_FAILED and stops everything after it"
+   ],
+   "time_estimate": {
+    "campaign_h_analog": "Stage 1 step timeouts are hypotheses (no U7 measurement exists); admission uses the full timeouts",
+    "campaign_h_gate": "H-04",
+    "campaign_h_used_over_admitted": 0.0812,
+    "cell_est_sum_s": 1435.0,
+    "estimate_basis": "cells",
+    "estimate_s": 1435,
+    "expected_s_manifest_rule": 1468.0,
+    "h_calibrated_estimate_s": 373,
+    "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
+    "stage_budget_rule_s": 3000,
+    "worst_case_admission_s": 4588.0
+   },
+   "window": 2
+  },
+  {
+   "acceptance": [
+    "every gate step exits 0 (gate-L8, gate-L9, gate-L10); per-cell thresholds are read from results/phoenix/ignition/stage1-plan.json"
+   ],
+   "admission_total_s": 5428.0,
+   "also_uses_engines": [
+    "U7"
+   ],
+   "authorization_step": "gpu:phoenix-stage1-w3-v2",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "U7",
+     "kind": "version",
+     "step": "version_U7",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "exit 0 writes gates/pre-wN.verdict.json; exit 5 refuses the plan"
+     ],
+     "assertions": [
+      "exit 5 (refused) unless runtime GPU capacity total - 1,024 >= 31,583 MiB and every earlier window's gate verdict exists for the same campaign and none is fail"
+     ],
+     "cell": "pre-w3",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "pre-w3",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold overlap_repro: output equals the non-overlapped reference; a divergence is the recorded result"
+     ],
+     "assertions": [
+      "same as the shorter rungs; runs only when every shorter numerical cell passed",
+      "gate-L8 runs `stage1_validate.py overlap` over this cell and writes gates/S1-17-256K.verdict.json (threshold overlap_repro)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "S1-17-256K",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 300,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-overlap",
+     "mode": "generate",
+     "step": "S1-17-256K",
+     "timeout_s": 900,
+     "workload": {
+      "b7_own_priority": 4,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K",
+       "S1-17-128K"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "nvfp4",
+       "--max-context",
+       "262144",
+       "--max-new",
+       "32"
+      ],
+      "layer": "L8",
+      "pack": "R0"
+     },
+     "worst_s": 900
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates S1-17-256K with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L8",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L8",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold smoke: performance smoke observation, not a qualified matched performance result"
+     ],
+     "assertions": [
+      "one factor against the matched chunk-256 control",
+      "gate-L9 runs `stage1_validate.py perf` over this cell and writes gates/P-01.verdict.json (threshold smoke)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "P-01",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 200,
+     "evidence_class": "runtime dispatch",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-perf",
+     "mode": "serve",
+     "step": "P-01",
+     "timeout_s": 600,
+     "workload": {
+      "b7_own_priority": 9,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K",
+       "S1-17-128K",
+       "S1-17-256K",
+       "S1-18",
+       "S1-19",
+       "M-01",
+       "M-02",
+       "M-03",
+       "M-04",
+       "M-05",
+       "M-06",
+       "M-07",
+       "M-08",
+       "M-09",
+       "M-10",
+       "M-11"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "0",
+       "--prefill",
+       "256",
+       "--kv",
+       "nvfp4",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "L9",
+      "pack": "R0",
+      "requests": [
+       "novel_code-8K-0"
+      ]
+     },
+     "worst_s": 600
+    },
+    {
+     "acceptance": [
+      "threshold smoke: performance smoke observation, not a qualified matched performance result"
+     ],
+     "assertions": [
+      "one factor against the matched chunk-256 control",
+      "gate-L9 runs `stage1_validate.py perf` over this cell and writes gates/P-02.verdict.json (threshold smoke)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "P-02",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 200,
+     "evidence_class": "runtime dispatch",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-perf",
+     "mode": "serve",
+     "step": "P-02",
+     "timeout_s": 600,
+     "workload": {
+      "b7_own_priority": 9,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K",
+       "S1-17-128K",
+       "S1-17-256K",
+       "S1-18",
+       "S1-19",
+       "M-01",
+       "M-02",
+       "M-03",
+       "M-04",
+       "M-05",
+       "M-06",
+       "M-07",
+       "M-08",
+       "M-09",
+       "M-10",
+       "M-11"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "nvfp4",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "L9",
+      "pack": "R0",
+      "requests": [
+       "novel_code-8K-0"
+      ]
+     },
+     "worst_s": 600
+    },
+    {
+     "acceptance": [
+      "threshold smoke: performance smoke observation, not a qualified matched performance result"
+     ],
+     "assertions": [
+      "one factor against the matched chunk-256 control",
+      "gate-L9 runs `stage1_validate.py perf` over this cell and writes gates/P-03.verdict.json (threshold smoke)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "P-03",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 200,
+     "evidence_class": "runtime dispatch",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-perf",
+     "mode": "serve",
+     "step": "P-03",
+     "timeout_s": 600,
+     "workload": {
+      "b7_own_priority": 9,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K",
+       "S1-17-128K",
+       "S1-17-256K",
+       "S1-18",
+       "S1-19",
+       "M-01",
+       "M-02",
+       "M-03",
+       "M-04",
+       "M-05",
+       "M-06",
+       "M-07",
+       "M-08",
+       "M-09",
+       "M-10",
+       "M-11"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--drafter",
+       "dflash2",
+       "--prefill",
+       "256",
+       "--kv",
+       "nvfp4",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "L9",
+      "pack": "R0D",
+      "requests": [
+       "novel_code-8K-0"
+      ]
+     },
+     "worst_s": 600
+    },
+    {
+     "acceptance": [
+      "exit 0; a non-zero exit ends the plan"
+     ],
+     "assertions": [
+      "`dflash2_repr_check.py serve-check --want stored` exits 0: one load line under P-03's isolated HOME, requested=stored loaded=bf16, dispatch seen, at least 3 natural dflash2 windows consumed by the verifier"
+     ],
+     "cell": "P-03-repr",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "P-03-repr",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold smoke: performance smoke observation, not a qualified matched performance result"
+     ],
+     "assertions": [
+      "one factor against the matched chunk-256 control",
+      "gate-L9 runs `stage1_validate.py perf` over this cell and writes gates/P-04.verdict.json (threshold smoke)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "P-04",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 200,
+     "evidence_class": "runtime dispatch",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-perf",
+     "mode": "serve",
+     "step": "P-04",
+     "timeout_s": 600,
+     "workload": {
+      "b7_own_priority": 9,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K",
+       "S1-17-128K",
+       "S1-17-256K",
+       "S1-18",
+       "S1-19",
+       "M-01",
+       "M-02",
+       "M-03",
+       "M-04",
+       "M-05",
+       "M-06",
+       "M-07",
+       "M-08",
+       "M-09",
+       "M-10",
+       "M-11"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16"
+      ],
+      "layer": "L9",
+      "pack": "R0",
+      "requests": [
+       "novel_code-8K-0"
+      ]
+     },
+     "worst_s": 600
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates P-01, P-02, P-03, P-04 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L9",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L9",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "threshold smoke: performance smoke observation, not a qualified matched performance result"
+     ],
+     "assertions": [
+      "one factor against the matched chunk-256 control",
+      "gate-L10 runs `stage1_validate.py perf` over this cell and writes gates/P-05.verdict.json (threshold smoke)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "P-05",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 200,
+     "evidence_class": "runtime dispatch",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-perf",
+     "mode": "serve",
+     "step": "P-05",
+     "timeout_s": 600,
+     "workload": {
+      "b7_own_priority": 9,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K",
+       "S1-17-128K",
+       "S1-17-256K",
+       "S1-18",
+       "S1-19",
+       "M-01",
+       "M-02",
+       "M-03",
+       "M-04",
+       "M-05",
+       "M-06",
+       "M-07",
+       "M-08",
+       "M-09",
+       "M-10",
+       "M-11"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "L10",
+      "pack": "R0",
+      "requests": [
+       "novel_code-8K-0"
+      ]
+     },
+     "worst_s": 600
+    },
+    {
+     "acceptance": [
+      "threshold smoke: performance smoke observation, not a qualified matched performance result"
+     ],
+     "assertions": [
+      "one factor against the matched chunk-256 control",
+      "gate-L10 runs `stage1_validate.py perf` over this cell and writes gates/P-06.verdict.json (threshold smoke)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "P-06",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 200,
+     "evidence_class": "runtime dispatch",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-perf",
+     "mode": "serve",
+     "step": "P-06",
+     "timeout_s": 600,
+     "workload": {
+      "b7_own_priority": 9,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K",
+       "S1-17-128K",
+       "S1-17-256K",
+       "S1-18",
+       "S1-19",
+       "M-01",
+       "M-02",
+       "M-03",
+       "M-04",
+       "M-05",
+       "M-06",
+       "M-07",
+       "M-08",
+       "M-09",
+       "M-10",
+       "M-11"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "256",
+       "--kv",
+       "fp16",
+       "--max-context",
+       "32768"
+      ],
+      "layer": "L10",
+      "pack": "R0",
+      "requests": [
+       "novel_code-32K-0"
+      ]
+     },
+     "worst_s": 600
+    },
+    {
+     "acceptance": [
+      "threshold smoke: performance smoke observation, not a qualified matched performance result"
+     ],
+     "assertions": [
+      "one factor against the matched chunk-256 control",
+      "gate-L10 runs `stage1_validate.py perf` over this cell and writes gates/P-08.verdict.json (threshold smoke)",
+      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
+     ],
+     "cell": "P-08",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 200,
+     "evidence_class": "runtime dispatch",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "stage1-perf",
+     "mode": "serve",
+     "step": "P-08",
+     "timeout_s": 600,
+     "workload": {
+      "b7_own_priority": 9,
+      "depends_on": [
+       "S1-01",
+       "S1-02",
+       "S1-03",
+       "S1-04",
+       "S1-05",
+       "S1-06",
+       "S1-07",
+       "S1-08",
+       "S1-09",
+       "S1-10",
+       "S1-11",
+       "S1-12",
+       "S1-13",
+       "S1-14",
+       "S1-15",
+       "S1-16",
+       "S1-17-8K",
+       "S1-17-16K",
+       "S1-17-32K",
+       "S1-17-64K",
+       "S1-17-128K",
+       "S1-17-256K",
+       "S1-18",
+       "S1-19",
+       "M-01",
+       "M-02",
+       "M-03",
+       "M-04",
+       "M-05",
+       "M-06",
+       "M-07",
+       "M-08",
+       "M-09",
+       "M-10",
+       "M-11"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "16384",
+       "--kv",
+       "fp16",
+       "--max-context",
+       "32768"
+      ],
+      "layer": "L10",
+      "pack": "R0",
+      "requests": [
+       "novel_code-32K-0"
+      ]
+     },
+     "worst_s": 600
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target, none `fail`"
+     ],
+     "assertions": [
+      "validates P-05, P-06, P-08, P-07 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+     ],
+     "cell": "gate-L10",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-L10",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    }
+   ],
+   "control": "the numerical control flags of the plan (chunk 256, fp16 KV, --spec 2) and the arms named in each cell",
+   "depends_on": [
+    "pre-w3 (first step): every earlier window's gate verdicts exist and none is fail; runtime GPU capacity total - 1,024 >= 31,583 MiB"
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 5260,
+   "expected_s": 1748.0,
+   "experiment_id": "phoenix-stage1-w3-v2",
+   "feat": "FOXFIRE-PHOENIX-STAGE1",
+   "gate": "W3",
+   "group": "a",
+   "independent": false,
+   "mandatory": true,
+   "memory": {
+    "gpu_mib_max": 31583,
+    "host_mib_max": 49152
+   },
+   "order": 3,
+   "pack_variables": [
+    "FOXFIRE_PACK",
+    "FOXFIRE_PACK_DFLASH2"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "4bb659ea1ea6c889ea9cfe48c57bc213536f4490676637c26c9af907de3e5a0e",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "pre-w3",
+     "measure": "pre-w3"
+    },
+    {
+     "command": "S1-17-256K",
+     "measure": "S1-17-256K"
+    },
+    {
+     "command": "gate-L8",
+     "measure": "gate-L8"
+    },
+    {
+     "command": "P-01",
+     "measure": "P-01"
+    },
+    {
+     "command": "P-02",
+     "measure": "P-02"
+    },
+    {
+     "command": "P-03",
+     "measure": "P-03"
+    },
+    {
+     "command": "P-03-repr",
+     "measure": "P-03-repr"
+    },
+    {
+     "command": "P-04",
+     "measure": "P-04"
+    },
+    {
+     "command": "gate-L9",
+     "measure": "gate-L9"
+    },
+    {
+     "command": "P-05",
+     "measure": "P-05"
+    },
+    {
+     "command": "P-06",
+     "measure": "P-06"
+    },
+    {
+     "command": "P-08",
+     "measure": "P-08"
+    },
+    {
+     "command": "gate-L10",
+     "measure": "gate-L10"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/phoenix-s1-w3-r2/executor-phoenix-stage1-w3-v2",
+   "run_root": "/var/lib/foxfire/runs/phoenix-s1-w3-r2",
+   "single_use": true,
+   "spec_path": "recipes/foxfire/phoenix/phoenix-stage1-w3-v2.yaml",
+   "spec_sha256": "547c1fc81b91da153ba4c6cc1992e7c8d86fbc8d46b5d9047d70b0996f6931ea",
+   "split_from": null,
+   "step_timeouts_s": {
+    "P-01": 600,
+    "P-02": 600,
+    "P-03": 600,
+    "P-03-repr": 10,
+    "P-04": 600,
+    "P-05": 600,
+    "P-06": 600,
+    "P-08": 600,
+    "S1-17-256K": 900,
+    "gate-L10": 10,
+    "gate-L8": 10,
+    "gate-L9": 10,
+    "pre-w3": 10,
+    "version_U7": 20
+   },
+   "steps": [
+    "version_U7",
+    "pre-w3",
+    "S1-17-256K",
+    "gate-L8",
+    "P-01",
+    "P-02",
+    "P-03",
+    "P-03-repr",
+    "P-04",
+    "gate-L9",
+    "P-05",
+    "P-06",
+    "P-08",
+    "gate-L10"
+   ],
+   "stop_conditions": [
+    "controller: a plan whose full admission budget plus the 210 s reserve no longer fits before the window deadline is not started (authorization unconsumed)",
+    "any step exits non-zero: the harness records it and the plan ends (the executor does not continue past a failed step)",
+    "production restoration is the watcher/deadman/verifier path of the window script; any restoration failure is RESTORE_FAILED and stops everything after it"
+   ],
+   "time_estimate": {
+    "campaign_h_analog": "Stage 1 step timeouts are hypotheses (no U7 measurement exists); admission uses the full timeouts",
+    "campaign_h_gate": "H-04",
+    "campaign_h_used_over_admitted": 0.0812,
+    "cell_est_sum_s": 1715.0,
+    "estimate_basis": "cells",
+    "estimate_s": 1715,
+    "expected_s_manifest_rule": 1748.0,
+    "h_calibrated_estimate_s": 441,
+    "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
+    "stage_budget_rule_s": 3300,
+    "worst_case_admission_s": 5428.0
+   },
+   "window": 3
+  }
+ ],
+ "precomputed": true,
+ "preflight": {
+  "manifest_errors": [],
+  "windows": [
+   {
+    "commands_checked": 15,
+    "not_checked_other_programs": [
+     "phoenix-stage1-w1-v2/pre-w1",
+     "phoenix-stage1-w1-v2/gate-L0",
+     "phoenix-stage1-w1-v2/S1-02-repr",
+     "phoenix-stage1-w1-v2/gate-L1",
+     "phoenix-stage1-w1-v2/gate-L2",
+     "phoenix-stage1-w1-v2/S1-16-repr",
+     "phoenix-stage1-w1-v2/gate-L3"
+    ],
+    "preflight": {
+     "cells": 21,
+     "gpu_only_contracts": [
+      "engine-log-lines",
+      "proposal-log-in-serve",
+      "no-pool-residency",
+      "server-done-line",
+      "ctx-allocation",
+      "nsys-overhead"
+     ],
+     "manifest": true
+    },
+    "tables": {
+     "U7": {
+      "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+      "table_sha256": "11c0a4bb97cacb4fdbe5c8de736fb8e5ccb7d88f958b665cbafacaa69ea0819c"
+     }
+    }
+   },
+   {
+    "commands_checked": 10,
+    "not_checked_other_programs": [
+     "phoenix-stage1-w2-v2/pre-w2",
+     "phoenix-stage1-w2-v2/gate-L4",
+     "phoenix-stage1-w2-v2/gate-L5",
+     "phoenix-stage1-w2-v2/gate-L6",
+     "phoenix-stage1-w2-v2/gate-L7"
+    ],
+    "preflight": {
+     "cells": 14,
+     "gpu_only_contracts": [
+      "engine-log-lines",
+      "proposal-log-in-serve",
+      "no-pool-residency",
+      "server-done-line",
+      "ctx-allocation",
+      "nsys-overhead"
+     ],
+     "manifest": true
+    },
+    "tables": {
+     "U7": {
+      "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+      "table_sha256": "11c0a4bb97cacb4fdbe5c8de736fb8e5ccb7d88f958b665cbafacaa69ea0819c"
+     }
+    }
+   },
+   {
+    "commands_checked": 9,
+    "not_checked_other_programs": [
+     "phoenix-stage1-w3-v2/pre-w3",
+     "phoenix-stage1-w3-v2/gate-L8",
+     "phoenix-stage1-w3-v2/P-03-repr",
+     "phoenix-stage1-w3-v2/gate-L9",
+     "phoenix-stage1-w3-v2/gate-L10"
+    ],
+    "preflight": {
+     "cells": 13,
+     "gpu_only_contracts": [
+      "engine-log-lines",
+      "proposal-log-in-serve",
+      "no-pool-residency",
+      "server-done-line",
+      "ctx-allocation",
+      "nsys-overhead"
+     ],
+     "manifest": true
+    },
+    "tables": {
+     "U7": {
+      "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+      "table_sha256": "11c0a4bb97cacb4fdbe5c8de736fb8e5ccb7d88f958b665cbafacaa69ea0819c"
+     }
+    }
+   }
+  ]
+ },
+ "schema": 1,
+ "title": "PHOENIX Stage 1 REFORGE: UP07-R0D qualification, regenerated through the certified FLIGHTCHECK generator",
+ "windows": [
+  {
+   "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 6500,
+   "core_plans": [
+    "phoenix-stage1-w1-v2"
+   ],
+   "core_slack_s": 32.0,
+   "core_worst_case_admission_s": 6468.0,
+   "exceeds_cap": false,
+   "expected_s": 2254.0,
+   "gates": [
+    "W1"
+   ],
+   "group": "a",
+   "index": 1,
+   "max_outage_s": 6500,
+   "max_window_s": 6500,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 6500",
+   "overhead_s": 330,
+   "plan_s": 6060,
+   "plans": [
+    "phoenix-stage1-w1-v2"
+   ],
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/phoenix-s1-w1-r2",
+   "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
+   "start_margin_s": 30,
+   "total_s": 6500
+  },
+  {
+   "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 4900,
+   "core_plans": [
+    "phoenix-stage1-w2-v2"
+   ],
+   "core_slack_s": 72.0,
+   "core_worst_case_admission_s": 4828.0,
+   "exceeds_cap": false,
+   "expected_s": 1708.0,
+   "gates": [
+    "W2"
+   ],
+   "group": "a",
+   "index": 2,
+   "max_outage_s": 4900,
+   "max_window_s": 4900,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 4900",
+   "overhead_s": 330,
+   "plan_s": 4420,
+   "plans": [
+    "phoenix-stage1-w2-v2"
+   ],
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/phoenix-s1-w2-r2",
+   "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
+   "start_margin_s": 30,
+   "total_s": 4900
+  },
+  {
+   "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 5700,
+   "core_plans": [
+    "phoenix-stage1-w3-v2"
+   ],
+   "core_slack_s": 32.0,
+   "core_worst_case_admission_s": 5668.0,
+   "exceeds_cap": false,
+   "expected_s": 1988.0,
+   "gates": [
+    "W3"
+   ],
+   "group": "a",
+   "index": 3,
+   "max_outage_s": 5700,
+   "max_window_s": 5700,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 5700",
+   "overhead_s": 330,
+   "plan_s": 5260,
+   "plans": [
+    "phoenix-stage1-w3-v2"
+   ],
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/phoenix-s1-w3-r2",
+   "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
+   "start_margin_s": 30,
+   "total_s": 5700
+  }
+ ]
+}
