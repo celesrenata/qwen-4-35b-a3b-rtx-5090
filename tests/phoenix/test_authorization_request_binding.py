@@ -56,8 +56,8 @@ def test_budget_is_within_b6_limits():
     assert ident["outage"]["expected_total_s"] == 8430
 def test_pending_host_plan_hashes_unless_host_frozen():
     man = load(B6 / "b6-frozen-plans.json")
-    if not man["host_frozen"]:
-        assert not HOST.is_file(), "a host-frozen manifest exists: regenerate the doc against it"
+    if not HOST.is_file():
+        assert man["host_frozen"] is False
         assert all(p["plan_sha256"] is None for p in man["plans"])
         assert doc_text().count("host-frozen plan sha256: PENDING") == len(man["plans"])
         return

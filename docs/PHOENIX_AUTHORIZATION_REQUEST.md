@@ -10,10 +10,10 @@
 - campaign.py controller sha256: `d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5`
 - Stage 1 plan sha256: `bf44ad557ecb0aad82352b13b9acc1d9079a1a2f3ff18d4baa9ba1e0597a4f60`
 - Stage 1 plan file sha256: `c4fb233c5e65f820a7f8dac46b485e41e86240d3312932cd8b6d2efdcabfe4fa`
-- B6 identity sha256 (`b6-windows.json`, canonical JSON without this field): `4756cd946bdde65dbc12063589f1343a0945b8a242a6c8d139f49a71e693baf1`
+- B6 identity sha256 (`b6-windows.json`, canonical JSON without this field): `cb20ab363d327e30755759a9af38e2d0992351fd94e90af2348dc504625eef35`
 - Stage 1 authorization manifest sha256 (`stage1-authorization-manifest.json`): `5145b8e7d470eaf5da3526de1796f413355c5532a9f8928dc49c832a92c65c18`
 - Upstream baseline: `a8c99e072946458da9744423202cb2d3795cefa9`; fallback `7e84cb3512cb79fd0ea613a5f9fc2bedef914dae`; v0.7.1 or newer is not adopted.
-- Local commit: `5fb1521d6a7728e114f9919895eef4f7f24f51ba` on branch `phoenix` (the parent of the commit that stores this package).
+- Local commit: `09c3739b60a1675af497b069ca841f02eedfc232` on branch `phoenix` (the parent of the commit that stores this package).
 
 ### Engines and packs (never modified)
 
@@ -36,11 +36,11 @@ Approved B6 planning limits: individual window at most 7,200 s; combined absolut
 
 ### Window plan identities
 
-- W1 spec sha256: `4f9fb1724e532e787679766cfebeca20f470443a15bb98c428cb6cf53284d452`
+- W1 spec sha256: `621d3be2d0c8f1a66fdd9245ca548440e6a9a8cc65bc4ee4763d61b3baff89f4`
 - W1 host-frozen plan sha256: PENDING (bound at the host freeze)
-- W2 spec sha256: `8b0c851e30b0d3d844ad78e5914736c3a4bc87a443f88c8f2c5b02ca7c1d50f1`
+- W2 spec sha256: `a2bf9b90e0e314ef91720b5a35506ad2c0a9484e27aad26284110c918f19ecde`
 - W2 host-frozen plan sha256: PENDING (bound at the host freeze)
-- W3 spec sha256: `06646eb3de19cf799169395a93700462e983d453f8f580c6677d059bb57b14ff`
+- W3 spec sha256: `6d1a8132fc23c299cf2d76eb868f95f1149f32c5d831fe648d1636faf5dff794`
 - W3 host-frozen plan sha256: PENDING (bound at the host freeze)
 
 ### Cells per window, in execution order (B7 priority in brackets)
@@ -66,7 +66,7 @@ A cell that a higher-priority cell depends on runs earlier than its own priority
 ## 4. Gates and open items
 
 - UP07-BATCH-A: BATCH-A qualification starts only after the baseline cells (B7 priorities 1 to 5 on the unbatched U7 engine) have passed; S1-07 and S1-10 are the U7 reference it is compared against. A BATCH-A plan is a separate, later freeze; none is scheduled here. Candidates stay separate: UP07-BATCH-A (PR #1554, head 12188917f1fd661dd59e5cf9653580fc773e1998); fallback IGNITION G1 (PR #1445, head bb0270b3072124695c035294e596919919582046), never combined. Launching commands for BATCH-A in these windows: 0.
-- A3 reduction of the U7 matrix: **not applied.** flightcheck-complete.json holds only status, last_verdict path and sha256, host_ledger_sha256, finished_utc and inkling_main_pid; it carries no A3 result, and docs/FLIGHTCHECK_RESULTS.md is not present in the repository. No A3 evidence is available, so the U7 matrix is frozen WITHOUT any A3-based reduction.
+- A3 reduction of the U7 matrix: **not applied.** The A3 results exist (docs/FLIGHTCHECK_RESULTS.md) but U7 is not defined in any document in the repository or the phoenix notes, so no A3-based reduction can be derived or checked. The U7 matrix is frozen WITHOUT any A3-based reduction.
 - S1-20 (blocked): adapter and Qwen-tokenizer hash registration missing (b5-corpus-recovery.md): the recovered corpus is Inkling-tokenizer-bound; the Inkling hashes are not Qwen pass criteria. Not waived. representative coding-agent qualification remains a production promotion requirement; S1-19 firebreak tasks are the runnable coding-agent evidence.
 - B5 corpus binding: `results/phoenix/ignition/b5/b5-corpus-binding.json` (sha256 `d38d3c459a509b69b6123a2bdcb1f92db4be4bf011ce29086956457734c6cfc7`); it recovers the Inkling-tokenizer-bound fixture only.
 
