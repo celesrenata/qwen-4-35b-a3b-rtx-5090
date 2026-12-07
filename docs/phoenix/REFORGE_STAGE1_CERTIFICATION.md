@@ -73,4 +73,38 @@ restoration reserve (admission one second late, reserve 180 / margin 20 in the m
 consumed); prerequisite (no W1 verdicts, a fail verdict, verdicts of another plan id, W3 without S1-02/S1-16); failed restoration
 (a detached process holding 2,000 MiB after the plan: `release_failed`, controller EXIT_FATAL).
 
+## Host freeze and preflight (esnixi, no GPU use, nothing authorized)
+
+Record: `results/phoenix/reforge/host/host-staging.json`; host manifest copy `results/phoenix/reforge/host/phoenix-host-frozen-plans.json`.
+Per execute-directive decision 6, the new identities are recorded in full here instead of in a new authorization request; the old
+`docs/PHOENIX_AUTHORIZATION_REQUEST.md` (old package, NOT AUTHORIZED) is left as it was.
+
+| Item | Value |
+|---|---|
+| Staged commit | `f6da79d701b41bb6fc8dcb1fda084b1bd7a15360` (git archive built twice, byte-identical) |
+| Archive sha256 | `1f252625ef912157eaaf912537c32f6f76ccaccbbc911d5075d903a2ec9abd55` |
+| Host tree | `/var/lib/foxfire/phoenix/reforge/tree` (new path; `repo`, `repo.prev-*`, `phoenix/stage`, `phoenix/tree` untouched), tree sha256 `c2e1357097f239a52b31bd60be7eced418ec68fe0524f16faaf7b3051d2a6aed` |
+| Campaign environment | `/var/lib/foxfire/stage/ph-campaign.env`, sha256 `1eb6cc3ebb03df368bb61b2834afebe1f10f496b003e55f3acc5442e5829d79a` |
+| Host manifest | `/var/lib/foxfire/stage/ph-host-frozen-plans.json`, sha256 `4a2492d623b6025568551dd46031543a97b081f40c0fe921849ab3c901d7b33a` (two freezes as vllm, byte-identical) |
+| Plan phoenix-stage1-w1-v2 | `3fea3538551c4e787bd4dc4d194e3e638ff790730c0f5020f4bcb716c9ac1698` (cap 6,100 s) |
+| Plan phoenix-stage1-w2-v2 | `3c5ed25dff0869912b002f6b06ae493b8c81d68756bd5dc5cc78d009c2cad73b` (cap 4,900 s) |
+| Plan phoenix-stage1-w3-v2 | `62eb356fd742804f6f8ff9eeba99318a2dab7fb1bd4b8a358e60eed1aa2b09e9` (cap 5,700 s) |
+| Engine U7 | `/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0`, bin sha256 `8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297`, `nix-store --verify-path` rc 0, closure of 18 paths equal (narHash, narSize) to `results/phoenix/ignition/u7-closure-manifest.txt` |
+| Pack R0 | 44,442,523,556 B, sha256 `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa` (recomputed on the host) |
+| Pack R0D | 45,241,546,237 B, sha256 `7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141` (recomputed on the host) |
+| ph-authorize.sh / ph-window.sh | `1c2b62793bffff6b88fd209d7273260bae26db01a536689fab54872562782f66` / `b761909553e9fa5774a928388b14f2b52f0aa57dcae73aa59c05ee7a9a0c3721` (`/var/lib/foxfire/stage`, root 0500; rendered by `tools/phoenix/render_ph_scripts.py`, tested by `tests/phoenix/test_ph_scripts.py`) |
+| Ledger | `/var/lib/foxfire/repo/docs/QUANTIZATION_EXECUTION_LEDGER.md` vllm:vllm 0640, inode 820033, nlink 3, sha256 `16c2802f90ad57d9e89bec2832e4d25320e4b923ccc8143aba9bcf83f3174c74`, identical before and after; 0 authorizations recorded or consumed |
+
+Preflight results: `campaign.py validate` for windows 1, 2 and 3 (as vllm, authoritative ledger) fails only with "no unconsumed authorization
+for this experiment". `qwen4-campaign-v2.sh run ... --max-window cap+100` is refused for each window; the matching value was not run because
+it is production-impacting. `ph-window.sh s1 {1,2,3}` passes every identity check and stops at the verifier arm gate ("nothing was changed").
+`scan-experimental` returns 0. `stage1_contracts.check` on the host manifest reports 0 violations. Inkling (`inkling2-rtx.service`, MainPID
+3909065) stayed active throughout.
+
+Execution on the host (authorized by execute-directive.md, not done in this step): for each window N in 1, 2, 3, arm the verifier for
+`ph-host-frozen-plans.json` window N into `/var/lib/foxfire/stage/ph-s1-arm-record-wN.json`, run `ph-authorize.sh s1 N "<owner>" "<note>"`,
+then `ph-window.sh s1 N`. The existing machinery restores Inkling after each window.
+
+The staged tree is commit f6da79d. Later commits add only records, the ph-script renderer and its test; none of them is a plan input.
+
 This certifies orchestration and the validation path on CPU. It is not a model qualification: every engine output in it is synthetic.
