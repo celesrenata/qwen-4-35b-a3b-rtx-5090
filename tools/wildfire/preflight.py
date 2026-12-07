@@ -52,6 +52,11 @@ SERVER_RATE_KINDS = ("spec-benchmark", "agent-load", "gridlock-decode", "gridloc
 OUTPUT_COUNTING = ("usage.completion_tokens", "server_done_tg")
 EOS_SEMANTICS = ("stop_or_length", "length", "stop")
 RESERVE_S = 210
+# ASCENSION E2. The generation headroom a chat request needs beyond its prompt: the server's thinking budget ends a pass at 240 tokens (`[server] thinking budget 240 tokens`), appends 16 wrap-up tokens to
+# the prompt of a second pass (docs/WILDFIRE2_PROPOSAL_ACCOUNTING.md) and one EOS closes the reply. A cell that declares `preflight.context_headroom` is checked against prompt + max_new + CTX_SLACK +
+# these three; a declaration below these constants is itself a defect. Template overhead is inside the prompt count (the encoder renders the chat template with the generation prompt).
+CONTEXT_HEADROOM = {"reasoning_budget": 240, "wrapup": 16, "eos": 1}
+TASK_CLIENTS = ("task_eval.py", "spec_bench_client.py")      # clients that issue requests: a cell that runs one must resolve to requests, never to none
 GPU_ONLY_CONTRACTS = [
     {"id": "engine-log-lines", "contract": "a serve-mode UPDF engine writes `dflash2: weights requested=...` and `dflash2: dispatch ...` to HOME/.cache/basalt/<id>/engine.log and names that file on stdout",
      "cpu_evidence": "Campaign F window 1 engine log (tests/wildfire/fixtures/dflash2_serve); the format can change only with a new engine identity",
@@ -201,6 +206,21 @@ def cell_requests(cell: dict) -> list[dict]:
         for r in reqs:
             r["label"] = None
     return reqs
+def task_eval_ids(cell: dict) -> list[str] | None:
+    """The tasks a `task_eval.py run` cell sends: its --tasks (before the `--` that starts the server command), else every graded task; None for a cell that runs no task_eval. A top-level `tasks`
+    declaration of the cell must name the same tasks (the frozen E-A cells carried the list there and in the argv, where the context check never looked)."""
+    a = cell.get("argv") or []
+    i = next((i for i, x in enumerate(a) if isinstance(x, str) and x.endswith("task_eval.py")), None)
+    if i is None or a[i + 1:i + 2] != ["run"]:
+        return None
+    import task_eval as te
+    head = a[:a.index("--")] if "--" in a else a
+    flag = _flag(head, "--tasks")
+    ids = flag.split(",") if flag else [t["id"] for t in te.all_tasks()]
+    declared = cell.get("tasks")
+    if isinstance(declared, list) and declared != ids:
+        raise PreflightError(f"{cell.get('id')}: declares tasks {declared} but its task_eval argv runs {ids}")
+    return ids
 def _cell_requests(cell: dict) -> list[dict]:
     w = cell.get("workload") or {}
     argv, mode = engine_argv(cell)
@@ -234,13 +254,15 @@ def _cell_requests(cell: dict) -> list[dict]:
     if isinstance(w.get("agent_items"), list):
         idx = _index(_workloads_dir(cell))
         out += [item_request(i, idx) if i in idx else task_request(i) for i in w["agent_items"]]
+    if not tasks:
+        tasks = task_eval_ids(cell) or []
     return out + [task_request(t) for t in tasks]
 def cell_context(cell: dict) -> int | None:
     argv, _ = engine_argv(cell)
     v = _flag(argv or [], "--max-context")
     return int(v) if v is not None else (cell.get("workload") or {}).get("max_context")
 # ---------------------------------------------------------------- checks
-def context_errors(req: dict, ctx: int, slack: int, encoder) -> list[str]:
+def context_errors(req: dict, ctx: int, slack: int, encoder, headroom: dict | None = None) -> list[str]:
     errs = []
     if "n_ids" in req:
         n = req["n_ids"]
@@ -250,6 +272,11 @@ def context_errors(req: dict, ctx: int, slack: int, encoder) -> list[str]:
     total = n + req["max_new"] + slack
     if total > ctx:
         errs.append(f"{req['id']}: over context: {n} prompt tokens + {req['max_new']} max_new + CTX_SLACK {slack} = {total} > {ctx} (by {total - ctx})")
+    elif headroom is not None:
+        extra = int(headroom["reasoning_budget"]) + int(headroom["wrapup"]) + int(headroom["eos"])
+        if total + extra > ctx:
+            errs.append(f"{req['id']}: no generation headroom: {n} prompt tokens + {req['max_new']} max_new + CTX_SLACK {slack} + reasoning budget {headroom['reasoning_budget']} + wrap-up {headroom['wrapup']} "
+                        f"+ EOS {headroom['eos']} = {total + extra} > {ctx} (by {total + extra - ctx})")
     d = req.get("declared")
     if isinstance(d, int) and d != n:
         errs.append(f"{req['id']}: declared prompt tokens {d}, the authoritative encoder gives {n}")
@@ -368,12 +395,19 @@ def check_cells(cells: list[dict], encoder=None, slack: int | None = None, recor
         except PreflightError as e:
             errs.append(f"{c.get('id')}: {e}")
             continue
+        if not reqs and any(isinstance(x, str) and x.endswith(TASK_CLIENTS) for x in (c.get("argv") or [])):
+            errs.append(f"{c.get('id')}: runs a request client ({', '.join(TASK_CLIENTS)}) but no request could be resolved: the context check would pass vacuously")
+            continue
+        hr = (c.get("preflight") or {}).get("context_headroom")
+        if hr is not None and any(int(hr.get(k, 0)) < v for k, v in CONTEXT_HEADROOM.items()):
+            errs.append(f"{c.get('id')}: context_headroom {hr} is below the server constants {CONTEXT_HEADROOM}")
+            continue
         if reqs and ctx is None:
             errs.append(f"{c.get('id')}: requests but no configured context (--max-context)")
             continue
         s = slack if slack is not None else (ctx_slack(c.get("engine_key") or "UP", record) if reqs else 0)
         for r in reqs:
-            errs += [f"{c.get('id')}: {e}" for e in context_errors(r, ctx, s, encoder or default_encoder())]
+            errs += [f"{c.get('id')}: {e}" for e in context_errors(r, ctx, s, encoder or default_encoder(), hr)]
     errs += evidence_errors(cells)
     errs += campaign_h_errors(cells)
     return errs

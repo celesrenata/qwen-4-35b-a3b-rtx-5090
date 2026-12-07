@@ -216,10 +216,32 @@ def generated_v2(gate: str):
         _CACHE[key] = {gate: (s, rec)}
     spec, rec = _CACHE[key][gate]
     return copy.deepcopy(spec), copy.deepcopy(rec)
+def generated_v3(gate: str):
+    """-> (spec, manifest record) of one of the ASCENSION follow-up plans (E-A3, E-B3) through gen_ascension_fc_campaign."""
+    import gen_ascension_fc_campaign as afc
+    import gen_flightcheck_campaign as fcc
+    key = ("asc", gate)
+    if key not in _CACHE:
+        if "asc-defs" not in _CACHE:
+            _CACHE["asc-defs"] = afc.defs()
+        d = _CACHE["asc-defs"][gate]
+        cells = {c["id"]: c for c in d["src"]["cells"]}
+        with fcc.patched(d["group"], gate, d["src"], d["defn"]):
+            s, _exp, _meta = gwc.strip_private(gwc.build_spec(d["defn"], cells), cells)
+        est, adm, ports = gfc.admission_of(s)
+        rec = {"experiment_id": s["id"], "authorization_step": s["authorization_step"], "gate": gate, "engine_role": "control", "window": 1,
+               "spec_path": f"recipes/foxfire/wildfire/wildfire2/{s['id']}.yaml", "memory": dict(gwc.gcs.MEMORY), "ports": ports, "estimate_s": est, "admission_total_s": adm,
+               "step_timeouts_s": {c["id"]: c["timeout_s"] for c in s["commands"]}}
+        _CACHE[key] = {gate: (s, rec)}
+    spec, rec = _CACHE[key][gate]
+    return copy.deepcopy(spec), copy.deepcopy(rec)
 def generated(gate: str, revision: str | None = None):
-    """-> (spec, manifest record) of the plan of `gate` exactly as the generators emit it now (not the committed recipe file). revision "flightcheck": the frozen v2 plan of the five."""
+    """-> (spec, manifest record) of the plan of `gate` exactly as the generators emit it now (not the committed recipe file). revision "flightcheck": the frozen v2 plan of the five;
+    revision "ascension": the ASCENSION Part E follow-up plans."""
     if revision == "flightcheck":
         return generated_v2(gate)
+    if revision == "ascension":
+        return generated_v3(gate)
     g = {"A1": "a", "A2": "a", "A3": "a", "B1": "b", "B2": "b", "B3": "b", "C": "c", "D1-A": "d1", "D2-A": "d2", "E-A": "e", "E-B": "e", "E-C": "e", "E2": "e"}[gate]
     if revision is None:                                   # the plan as the generators emit it now: the repaired revision where there is one
         revision = "v2" if g == "e" else "v1"

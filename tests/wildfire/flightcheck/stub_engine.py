@@ -99,6 +99,24 @@ CODE = {
 # Prompt lengths the real tokenizer gave these task_eval prompts (Plan C evidence results/wildfire2-c-r1: report.json usage.prompt_tokens). The stub has no tokenizer; every other prompt
 # is estimated as len/4. The plan's provenance step checks the first request's length against the done line, so these three must match the real counts.
 KNOWN_PROMPT_TOKENS = {"co-fizz": 84, "co-merge": 85, "co-wordfreq": 78}
+# ASCENSION E2: the actual Qwen4 encoder counts of the retrieval prompts (preflight.Encoder over the R0 pack tokenizer and the checkpoint's encoding_qwen4.py; re-derived by
+# tests/wildfire/test_preflight_task_cells.py when the encoder is present). v1 are the FLIGHTCHECK E-A prompts that returned HTTP 400 at --max-context 40960.
+RETRIEVAL_PROMPT_TOKENS = {"rt-8k-d25": 15733, "rt-8k-d75": 15702, "rt-32k-d25": 64781, "rt-32k-d75": 64815, "rt-8k-d25-v2": 8113, "rt-8k-d75-v2": 8115,
+                           "rt-32k-d25-v2": 32679, "rt-32k-d75-v2": 32684, "rt-128k-d25-v3": 130732, "rt-128k-d75-v3": 130720}
+CTX_SLACK = 8                    # the serve admission reserve of request_image.cpp (results/wildfire/gridlock/ctx-slack.json)
+def retrieval_id_of(messages: list[dict], tools_dir: str | None) -> str | None:
+    """The retrieval task whose exact prompt this is (by the rendered messages), else None."""
+    if not tools_dir:
+        return None
+    sys.path.insert(0, tools_dir)
+    import task_eval as te  # noqa: E402
+    text = "\n".join(str(m.get("content")) for m in messages)
+    if "what is the vault code for station" not in text:
+        return None
+    for t in te.retrieval_tasks() + te.retrieval_tasks_v2() + (te.retrieval_tasks_v3() if hasattr(te, "retrieval_tasks_v3") else []):
+        if te.messages(t)[0]["content"] == text:
+            return t["id"]
+    return None
 
 
 _DECLARED: dict = {}
@@ -292,7 +310,13 @@ class Child:
             self.req_no += 1
             rq = self.req_no - 1
         tid = task_id_of(req["messages"], cfg.get("tools_dir"))
-        n0 = KNOWN_PROMPT_TOKENS.get(tid) or declared_prompt_tokens(req["messages"], cfg.get("tools_dir")) or count_tokens(req["prompt"])
+        n0 = KNOWN_PROMPT_TOKENS.get(tid) or RETRIEVAL_PROMPT_TOKENS.get(retrieval_id_of(req["messages"], cfg.get("tools_dir")) or "") \
+            or declared_prompt_tokens(req["messages"], cfg.get("tools_dir")) or count_tokens(req["prompt"])
+        want = int(req["max_tokens"]) if req.get("max_tokens") else cfg["output_cap"]
+        if n0 > self.ctx - CTX_SLACK or want > self.ctx - CTX_SLACK - n0:      # the serve admission check (request_image.cpp): the engine answers HTTP 400
+            self.emit(ev="log", line=f"[server] s{slot} done  pp={n0}/0c  tg=0  end=error")
+            self.emit(ev="error", id=rid, code=400, error=f"prompt {n0} tokens + max_tokens {want} do not fit the context {self.ctx} (reserve {CTX_SLACK})")
+            return
         canned = canned_answer(req["messages"], cfg.get("tools_dir")) if cfg.get("tools_dir") else None
         vis, think, seed = self.script(req, n0, canned)
         cap = max(1, min(int(req["max_tokens"]), cfg["output_cap"]) if req.get("max_tokens") else cfg["output_cap"])
@@ -702,7 +726,7 @@ def make_handler(sup: Supervisor):
                         return
                     else:
                         if not stream:
-                            return self._json(500, {"error": ev.get("error")})
+                            return self._json(int(ev.get("code") or 500), {"error": ev.get("error")})
                         return
             except (BrokenPipeError, ConnectionResetError, queue.Empty):
                 return

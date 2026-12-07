@@ -236,6 +236,11 @@ def retrieval_tasks() -> list[dict]:
 # tests/wildfire/test_task_eval.py re-derives the counts with the encoder; tools/wildfire/preflight.py checks every request of every cell that uses them.
 RETRIEVAL_SPECS_V2 = [("rt-8k-d25-v2", 8192, 0.25, 1, 352), ("rt-8k-d75-v2", 8192, 0.75, 2, 354), ("rt-32k-d25-v2", 32768, 0.25, 3, 1399), ("rt-32k-d75-v2", 32768, 0.75, 4, 1398)]
 RETRIEVAL_V2_RESERVE = 64 + 8          # MAX_NEW["retrieval"] + CTX_SLACK: the prompt leaves room for the answer and the server's reserve inside the label
+# ASCENSION E2 (v3): 128K retrieval, fitted with the actual Qwen4 encoder to the FULL generation headroom of a request, not only max_new and CTX_SLACK:
+# reserve = MAX_NEW["retrieval"] 64 + CTX_SLACK 8 + thinking budget 240 + wrap-up 16 + EOS 1 = 329 tokens (preflight.CONTEXT_HEADROOM). New needles (seeds 5 and 6, distinct from v1/v2 seeds 1 to 4).
+# tests/wildfire/test_preflight_task_cells.py re-derives the counts with the encoder; the prompts are 130,732 and 130,720 tokens at the label 131,072.
+RETRIEVAL_SPECS_V3 = [("rt-128k-d25-v3", 131072, 0.25, 5, 5463), ("rt-128k-d75-v3", 131072, 0.75, 6, 5462)]
+RETRIEVAL_V3_RESERVE = 64 + 8 + 240 + 16 + 1
 def _retrieval_task(tid, toks, depth, seed, sentences=None):
     station = _WORDS[seed % 16].capitalize() + f"-{seed + 6}"
     code = f"{'QRSTV'[seed % 5]}{'XYZWK'[seed % 5]}-{(seed * 7919) % 9000 + 1000}"
@@ -248,6 +253,8 @@ def _retrieval_task(tid, toks, depth, seed, sentences=None):
     return t
 def retrieval_tasks_v2() -> list[dict]:
     return [_retrieval_task(*spec) for spec in RETRIEVAL_SPECS_V2]
+def retrieval_tasks_v3() -> list[dict]:
+    return [_retrieval_task(*spec) for spec in RETRIEVAL_SPECS_V3]
 def fit_sentences(count, tid: str, toks: int, depth: float, seed: int, reserve: int = RETRIEVAL_V2_RESERVE) -> tuple[int, int]:
     """(sentences, prompt tokens): the largest haystack whose rendered chat prompt (count(messages) with the authoritative encoder) is at most toks - reserve."""
     target = toks - reserve
@@ -267,8 +274,8 @@ def all_tasks() -> list[dict]:
     """The 14 graded tasks of FIREBREAK (F-06's agent mix and F-07b are defined over exactly these; never extended)."""
     return STRUCTURED + TOOL_CALLS + CODING + retrieval_tasks()
 def task_by_id(tid: str) -> dict | None:
-    """Any task, v1 or the corrected v2 retrieval tasks."""
-    return next((t for t in all_tasks() + retrieval_tasks_v2() if t["id"] == tid), None)
+    """Any task: v1, the corrected v2 retrieval tasks, or the v3 128K retrieval tasks."""
+    return next((t for t in all_tasks() + retrieval_tasks_v2() + retrieval_tasks_v3() if t["id"] == tid), None)
 def messages(task: dict) -> list[dict]:
     if task["kind"] == "retrieval":
         body = haystack(task["approx_prompt_tokens"], task["depth"], task["needle"], task["seed"], task.get("sentences"))
@@ -357,7 +364,10 @@ def stream_gaps(base_url: str, msgs: list[dict], max_tokens: int, stop: threadin
         c.close()
     return {"events": len(st), "stamps": st, **latency_stats(gaps(st))}
 def run(base_url: str, out: pathlib.Path, ids: list[str] | None, concurrent: int, settle_s: float = 5.0) -> dict:
-    tasks = [t for t in all_tasks() if not ids or t["id"] in ids] + [t for t in retrieval_tasks_v2() if ids and t["id"] in ids]
+    tasks = [t for t in all_tasks() if not ids or t["id"] in ids] + [t for t in retrieval_tasks_v2() + retrieval_tasks_v3() if ids and t["id"] in ids]
+    unknown = [i for i in ids or [] if i not in {t["id"] for t in tasks}]
+    if unknown:                                      # ASCENSION E2: a task id the plan names is never dropped silently
+        raise ValueError(f"unknown task id(s) {unknown}")
     out.mkdir(parents=True, exist_ok=True)
     stop, results, bg = threading.Event(), [], []
     for i in range(concurrent):
@@ -376,7 +386,7 @@ def run(base_url: str, out: pathlib.Path, ids: list[str] | None, concurrent: int
     stop.set()
     for th in bg:
         th.join(timeout=30)
-    rep = {"grade": grade(outputs, tasks), "requests": meta,
+    rep = {"grade": grade(outputs, tasks), "requests": meta, "refused_requests": [k for k, v in meta.items() if v["status"] != 200],
            "concurrent_decode": {"streams": concurrent, "latency_ms": [{k: v for k, v in s.items() if k != "stamps"} for s in results]}}
     (out / "outputs.json").write_text(json.dumps(outputs, indent=1, sort_keys=True))
     (out / "report.json").write_text(json.dumps(rep, indent=1, sort_keys=True))
@@ -421,6 +431,9 @@ def main(argv=None) -> int:
         rep["server_stop"] = stop
         (pathlib.Path(a.out) / "report.json").write_text(json.dumps(rep, indent=1, sort_keys=True))
     print(json.dumps(rep["grade"]["kinds"], sort_keys=True))
+    if rep["refused_requests"]:                      # ASCENSION E2: an HTTP 400 (e.g. a prompt over the context) is a failed cell, never a graded failure of the model
+        print(f"task_eval: {len(rep['refused_requests'])} request(s) not answered with 200: {rep['refused_requests']}", file=sys.stderr)
+        return 1
     return 0
 if __name__ == "__main__":
     sys.exit(main())

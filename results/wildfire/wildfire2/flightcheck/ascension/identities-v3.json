@@ -1,0 +1,290 @@
+{
+ "base_commit": "58c8b84",
+ "controller_sha256": "d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5",
+ "decisions": {
+  "B2": {
+   "authorized": false,
+   "configuration": {
+    "also_collapses": {
+     "cell": "wf2a-g-up-nvfp48k-l1_2",
+     "kv": "nvfp4",
+     "kv_pool_gib_allocated_of_capacity": [
+      0.4,
+      1.1
+     ],
+     "max_context": 8192,
+     "max_running": 6,
+     "prefill": 256,
+     "r21": 0.258,
+     "sessions": [
+      1,
+      2
+     ],
+     "spec": 0,
+     "tok_s": {
+      "1": 310.8,
+      "2": 80.3
+     }
+    },
+    "confound": "the KV pool differs (0.4 GiB nvfp4, 0.5 GiB fp16): recorded, not removed by a trace",
+    "engine": "UP 91d60ed1 (the A3 engine)",
+    "excluded": "host-synchronization investigations (B1 recorded sync at 93 % of the analyzed interval as diagnostic_only, no removal recommended)",
+    "focus": [
+     "packed versus solo verification",
+     "scheduler eligibility",
+     "target invocation counts",
+     "runtime kernel families",
+     "actual critical-path cost"
+    ],
+    "matched_control": {
+     "cell": "wf2a-g-up-fp1616k-l1_2",
+     "kv": "fp16",
+     "kv_pool_gib_allocated_of_capacity": [
+      0.5,
+      2.8
+     ],
+     "max_context": 16384,
+     "max_running": 6,
+     "prefill": 256,
+     "r21": 1.546,
+     "sessions": [
+      1,
+      2
+     ],
+     "spec": 0,
+     "tok_s": {
+      "1": 297.6,
+      "2": 460.1
+     }
+    },
+    "problematic": {
+     "cell": "wf2a-g-up-nvfp416k-l1_2",
+     "kv": "nvfp4",
+     "kv_pool_gib_allocated_of_capacity": [
+      0.4,
+      1.4
+     ],
+     "max_context": 16384,
+     "max_running": 6,
+     "prefill": 256,
+     "r21": 0.263,
+     "sessions": [
+      1,
+      2
+     ],
+     "spec": 0,
+     "tok_s": {
+      "1": 312.4,
+      "2": 82.2
+     }
+    },
+    "source": "results/flightcheck-a3-r1/analysis/a3_verdict.json (sha256 007e65fc0ea861f407d42dc9eaa948457f820e956651237e4fdf72ef15f5030c), outcome nvfp4_kv_at_this_geometry"
+   },
+   "prepared": false,
+   "recommendation": "drop the old-engine trace",
+   "reopen_if": "the U7 matrix does not reproduce the nvfp4 collapse while the old engine does (then the old-engine trace is the only evidence of the mechanism)",
+   "why": [
+    "the mechanism is established from source on the PHOENIX baseline a8c99e07: `kv_has_batch_kernels` (Q4/cli/kv_batch.hpp:10-12) is false for --kv nvfp4, so every served nvfp4 start sets `turns` (Q4/serve/verify.cpp:181) and each slot decodes in its own solo window (docs/phoenix/IGNITION_GRIDLOCK_U7_PLAN.md section 1)",
+    "the PHOENIX GRIDLOCK U7 matrix covers the same axes on the candidate engine: KV {fp16, int8, nvfp4} x context {8192, 16384} x sessions {1, 2}, speculation off, --prefill 256, --max-running 6, the agent_load conc workload, with the scheduler-event follow-up cell if a 2-session cell collapses",
+    "the NVFP4 batching candidates (#1445 primary recommendation, #1494, #1554) are qualified against exactly this collapse; a trace of the old UPGL engine would describe a path the candidate replaces"
+   ]
+  },
+  "D1-A": {
+   "prepared": false,
+   "recommendation": "redundant: do not prepare the old-engine plan",
+   "reopen_if": "PHOENIX Stage 1 fails S1-02 or S1-16 on U7 and the owner wants an old-engine BF16 DFlash2 performance baseline; the staged dependencies below then satisfy its precondition",
+   "staging_repaired": "results/wildfire/wildfire2/flightcheck/ascension/d1a-stage (genuine verdict bytes, numerical-bf16.json bytes, provenance); host staging re-runs `wildfire2_gates.py stage-d1` against /var/lib/foxfire/runs/wf2fc-c-r1 in the consolidation step",
+   "why": [
+    "D1-A measures BF16 DFlash2 against direct decode and MTP2 on UPW2, the FLIGHTCHECK engine that is not a promotion candidate; PHOENIX Stage 1 (host manifest 7909b9ea...) qualifies the same representation on the candidate U7 engine: S1-02 (stored representation gate on R0D), S1-16 (DFlash2 output correctness), P-03 (stored BF16 DFlash2 decode) and M-09 (DFlash2 allocations)",
+    "the useful baseline (BF16 DFlash2 diagnostic median 718.3 tok/s, peak 863.5) already exists; a matched DFlash2/MTP2/direct comparison belongs on the engine that passes Stage 1",
+    "the directive: do not pursue old-engine optimization merely because an experiment was previously planned"
+   ]
+  }
+ },
+ "flightcheck_v2_plans": {
+  "wf2-a3-repro-config-v2": {
+   "authorized": false,
+   "changed_inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/preflight.py",
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/throughput_accounting.py"
+   ],
+   "executed": true,
+   "gate": "A3",
+   "host_plan_sha256_executed": "7ecba9f352014f4dee99c13c4d461ddddf09008467c14f7ed1344f93eafa217a",
+   "marker": "history: executed under its host-frozen identity; its evidence stands, the frozen identity is not re-runnable",
+   "status": "stale_until_refrozen"
+  },
+  "wf2-b1-gridlock-traces-h-config-v2": {
+   "authorized": false,
+   "changed_inputs": [
+    "tools/wildfire/agent_load.py",
+    "tools/wildfire/preflight.py",
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/throughput_accounting.py"
+   ],
+   "executed": true,
+   "gate": "B1",
+   "host_plan_sha256_executed": "fee5145d6bb8c2119a5a662c883824967682034ae6e0c649b52dfebf0e363ef2",
+   "marker": "history: executed under its host-frozen identity; its evidence stands, the frozen identity is not re-runnable",
+   "status": "stale_until_refrozen"
+  },
+  "wf2-c-proposal-reconcile-v2": {
+   "authorized": false,
+   "changed_inputs": [
+    "tools/wildfire/preflight.py",
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/throughput_accounting.py",
+    "tools/wildfire/wildfire2_gates.py"
+   ],
+   "executed": true,
+   "gate": "C",
+   "host_plan_sha256_executed": "ead0dc6e9482c09a69fadab53f4e98d6b21dfeb3fad4f5295fe7bf65f9a16b1e",
+   "marker": "history: executed under its host-frozen identity; its evidence stands, the frozen identity is not re-runnable",
+   "status": "stale_until_refrozen"
+  },
+  "wf2-d1-dflash2-bf16-v2": {
+   "authorized": false,
+   "changed_inputs": [
+    "tools/wildfire/preflight.py",
+    "tools/wildfire/runtime_context.py",
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/throughput_accounting.py",
+    "tools/wildfire/wildfire2_gates.py"
+   ],
+   "executed": false,
+   "gate": "D1-A",
+   "host_plan_sha256_executed": null,
+   "marker": "do not use: not executed; not prepared again (decisions.D1-A)",
+   "status": "stale_until_refrozen"
+  },
+  "wf2-e1a-prefill-32k-v2": {
+   "authorized": false,
+   "changed_inputs": [
+    "tools/wildfire/preflight.py",
+    "tools/wildfire/runtime_context.py",
+    "tools/wildfire/task_eval.py",
+    "tools/wildfire/throughput_accounting.py"
+   ],
+   "executed": true,
+   "gate": "E-A",
+   "host_plan_sha256_executed": "c6f5cfafb10776185dc902bd56c494963db330d190e08b470efb5fe0cf6393f2",
+   "marker": "history: executed under its host-frozen identity; its evidence stands, the frozen identity is not re-runnable",
+   "status": "superseded_by_v3"
+  }
+ },
+ "note": "plan_sha256_precomputed is computed without the host inputs and is not an authorizable identity; the host freeze (campaign.py freeze on esnixi, consolidation step) binds plan_sha256.",
+ "order": [
+  "E-A3",
+  "E-B3"
+ ],
+ "plans": {
+  "wf2-e1a-prefill-32k-v3": {
+   "absolute_outage_ceiling_s": 3000,
+   "admission_total_s": 2728.0,
+   "authorization_step": "gpu:wf2-e1a-prefill-32k-v3",
+   "auto_launch": false,
+   "bound_input_count": 22,
+   "bound_inputs": {
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02",
+    "results/firstlight/prompts.json": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1",
+    "tools/firstlight/fl_step.py": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1",
+    "tools/firstlight/serve_probe.py": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9",
+    "tools/firstlight/validate.py": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5",
+    "tools/foxfire_env.py": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d",
+    "tools/quantize/executor.py": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151",
+    "tools/quantize/experiments.py": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1",
+    "tools/quantize/ledger.py": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba",
+    "tools/wildfire/baseline_harness.py": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a",
+    "tools/wildfire/preflight.py": "7c1a7409a5596b771ba0c1534b0f0ff50ae3c3f3bdd26949f6ea5e71711b951c",
+    "tools/wildfire/proc_scope.py": "f548cb9e1dff31379a15b34c586be0127a85721573152a9f1bf9dc73f16c88cb",
+    "tools/wildfire/server_regress/client.py": "1a6244dd257b27c59686e4bf108633596e5e5dc883e25ec4f72233b03b4c649a",
+    "tools/wildfire/task_eval.py": "da60ec78ad3d7a41a038a7c7cefacb3cfe520024674933bc3c7af28d35afed22",
+    "tools/wildfire/throughput_accounting.py": "3a3c1da1d2036ed7e83d718ed6b23c0b77d9a4aea7547cb1dff69f3066926c32"
+   },
+   "cap_rule": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 3000,
+   "cell_est_sum_s": 1225.0,
+   "depends_on": [],
+   "engines": [
+    "UPGL"
+   ],
+   "estimate_basis": "campaign_h_ratio",
+   "estimate_s": 543,
+   "gate": "E-A3",
+   "order": 1,
+   "plan_sha256_host_frozen": null,
+   "plan_sha256_precomputed": "b57f63e1342726a25278df9592fbe0b581115121c1878db7e6b6b4368b5182fb",
+   "preflight_cells_checked": 10,
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/wf2fc-ea3-r1",
+   "spec_path": "recipes/foxfire/wildfire/wildfire2/wf2-e1a-prefill-32k-v3.yaml",
+   "spec_sha256": "93d2abedc25d7492e540747ec26f3f77249e8d83fa1d33172232635745147cee",
+   "steps": 11,
+   "window": 1
+  },
+  "wf2-e1b-prefill-128k-v3": {
+   "absolute_outage_ceiling_s": 7200,
+   "admission_total_s": 6928.0,
+   "authorization_step": "gpu:wf2-e1b-prefill-128k-v3",
+   "auto_launch": false,
+   "bound_input_count": 32,
+   "bound_inputs": {
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof": "bcefd99cd398ce35a8ca88db25bb6dc51027aa7fbb75e0968984f90eccf56b02",
+    "results/firstlight/prompts.json": "54697b3d75c7b85de8ba01af18612d98cf7b120cc5fba1ebcc25dd26e81e28c1",
+    "results/wildfire/gridlock/workloads-v2/debugging-128K-0.json": "e411e54ba516a8df12cd8084cae85f7febe77209d4e7ce6ec00fb5622b3498a3",
+    "results/wildfire/gridlock/workloads-v2/novel_code-128K-0.json": "6bb917a47182b13cd28b832e727e4747763b34058a310731501972dc4ed41e9d",
+    "results/wildfire/gridlock/workloads-v2/reasoning-128K-0.json": "a6198a18154b66aae69613ca791ae4743f32eba06c7cb50f04aac68f3d9749f9",
+    "results/wildfire/gridlock/workloads-v2/workloads.json": "746ca87784e69a7dbc35f78e3a92bb914def811adaece9631a1bc0778cb43131",
+    "tools/firstlight/fl_step.py": "77e3aa0ccef4d51b488a599f693fe036c8332adafd49fe0480e7bfe2d07cf2b1",
+    "tools/firstlight/serve_probe.py": "e1c7995d39bf185de57c8c2bfb95c7b86022d8e900e4545b11f392237f4cf1a9",
+    "tools/firstlight/validate.py": "b2470faccb1b4349d76d32ee2fd4ea9c6bb520bcd951fedad609b6ba93191ec5",
+    "tools/foxfire_env.py": "806b02e30f53da1a743273d8d6301720ace5be2e0c2ef78adafdb392782e9b4d",
+    "tools/quantize/executor.py": "0ac9f8bd9ab952878e3d7f2ff1b7e8ddebd9ed1a9adfbea428081148426c7151",
+    "tools/quantize/experiments.py": "d94bd717c34462c2f02fb9270b19067e39e5dd0ff7473f62a859ebcd2d2746b1",
+    "tools/quantize/ledger.py": "60dee318c82c24d22138e3d9d7cceba79345741a0b4aba23e6ca42703d7a48ba",
+    "tools/wildfire/baseline_harness.py": "b87099d5bb7677f15372bdafc74afb89c57bbba69d28bcabd7fa96a088aec51a",
+    "tools/wildfire/gen_spec_workloads.py": "ec4646e4f92df620170405d78690cafe855ef62ce6882ad65062ea0577584707",
+    "tools/wildfire/prefill_select.py": "f764f165b1586f4f3d81791d13e468a0e794a474060f350c41bf5d2432556c13",
+    "tools/wildfire/preflight.py": "7c1a7409a5596b771ba0c1534b0f0ff50ae3c3f3bdd26949f6ea5e71711b951c",
+    "tools/wildfire/proc_scope.py": "f548cb9e1dff31379a15b34c586be0127a85721573152a9f1bf9dc73f16c88cb",
+    "tools/wildfire/runtime_context.py": "82538fc61c85d01b0c99353765bf515e2d434b814eb47e0d2af7e9f4ddba7df1",
+    "tools/wildfire/server_regress/client.py": "1a6244dd257b27c59686e4bf108633596e5e5dc883e25ec4f72233b03b4c649a",
+    "tools/wildfire/spec_bench_client.py": "f370aeed31f6662d92c1e34ede923f52d21aead2af0f51f4a6f52a4b7dc4551a",
+    "tools/wildfire/spec_counters.py": "b383ce733fcb70dc97ebce5731d42ac7f8f53f069164e334153da2038baa6830",
+    "tools/wildfire/task_eval.py": "da60ec78ad3d7a41a038a7c7cefacb3cfe520024674933bc3c7af28d35afed22",
+    "tools/wildfire/throughput_accounting.py": "3a3c1da1d2036ed7e83d718ed6b23c0b77d9a4aea7547cb1dff69f3066926c32",
+    "tools/wildfire/vram_measure.py": "358008bb576afb0d131eeccbace64143310ff58c5c96c79b2d1c1c84c661b8a6"
+   },
+   "cap_rule": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 7200,
+   "cell_est_sum_s": 3275.0,
+   "depends_on": [
+    "PHOENIX Stage 1 W2/W3 reports (drop the bench sweep if U7 is the prefill path)"
+   ],
+   "engines": [
+    "UPGL"
+   ],
+   "estimate_basis": "campaign_h_ratio",
+   "estimate_s": 1377,
+   "gate": "E-B3",
+   "order": 2,
+   "plan_sha256_host_frozen": null,
+   "plan_sha256_precomputed": "4fd4c54f35de43011c9601f958dbb35a4c9a8e4a2b225af13409986efc1413a2",
+   "preflight_cells_checked": 20,
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/wf2fc-eb3-r1",
+   "spec_path": "recipes/foxfire/wildfire/wildfire2/wf2-e1b-prefill-128k-v3.yaml",
+   "spec_sha256": "d41884af9207e50cbdf21c49ed1e69d979a65c245a4f8963c04ab9dd9abfa18c",
+   "steps": 21,
+   "window": 1
+  }
+ },
+ "schema": "ascension-fc-frozen-identities-v1",
+ "totals": {
+  "absolute_outage_ceiling_s": 10200,
+  "estimate_s": 1920,
+  "note": "each plan has its own window and its own single-use authorization; the sum is shown, not a combined window"
+ }
+}
