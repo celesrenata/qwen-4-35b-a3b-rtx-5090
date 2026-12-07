@@ -174,9 +174,13 @@ class Stub:
                     return          # a client that left before its request arrived
                 if self.path == "/tokenize":
                     return self._send(200, {"tokens": list(body.get("content", "").encode())})
-                if self.path != "/v1/completions":
+                chat = self.path == "/v1/chat/completions"     # ASCENSION E2: task_eval's endpoint (before, every task request of a rehearsal got 404 and task_eval exited 0)
+                if self.path != "/v1/completions" and not chat:
                     return self._send(404, {"error": "not found"})
-                prompt, mt, stream = body["prompt"], int(body["max_tokens"]), bool(body.get("stream"))
+                if chat:
+                    prompt, mt, stream = "\n".join(str(m.get("content")) for m in body.get("messages") or []), int(body.get("max_tokens") or 64), bool(body.get("stream"))
+                else:
+                    prompt, mt, stream = body["prompt"], int(body["max_tokens"]), bool(body.get("stream"))
                 ids = list(prompt.encode())
                 text = lambda toks: bytes(toks).decode("latin-1")
                 if stream:
@@ -187,7 +191,8 @@ class Stub:
                     if not stream:
                         return True
                     try:
-                        self.wfile.write(b"data: " + json.dumps({"choices": [{"text": text([t]), "finish_reason": None}]}).encode() + b"\n\n")
+                        piece = {"delta": {"content": text([t])}} if chat else {"text": text([t])}
+                        self.wfile.write(b"data: " + json.dumps({"choices": [dict(piece, finish_reason=None)]}).encode() + b"\n\n")
                         self.wfile.flush()
                         return True
                     except OSError:
@@ -198,11 +203,13 @@ class Stub:
                 usage = {"prompt_tokens": len(ids), "completion_tokens": len(gen), "prompt_tokens_details": {"cached_tokens": cached}}
                 if stream:
                     try:
-                        self.wfile.write(b"data: " + json.dumps({"choices": [{"text": "", "finish_reason": finish}], "usage": usage}).encode() + b"\n\ndata: [DONE]\n\n")
+                        last = {"delta": {}} if chat else {"text": ""}
+                        self.wfile.write(b"data: " + json.dumps({"choices": [dict(last, finish_reason=finish)], "usage": usage}).encode() + b"\n\ndata: [DONE]\n\n")
                     except OSError:
                         pass
                 else:
-                    self._send(200, {"choices": [{"text": text(gen), "finish_reason": finish}], "usage": usage})
+                    out = {"message": {"role": "assistant", "content": text(gen)}} if chat else {"text": text(gen)}
+                    self._send(200, {"choices": [dict(out, finish_reason=finish)], "usage": usage})
         class Server(ThreadingHTTPServer):
             request_queue_size = 128         # the default backlog of 5 resets simultaneous clients
         self.httpd = Server((host, port), H)

@@ -122,6 +122,11 @@ def test_the_d1a_conditional_gate_is_stated_and_bound_to_the_plan_and_the_window
     assert "D2-A stays blocked" in t and "B2" in t
 
 
+FLIGHTCHECK_COMMIT = "58c8b84"
+def _staged_blob(rel: str) -> bytes:
+    import subprocess
+    r = subprocess.run(["git", "-C", str(ROOT), "show", f"{FLIGHTCHECK_COMMIT}:{rel}"], capture_output=True)
+    return r.stdout if r.returncode == 0 else (ROOT / rel).read_bytes()
 def test_identities_in_the_document_are_the_host_rehash():
     t, s = text(), staging()
     assert s["archive"]["sha256"] in t and s["tree_sha256"]["host"] == s["tree_sha256"]["cpu"] and s["tree_sha256"]["host"] in t
@@ -133,7 +138,7 @@ def test_identities_in_the_document_are_the_host_rehash():
                 "tools/deploy/foxfire-restoration-verify.sh", "tools/deploy/foxfire_experimental_procs.py", "tools/wildfire/window_evidence.py", "tools/wildfire/wildfire2_gates.py"):
         hv = s["host_rehash"][rel]
         assert hv in t
-        assert hashlib.sha256((ROOT / rel).read_bytes()).hexdigest() == hv      # the staged file is this checkout's file
+        assert hashlib.sha256(_staged_blob(rel)).hexdigest() == hv      # the staged file is the FLIGHTCHECK checkout's file (ASCENSION E1 changed wildfire2_gates.py after it)
     assert s["host_rehash"]["tools/wildfire/campaign.py"].startswith("d37f3add")
     for k, v in s["engines_verified"].items():
         if k != "method":

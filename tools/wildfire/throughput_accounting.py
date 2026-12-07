@@ -38,15 +38,21 @@ COLD_S = 5.0                 # unaccounted seconds of a cell's first request abo
 RATE_TOL = 0.15              # visible event rate within this of the server rate: events are one token each and the stamp spacing is execution
 OVERLAP_GATE = 0.80          # saturation window over the union of decode intervals: below it the burst did not overlap for most of its decode
 BASES = ("server_decode_interval", "stream_visible", "whole_request")
+# The same line read wherever `[server] sN done` begins. FLIGHTCHECK B1: Nsight's export progress text (no newline) shares the server's stdout, so a done line can begin in the middle of a
+# line; the anchored reading above missed it (11 lines for 12 requests) and the one to one match then gave NO request a line. The unanchored reading finds it; tools/wildfire/log_attribution.py
+# adds the process, ordinal and position identities and refuses (fail closed) a cut line, a restarted server and concatenated logs.
+SERVER_DONE_RE_ANY = re.compile(SERVER_DONE_RE.pattern.removeprefix("^"))
+def done_record(m: "re.Match") -> dict:
+    g = m.groups()
+    return {"slot": int(g[0]), "prompt": int(g[1]), "cached": int(g[2]), "prefill_s": float(g[3]), "prefill_tok_s": float(g[4]) if g[4] else None,
+            "generated": int(g[5]), "decode_tok_s": float(g[6]), "acc_pct": int(g[7]) if g[7] else None, "tokens_per_window": float(g[8]) if g[8] else None,
+            "ttft_s": float(g[9]), "end": g[10]}
+def parse_done_lines_anchored(text: str) -> list[dict]:
+    """The reading of FLIGHTCHECK and earlier: only lines that BEGIN with `[server]`. Kept for replays that must show what the old reading gave."""
+    return [done_record(m) for m in SERVER_DONE_RE.finditer(text)]
 def parse_done_lines(text: str) -> list[dict]:
-    """The server's per-request `[server] sN done` lines, in completion order (the committed-token counter of each request)."""
-    out = []
-    for m in SERVER_DONE_RE.finditer(text):
-        g = m.groups()
-        out.append({"slot": int(g[0]), "prompt": int(g[1]), "cached": int(g[2]), "prefill_s": float(g[3]), "prefill_tok_s": float(g[4]) if g[4] else None,
-                    "generated": int(g[5]), "decode_tok_s": float(g[6]), "acc_pct": int(g[7]) if g[7] else None, "tokens_per_window": float(g[8]) if g[8] else None,
-                    "ttft_s": float(g[9]), "end": g[10]})
-    return out
+    """The server's per-request `[server] sN done` lines, in completion order (the committed-token counter of each request), wherever a line begins (spliced output included)."""
+    return [done_record(m) for m in SERVER_DONE_RE_ANY.finditer(text)]
 LIVE_RE = re.compile(r"^\[server\] live \|(.*)\| total ([\d.]+)t/s", re.M)
 def live_totals(text: str) -> list[dict]:
     """The server's own periodic `live | sN tg=.. R t/s | ... | total T t/s` lines: the number of sessions listed and the server's aggregate rate at that instant."""

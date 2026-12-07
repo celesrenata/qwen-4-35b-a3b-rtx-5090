@@ -1,0 +1,1158 @@
+{
+ "ascension": {
+  "auto_launch": false,
+  "base_commit": "58c8b84",
+  "gate": "E-B3",
+  "inherited_32k": null,
+  "order": 2,
+  "phoenix_elimination": [
+   "E-A v3 reruns only the ten q/lat cells; the fifteen 32K bench/VRAM/summary cells are inherited (no GPU rerun).",
+   "E-B v3 is held until PHOENIX Stage 1 W2/W3 report: if Stage 1 qualifies U7 and P-04 (actual prefill chunk), P-06 (warmed 32K prefill) and P-08 (upstream default chunk 16,384) make U7 the prefill path, the old-engine (UPGL) 128K chunk sweep (the five bench cells) is redundant and is dropped; the five 128K retrieval quality cells remain the only 128K retrieval grade unless S1-18 covers 128K.",
+   "No E-C (dispatch traces) or E2 (toolchain ABBA) work is regenerated: both depend on a chunk selection that needs both contexts and are not part of this follow-up.",
+   "Neither arm launches automatically; each needs its own host freeze and its own single-use authorization."
+  ]
+ },
+ "base_campaign": "foxfire-gridlock-h-v1",
+ "budgets": {
+  "admission_s": 2430,
+  "estimate": "step timeout = the cell's worst_s (admission); expected_s = sum of the cells' est_s (Campaign H-calibrated) + freeze; neither is a measurement of this plan",
+  "exec_allowance_s": 60,
+  "freeze_s": 60,
+  "gpu_free_s": 60,
+  "kill_grace_s": 30,
+  "max_window_s": 7200,
+  "overhead_s": 330,
+  "plan_release_s": 30,
+  "reserve_s": 210,
+  "restore_s": 180,
+  "stop_s": 60
+ },
+ "campaign_h_measured": {
+  "durations_s": {
+   "H-01": 78.4,
+   "H-02": 85.6,
+   "H-03": 80.5,
+   "H-04": 227.9,
+   "H-05": 221.8,
+   "H-06": 124.3,
+   "H-07": 158.6,
+   "H-08": 88.1
+  },
+  "total_admitted_s": 10814,
+  "total_used_s": 1065,
+  "used_over_admitted": 0.0985
+ },
+ "campaign_id": "foxfire-flightcheck-e-b3-v2",
+ "cap": {
+  "basis": "one plan per window; each cap_s is explicit and validated against MAX_WINDOW 7,200 s",
+  "default_s": 7200,
+  "owner_may_change": false,
+  "used_s": 7200
+ },
+ "decisions": [
+  {
+   "decision": "every plan has its own window and its own single-use authorization",
+   "evidence": "plan.md Decision 4: each is short; a combined window gains nothing but a larger blast radius; the owner may batch consecutive authorizations",
+   "id": "one-plan-one-window"
+  },
+  {
+   "decision": "cap_s is explicit per window, validated 300 <= cap_s <= 7,200 and equal to the launcher's --max-window",
+   "evidence": "Campaign H needed an undocumented MAX_WINDOW=11200 override; qwen4-campaign-v2.sh refuses a mismatch before anything is stopped",
+   "id": "explicit-max-window"
+  },
+  {
+   "decision": "the plans of one group share the group run root",
+   "evidence": "D3 reads the D-A equivalence and bench outputs; plan ids and cell ids are unique, so no output collides",
+   "id": "shared-run-root-per-group"
+  },
+  {
+   "decision": "wf2e-select (chunk selection across the 32K and 128K windows) is not a frozen step",
+   "evidence": "it is a CPU join of summaries from two windows; running it offline on pulled evidence needs no outage",
+   "id": "select-offline"
+  },
+  {
+   "decision": "F-03, F-04, Q and every old authorization are neither referenced nor consumed",
+   "evidence": "new plan ids, new campaign ids, new run roots; the host ledger is not written",
+   "id": "no-held-plan-touched"
+  }
+ ],
+ "dflash2_performance_window": "plans D1 and D2 only; the held Campaign F plans F-03/F-04 are neither referenced nor consumed",
+ "gpu_only_contracts": [
+  {
+   "contract": "a serve-mode UPDF engine writes `dflash2: weights requested=...` and `dflash2: dispatch ...` to HOME/.cache/basalt/<id>/engine.log and names that file on stdout",
+   "cpu_evidence": "Campaign F window 1 engine log (tests/wildfire/fixtures/dflash2_serve); the format can change only with a new engine identity",
+   "gate_cell": "g01-bf16-updf-repr (serve-check) runs right after the first server cell; its failure stops the plan before any other DFlash2 cell",
+   "id": "engine-log-lines"
+  },
+  {
+   "contract": "BASALT_QWEN4_PROPOSAL_LOG is written by the serve engine for dflash2 windows (patch 0013)",
+   "cpu_evidence": "patch source only; Campaign F's F-02 never reached a draft",
+   "gate_cell": "g01-bf16-updf-repr demands >= 3 consumed dflash2 windows",
+   "id": "proposal-log-in-serve"
+  },
+  {
+   "contract": "--no-capture --no-pool runs with every expert resident and no CPU pool (diagnostic numerics, not production)",
+   "cpu_evidence": "token_path.cpp comment and refusal",
+   "gate_cell": "g02-dump-short-updf: the server log must show `every expert is resident`; the cell is diagnostic_only",
+   "id": "no-pool-residency"
+  },
+  {
+   "contract": "`[server] sN done pp=P/Cc ... tg=N R t/s` appears once per request with the delivered token count",
+   "cpu_evidence": "Campaign F raw stdout of every F-05 cell",
+   "gate_cell": "the first request of each GRIDLOCK cell; agent_load server_rates() refuses a request without its done line",
+   "id": "server-done-line"
+  },
+  {
+   "contract": "the KV and state allocation of the configured context succeeds on the 5090 next to the expert cache",
+   "cpu_evidence": "Campaign F 128K NVFP4 KV ran; KV model 73.6 MB + 7,310 B/position",
+   "gate_cell": "the s0 arm of each context runs first and stops the plan on failure",
+   "id": "ctx-allocation"
+  },
+  {
+   "contract": "Nsight Systems tracing keeps inter-token time within 10 % of the untraced cell",
+   "cpu_evidence": "none",
+   "gate_cell": "gl-trace-*: the untraced gl-a cell of the same concurrency is the reference",
+   "id": "nsys-overhead"
+  }
+ ],
+ "host": {
+  "booted_nixos_generation": 487,
+  "booted_system": "/nix/store/5456gnsknnsmda803sbymkzn0mzvb2ij-nixos-system-esnixi-27.05.20261201.c555305",
+  "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
+  "hostname": "esnixi",
+  "kernel": "7.3.7",
+  "nvidia_driver": "620.85.02",
+  "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline: driver 620.85.02), then into 487 at 13:40 (same driver and kernel); plan hashes do not depend on the generation, the window records production identity at T0"
+ },
+ "host_frozen": false,
+ "host_python": "3.14.10",
+ "host_vars": {
+  "FOXFIRE_CLOSURE_MANIFEST_135": "/var/lib/foxfire/repo/results/wildfire/closure/cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_GW": "/var/lib/foxfire/repo/results/wildfire/closure/ghostwire-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP135": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDF": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-dflash2-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDIAG": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-diag-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPGL": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-gridlock-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPW2": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-wildfire2-closure-manifest.txt",
+  "FOXFIRE_ENCODER_DIR": "/var/lib/foxfire/checkpoint/qwen4",
+  "FOXFIRE_ENGINE_BIN_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPGL": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPW2": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_ROOT_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPGL": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPW2": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2",
+  "FOXFIRE_NCU_BIN": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5/bin/ncu",
+  "FOXFIRE_NCU_ROOT": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5",
+  "FOXFIRE_NSYS_BIN": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+  "FOXFIRE_NSYS_ROOT": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+  "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+  "FOXFIRE_PACK_DFLASH2": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+  "FOXFIRE_REPO_ROOT": "/var/lib/foxfire/repo",
+  "FOXFIRE_SERVE_PY": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env"
+ },
+ "identity": {
+  "engines": {
+   "UP": {
+    "bin_sha256": "91d60ed11deef05c25f1241d3b792dcdbb13ec00155fab7f1769d5dda8e4f90b",
+    "closure_manifest": "results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+    "new_identity": false,
+    "out": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UP",
+    "what": "upstream assimilation (bd262913 + 0004), CUDA 13.3"
+   },
+   "UP135": {
+    "bin_sha256": "e631ccfc2bc4c582756eba25134b059956dcdbfc5cf1c6838f3dd4159c470e79",
+    "closure_manifest": "results/wildfire/closure/upstream-cuda135-closure-manifest.txt",
+    "new_identity": false,
+    "out": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UP135",
+    "what": "UP source and series built with CUDA 13.5 (Campaign O candidate; existing build, no rebuild)"
+   },
+   "UPGL": {
+    "bin_sha256": "19c488ac6c256df2ba7d90928ef08af8b99bda0ca2493bc46aec4965f56d43ca",
+    "closure_manifest": "results/wildfire/closure/upstream-gridlock-closure-manifest.txt",
+    "new_identity": false,
+    "out": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2",
+    "requested": true,
+    "variable_suffix": "_UPGL",
+    "what": "UPDF + patches 0015-0018 (scheduler events, DFlash 2 reasons and batch-round proposal log, expert counters, dump status; env-gated, unset = UPDF)"
+   }
+  },
+  "new_pack": null,
+  "pack_bytes": 44442523556,
+  "pack_dflash2_bytes": 45241546237,
+  "pack_dflash2_host_path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "pack_dflash2_sha256": "7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141",
+  "pack_sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa",
+  "production_execstart_identity": "d1d79869788401f4"
+ },
+ "ledger_untouched": {
+  "base_commit": "ba19013",
+  "bytes": 553901,
+  "host_ledger_sha256_at_staging": "75eaf7e04919bb4bcdb0c9430265486f465b0dcce5b200f7fed75b34785c5282",
+  "note": "append-only and never written by this workflow: the generator and the host staging read it and write nothing; the host ledger is carried by copy into a new tree, the original stays in repo.prev-*",
+  "sha256": "e1896dcbb5de961be31d30a42c07a51355791998ba34d1c8a7b19c2781c3d577"
+ },
+ "plans": [
+  {
+   "acceptance": [
+    "as E-A; 128K retrieval graded per chunk"
+   ],
+   "admission_total_s": 6928.0,
+   "also_uses_engines": [
+    "UPGL"
+   ],
+   "authorization_step": "gpu:wf2-e1b-prefill-128k-v3",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "UPGL",
+     "kind": "version",
+     "step": "version_UPGL",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "per request, from the server done line (throughput_accounting.account_bench_request): TTFT, prefill tok/s = prompt tokens over the server prefill interval; median over the three prompts",
+      "expert displacement and restoration: borrowed slots and GiB from the engine log, and the post-prefill refill time when logged; decode tok/s of the 512-token continuation as the restoration check (equal to the c256 control within 3 %)",
+      "prefill_select.py summarize turns bench.json into the summary the selector reads; chunk 256 is compared with c256 of the same context only"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid and done_matched; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "no instrumentation variable in the environment (`env` is empty)",
+      "usage.prompt_tokens_details.cached_tokens is 0 for every request (a cached prompt invalidates its TTFT)",
+      "engine log records `prompt path borrows N cache slots (G GiB)` (combustion_r_parse.LENT pattern) for chunk 256"
+     ],
+     "cell": "wf2e-128k-c256-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (256)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 128K context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 256: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 470,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "prefill-benchmark",
+     "mode": "serve",
+     "step": "wf2e-128k-c256-upgl",
+     "timeout_s": 940,
+     "workload": {
+      "chunk": 256,
+      "drafter": null,
+      "kv": "nvfp4",
+      "max_context": 131072,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-128K-0": 384,
+       "novel_code-128K-0": 512,
+       "reasoning-128K-0": 384
+      },
+      "prompt_ids_sha256": {
+       "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+       "novel_code-128K-0": "fc64ccb5c22a781131be70654efead61d17fbb6a5c27bcdd9f88cd0e5ff5edba",
+       "reasoning-128K-0": "76360c3de2476835e8b816341f00dc6869c4eee14f56a15bd980ee427180c651"
+      },
+      "prompt_tokens": {
+       "debugging-128K-0": 130528,
+       "novel_code-128K-0": 130546,
+       "reasoning-128K-0": 130552
+      },
+      "requests": [
+       "novel_code-128K-0",
+       "debugging-128K-0",
+       "reasoning-128K-0"
+      ],
+      "spec": 0,
+      "workloads": "results/wildfire/gridlock/workloads-v2"
+     },
+     "worst_s": 940
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free: scratch allocation and peak VRAM of this chunk"
+     ],
+     "cell": "wf2e-128k-c256-upgl-vram",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c256-upgl-vram",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0; summary.json holds the median server TTFT and prefill tok/s of the cell's requests and its clean-stop flag"
+     ],
+     "cell": "wf2e-128k-c256-sum",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c256-sum",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "task_eval grade: pass rate per kind at this chunk, temperature 0, the same tasks at every chunk of this context; quality_ok for the selector: no kind below the c256 control",
+      "generated token ids are NOT the criterion"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "every task has a recorded status 200 and usage (an HTTP 400 is a failed cell, never a skipped task)"
+     ],
+     "cell": "wf2e-q-128k-c256-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (256)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 131072 (the 128K bench server of this chunk) context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 256: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 165,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-ASCENSION-E2",
+     "kind": "quality",
+     "mode": "serve",
+     "step": "wf2e-q-128k-c256-upgl",
+     "timeout_s": 330,
+     "workload": {},
+     "worst_s": 330
+    },
+    {
+     "acceptance": [
+      "per request, from the server done line (throughput_accounting.account_bench_request): TTFT, prefill tok/s = prompt tokens over the server prefill interval; median over the three prompts",
+      "expert displacement and restoration: borrowed slots and GiB from the engine log, and the post-prefill refill time when logged; decode tok/s of the 512-token continuation as the restoration check (equal to the c256 control within 3 %)",
+      "prefill_select.py summarize turns bench.json into the summary the selector reads; chunk 1024 is compared with c256 of the same context only"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid and done_matched; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "no instrumentation variable in the environment (`env` is empty)",
+      "usage.prompt_tokens_details.cached_tokens is 0 for every request (a cached prompt invalidates its TTFT)",
+      "engine log records `prompt path borrows N cache slots (G GiB)` (combustion_r_parse.LENT pattern) for chunk 1024"
+     ],
+     "cell": "wf2e-128k-c1024-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (1024)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 128K context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 1024: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 470,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "prefill-benchmark",
+     "mode": "serve",
+     "step": "wf2e-128k-c1024-upgl",
+     "timeout_s": 940,
+     "workload": {
+      "chunk": 1024,
+      "drafter": null,
+      "kv": "nvfp4",
+      "max_context": 131072,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-128K-0": 384,
+       "novel_code-128K-0": 512,
+       "reasoning-128K-0": 384
+      },
+      "prompt_ids_sha256": {
+       "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+       "novel_code-128K-0": "fc64ccb5c22a781131be70654efead61d17fbb6a5c27bcdd9f88cd0e5ff5edba",
+       "reasoning-128K-0": "76360c3de2476835e8b816341f00dc6869c4eee14f56a15bd980ee427180c651"
+      },
+      "prompt_tokens": {
+       "debugging-128K-0": 130528,
+       "novel_code-128K-0": 130546,
+       "reasoning-128K-0": 130552
+      },
+      "requests": [
+       "novel_code-128K-0",
+       "debugging-128K-0",
+       "reasoning-128K-0"
+      ],
+      "spec": 0,
+      "workloads": "results/wildfire/gridlock/workloads-v2"
+     },
+     "worst_s": 940
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free: scratch allocation and peak VRAM of this chunk"
+     ],
+     "cell": "wf2e-128k-c1024-upgl-vram",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c1024-upgl-vram",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0; summary.json holds the median server TTFT and prefill tok/s of the cell's requests and its clean-stop flag"
+     ],
+     "cell": "wf2e-128k-c1024-sum",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c1024-sum",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "task_eval grade: pass rate per kind at this chunk, temperature 0, the same tasks at every chunk of this context; quality_ok for the selector: no kind below the c256 control",
+      "generated token ids are NOT the criterion"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "every task has a recorded status 200 and usage (an HTTP 400 is a failed cell, never a skipped task)"
+     ],
+     "cell": "wf2e-q-128k-c1024-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (1024)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 131072 (the 128K bench server of this chunk) context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 1024: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 165,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-ASCENSION-E2",
+     "kind": "quality",
+     "mode": "serve",
+     "step": "wf2e-q-128k-c1024-upgl",
+     "timeout_s": 330,
+     "workload": {},
+     "worst_s": 330
+    },
+    {
+     "acceptance": [
+      "per request, from the server done line (throughput_accounting.account_bench_request): TTFT, prefill tok/s = prompt tokens over the server prefill interval; median over the three prompts",
+      "expert displacement and restoration: borrowed slots and GiB from the engine log, and the post-prefill refill time when logged; decode tok/s of the 512-token continuation as the restoration check (equal to the c256 control within 3 %)",
+      "prefill_select.py summarize turns bench.json into the summary the selector reads; chunk 2048 is compared with c256 of the same context only"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid and done_matched; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "no instrumentation variable in the environment (`env` is empty)",
+      "usage.prompt_tokens_details.cached_tokens is 0 for every request (a cached prompt invalidates its TTFT)",
+      "engine log records `prompt path borrows N cache slots (G GiB)` (combustion_r_parse.LENT pattern) for chunk 2048"
+     ],
+     "cell": "wf2e-128k-c2048-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (2048)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 128K context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 2048: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 470,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "prefill-benchmark",
+     "mode": "serve",
+     "step": "wf2e-128k-c2048-upgl",
+     "timeout_s": 940,
+     "workload": {
+      "chunk": 2048,
+      "drafter": null,
+      "kv": "nvfp4",
+      "max_context": 131072,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-128K-0": 384,
+       "novel_code-128K-0": 512,
+       "reasoning-128K-0": 384
+      },
+      "prompt_ids_sha256": {
+       "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+       "novel_code-128K-0": "fc64ccb5c22a781131be70654efead61d17fbb6a5c27bcdd9f88cd0e5ff5edba",
+       "reasoning-128K-0": "76360c3de2476835e8b816341f00dc6869c4eee14f56a15bd980ee427180c651"
+      },
+      "prompt_tokens": {
+       "debugging-128K-0": 130528,
+       "novel_code-128K-0": 130546,
+       "reasoning-128K-0": 130552
+      },
+      "requests": [
+       "novel_code-128K-0",
+       "debugging-128K-0",
+       "reasoning-128K-0"
+      ],
+      "spec": 0,
+      "workloads": "results/wildfire/gridlock/workloads-v2"
+     },
+     "worst_s": 940
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free: scratch allocation and peak VRAM of this chunk"
+     ],
+     "cell": "wf2e-128k-c2048-upgl-vram",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c2048-upgl-vram",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0; summary.json holds the median server TTFT and prefill tok/s of the cell's requests and its clean-stop flag"
+     ],
+     "cell": "wf2e-128k-c2048-sum",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c2048-sum",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "task_eval grade: pass rate per kind at this chunk, temperature 0, the same tasks at every chunk of this context; quality_ok for the selector: no kind below the c256 control",
+      "generated token ids are NOT the criterion"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "every task has a recorded status 200 and usage (an HTTP 400 is a failed cell, never a skipped task)"
+     ],
+     "cell": "wf2e-q-128k-c2048-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (2048)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 131072 (the 128K bench server of this chunk) context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 2048: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 165,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-ASCENSION-E2",
+     "kind": "quality",
+     "mode": "serve",
+     "step": "wf2e-q-128k-c2048-upgl",
+     "timeout_s": 330,
+     "workload": {},
+     "worst_s": 330
+    },
+    {
+     "acceptance": [
+      "per request, from the server done line (throughput_accounting.account_bench_request): TTFT, prefill tok/s = prompt tokens over the server prefill interval; median over the three prompts",
+      "expert displacement and restoration: borrowed slots and GiB from the engine log, and the post-prefill refill time when logged; decode tok/s of the 512-token continuation as the restoration check (equal to the c256 control within 3 %)",
+      "prefill_select.py summarize turns bench.json into the summary the selector reads; chunk 4096 is compared with c256 of the same context only"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid and done_matched; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "no instrumentation variable in the environment (`env` is empty)",
+      "usage.prompt_tokens_details.cached_tokens is 0 for every request (a cached prompt invalidates its TTFT)",
+      "engine log records `prompt path borrows N cache slots (G GiB)` (combustion_r_parse.LENT pattern) for chunk 4096"
+     ],
+     "cell": "wf2e-128k-c4096-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (4096)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 128K context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 4096: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 470,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "prefill-benchmark",
+     "mode": "serve",
+     "step": "wf2e-128k-c4096-upgl",
+     "timeout_s": 940,
+     "workload": {
+      "chunk": 4096,
+      "drafter": null,
+      "kv": "nvfp4",
+      "max_context": 131072,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-128K-0": 384,
+       "novel_code-128K-0": 512,
+       "reasoning-128K-0": 384
+      },
+      "prompt_ids_sha256": {
+       "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+       "novel_code-128K-0": "fc64ccb5c22a781131be70654efead61d17fbb6a5c27bcdd9f88cd0e5ff5edba",
+       "reasoning-128K-0": "76360c3de2476835e8b816341f00dc6869c4eee14f56a15bd980ee427180c651"
+      },
+      "prompt_tokens": {
+       "debugging-128K-0": 130528,
+       "novel_code-128K-0": 130546,
+       "reasoning-128K-0": 130552
+      },
+      "requests": [
+       "novel_code-128K-0",
+       "debugging-128K-0",
+       "reasoning-128K-0"
+      ],
+      "spec": 0,
+      "workloads": "results/wildfire/gridlock/workloads-v2"
+     },
+     "worst_s": 940
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free: scratch allocation and peak VRAM of this chunk"
+     ],
+     "cell": "wf2e-128k-c4096-upgl-vram",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c4096-upgl-vram",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0; summary.json holds the median server TTFT and prefill tok/s of the cell's requests and its clean-stop flag"
+     ],
+     "cell": "wf2e-128k-c4096-sum",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c4096-sum",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "task_eval grade: pass rate per kind at this chunk, temperature 0, the same tasks at every chunk of this context; quality_ok for the selector: no kind below the c256 control",
+      "generated token ids are NOT the criterion"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "every task has a recorded status 200 and usage (an HTTP 400 is a failed cell, never a skipped task)"
+     ],
+     "cell": "wf2e-q-128k-c4096-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (4096)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 131072 (the 128K bench server of this chunk) context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 4096: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 165,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-ASCENSION-E2",
+     "kind": "quality",
+     "mode": "serve",
+     "step": "wf2e-q-128k-c4096-upgl",
+     "timeout_s": 330,
+     "workload": {},
+     "worst_s": 330
+    },
+    {
+     "acceptance": [
+      "per request, from the server done line (throughput_accounting.account_bench_request): TTFT, prefill tok/s = prompt tokens over the server prefill interval; median over the three prompts",
+      "expert displacement and restoration: borrowed slots and GiB from the engine log, and the post-prefill refill time when logged; decode tok/s of the 512-token continuation as the restoration check (equal to the c256 control within 3 %)",
+      "prefill_select.py summarize turns bench.json into the summary the selector reads; chunk 8192 is compared with c256 of the same context only"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in bench.json)",
+      "every request counts_valid and done_matched; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
+      "no instrumentation variable in the environment (`env` is empty)",
+      "usage.prompt_tokens_details.cached_tokens is 0 for every request (a cached prompt invalidates its TTFT)",
+      "engine log records `prompt path borrows N cache slots (G GiB)` (combustion_r_parse.LENT pattern) for chunk 8192"
+     ],
+     "cell": "wf2e-128k-c8192-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (8192)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 128K context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 8192: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 470,
+     "evidence_class": "qualified performance",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "prefill-benchmark",
+     "mode": "serve",
+     "step": "wf2e-128k-c8192-upgl",
+     "timeout_s": 940,
+     "workload": {
+      "chunk": 8192,
+      "drafter": null,
+      "kv": "nvfp4",
+      "max_context": 131072,
+      "max_running": 1,
+      "max_tokens": {
+       "debugging-128K-0": 384,
+       "novel_code-128K-0": 512,
+       "reasoning-128K-0": 384
+      },
+      "prompt_ids_sha256": {
+       "debugging-128K-0": "c1f37e9e5be9a24e9503b27dd8201c59a295a430a6f24cc246e8bb7ffcfc1e90",
+       "novel_code-128K-0": "fc64ccb5c22a781131be70654efead61d17fbb6a5c27bcdd9f88cd0e5ff5edba",
+       "reasoning-128K-0": "76360c3de2476835e8b816341f00dc6869c4eee14f56a15bd980ee427180c651"
+      },
+      "prompt_tokens": {
+       "debugging-128K-0": 130528,
+       "novel_code-128K-0": 130546,
+       "reasoning-128K-0": 130552
+      },
+      "requests": [
+       "novel_code-128K-0",
+       "debugging-128K-0",
+       "reasoning-128K-0"
+      ],
+      "spec": 0,
+      "workloads": "results/wildfire/gridlock/workloads-v2"
+     },
+     "worst_s": 940
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free: scratch allocation and peak VRAM of this chunk"
+     ],
+     "cell": "wf2e-128k-c8192-upgl-vram",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c8192-upgl-vram",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "exit 0; a nonzero exit invalidates the cell it checks"
+     ],
+     "assertions": [
+      "exit 0; summary.json holds the median server TTFT and prefill tok/s of the cell's requests and its clean-stop flag"
+     ],
+     "cell": "wf2e-128k-c8192-sum",
+     "comparison": false,
+     "engine": "UPGL",
+     "est_s": 10,
+     "evidence_class": "engine-log claim",
+     "feat": "FOXFIRE-WILDFIRE2-E",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "wf2e-128k-c8192-sum",
+     "timeout_s": 30,
+     "workload": {},
+     "worst_s": 30
+    },
+    {
+     "acceptance": [
+      "task_eval grade: pass rate per kind at this chunk, temperature 0, the same tasks at every chunk of this context; quality_ok for the selector: no kind below the c256 control",
+      "generated token ids are NOT the criterion"
+     ],
+     "assertions": [
+      "server healthy, SIGINT exit 0 (server_stop in report.json)",
+      "every task has a recorded status 200 and usage (an HTTP 400 is a failed cell, never a skipped task)"
+     ],
+     "cell": "wf2e-q-128k-c8192-upgl",
+     "comparison": true,
+     "controls": {
+      "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+      "comparison_note": "the matched control of every cell is the same engine at chunk 256; this cell changes only --prefill (8192)",
+      "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+      "engine_identity": "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)",
+      "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+      "matched_arms": "same pack R0, engine, nvfp4 KV, 131072 (the 128K bench server of this chunk) context, --spec 0, --max-running 1, expert profile and prompts across the five chunks",
+      "prefill_chunking": "--prefill 8192: the one variable of this cell against its c256 control"
+     },
+     "engine": "UPGL",
+     "est_s": 165,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-ASCENSION-E2",
+     "kind": "quality",
+     "mode": "serve",
+     "step": "wf2e-q-128k-c8192-upgl",
+     "timeout_s": 330,
+     "workload": {},
+     "worst_s": 330
+    }
+   ],
+   "control": "chunk 256",
+   "depends_on": [
+    "PHOENIX Stage 1 W2/W3 reports (drop the bench sweep if U7 is the prefill path)"
+   ],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 6760,
+   "expected_s": 3308.0,
+   "experiment_id": "wf2-e1b-prefill-128k-v3",
+   "feat": "FOXFIRE-WILDFIRE2-E-B3",
+   "gate": "E-B3",
+   "group": "e",
+   "independent": false,
+   "mandatory": false,
+   "memory": {
+    "gpu_mib_max": 31744,
+    "host_mib_max": 49152
+   },
+   "order": 1,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": null,
+   "plan_sha256_precomputed": "4fd4c54f35de43011c9601f958dbb35a4c9a8e4a2b225af13409986efc1413a2",
+   "ports": [
+    18190
+   ],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "wf2e-128k-c256-upgl",
+     "measure": "wf2e-128k-c256-upgl"
+    },
+    {
+     "command": "wf2e-128k-c256-upgl-vram",
+     "measure": "wf2e-128k-c256-upgl-vram"
+    },
+    {
+     "command": "wf2e-128k-c256-sum",
+     "measure": "wf2e-128k-c256-sum"
+    },
+    {
+     "command": "wf2e-q-128k-c256-upgl",
+     "measure": "wf2e-q-128k-c256-upgl"
+    },
+    {
+     "command": "wf2e-128k-c1024-upgl",
+     "measure": "wf2e-128k-c1024-upgl"
+    },
+    {
+     "command": "wf2e-128k-c1024-upgl-vram",
+     "measure": "wf2e-128k-c1024-upgl-vram"
+    },
+    {
+     "command": "wf2e-128k-c1024-sum",
+     "measure": "wf2e-128k-c1024-sum"
+    },
+    {
+     "command": "wf2e-q-128k-c1024-upgl",
+     "measure": "wf2e-q-128k-c1024-upgl"
+    },
+    {
+     "command": "wf2e-128k-c2048-upgl",
+     "measure": "wf2e-128k-c2048-upgl"
+    },
+    {
+     "command": "wf2e-128k-c2048-upgl-vram",
+     "measure": "wf2e-128k-c2048-upgl-vram"
+    },
+    {
+     "command": "wf2e-128k-c2048-sum",
+     "measure": "wf2e-128k-c2048-sum"
+    },
+    {
+     "command": "wf2e-q-128k-c2048-upgl",
+     "measure": "wf2e-q-128k-c2048-upgl"
+    },
+    {
+     "command": "wf2e-128k-c4096-upgl",
+     "measure": "wf2e-128k-c4096-upgl"
+    },
+    {
+     "command": "wf2e-128k-c4096-upgl-vram",
+     "measure": "wf2e-128k-c4096-upgl-vram"
+    },
+    {
+     "command": "wf2e-128k-c4096-sum",
+     "measure": "wf2e-128k-c4096-sum"
+    },
+    {
+     "command": "wf2e-q-128k-c4096-upgl",
+     "measure": "wf2e-q-128k-c4096-upgl"
+    },
+    {
+     "command": "wf2e-128k-c8192-upgl",
+     "measure": "wf2e-128k-c8192-upgl"
+    },
+    {
+     "command": "wf2e-128k-c8192-upgl-vram",
+     "measure": "wf2e-128k-c8192-upgl-vram"
+    },
+    {
+     "command": "wf2e-128k-c8192-sum",
+     "measure": "wf2e-128k-c8192-sum"
+    },
+    {
+     "command": "wf2e-q-128k-c8192-upgl",
+     "measure": "wf2e-q-128k-c8192-upgl"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/wf2fc-eb3-r1/executor-wf2-e1b-prefill-128k-v3",
+   "run_root": "/var/lib/foxfire/runs/wf2fc-eb3-r1",
+   "single_use": true,
+   "spec_path": "recipes/foxfire/wildfire/wildfire2/wf2-e1b-prefill-128k-v3.yaml",
+   "spec_sha256": "d41884af9207e50cbdf21c49ed1e69d979a65c245a4f8963c04ab9dd9abfa18c",
+   "split_from": null,
+   "step_timeouts_s": {
+    "version_UPGL": 20,
+    "wf2e-128k-c1024-sum": 30,
+    "wf2e-128k-c1024-upgl": 940,
+    "wf2e-128k-c1024-upgl-vram": 30,
+    "wf2e-128k-c2048-sum": 30,
+    "wf2e-128k-c2048-upgl": 940,
+    "wf2e-128k-c2048-upgl-vram": 30,
+    "wf2e-128k-c256-sum": 30,
+    "wf2e-128k-c256-upgl": 940,
+    "wf2e-128k-c256-upgl-vram": 30,
+    "wf2e-128k-c4096-sum": 30,
+    "wf2e-128k-c4096-upgl": 940,
+    "wf2e-128k-c4096-upgl-vram": 30,
+    "wf2e-128k-c8192-sum": 30,
+    "wf2e-128k-c8192-upgl": 940,
+    "wf2e-128k-c8192-upgl-vram": 30,
+    "wf2e-q-128k-c1024-upgl": 330,
+    "wf2e-q-128k-c2048-upgl": 330,
+    "wf2e-q-128k-c256-upgl": 330,
+    "wf2e-q-128k-c4096-upgl": 330,
+    "wf2e-q-128k-c8192-upgl": 330
+   },
+   "steps": [
+    "version_UPGL",
+    "wf2e-128k-c256-upgl",
+    "wf2e-128k-c256-upgl-vram",
+    "wf2e-128k-c256-sum",
+    "wf2e-q-128k-c256-upgl",
+    "wf2e-128k-c1024-upgl",
+    "wf2e-128k-c1024-upgl-vram",
+    "wf2e-128k-c1024-sum",
+    "wf2e-q-128k-c1024-upgl",
+    "wf2e-128k-c2048-upgl",
+    "wf2e-128k-c2048-upgl-vram",
+    "wf2e-128k-c2048-sum",
+    "wf2e-q-128k-c2048-upgl",
+    "wf2e-128k-c4096-upgl",
+    "wf2e-128k-c4096-upgl-vram",
+    "wf2e-128k-c4096-sum",
+    "wf2e-q-128k-c4096-upgl",
+    "wf2e-128k-c8192-upgl",
+    "wf2e-128k-c8192-upgl-vram",
+    "wf2e-128k-c8192-sum",
+    "wf2e-q-128k-c8192-upgl"
+   ],
+   "stop_conditions": [
+    "a cell with less than 1,024 MiB free VRAM or an allocation failure drops the larger chunks of its context (dropped, never shrunk)",
+    "controller: a plan whose full admission budget plus the 210 s reserve no longer fits before the window deadline is not started (authorization unconsumed)",
+    "any step exits non-zero: the harness records it and the plan ends (the executor does not continue past a failed step)",
+    "production restoration is the watcher/deadman/verifier path of the window script; any restoration failure is RESTORE_FAILED and stops everything after it"
+   ],
+   "time_estimate": {
+    "campaign_h_analog": "H-07 128K bench server (158.6 s of 798 s; 128K prefill 38.1 s at chunk 256)",
+    "campaign_h_gate": "H-07",
+    "campaign_h_used_over_admitted": 0.1987,
+    "cell_est_sum_s": 3275.0,
+    "estimate_basis": "campaign_h_ratio",
+    "estimate_s": 1377,
+    "expected_s_manifest_rule": 3308.0,
+    "h_calibrated_estimate_s": 1377,
+    "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
+    "stage_budget_rule_s": 5700,
+    "worst_case_admission_s": 6928.0
+   },
+   "window": 1
+  }
+ ],
+ "precomputed": true,
+ "preflight": {
+  "commands_checked": 11,
+  "not_checked_other_programs": [
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c256-upgl-vram",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c256-sum",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c1024-upgl-vram",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c1024-sum",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c2048-upgl-vram",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c2048-sum",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c4096-upgl-vram",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c4096-sum",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c8192-upgl-vram",
+   "wf2-e1b-prefill-128k-v3/wf2e-128k-c8192-sum"
+  ],
+  "preflight": {
+   "cells": 20,
+   "gpu_only_contracts": [
+    "engine-log-lines",
+    "proposal-log-in-serve",
+    "no-pool-residency",
+    "server-done-line",
+    "ctx-allocation",
+    "nsys-overhead"
+   ],
+   "manifest": true
+  },
+  "tables": {
+   "UPGL": {
+    "bin_sha256": "19c488ac6c256df2ba7d90928ef08af8b99bda0ca2493bc46aec4965f56d43ca",
+    "table_sha256": "5c69afa0ecfdf2832e3a20de17117ec950c08113f091c1d123d9c9d5cb1dc2ae"
+   }
+  }
+ },
+ "schema": 1,
+ "title": "FLIGHTCHECK E-B3: Plan E: long-context native FP4 prefill qualification",
+ "windows": [
+  {
+   "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 7200,
+   "core_plans": [
+    "wf2-e1b-prefill-128k-v3"
+   ],
+   "core_slack_s": 32.0,
+   "core_worst_case_admission_s": 7168.0,
+   "exceeds_cap": false,
+   "expected_s": 3548.0,
+   "gates": [
+    "E-B3"
+   ],
+   "group": "e",
+   "index": 1,
+   "max_outage_s": 7200,
+   "max_window_s": 7200,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 7200",
+   "overhead_s": 330,
+   "plan_s": 6760,
+   "plans": [
+    "wf2-e1b-prefill-128k-v3"
+   ],
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/wf2fc-eb3-r1",
+   "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
+   "start_margin_s": 30,
+   "total_s": 7200
+  }
+ ]
+}
