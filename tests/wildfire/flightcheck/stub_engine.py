@@ -36,7 +36,12 @@ FLAGS_BOOL: set[str] = set()
 DEFAULTS = {"restart": True, "restart_delay_s": 0.2, "tok_s": 20000.0, "prefill_tok_s": 400000.0, "load_s": 1.0, "coalesce": 0, "think_budget": 240, "wrapup_tokens": 16,
             "output_cap": 512, "accept_p": 0.9, "fallback_p": 0.05, "ignore_sigint": False, "shutdown_delay_s": 0.0, "gpu_state": None, "call_log": None,
             "gpu_total_mib": 32607, "gpu_base_mib": 600, "gpu_engine_mib": 24000, "tools_dir": None, "live_period_s": 0.5, "vram_free_report_mib": 9800,
-            "stubborn_helper": False}       # negative tests: a descendant that ignores SIGINT and SIGTERM (only SIGKILL of the group ends it)
+            "stubborn_helper": False,
+            "contention": 0.0,              # per-session slowdown with n active sequences: speed / (1 + contention x (n - 1)); 0.43 gives the measured 230 tok/s per session at 2 sessions for 330 at 1 (A1)
+            "run_to_cap": False,            # an unhinted prompt with no canned answer generates until the output budget (like the Campaign G/H decode prompts: every request ends `length`, 512 tokens)
+            "collapse": None}               # {"kv": "nvfp4", "ctx": 16384, "factor": 0.2}: SYNTHETIC fixture for the A3 reading: with that configuration and two or more active sequences every session decodes at `factor` x the speed
+                                            # (a stand-in for a configuration-dependent collapse; it is a fixture of the analysis path, never evidence about the real engine)
+# `stubborn_helper` (negative tests): a descendant that ignores SIGINT and SIGTERM (only SIGKILL of the group ends it)
 EOS = 248046
 _WORDS = ("alpha", "bravo", "cedar", "delta", "ember", "fjord", "grove", "harbor", "iris", "jade", "kelp", "lumen", "mosaic", "nectar", "onyx", "prism")
 
@@ -96,6 +101,24 @@ CODE = {
 KNOWN_PROMPT_TOKENS = {"co-fizz": 84, "co-merge": 85, "co-wordfreq": 78}
 
 
+_DECLARED: dict = {}
+def declared_prompt_tokens(messages: list[dict], tools_dir: str | None) -> int | None:
+    """The tokenizer's prompt length of a benchmark workload item, looked up by the item's own `messages_sha256` in the committed workload index (the stub has no tokenizer: the
+    index is the real tokenizer's count recorded when the workload was generated). None for any prompt that is not a workload item."""
+    if not tools_dir:
+        return None
+    if not _DECLARED:
+        sys.path.insert(0, tools_dir)
+        import gen_spec_workloads as gw  # noqa: E402
+        root = pathlib.Path(tools_dir).resolve().parents[1]
+        for rel in ("results/wildfire/gridlock/workloads-v2", "results/wildfire/firebreak/workloads"):
+            f = root / rel / "workloads.json"
+            if f.is_file():
+                for e in (json.loads(f.read_text()).get("items") or {}).values():
+                    if e.get("messages_sha256") and e.get("n_prompt_tokens"):
+                        _DECLARED[e["messages_sha256"]] = int(e["n_prompt_tokens"])
+        _DECLARED["_fn"] = gw.messages_sha256
+    return _DECLARED.get(_DECLARED["_fn"](messages))
 def task_id_of(messages: list[dict], tools_dir: str | None) -> str | None:
     if not tools_dir:
         return None
@@ -236,7 +259,7 @@ class Child:
         think = int(m.group(1)) if m else 120 + (seed % 7) * 40
         m = re.search(r"\[stub:visible=(\d+)\]", text)
         words = canned.split(" ") if canned is not None else None
-        n_vis = int(m.group(1)) if m else (len(words) if words is not None else 40 + seed % 160)
+        n_vis = int(m.group(1)) if m else (len(words) if words is not None else (4096 if self.cfg.get("run_to_cap") else 40 + seed % 160))
         return [tok_id(seed, 100000 + i) for i in range(n_vis)] + [EOS], think, seed
 
     def run_request(self, req: dict) -> None:
@@ -269,7 +292,7 @@ class Child:
             self.req_no += 1
             rq = self.req_no - 1
         tid = task_id_of(req["messages"], cfg.get("tools_dir"))
-        n0 = KNOWN_PROMPT_TOKENS.get(tid) or count_tokens(req["prompt"])
+        n0 = KNOWN_PROMPT_TOKENS.get(tid) or declared_prompt_tokens(req["messages"], cfg.get("tools_dir")) or count_tokens(req["prompt"])
         canned = canned_answer(req["messages"], cfg.get("tools_dir")) if cfg.get("tools_dir") else None
         vis, think, seed = self.script(req, n0, canned)
         cap = max(1, min(int(req["max_tokens"]), cfg["output_cap"]) if req.get("max_tokens") else cfg["output_cap"])
@@ -352,8 +375,12 @@ class Child:
                         pending = pending[len(take):]
                         self._emit_text(rid, take, canned, emitted_visible)
                         emitted_visible += len(take)
-                self.live[slot] = {"tg": delivered, "cap": cap, "rate": cfg["tok_s"]}
-                time.sleep(max(kept, 1) / cfg["tok_s"])
+                slow = 1.0 / (1.0 + float(cfg.get("contention") or 0.0) * max(len(self.live) - 1, 0))
+                col = cfg.get("collapse")
+                if col and self.f.get("--kv", "fp16") == col["kv"] and self.ctx == int(col["ctx"]) and len(self.live) >= 2:
+                    slow *= float(col["factor"])
+                self.live[slot] = {"tg": delivered, "cap": cap, "rate": cfg["tok_s"] * slow}
+                time.sleep(max(kept, 1) / (cfg["tok_s"] * slow))
                 idx, pos, win_index = idx + kept, pos + kept, win_index + 1
                 last_tok = committed[kept - 1] if kept else last_tok
                 request_over = pass_end_cause == "cap" or (pass_end_cause == "exhausted" and last_pass)
@@ -543,7 +570,7 @@ class Supervisor:
         self.write_engine_log(log_path)
         self.say(f"[server] engine log: {log_path}")
         self.say(f"[server] stub-engine ctx={f.get('--max-context', 8192)} prefill={f.get('--prefill', 256)} reserve={f.get('--vram-reserve-mib', 1024)}MiB kv={f.get('--kv', 'fp16')} "
-                 f"drafter={f.get('--drafter', 'none')} spec={f.get('--spec', 0)} pid={os.getpid()}" + (f" cell={self.cell_id}" if self.cell_id else ""))
+                 f"max-running={f.get('--max-running', 1)} spec={f.get('--spec', 0)} drafter={f.get('--drafter', 'none')} pid={os.getpid()}" + (f" cell={self.cell_id}" if self.cell_id else ""))
         self.spawn_child()
         if self.cfg.get("stubborn_helper"):
             subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.SIG_IGN); signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)",
@@ -553,8 +580,9 @@ class Supervisor:
             self.say("[server] error: the engine did not become ready")
             return 1
         mx = f.get("--max-running", 1)
-        self.say(f"[server] kv       0.2/0.2GiB cuda0 elastic slots={mx}")
-        self.say(f"[server] slots    slots {mx} x up to {f.get('--max-context', 8192)} ctx, others queue")
+        kv_gib = 0.5 * int(f.get("--max-context", 8192)) / 8192 * (0.28 if f.get("--kv", "fp16") == "nvfp4" else 1.0)       # the allocation scales with the configured context and the KV precision
+        self.say(f"[server] kv       {kv_gib:.1f}/{kv_gib * 3.4:.1f}GiB cuda0 elastic slots={mx}")
+        self.say(f"[server] slots    slots {mx} \u00d7 up to {f.get('--max-context', 8192)} ctx, others queue")
         self.say("[server] weights  loaded, ctx={} images=off".format(f.get("--max-context", 8192)))
         self.ready.set()
         self.say(f"[server] ready    http://127.0.0.1:{self.port}/v1  openai+anthropic  stats http://127.0.0.1:{self.port}/")

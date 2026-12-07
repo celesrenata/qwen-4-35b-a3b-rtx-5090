@@ -46,9 +46,13 @@ SUBSTITUTIONS = [
     {"id": "smi-interval", "real": "--smi-interval 0.5 (GPU sample period of the harness)", "stub": "0.05 (ten times faster)", "why": "keeps the CPU run short; the sample-count thresholds are unchanged"},
     {"id": "expected-sha256", "real": "--expected-sha256 <frozen engine binary hash>", "stub": "the hash of the sandbox engine wrapper", "why": "the stub binary cannot have the frozen hash; the check itself is unchanged"},
     {"id": "run-root", "real": "FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/<id>", "stub": "<sandbox>/runs/w1", "why": "isolated temporary directory"},
+    {"id": "stage-dir", "real": "/var/lib/foxfire/stage (host staging directory; holds the Plan C verdict the D1-A precondition reads)", "stub": "<sandbox>/stage, substituted textually in argv", "why": "isolation: the host staging directory is never read or written"},
+    {"id": "signal-mask", "real": "processes of the window start from systemd with an empty signal mask", "stub": "the sandbox unblocks SIGINT and SIGTERM in the runner before it starts anything",
+     "why": "a runner started in the background of a shell inherits SIGINT blocked; the graceful-stop path would not be the one esnixi runs"},
     {"id": "ledger", "real": "docs/QUANTIZATION_EXECUTION_LEDGER.md of the repository", "stub": "a temporary ledger in the sandbox with a rehearsal authorization", "why": "the real ledger is never written"},
     {"id": "production-stop", "real": "systemctl/sudo/qwen4-window.sh production stop and start", "stub": "shims/prod_guard.py: records the call, does nothing", "why": "production is never touched"},
 ]
+STAGE_DIR = "/var/lib/foxfire/stage"
 ENGINE_KEYS = ("UP", "UPGL", "UPW2", "UP135", "UPDF")
 
 
@@ -86,9 +90,15 @@ class Sandbox:
     engine_cfg: dict = field(default_factory=dict)       # stub-config.json overrides, for every engine
 
     def __post_init__(self):
+        # esnixi starts the window's processes from systemd with an empty signal mask. A runner launched in the background of a shell can inherit SIGINT blocked, and every child (controller,
+        # harness, server) would then ignore the SIGINT of a graceful stop: certification found this as a 60 s SIGTERM escalation of every profiled B1 cell. The sandbox starts from the empty mask.
+        import signal
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGINT, signal.SIGTERM})
         t = self.tmp = self.tmp.resolve()          # the controller resolves its cwd: a symlinked temporary directory would be a different plan
         self.root, self.bin, self.run_root = t / "repo", t / "bin", t / "runs" / "w1"
         self.state, self.calls = t / "gpu-state.json", t / "prod-calls.log"
+        self.stage = t / "stage"
+        self.stage.mkdir(parents=True, exist_ok=True)
         self.manifest_path, self.ledger_path = t / "manifest.json", t / "repo" / "docs" / "QUANTIZATION_EXECUTION_LEDGER.md"
         self.run_root.mkdir(parents=True)
         self.calls.write_text("")
@@ -188,8 +198,28 @@ class Sandbox:
 _CACHE: dict = {}
 
 
+def generated_v2(gate: str):
+    """-> (spec, manifest record) of one of the five FLIGHTCHECK plans (A3, C, E-A, B1, D1-A) through gen_flightcheck_campaign, the generator of the frozen v2 specs."""
+    import gen_flightcheck_campaign as fcc
+    key = ("fc", gate)
+    if key not in _CACHE:
+        if "fc-defs" not in _CACHE:                       # the five definitions are built together (every generator document): once per process
+            _CACHE["fc-defs"] = fcc.defs()
+        d = _CACHE["fc-defs"][gate]
+        cells = {c["id"]: c for c in d["src"]["cells"]}
+        with fcc.patched(d["group"], gate, d["src"], d["defn"]):
+            s, _exp, _meta = gwc.strip_private(gwc.build_spec(d["defn"], cells), cells)
+        est, adm, ports = gfc.admission_of(s)
+        rec = {"experiment_id": s["id"], "authorization_step": s["authorization_step"], "gate": gate, "engine_role": "control", "window": 1,
+               "spec_path": f"recipes/foxfire/wildfire/wildfire2/{s['id']}.yaml", "memory": dict(gwc.gcs.MEMORY), "ports": ports, "estimate_s": est, "admission_total_s": adm,
+               "step_timeouts_s": {c["id"]: c["timeout_s"] for c in s["commands"]}}
+        _CACHE[key] = {gate: (s, rec)}
+    spec, rec = _CACHE[key][gate]
+    return copy.deepcopy(spec), copy.deepcopy(rec)
 def generated(gate: str, revision: str | None = None):
-    """-> (spec, manifest record) of the plan of `gate` exactly as the generators emit it now (not the committed recipe file)."""
+    """-> (spec, manifest record) of the plan of `gate` exactly as the generators emit it now (not the committed recipe file). revision "flightcheck": the frozen v2 plan of the five."""
+    if revision == "flightcheck":
+        return generated_v2(gate)
     g = {"A1": "a", "A2": "a", "A3": "a", "B1": "b", "B2": "b", "B3": "b", "C": "c", "D1-A": "d1", "D2-A": "d2", "E-A": "e", "E-B": "e", "E-C": "e", "E2": "e"}[gate]
     if revision is None:                                   # the plan as the generators emit it now: the repaired revision where there is one
         revision = "v2" if g == "e" else "v1"
@@ -231,7 +261,7 @@ def _subst(sb: Sandbox, spec: dict, steps: list[str] | None) -> dict:
         argv = []
         for i, a in enumerate(c["argv"]):
             if isinstance(a, str):
-                a = a.replace("18190", port)
+                a = a.replace("18190", port).replace(STAGE_DIR, str(sb.stage))
             argv.append(a)
         if "--smi-interval" in argv:
             argv[argv.index("--smi-interval") + 1] = "0.05"
@@ -282,13 +312,13 @@ class RunResult:
         return self.run_root.joinpath(*parts)
 
 
-def run(sb: Sandbox, gate: str, steps: list[str] | None = None, revision: str | None = None, *, deadline_s: float = 10 ** 6) -> RunResult:
+def run(sb: Sandbox, gate: str, steps: list[str] | None = None, revision: str | None = None, *, deadline_s: float = 10 ** 6, rt_kw: dict | None = None) -> RunResult:
     """Execute the plan of `gate` (or the listed steps of it; every `version_*` step is kept) through the real controller. Never raises on a failing step: the result says what happened."""
     saved = dict(os.environ)
     os.environ.update(sb.env)
     try:
         manifest = prepare(sb, gate, steps, revision)
-        rt = cp.Runtime(gpu_pids=sb.gpu_pids, gpu_mib=sb.gpu_used, poll_s=0.05)
+        rt = cp.Runtime(**{"gpu_pids": sb.gpu_pids, "gpu_mib": sb.gpu_used, "poll_s": 0.05, **(rt_kw or {})})
         ctl = cp.Controller(manifest, 1, sb.root, sb.run_root, sb.ledger_path, time.time() + deadline_s, rt, environ=dict(os.environ))
         code = ctl.run()
     finally:
