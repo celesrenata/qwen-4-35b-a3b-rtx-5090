@@ -291,11 +291,11 @@ def argv_rule_errors(where: str, key: str | None, argv: list[str], mode: str) ->
     errs = []
     if "--no-capture" in argv and "--no-pool" not in argv:
         errs.append(f"{where}: --no-capture without --no-pool: the engine refuses ({NO_CAPTURE_SOURCE})")
-    if _flag(argv, "--drafter") == "dflash2" and key in STORED_REPR_ENGINES:
-        if "--dflash2-weights" in argv:                      # U7 (patch 0020): the loaded representation is read from the pack (requested=stored); the flag no longer exists
-            errs.append(f"{where}: engine {key} has no --dflash2-weights (requested=stored): a cell must not pass it (dflash2_repr_check.py argv --want stored)")
-    elif _flag(argv, "--drafter") == "dflash2":
-        if _flag(argv, "--dflash2-weights") not in ("bf16", "nvfp4"):
+    if _flag(argv, "--drafter") == "dflash2":
+        if key in STORED_REPR_ENGINES:                       # U7 (patch 0020): the loaded representation is read from the pack (requested=stored); the flag no longer exists
+            if "--dflash2-weights" in argv:
+                errs.append(f"{where}: engine {key} has no --dflash2-weights (requested=stored): a cell must not pass it (dflash2_repr_check.py argv --want stored)")
+        elif _flag(argv, "--dflash2-weights") not in ("bf16", "nvfp4"):
             errs.append(f"{where}: a DFlash2 cell must name --dflash2-weights bf16|nvfp4 (the engine default is nvfp4: Campaign Q v2's 'BF16' arm ran NVFP4)")
         if mode == "generate":
             errs.append(f"{where}: generate mode never drafts with DFlash2 (load/decode.cpp drives speculation with the MTP head only and fills block-drafter slots with 0; Campaign Q2): use serve")

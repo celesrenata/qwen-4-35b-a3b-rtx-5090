@@ -69,7 +69,10 @@ class Ctx:
         return p
     def hashed(self, p: str) -> str:
         self.rt.verify_same_cell(p)
-        self.evidence[os.path.relpath(p, self.run_root)] = sha256_file(p)
+        try:
+            self.evidence[os.path.relpath(p, self.run_root)] = sha256_file(p)
+        except OSError as e:
+            raise Evidence(f"missing evidence file {p}: {e.strerror}")
         return p
 # ---------------------------------------------------------------- the identity block shared by every kind
 def gpu_rows(path: str) -> list[dict]:
@@ -457,8 +460,9 @@ def check_overlap(c: Ctx, doc: dict, measured: dict, problems: list[str]) -> str
         problems.append("the overlap arm or its reference arm is missing")
         return "recorded"
     for r in (a, b):
-        if r["n_ids"] != spec["truncate"] and r["n_ids"] > spec["truncate"]:
-            problems.append(f"{r['stem']}: {r['n_ids']} prompt ids, expected at most {spec['truncate']}")
+        want = sc.n_ids(sc.ids_path(spec["ids"]))
+        if r["n_ids"] != want:
+            problems.append(f"{r['stem']}: {r['n_ids']} prompt ids, the cell's ids file has {want}")
     ia, ib = _ids_of(c, a, a["stem"], problems), _ids_of(c, b, b["stem"], problems)
     if ia is None or ib is None or not ia or not ib:
         return "recorded"
