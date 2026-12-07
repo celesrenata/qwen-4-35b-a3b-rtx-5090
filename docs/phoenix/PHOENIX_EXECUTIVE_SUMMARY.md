@@ -8,7 +8,7 @@
 - **Candidate UP07-R0D** (baseline + patches 0004, 0020 to 0023, packs R0/R0D unchanged) compiled: CUDA 13.3 `/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0`, CUDA 13.5 `/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0`, host tests 117 of 117 on 13.3 [V, `LOCAL_PATCH_COMPATIBILITY.md` section 5]. Static SASS: 704 native FP4 `OMMA` instructions in the ten `sm_120a` cubins of both builds, none lost, none in `sm_120` cubins [V, `CUDA135_SM120_AUDIT.md` section 3]. Nothing was loaded or run.
 - Eighteen local patches classified; four are incompatible with 0.7.0 and not carried (0014, 0016, 0018, 0019), so DFlash2 stage dumps and proposal identities are lost until redesigned [V, `LOCAL_PATCH_COMPATIBILITY.md`]. The decision for each is recorded (section 8): not carried and not ported, because their tap points and the draft-keep rule no longer exist and no stage-1 gate reads them; `--reproducible`, 0021 and 0022 stand in.
 - **Gate S0-6 closed on CPU:** patch 0002 is dropped; the baseline's Qwen4 prompt ids equal the checkpoint's `encoding_qwen4.py` ids on 443 of 443 conversations for R0 and R0D, and the missing `chat_template.jinja` section does not matter [V, `LOCAL_PATCH_COMPATIBILITY.md` section 7, `results/phoenix/s0-6/`]. Engine-level prompt plumbing (`cut=`) is first exercised at the stage-1 server start [U].
-- Drift: `origin/main` has since moved to `c12e85b59740e08b3ef54173d49669e72ff1420a` with no change under `qwen4exp`; the baseline stays, and moving it is a coordinator decision [V, `PHOENIX_QUALIFICATION_PLAN.md` S0-5].
+- Drift (re-checked 2026-12-07): `origin/main` is `f60662b97e9365a857f99f57305cd41f6d209505`, 21 commits after the baseline; `c12e85b5` was only an intermediate head. No new correctness fix for Qwen4/R0D. Two commits (`b4c409f7`, `7cce35ab`) rewrite the `dense_tc` and `hc_fused` kernels on the hc-read path of R0/R0D (performance, "bitwise unchanged" by the maintainer's word, not reproduced); the rest is docs, community runs, server slot/restore handling, CPU and DeepSeek code. **Recommendation: the baseline stays `a8c99e07`** (fallback `7e84cb35`); if slot-restore fixes are needed, take `v0.7.1` (`7f065b40`) after a compile-only build and a token-identity rerun; do not take `f60662b9` without a numerical hc-read comparison. The series and candidates apply on both [V, `UPSTREAM_CORRECTNESS_AUDIT.md` section 9].
 
 ## Top findings
 
@@ -34,6 +34,6 @@
 
 ## Open questions
 
-Free VRAM at the baseline, granule size and batch-window allocation for NVFP4 turns (`CONTEXT_MEMORY_MODEL.md` section 7); #1638 foreign-script tokens, #1448 wait timeouts on a 5090 and #1493 batch identity (all open upstream); whether to move the baseline to `c12e85b5`.
+Free VRAM at the baseline, granule size and batch-window allocation for NVFP4 turns (`CONTEXT_MEMORY_MODEL.md` section 7); #1638 foreign-script tokens, #1448 wait timeouts on a 5090 and #1493 batch identity (all open upstream).
 
 All GPU work needs an owner-signed window and `docs/DEPLOYMENT_AND_ROLLBACK.md`; none is authorised. Details: `CANDIDATE_DEPENDENCY_GRAPH.md`, `PHOENIX_QUALIFICATION_PLAN.md`, `UPSTREAM_DISCOVERY.md`.
