@@ -129,3 +129,29 @@ Reason for engine before pack: R0/R0D are the identities our reference data and 
 Patches 0014, 0016, 0018 and 0019 are INCOMP (FEAT-001): stage-dump, reasons log, dump capture state and proposal identities. D2 diagnostics are reduced until they are redesigned. Decision recorded in `LOCAL_PATCH_COMPATIBILITY.md` section 8: not carried and not ported (no PHOENIX gate consumes them; the buffers and the draft-keep rule they tap no longer exist), with `--reproducible`, 0021 and 0022 as the stage-1 replacements [V]. 0002 is classified SUPER (superseded) and its token identity against `encoding_qwen4.py` is now verified on CPU (gate S0-6: 443 of 443 conversations identical on R0 and R0D, `results/phoenix/s0-6/`); it is not carried and has no dependants in this graph [V]. 0003 and the prefill patches stay as in `LOCAL_PATCH_COMPATIBILITY.md`.
 
 Sibling documents: `UPSTREAM_CORRECTNESS_AUDIT.md`, `LOCAL_PATCH_COMPATIBILITY.md`, `NVFP4_BATCHING_PR_COMPARISON.md`, `GRIDLOCK_SOURCE_ANALYSIS.md`, `PREFILL_ARCHITECTURE_COMPARISON.md`, `MODEL_PACK_COMPARISON.md`, `DFLASH2_UPSTREAM_ANALYSIS.md`, `TENSORFIRE_NINFER_ANALYSIS.md`, `CONTEXT_MEMORY_MODEL.md`, `CUDA135_SM120_AUDIT.md`, `PHOENIX_QUALIFICATION_PLAN.md`.
+
+## 7. PHOENIX upstream delta update (2026-12-07)
+Source: `PHOENIX_UPSTREAM_DELTA_REPORT.md`. Baseline B is unchanged (`a8c99e072946458da9744423202cb2d3795cefa9`, fallback `7e84cb3512cb79fd0ea613a5f9fc2bedef914dae`); sections 1 to 6 are preserved. Nothing here was built or run on a GPU.
+### New nodes
+| id | candidate | engine source | change | pack | state |
+|---|---|---|---|---|---|
+| **BA** | UP07-BATCH-A (primary batching candidate) | B + `d75951779600c5c5df7e1e6d051084f2b7d69428` + `12188917f1fd661dd59e5cf9653580fc773e1998` (PR #1554), then `series.up07-r0d` | cherry-pick; patch SHA-256 `a61d341cfaee062b345af40eaae5e7b39ad115ff332067b69811d999820c07ac`; series applies [V] | R0 / R0D | not built; 11/11 CPU `kv_batch_test` checks on an ad hoc g++ build [V]. Supersedes G3 as the first batching cell. See "Candidate UP07-BATCH-A" in the delta report; the build result is a placeholder to be filled |
+| **BB** | UP07-BATCH-B (prompt kernel, gated NVFP4 prefill) | BA + #1494 prompt-only diff (SHA-256 `754438a31b557bfe15382b9ee304510a4661846a8eff8751fa7dae5641c2f280`, 11 files) | applies on BA by `git apply` [V]; relevant only with NVFP4 KV | R0 / R0D | not built; expert SASS and INT8/FP16 prompt kernels unchecked [U] |
+| **ADP** | future adaptive speculation controller (issue #1680) | any of U7, BA | idea only | R0D | no code. Needs committed tokens per window and per-slot row shares; `draft_cost_on()` for R0D unknown [U] |
+G3 corresponds to BA (same PR #1554); G4 is superseded by BB, which takes #1494's unique pieces without a manual port of #1554's tail [C].
+### New edges
+- U7 -> BA -> BB (BB only after BA passes).
+- BA -> D2, BB -> D2 (runtime selection, as for G1 to G3).
+- U7 -> ADP and BA -> ADP: ADP is decided after the batching choice and measured against the BA window layout.
+- PK0 -> BA (no pack dependence by source review; numerics on `hc_bf16` unmeasured [U]).
+### Non-stacking constraints
+- BA excludes G1, G2 and whole-PR #1494 and #1445. #1494 and #1554 conflict in `qsa_seg.hpp`, `kv_batch.hpp`, `batch_sessions.cpp`, `record_qsa.cpp`, `qsa_dec_attn.cu`, `qsa_dec_attn_body.inc`, `kv_batch_test.cpp`, `qsa_seg_parity.cpp`, `fwht256.cuh` and docs. #1554 and #1445 conflict in `kv_batch.hpp`, `batch_sessions.cpp`, `kv_batch_test.cpp` [V]. #1494's admission half is a subset of #1554's, so only the prompt-only diff may be added (BB).
+- BB must not be built from #1494's individual commits (`99089a75` conflicts in `qwen4exp.cmake`) [V].
+- Patch 0010 stays out of the first BA cell (changes the NVFP4 writer); it applies on BA and on BA+BB [V].
+- N1 stays out of any cell with BA or BB (unchanged from section 3).
+- BB is a separate cell from BA; its cells must not also change KV, toolchain or BA's flags. Its first cell is a 16K NVFP4-KV prefill, since the fp16-KV prefill reference does not exercise it.
+- BA changes the solo and MTP merge: its first cell includes a 1-session identity and throughput re-check against the 312.7 and 474.7 tok/s references [V source, H effect].
+- ed381d2 (`ed381d20abdf0fc5a2edab29a1495b9e787f38e5`) is in B, so BA is a performance candidate, not a correctness fix [V].
+- v0.7.1 (`7f065b409ba365db6a44ad12d9b7e2fac203439d`) is not a node: no mandatory fix, baseline not advanced [V].
+### Ordering change
+In section 5 step 3, take BA first among batching candidates (replacing the lowest-risk-first order for G3), then BB as a separate cell only if BA passes. G1 and G2 remain only as fallbacks if BA fails, one at a time.
