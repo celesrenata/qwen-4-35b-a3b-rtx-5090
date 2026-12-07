@@ -202,3 +202,21 @@ def test_cli_requests_and_compare(tmp_path):
                     "--reasons", str(F / "reasons-decisions.jsonl")]) == 0
     assert dr.main(["compare", "--off", str(F / "proposals.jsonl"), "--on", str(tmp_path / "v2.jsonl")]) == 0
     assert dr.main(["requests", "--proposals", str(tmp_path / "nope"), "--report", str(tmp_path / "rep.json")]) == 1
+def test_done_lines_follow_execution_order_not_the_order_of_the_report():
+    """FLIGHTCHECK certification finding (D1-A): task_eval writes report.json requests sorted by task id while it executes in task-list order, so the i-th server done line belongs to
+    the i-th ENGINE request, not to the i-th report entry. Closing a request against the wrong done line failed every reconciliation of a graded run whose ids sort differently."""
+    recs, rep = build_v2()
+    _, _, so, rs = texts()
+    shuffled = dict(rep, requests=dict(reversed(list(rep["requests"].items()))))
+    r = dr.reconcile_requests(dump(recs), shuffled, so, rs)
+    assert r["pass"] is True, r["reasons"]
+    assert [r["requests"][k]["client_name"] for k in "0123"] == list(rep["requests"])
+    assert all(r["requests"][k]["delivered_server"] == r["requests"][k]["delivered_client"] for k in "0123")
+def test_a_done_line_that_belongs_to_another_prompt_is_refused():
+    recs, rep = build_v2()
+    _, _, so, rs = texts()
+    lines = so.splitlines()
+    idx = [i for i, x in enumerate(lines) if " done " in x]
+    lines[idx[0]], lines[idx[1]] = lines[idx[1]], lines[idx[0]]
+    r = dr.reconcile_requests(dump(recs), rep, "\n".join(lines) + "\n", rs)
+    assert r["pass"] is False and any("done line" in x for x in r["reasons"])

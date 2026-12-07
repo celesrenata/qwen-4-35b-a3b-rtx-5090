@@ -364,14 +364,17 @@ def _server_tgs(stdout: str | None) -> list[dict] | None:
     return [d for d in (sc.parse_server_done_line(x) for x in stdout.splitlines()) if d]
 def _budget_lines(stdout: str | None) -> list[int]:
     return [int(m.group(1)) for m in re.finditer(r"thinking budget (\d+) tokens", stdout or "")]
-def _match_requests(first_n: dict, report_reqs: dict) -> dict:
-    """request id -> report request name by prompt length, in order of first appearance (the engine log has no client names)."""
+def _match_requests(first_n: dict, report_reqs: dict, dones: list[dict] | None = None) -> dict:
+    """request id -> report request name by prompt length, in order of first appearance (the engine log has no client names). Where the server's done lines are present, the i-th
+    engine request's done line (same arrival order) also names its completion count, which separates requests that share a prompt length."""
     used, out = set(), {}
-    for rid in sorted(first_n):
-        for name, r in report_reqs.items():
-            if name not in used and int((r.get("usage") or {}).get("prompt_tokens") or -1) == first_n[rid]:
-                used.add(name), out.__setitem__(rid, name)
-                break
+    for ordinal, rid in enumerate(sorted(first_n)):
+        want = dones[ordinal]["generated"] if dones is not None and ordinal < len(dones) else None
+        cands = [name for name, r in report_reqs.items() if name not in used and int((r.get("usage") or {}).get("prompt_tokens") or -1) == first_n[rid]]
+        pick = next((n for n in cands if want is not None and (report_reqs[n].get("usage") or {}).get("completion_tokens") == want), cands[0] if cands else None)
+        if pick is not None:
+            used.add(pick)
+            out[rid] = pick
     return out
 def reconcile_requests(proposals: str, report: dict, stdout: str | None = None, reasons: str | None = None) -> dict:
     wins, evs, bad = split_records(proposals)
@@ -399,11 +402,11 @@ def reconcile_requests(proposals: str, report: dict, stdout: str | None = None, 
         for w in wins:
             by.setdefault(w["req"], {}).setdefault(w["pass"], []).append(w)
         first_n = {rid: (begins.get((rid, min(ps))) or {}).get("n", -1) for rid, ps in by.items()}
-        names = _match_requests(first_n, reqs)
+        names = _match_requests(first_n, reqs, dones)
         for k in list(begins) + list(ends):
             if k[0] not in by or k[1] not in by[k[0]]:
                 why.append(f"pass_begin/pass_end for req {k[0]} pass {k[1]} has no window record")
-        for rid in sorted(by):
+        for ordinal, rid in enumerate(sorted(by)):
             issues: list[str] = []
             passes = []
             for pn in sorted(by[rid]):
@@ -428,8 +431,9 @@ def reconcile_requests(proposals: str, report: dict, stdout: str | None = None, 
                 issues.append(f"req {rid}: no report request has its prompt length {first_n[rid]}")
             tg = None
             if dones is not None and name is not None:
-                idx = list(reqs).index(name)
-                tg = dones[idx]["generated"] if idx < len(dones) else None
+                # the i-th done line belongs to the i-th ENGINE request (requests run one at a time, so completion order is arrival order); the report lists requests in the
+                # order of its own keys (task_eval sorts them by id), which is not the execution order (FLIGHTCHECK certification finding, D1-A)
+                tg = dones[ordinal]["generated"] if ordinal < len(dones) else None
             r = _finish_request(f"req {rid}", passes, usage, tg, None, issues)
             if sub_pass:
                 _sub_pass_request_facts(rid, r, passes, issues)
