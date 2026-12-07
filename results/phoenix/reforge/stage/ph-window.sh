@@ -8,16 +8,16 @@ ON_FAIL="nothing was changed"
 fail() { echo "ph: $*; $ON_FAIL"; exit 1; }
 G=${1:?usage: ph-window.sh <group s1> <window>}; W=${2:?window}
 case "$G" in
-  s1) MANIFEST_SHA=4a2492d623b6025568551dd46031543a97b081f40c0fe921849ab3c901d7b33a; NW=3;;
+  s1) MANIFEST_SHA=1bc91dd9ce5e1911b8222e49e368970b39be4b30b811305de5cf6330b3683e2d; NW=3;;
   *) fail "unknown group '$G'";;
 esac
 case "$W" in ''|*[!0-9]*) fail "window must be an integer";; esac
 [ "$W" -ge 1 ] && [ "$W" -le "$NW" ] || fail "group $G has windows 1..$NW"
 M=/var/lib/foxfire/stage/ph-host-frozen-plans.json
-R=/var/lib/foxfire/phoenix/reforge/tree
+R=/var/lib/foxfire/phoenix/reforge-v3/tree
 LEDGER=/var/lib/foxfire/repo/docs/QUANTIZATION_EXECUTION_LEDGER.md   # authoritative ledger (vllm:vllm 0640); the PHOENIX tree's own copy is never used
-ARCHIVE_SHA=1f252625ef912157eaaf912537c32f6f76ccaccbbc911d5075d903a2ec9abd55
-TREE_SHA=c2e1357097f239a52b31bd60be7eced418ec68fe0524f16faaf7b3051d2a6aed
+ARCHIVE_SHA=a8f446ef4db6c0fce882d49fdbbdad41b39a6fbbfe6bfb6a4bc2ad2a056bec8e
+TREE_SHA=8955ac3af59e53f8bfe23f166c5cc5fd29086650a305f5d4710c1ff5bca05f9e
 VERIFIER_SHA=c9f9531b123a4b5f3c26396fd88f113e1212f2d9f16ac679e2029d972a22e1d9      # tools/deploy/foxfire-restoration-verify.sh
 EVIDENCE_SHA=374c02272aed9e6eb0add75c519b99534574ad157f23c6e3436b495c095602a9      # tools/wildfire/window_evidence.py
 WRAPPER_V2_SHA=9c364779e9edf7257b9cb24aeaf3c5d757001f261d68436aaf6e22d6161622fa  # tools/deploy/qwen4-campaign-v2.sh
