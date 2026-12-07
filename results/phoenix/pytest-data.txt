@@ -1,0 +1,34 @@
+# PHOENIX gap 4: the 37 pytest failures and 3 collection errors are gitignored data absent from the worktree
+# 2026-12-06/07, macOS, repo .venv python 3.13, `python3 -m pytest -q -p no:cacheprovider [--continue-on-collection-errors]`
+
+## Runs
+A. phoenix worktree, no data                         : 37 failed, 1632 passed, 55 skipped, 3 errors (collection)
+B. same, gitignored recon/raw and results/*/raw linked: 7 failed, 1733 passed, 45 skipped
+C. B + work/ linked                                  : 10 failed, 1751 passed, 24 skipped  (work/ must be a correct link; see note)
+D. C + third_party/ linked                           : 1782 passed, 3 skipped, 0 failed, 0 errors   (7 min 48 s)
+E. main checkout (484c1a0, has all data), earlier run: 1 failed, 1776 passed, 8 skipped. The one failure
+   (tests/wildfire/test_campaign_f.py::test_rehearsal_runs_the_diagnosis_window_through_the_real_controller_with_stub_engines)
+   passes alone (21 passed) and passes in run D. Other agents ran pytest in the same checkout during E and the stub
+   engines use fixed local ports (e.g. 18190), so a clash is the likely cause [H]; not caused by this branch.
+F. clean HEAD 484c1a0 (separate worktree, no data), the 13 test files that fail in A: the same 37 FAILED + 3 ERROR ids
+   as run A (diff of the sorted id lists is empty). A full-suite run there was disturbed by concurrent pytest runs of other
+   agents (stub-server ports) and was discarded, so F is the subset run.
+G. `git diff --stat 484c1a0 phoenix -- tests tools pytest.ini` before the S0-6 commit: empty. Tests and tools are byte-identical
+   between the branch and its base; the branch adds docs, flake outputs, patches and results only.
+
+## Missing data, by test file (A) -> what fixes it
+tests/quantize/test_quantizer_compat.py (19), test_modelopt_adapter.py (2), test_policies.py (collection error),
+tests/test_regen_docs.py (1)             -> recon/raw/: Qwen_Qwen4-35B-A3B/{config.json,model.safetensors.index.json}, Qwen_Qwen4-35B-A3B.api.json,
+                                            hdr_radix.json, quantizer_src/{llmcompressor_qwen38_flash_next_nvfp4.md,modelopt_tree_facts.json,gptqmodel_qwen4_exp.py}
+tests/wildfire/test_campaign_g.py (3), test_campaign_h.py (2), test_dflash2_reconcile.py (5), test_dflash2_zero_proposals.py (2),
+test_vram_measure.py (1), test_wildfire2_freeze.py (1), test_dflash2_vram_budget.py + test_runtime_gates.py (collection errors)
+                                          -> results/campaign-g-cg-w1-r1/raw/..., results/campaign-h-ch-w1-r1/{raw,analysis/events}, results/wildfire2-*/raw (gitignored raw runs)
+tests/quantize/test_f6_contract.py (1), test_decode_output.py, tests/wildfire/test_spec_workloads.py (2), and the campaign g/h/freeze conformance preflight
+                                          -> work/models/radixark-nvfp4/ (encoding_qwen4.py, tokenizer files), work/packs/qwen4-radixark-nvfp4-text.basalt (tokenizer sections),
+                                             third_party/basalt/tools (model_file.py, tokenizer.py)
+
+## How the data was provided (read-only, nothing copied, nothing committed)
+Temporary symlinks inside the worktree to the main checkout's gitignored paths: recon/raw/*, results/*/raw (and the two analysis/events trace paths),
+work -> ../../work, third_party -> ../../third_party. No frozen artifact was opened for write; tests that write use pytest tmp dirs. All links
+were removed after run D (`find . -type l` in the worktree is empty; `git status` clean).
+Command for a future run: create the same links, then `python3 -m pytest -q -p no:cacheprovider`, then delete them.
