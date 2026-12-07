@@ -125,6 +125,11 @@ engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = up07Series; withTests = true; pname = "basalt-qwen4-up07-r0d-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
         extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
       };
+      # PHOENIX IGNITION FEAT-001: the same host tests and pdl_order audit as engineUp07R0dCpuTests, built with CUDA 13.5 (cuda135 stdenv, nvdisasm and cuobjdump); compile and CPU tests only
+      engineUp07R0d135CpuTests = mk {
+        cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc07; patches = up07Series; withTests = true; pname = "basalt-qwen4-up07-r0d-cuda135-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -166,6 +171,7 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-r0d = engineUp07R0d;
         basalt-up07-r0d-cuda135 = engineUp07R0d135;
         basalt-up07-r0d-cpu-tests = engineUp07R0dCpuTests;
+        basalt-up07-r0d-cuda135-cpu-tests = engineUp07R0d135CpuTests;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
           pname = "fp4-microbench"; version = "1";
