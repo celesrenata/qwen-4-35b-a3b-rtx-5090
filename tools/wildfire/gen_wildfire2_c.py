@@ -26,6 +26,9 @@ import gen_gridlock_cells_h as ggh  # noqa: E402
 import o2_cells  # noqa: E402
 import wildfire2_engine as w2e  # noqa: E402
 OUT = ROOT / "results" / "wildfire" / "wildfire2" / "plan-c-cells.json"
+OUT_V2 = ROOT / "results" / "wildfire" / "wildfire2" / "plan-c-cells-v2.json"
+REVISIONS = ("v1", "v2")
+PLAN_ID = {"v1": "wf2-c-proposal-reconcile-v1", "v2": "wf2-c-proposal-reconcile-v2"}
 RUNROOT = gcf.RUNROOT
 TASKS = ["co-fizz", "co-merge", "co-wordfreq"]
 PLAN = "WF2-C"
@@ -72,9 +75,20 @@ def compare_cell() -> dict:
                      ["tools/wildfire/dflash2_reconcile.py"], [f"{RUNROOT}/wf2c-compare/compare.json"])
     c["engine_key"] = w2e.KEY
     return c
-def cells() -> list[dict]:
+def verdict_cell() -> dict:
+    """v2: the plan's last step writes the Plan C verdict itself (wildfire2_gates.py write-c-verdict), so `PROCEED` is an output of this plan's executed steps and carries its plan id."""
+    on, off = f"{RUNROOT}/wf2c-ids-on-upw2-repr/repr.json", f"{RUNROOT}/wf2c-ids-off-upw2-repr/repr.json"
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/wildfire2_gates.py", "write-c-verdict", "--requests", f"{RUNROOT}/wf2c-requests/requests.json", "--compare", f"{RUNROOT}/wf2c-compare/compare.json",
+            "--repr", on, off, "--plan", PLAN_ID["v2"], "--out", f"{RUNROOT}/wf2c-verdict/verdict.json"]
+    c = gcf.cpu_cell("wf2c-verdict", "FOXFIRE-WILDFIRE2-C", PLAN, argv,
+                     ["exit 0 once the verdict file is written; its `verdict` is `proceed` only when requests closed in v2 mode, the drafter is identical with identities off and on and both loader checks passed; "
+                      "any other outcome is written as `stop` with the reasons, never as a pass", "the verdict names plan wf2-c-proposal-reconcile-v2 and the sha256 of its three evidence files"],
+                     ["tools/wildfire/wildfire2_gates.py"], [f"{RUNROOT}/wf2c-verdict/verdict.json"])
+    c["engine_key"] = w2e.KEY
+    return c
+def cells(revision: str = "v1") -> list[dict]:
     on, off = server_cell("on"), server_cell("off")
-    return on + off + [requests_cell(), compare_cell()]
+    return on + off + [requests_cell(), compare_cell()] + ([verdict_cell()] if revision != "v1" else [])
 def validate(cs: list[dict]) -> list[str]:
     errs = [e for c in cs for e in o2_cells.validate_cell(c, set(gcf.IDENT["engines"])) if "mode 'cpu'" not in e]
     ids = [c["id"] for c in cs]
@@ -87,10 +101,13 @@ def validate(cs: list[dict]) -> list[str]:
         if c["mode"] == "serve" and c["engine_key"] != w2e.KEY:
             errs.append(f"{c['id']}: engine {c['engine_key']} is not UPW2")
     return errs
-def doc() -> dict:
-    cs = cells()
+def doc(revision: str = "v1") -> dict:
+    cs = cells(revision)
     est = sum(c["est_s"] for c in cs)
-    return {"schema": 1, "plan": PLAN, "campaign": "FOXFIRE WILDFIRE II section 5", "run": "never run by this tool; frozen by campaign.py after preflight, authorized separately. No GPU use on this host.",
+    extra = {} if revision == "v1" else {"revision": revision, "plan_id": PLAN_ID[revision],
+                                         "rerun": "the smallest GPU rerun: the same two server cells and the same three tasks as v1; only wf2c-requests (reconciler v3, logical pass = prefill sub-pass + decode sub-pass) and the final "
+                                                  "wf2c-verdict step differ; no engine rebuild, no added cell; R0D unchanged"}
+    return {**extra, "schema": 1, "plan": PLAN, "campaign": "FOXFIRE WILDFIRE II section 5", "run": "never run by this tool; frozen by campaign.py after preflight, authorized separately. No GPU use on this host.",
             "engine": {"key": w2e.KEY, "store_path": w2e.IDENT["store_path"], "bin_sha256": w2e.IDENT["bin_sha256"], "series": w2e.IDENT["series"], "base_engine": "UPGL 19c488ac (unchanged)"},
             "pack": "R0D 7782d445 (not rebuilt: no evidence of a weight-pack defect)",
             "gate": {"closes": "H-02 proposal accounting (H-03 stays arithmetic PROCEED within its documented scope; DFlash2 performance stays unqualified)",
@@ -101,17 +118,19 @@ def doc() -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--revision", choices=REVISIONS, default="v1", help="v1 (default) reproduces the frozen WILDFIRE II plan data; v2 is the FLIGHTCHECK corrected Plan C")
     a = ap.parse_args(argv)
-    d = doc()
+    d = doc(a.revision)
+    out = OUT if a.revision == "v1" else OUT_V2
     if d["validation_errors"]:
         for e in d["validation_errors"]:
             print("gen_wildfire2_c:", e)
         return 1
     text = json.dumps(d, indent=1, sort_keys=True) + "\n"
     if a.check:
-        return 0 if OUT.exists() and OUT.read_text() == text else 1
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(text)
+        return 0 if out.exists() and out.read_text() == text else 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text)
     print(f"{len(d['cells'])} cells, est {d['est_s']} s, budget {d['budget_s']} s")
     return 0
 if __name__ == "__main__":

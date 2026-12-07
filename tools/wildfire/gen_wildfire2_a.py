@@ -24,6 +24,10 @@ sys.path.insert(0, str(HERE))
 import gen_f_cells as gf  # noqa: E402
 import gen_gridlock_cells_h as ggh  # noqa: E402
 OUT = ROOT / "results" / "wildfire" / "wildfire2" / "plan-a-cells.json"
+OUT_V2 = ROOT / "results" / "wildfire" / "wildfire2" / "plan-a-cells-v2.json"
+REVISIONS = ("v1", "v2")
+A3_PLAN_ID = {"v1": "wf2-a3-repro-config-v1", "v2": "wf2-a3-repro-config-v2"}
+A3_GEOMETRY = "wf2a-a3-geometry"
 KV, CTX = "fp16", 8192                       # the held configuration of the crossed matrix (Campaign H's)
 ANCHOR_KV, ANCHOR_CTX = "nvfp4", 16384       # Campaign G's, used only by the A3 cells
 REPEATS = 3
@@ -72,22 +76,48 @@ def cell(workload: str, engine: str, levels: list[int], stage: str, *, kv: str =
                        "tools/wildfire/wildfire2_matrix.py; the figures are read against the pre-registered rules in the plan, not against the other campaign's reports"]
     c["est_s"] = c["worst_s"] // 2
     return c
-def stage_cells() -> dict[str, list[dict]]:
+def a3_record(c: dict, role: str) -> dict:
+    """Revision v2: what every A3 cell records, so a result is read against the geometry it ran at (configured context capacity is not occupied context)."""
+    c["a3"] = {"role": role, "records": {"configured": "kv, --max-context, --max-running, --prefill, the KV pool allocation and the slot span (server banner)",
+                                         "occupied": "actual prompt tokens (client usage and server done lines), generated tokens, largest occupied position and its share of the configured context",
+                                         "active_sequences": "the largest session count of the server's own `live |` lines, against --max-running", "scheduler_geometry": "--max-running 6 (fixed), --prefill 256 (fixed), slots x span"},
+               "analysis": "tools/wildfire/a3_geometry.py report (step wf2a-a3-geometry)"}
+    c["assertions"] = c["assertions"] + ["the server banner names kv, ctx, max-running and the KV pool allocation; the cell's requests.json and done lines give the actual prompt lengths (the geometry step reads both)"]
+    return c
+def geometry_cell(cell_ids: list[str]) -> dict:
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/a3_geometry.py", "report", "--run-root", ggh.RUNROOT, "--cells", ",".join(cell_ids), "--plan-id", A3_PLAN_ID["v2"],
+            "--out", f"{ggh.RUNROOT}/{A3_GEOMETRY}/geometry.json"]
+    c = ggh.cpu_h(A3_GEOMETRY, "FOXFIRE-WILDFIRE2", "WF2-A", argv,
+                        ["exit 0 once geometry.json is written from every cell's own evidence (exit 1 when a cell has no requests.json or server.stdout)",
+                         "geometry.json holds per cell: configured (kv, context, slots, KV pool), occupied (prompt tokens, largest position and its share of the configured context, active sequences), R21 with the unchanged "
+                         "thresholds (scales >= 1.30, collapses < 0.60) and the 0.95 x level overlap rule, the comparison with the A1 FP16/8K control and Campaign G NVFP4/16K, and the R4 reading",
+                         "no outcome declares NVFP4 defective; B2 is never authorized by this step"],
+                        ["tools/wildfire/a3_geometry.py", "tools/wildfire/wildfire2_matrix.py", "tools/wildfire/throughput_accounting.py"], [f"{ggh.RUNROOT}/{A3_GEOMETRY}/geometry.json"])
+    c["engine_key"], c["plan"], c["stage"] = "UP", "WF2-A", "A3"
+    return c
+def stage_cells(revision: str = "v1") -> dict[str, list[dict]]:
     a1 = [cell("G", "UP", [1, 2], "A1"),                         # priority 1: the original workload and engine at Campaign H's configuration
           cell("H", "UP", [1, 2], "A1"),                         # priority 2: the engine axis on the H workload
           cell("G", "UPGL", [1, 2], "A1")]                       # priority 2: the workload axis on the H engine
     a2 = [cell(w, e, [1, 4, 6], "A2", repeats=2) for w, e in (("G", "UP"), ("H", "UP"), ("G", "UPGL"))]      # level 1 is the in-cell warm anchor
     a3 = [cell("G", "UP", [1, 2], "A3", kv=ANCHOR_KV, ctx=CTX, cid="wf2a-g-up-nvfp48k-l1_2"),
           cell("G", "UP", [1, 2], "A3", kv=KV, ctx=ANCHOR_CTX, cid="wf2a-g-up-fp1616k-l1_2")]
+    if revision != "v1":
+        # the fresh reproduction of the original collapse (NVFP4 KV, 16,384): without it two non-collapsing cells cannot be told from drift of host, driver or engine since Campaign G. One more A1-sized cell
+        # (about 50 to 70 s at A1's measured rates). Same engine, workload, --max-running 6, --prefill 256, 3 repeats: only KV and context vary across the three cells.
+        a3.append(cell("G", "UP", [1, 2], "A3", kv=ANCHOR_KV, ctx=ANCHOR_CTX, cid="wf2a-g-up-nvfp416k-l1_2"))
+        roles = ["split_kv: nvfp4 KV at the held context", "split_context: fp16 KV at the anchor context", "reproduction: the original configuration (nvfp4, 16,384)"]
+        a3 = [a3_record(c, r) for c, r in zip(a3, roles)] + [geometry_cell([c["id"] for c in a3])]
     return {"A1": a1, "A2": a2, "A3": a3}
-def doc() -> dict:
-    st = stage_cells()
+def doc(revision: str = "v1") -> dict:
+    st = stage_cells(revision)
     stages = {}
     for k, cs in st.items():
         est = sum(c["est_s"] for c in cs)
         stages[k] = {"cells": [c["id"] for c in cs], "est_s": est, "budget_s": budget_s(est), "mandatory": k == "A1"}
+    extra = {} if revision == "v1" else {"revision": revision, "a3_plan_id": A3_PLAN_ID[revision]}
     return {
-        "schema": 1, "plan": "WF2-A", "campaign": "FOXFIRE WILDFIRE II section 3", "run": "never run by this tool; frozen by campaign.py after preflight, authorized separately. No GPU use on this host.",
+        **extra, "schema": 1, "plan": "WF2-A", "campaign": "FOXFIRE WILDFIRE II section 3", "run": "never run by this tool; frozen by campaign.py after preflight, authorized separately. No GPU use on this host.",
         "axes": {"workload": {"G": "agent_load --burst decode (prompt (rep*level+i) mod 8, 512 new)", "H": "agent_load --burst conc (prompt i, 512 new)"},
                  "engine": {"UP": "UP 91d60ed1", "UPGL": "UPGL 19c488ac, instrumentation unset"}, "levels": [1, 2, 4, 6], "priority_levels": [1, 2]},
         "held_configuration": {"kv": KV, "max_context": CTX, "speculation": "off", "prefill": 256, "max_running": 6},
@@ -105,7 +135,12 @@ def doc() -> dict:
             "R2": "M3 collapses: the configuration is not the cause. Read M4 (G x UPGL) and M2 (H x UP): M4 collapses and M2 scales -> workload; M2 collapses and M4 scales -> engine; both scale -> the G "
                   "workload on UP only (interaction); both collapse -> inspect run-to-run state (fresh server, GPU state); anything else is `unresolved`.",
             "R3": "A2 (levels 4 and 6) runs only if A1 leaves any cell `between`, or if M3 scales and level-6 behaviour of the configuration step matters for the next plan (R(6/4) of H s0 was 1.29)",
-            "R4": "A3 runs only after R1; `nvfp4/8192` collapses and `fp16/16384` scales -> KV precision; the reverse -> context; both collapse -> both; neither -> an interaction, reported unresolved",
+            "R4": "A3 runs only after R1; `nvfp4/8192` collapses and `fp16/16384` scales -> KV precision; the reverse -> context; both collapse -> both; neither -> an interaction, reported unresolved"
+                  + ("" if revision == "v1" else
+                     ". Revision v2: the fresh NVFP4/16384 reproduction cell runs with the split; if it does not collapse the split is not attributed (host, driver or engine drift since Campaign G). Configured context "
+                     "capacity is not occupied context: every request occupies about 560 positions, so a context effect can only act through the allocation made for the configured context. A result that tracks "
+                     "batch geometry (2 active sequences of 6 slots) or allocation is reported as an interaction, not as an NVFP4 defect; the thresholds (R21 >= 1.30 scales, < 0.60 collapses) and the 0.95 x level "
+                     "overlap rule are unchanged. Whether B2's problematic-configuration trace is justified is a recorded recommendation (a3_geometry.py `b2_trace`), never an authorization."),
             "actual_overlap": "every level >= 2 burst must show mean active decodes >= 0.95 x level from the server done-line decode intervals AND the server's own `live |` session count at that level; "
                               "a burst that fails is excluded from the rate and listed",
             "stop": "a cell that fails the done-line gate, the overlap gate or its clean shutdown is `diagnostic_only` and the plan continues with the next cell (cells are independent servers)"},
@@ -114,12 +149,14 @@ def doc() -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--revision", choices=REVISIONS, default="v1", help="v1 (default) reproduces the frozen WILDFIRE II plan data; v2 is the FLIGHTCHECK A3")
     a = ap.parse_args(argv)
-    text = json.dumps(doc(), indent=1, sort_keys=True) + "\n"
+    text = json.dumps(doc(a.revision), indent=1, sort_keys=True) + "\n"
+    out = OUT if a.revision == "v1" else OUT_V2
     if a.check:
-        return 0 if OUT.exists() and OUT.read_text() == text else 1
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(text)
+        return 0 if out.exists() and out.read_text() == text else 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text)
     d = json.loads(text)
     for k, s in d["stages"].items():
         print(f"stage {k}: {len(s['cells'])} cells, est {s['est_s']} s, budget {s['budget_s']} s")

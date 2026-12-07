@@ -29,11 +29,29 @@ import gen_server_cells as gsc  # noqa: E402
 import gen_dflash2_cells_g as gdg  # noqa: E402
 import gen_gridlock_cells as ggc  # noqa: E402
 import o2_cells  # noqa: E402
+import runtime_context as rctx  # noqa: E402
 import wildfire2_engine as w2e  # noqa: E402
 OUTDIR = ROOT / "results" / "wildfire" / "wildfire2"
 RUNROOT, PORT = gcf.RUNROOT, gcf.PORT
 STAGE = "/var/lib/foxfire/stage"
 C_VERDICT = f"{STAGE}/wf2c-verdict.json"
+REVISIONS = ("v1", "v2")
+# FLIGHTCHECK revision v2: new plan ids, the Plan C v2 verdict (a different file name, so no earlier verdict can satisfy the precondition) bound by plan id, evidence paths from the runtime context.
+# v1 reproduces the frozen WILDFIRE II data byte for byte. The revision is module state because every builder below derives ids from it; `set_revision` is the only writer.
+REV = "v1"
+C_PLAN_V2 = "wf2-c-proposal-reconcile-v2"
+C_VERDICT_V2 = f"{STAGE}/wf2c-v2-verdict.json"
+def set_revision(rev: str) -> None:
+    global REV
+    assert rev in REVISIONS, rev
+    REV = rev
+def pid(p: str) -> str:
+    return PLANS[p]["pid"] if REV == "v1" else PLANS[p]["pid"][:-2] + REV
+def c_verdict() -> str:
+    return C_VERDICT if REV == "v1" else C_VERDICT_V2
+def stage_pid(p: str, stage: str) -> str:
+    """The id of the spec that executes `stage`: D-A is the plan, D3 its own `-128k-` plan (the harness writes <run root>/<executed plan id>/<step>.stdout)."""
+    return pid(p) if stage != "D3" else pid(p)[:-3] + "-128k" + pid(p)[-3:]
 PLANS = {"D1": {"weights": "bf16", "pid": "wf2-d1-dflash2-bf16-v1", "numerical": "results/wildfire/wildfire2/numerical-bf16.json"},
          "D2": {"weights": "nvfp4", "pid": "wf2-d2-dflash2-nvfp4-v1", "numerical": "results/wildfire/wildfire2/numerical-nvfp4.json"}}
 LABELS = ("8K", "32K")
@@ -59,7 +77,7 @@ def controls(note: str) -> dict:
     c["matched_arms"] = "the four arms of a context run on the same pack, engine, KV precision, context, prefill chunk (256), expert profile and prompts; only --spec, --drafter and the DFlash2 weight flag differ"
     return c
 def bench_cell(p: str, label: str, arm: str, items: list[dict], stage: str) -> dict:
-    w, pid = PLANS[p]["weights"], PLANS[p]["pid"]
+    w, pid_ = PLANS[p]["weights"], pid(p)
     b = gf.BENCH[label]
     cid = f"wf2{p.lower()}-{label.lower()}-{arm}"
     dl = f"{RUNROOT}/{cid}/{cid}.draft.log"
@@ -82,7 +100,7 @@ def bench_cell(p: str, label: str, arm: str, items: list[dict], stage: str) -> d
         asr.append(f"largest W in the draft log <= {min(spec + 2, 8)}")
     else:
         asr.append("no drafter is loaded (--spec 0); every DONE line has 0 drafts offered")
-    c = {"id": cid, "feat": "FOXFIRE-WILDFIRE2-" + p, "kind": "spec-benchmark", "comparison": True, "engine_key": w2e.KEY, "mode": "serve", "plan": p, "plan_id": pid, "stage": stage, "argv": argv,
+    c = {"id": cid, "feat": "FOXFIRE-WILDFIRE2-" + p, "kind": "spec-benchmark", "comparison": True, "engine_key": w2e.KEY, "mode": "serve", "plan": p, "plan_id": pid_, "stage": stage, "argv": argv,
             "env": env, "arm": arm, "context": label, "kv": b["kv"], "server_log": "${RUN}/bench.server", "inputs": HOST_FILES + [f"{WL}/workloads.json", gsc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")] + [f"{WL}/{i}.json" for i in ids],
             "est_s": est, "worst_s": worst, "evidence_class": "qualified performance", "controls": controls(b["kv"]), "assertions": asr,
             "acceptance": ["per request, from the server's done line (throughput_accounting.account_bench_request; the client's event-span rate is reported beside it, uncorrected): committed-token decode tok/s, TTFT, end-to-end latency, "
@@ -101,12 +119,12 @@ def loader_cells(server: dict, p: str, prompt_tokens: int) -> tuple[dict, dict]:
     """(provenance stamp, serve-check) around a DFlash2 server cell: the engine log under the cell's isolated HOME names the requested weights, and >= 3 natural windows were consumed by the verifier."""
     pre, post = gdg.prov_cell(server, prompt_tokens), gdg.check_cell(server, PLANS[p]["weights"])
     for x in (pre, post):
-        x.update(engine_key=w2e.KEY, plan_id=PLANS[p]["pid"])
+        x.update(engine_key=w2e.KEY, plan_id=pid(p))
         if server.get("stage"):
             x["stage"] = server["stage"]
     return pre, post
 def quality_cell(p: str, arm: str) -> dict:
-    w, pid = PLANS[p]["weights"], PLANS[p]["pid"]
+    w, pid_ = PLANS[p]["weights"], pid(p)
     cid = f"wf2{p.lower()}-q-{arm}"
     dl = f"{RUNROOT}/{cid}/{cid}.draft.log"
     argv = ["${FOXFIRE_PY}", "tools/wildfire/task_eval.py", "run", "--base-url", f"http://127.0.0.1:{PORT}", "--out", f"{RUNROOT}/{cid}", "--tasks", ",".join(GRADED_IDS), "--"] + server(arm, w, QUALITY_CTX, "fp16", dl)
@@ -119,7 +137,7 @@ def quality_cell(p: str, arm: str) -> dict:
     if arm == "dflash2":
         asr += ["the proposal log holds v2 window lines and pass lines (the identities are what lets `requests` close every request); no forced or corrupted proposal; prompt lookup off",
                 f"the engine log names `requested={w} loaded={w}`"]
-    c = {"id": cid, "feat": "FOXFIRE-WILDFIRE2-" + p, "kind": "task-quality", "comparison": True, "engine_key": w2e.KEY, "mode": "serve", "plan": p, "plan_id": pid, "stage": "D-A", "argv": argv, "env": env, "arm": arm,
+    c = {"id": cid, "feat": "FOXFIRE-WILDFIRE2-" + p, "kind": "task-quality", "comparison": True, "engine_key": w2e.KEY, "mode": "serve", "plan": p, "plan_id": pid_, "stage": "D-A", "argv": argv, "env": env, "arm": arm,
          "server_log": "${RUN}/server", "inputs": ["tools/wildfire/task_eval.py", gsc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")], "est_s": est, "worst_s": worst, "evidence_class": "measured numerical correctness",
          "controls": controls("fp16 KV, context 32768 for every arm"), "assertions": asr,
          "acceptance": ["task_eval grades every task by its kind: the pass rate per kind and per arm is the task-quality measure",
@@ -133,20 +151,26 @@ def quality_cell(p: str, arm: str) -> dict:
     return c
 def cpu(cid: str, p: str, argv: list[str], assertions: list[str], inputs: list[str], outputs: list[str] | None = None, worst: int = 30) -> dict:
     c = gcf.cpu_cell(cid, "FOXFIRE-WILDFIRE2-" + p, p, argv, assertions, inputs, outputs, worst)
-    c["engine_key"], c["plan_id"] = w2e.KEY, PLANS[p]["pid"]
+    c["engine_key"], c["plan_id"] = w2e.KEY, pid(p)
     return c
 def precondition_cell(p: str) -> dict:
     w = PLANS[p]["weights"]
-    argv = ["${FOXFIRE_PY}", "tools/wildfire/wildfire2_gates.py", "precondition", "--c-verdict", C_VERDICT, "--numerical", PLANS[p]["numerical"], "--weights", w, "--plan", PLANS[p]["pid"]]
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/wildfire2_gates.py", "precondition", "--c-verdict", c_verdict(), "--numerical", PLANS[p]["numerical"], "--weights", w, "--plan", pid(p)]
+    if REV != "v1":
+        argv += ["--c-plan", C_PLAN_V2]
     c = cpu(f"wf2{p.lower()}-precondition", p, argv,
-            [f"exit 0 only when {C_VERDICT} (Plan C: per-request proposal reconciliation closed and the drafter unchanged by the identities) is `proceed` AND {PLANS[p]['numerical']} names weights {w!r} and is `proceed`",
+            [f"exit 0 only when {c_verdict()} (Plan C: per-request proposal reconciliation closed and the drafter unchanged by the identities) is `proceed` AND {PLANS[p]['numerical']} names weights {w!r} and is `proceed`",
              "exit 5 refuses the whole plan before any server starts; the held F-03/F-04 authorizations and the F-02 verdict file are neither read nor consumed"],
             ["tools/wildfire/wildfire2_gates.py", PLANS[p]["numerical"]])
-    c["precondition"] = {"plan_c_verdict": C_VERDICT, "numerical": PLANS[p]["numerical"], "numerical_exists_now": (ROOT / PLANS[p]["numerical"]).is_file()}
+    c["precondition"] = {"plan_c_verdict": c_verdict(), **({"plan_c_plan_id": C_PLAN_V2} if REV != "v1" else {}), "numerical": PLANS[p]["numerical"], "numerical_exists_now": (ROOT / PLANS[p]["numerical"]).is_file()}
     return c
 def vram_cell(srv: dict) -> dict:
     cid = srv["id"]
-    argv = ["${FOXFIRE_PY}", "tools/wildfire/vram_measure.py", "check", "--gpu-jsonl", f"{RUNROOT}/{srv['plan_id']}/{cid}.stdout.gpu.jsonl", "--home", f"{RUNROOT}/{cid}/home", "--json", f"{RUNROOT}/{cid}-vram/vram.json"]
+    if REV == "v1":
+        argv = ["${FOXFIRE_PY}", "tools/wildfire/vram_measure.py", "check", "--gpu-jsonl", f"{RUNROOT}/{srv['plan_id']}/{cid}.stdout.gpu.jsonl", "--home", f"{RUNROOT}/{cid}/home", "--json", f"{RUNROOT}/{cid}-vram/vram.json"]
+    else:      # the GPU samples path is the runtime context's (executed plan id of the stage); no HOME is guessed: a HOME that no step used was the E-A defect
+        ctx = rctx.RuntimeContext(rctx.RUNROOT_VAR, stage_pid(srv["plan"], srv.get("stage", "D-A")), cid)
+        argv = ["${FOXFIRE_PY}", "tools/wildfire/vram_measure.py", "check", "--gpu-jsonl", ctx.gpu_jsonl, "--json", ctx.vram_json]
     return cpu(f"{cid}-vram", srv["plan"], argv, ["exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; vram.json holds peak and minimum free per arm"],
                ["tools/wildfire/vram_measure.py"], [f"{RUNROOT}/{cid}-vram/vram.json"])
 def equiv_cell(p: str, name: str, ref: str, cand: str, ctl: str, proposals: str, out: str) -> dict:
@@ -219,11 +243,12 @@ def doc(p: str) -> dict:
         est = sum(c["est_s"] for c in cs)
         stages[k] = {"cells": [c["id"] for c in cs], "est_s": est, "budget_s": budget_s(est), "optional": k == "D3"}
     cells = [c for cs in st.values() for c in cs]
-    return {"schema": 1, "plan": p, "plan_id": PLANS[p]["pid"], "weights": PLANS[p]["weights"], "campaign": "FOXFIRE WILDFIRE II section 6",
+    extra = {} if REV == "v1" else {"revision": REV, "runtime_context": "tools/wildfire/runtime_context.py", "launch": "held conditional: never launched automatically; needs its own authorization after a real Plan C v2 PROCEED"}
+    return {**extra, "schema": 1, "plan": p, "plan_id": pid(p), "weights": PLANS[p]["weights"], "campaign": "FOXFIRE WILDFIRE II section 6",
             "run": "never run by this tool; frozen by campaign.py after preflight, authorized separately and independently of the other plan. No GPU use on this host.",
             "successor_of": {"held_plan": "F-03 (BF16)" if p == "D1" else "F-04 (NVFP4)", "authorization_consumed": False, "note": "the held authorization is neither read nor consumed; this plan has its own id, cells, engine and preconditions"},
             "engine": {"key": w2e.KEY, "store_path": w2e.IDENT["store_path"], "bin_sha256": w2e.IDENT["bin_sha256"]}, "pack": "R0D 7782d445",
-            "preconditions": {"plan_c_verdict": C_VERDICT, "numerical_qualification": PLANS[p]["numerical"], "numerical_exists_now": (ROOT / PLANS[p]["numerical"]).is_file(),
+            "preconditions": {"plan_c_verdict": c_verdict(), **({"plan_c_plan_id": C_PLAN_V2} if REV != "v1" else {}), "numerical_qualification": PLANS[p]["numerical"], "numerical_exists_now": (ROOT / PLANS[p]["numerical"]).is_file(),
                               "meaning": "execution is conditional: the first cell refuses the plan unless Plan C proved per-request proposal reconciliation and the numerical qualification of THIS weight representation is `proceed`"},
             "arms": {a: {"spec": v["spec"], "drafter": v["drafter"]} for a, v in ARMS.items()},
             "workloads": {"novel_classes": [c for c in gf.NOVEL], "copy_heavy_reported_separately": sorted(gf.gw.COPY_HEAVY), "contexts_first": list(LABELS), "context_after": "128K (stage D3, gated)",
@@ -236,13 +261,17 @@ def doc(p: str) -> dict:
                          "vram": "vram_measure.py: peak and minimum free VRAM per arm from the executor's GPU sampler", "speculative_correctness": "spec_equivalence.py against direct decoding of the same target configuration (not arithmetic replay)"},
             "stages": stages, "cells": cells, "validation_errors": validate(cells)}
 def outfile(p: str) -> pathlib.Path:
-    return OUTDIR / f"plan-{p.lower()}-cells.json"
+    return OUTDIR / (f"plan-{p.lower()}-cells.json" if REV == "v1" else f"plan-{p.lower()}-cells-{REV}.json")
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--revision", choices=REVISIONS, default="v1", help="v1 (default) reproduces the frozen WILDFIRE II plan data; v2 is the FLIGHTCHECK revision")
     a = ap.parse_args(argv)
+    set_revision(a.revision)
     rc = 0
     for p in PLANS:
+        if REV != "v1" and p == "D2":
+            continue                                   # D2-A stays blocked until an independent NVFP4 numerical qualification exists: no v2 data, not frozen
         d = doc(p)
         if d["validation_errors"]:
             for e in d["validation_errors"]:

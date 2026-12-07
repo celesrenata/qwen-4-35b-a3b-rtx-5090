@@ -49,6 +49,14 @@ def main(argv):
     db = sqlite3.connect(out + ".sqlite")
     db.execute("create table STUB_CAPTURE (ev text, t real)")
     db.executemany("insert into STUB_CAPTURE values (?, ?)", [(e["ev"], e.get("t", 0)) for e in events])
+    # a node-level trace lists the kernels inside the captured graphs. SUBSTITUTE CONTENT: three synthetic kernel names (marked STUB), so that dispatch_families.py enumerate runs on a
+    # trace-shaped table. Real kernel names, launch counts and the native-FP4 / integer-dot / tensor-core families are a GPU-only contract.
+    if kv.get("--cuda-graph-trace") == "node":
+        db.execute("create table StringIds (id integer primary key, value text)")
+        db.execute("create table CUPTI_ACTIVITY_KIND_KERNEL (start integer, end integer, deviceId integer, streamId integer, demangledName integer, correlationId integer, graphId integer)")
+        names = ["STUB_kernel_alpha", "STUB_kernel_beta", "STUB_kernel_gamma"]
+        db.executemany("insert into StringIds values (?, ?)", list(enumerate(names, 1)))
+        db.executemany("insert into CUPTI_ACTIVITY_KIND_KERNEL values (?, ?, 0, 7, ?, ?, 1)", [(1000 * i, 1000 * i + 500, i % 3 + 1, i) for i in range(12)])
     db.commit()
     db.close()
     return 0 if rc == 0 else rc

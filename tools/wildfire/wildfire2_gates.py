@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Gate helpers of the WILDFIRE II DFlash2 plans (CPU only; reads small files, starts nothing).
-  wildfire2_gates.py write-c-verdict --requests REQ.json --compare CMP.json --repr R.json [R.json ...] --out FILE
+  wildfire2_gates.py write-c-verdict --requests REQ.json --compare CMP.json --repr R.json [R.json ...] --out FILE [--plan PLAN_ID]
         the Plan C verdict (proposal accounting): `proceed` only when dflash2_reconcile.py `requests` passed in v2 mode, `compare` passed and every loader check passed
   wildfire2_gates.py write-numerical --weights bf16|nvfp4 --replay REPLAY.json --scope TEXT --out FILE
         the numerical qualification of one drafter weight representation, from an independent NumPy replay (dflash2_oracle.py replay): `proceed` only for a `complete` replay with no earliest divergence
   wildfire2_gates.py d3-gate --equivalence EQ.json [EQ.json ...] --bench BENCH.json [BENCH.json ...]
         the first step of the optional 128K stage: exit 0 only when every shorter-context equivalence verdict is `equivalent` and every shorter-context bench has valid counts on every request, matched
         server done lines, and a clean server stop; else exit 5
-  wildfire2_gates.py precondition --c-verdict FILE --numerical FILE --weights bf16|nvfp4 [--plan ID]
+  wildfire2_gates.py precondition --c-verdict FILE --numerical FILE --weights bf16|nvfp4 [--plan ID] [--c-plan PLAN_ID]
         the first step of Plans D1 and D2: exit 0 only when the Plan C verdict is `proceed` and the numerical qualification names THIS weight representation and is `proceed`; else exit 5
 Exit 0 pass, 5 refused, 2 usage. Nothing here consumes or references the held F-03/F-04 authorizations or the F-02 verdict file."""
 from __future__ import annotations
@@ -61,7 +61,7 @@ def d3_gate(equivalence: list[dict], benches: list[dict]) -> list[str]:
 def write(out: pathlib.Path, doc: dict) -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
-def precondition(c_path: pathlib.Path, n_path: pathlib.Path, weights: str) -> tuple[bool, list[str]]:
+def precondition(c_path: pathlib.Path, n_path: pathlib.Path, weights: str, c_plan: str | None = None) -> tuple[bool, list[str]]:
     why = []
     for label, p, schema in (("Plan C verdict", c_path, C_SCHEMA), ("numerical qualification", n_path, N_SCHEMA)):
         if not p.is_file():
@@ -76,6 +76,8 @@ def precondition(c_path: pathlib.Path, n_path: pathlib.Path, weights: str) -> tu
             why.append(f"{label} {p} has schema {d.get('schema')!r}, expected {schema!r}")
         elif d.get("verdict") != "proceed":
             why.append(f"{label} {p} is `{d.get('verdict')}`: {'; '.join(d.get('reasons') or [])}")
+        elif label.startswith("Plan C") and c_plan is not None and d.get("plan") != c_plan:
+            why.append(f"the Plan C verdict {p} is for plan {d.get('plan')!r}, this plan requires the verdict of {c_plan!r} (an earlier or foreign verdict is not accepted)")
         elif label.startswith("numerical") and d.get("weights") != weights:
             why.append(f"the numerical qualification is for weights {d.get('weights')!r}, this plan runs {weights!r}")
     return not why, why
@@ -87,6 +89,7 @@ def main(argv=None) -> int:
     c.add_argument("--compare", required=True)
     c.add_argument("--repr", nargs="+", required=True)
     c.add_argument("--out", required=True)
+    c.add_argument("--plan")
     n = sub.add_parser("write-numerical")
     n.add_argument("--weights", required=True, choices=("bf16", "nvfp4"))
     n.add_argument("--replay", required=True)
@@ -100,13 +103,14 @@ def main(argv=None) -> int:
     p.add_argument("--numerical", required=True)
     p.add_argument("--weights", required=True, choices=("bf16", "nvfp4"))
     p.add_argument("--plan")
+    p.add_argument("--c-plan")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "write-c-verdict":
             paths = [pathlib.Path(x) for x in [a.requests, a.compare, *a.repr]]
             docs = [json.loads(x.read_text()) for x in paths]
             verdict, why = decide_c(docs[0], docs[1], docs[2:])
-            write(pathlib.Path(a.out), {"schema": C_SCHEMA, "gate": "WF2-C", "verdict": verdict, "reasons": why, "evidence_sha256": {str(x): sha(x) for x in paths}})
+            write(pathlib.Path(a.out), {"schema": C_SCHEMA, "gate": "WF2-C", **({"plan": a.plan} if a.plan else {}), "verdict": verdict, "reasons": why, "evidence_sha256": {str(x): sha(x) for x in paths}})
             print(f"Plan C verdict: {verdict}")
             return EXIT_OK
         if a.cmd == "write-numerical":
@@ -120,7 +124,7 @@ def main(argv=None) -> int:
             for w in why:
                 print("REFUSED:", w)
             return EXIT_OK if not why else EXIT_REFUSED
-        ok, why = precondition(pathlib.Path(a.c_verdict), pathlib.Path(a.numerical), a.weights)
+        ok, why = precondition(pathlib.Path(a.c_verdict), pathlib.Path(a.numerical), a.weights, a.c_plan)
     except (OSError, ValueError, KeyError) as e:
         print(f"wildfire2_gates: {e}", file=sys.stderr)
         return EXIT_USAGE
