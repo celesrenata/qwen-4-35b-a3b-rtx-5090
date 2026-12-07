@@ -258,8 +258,16 @@ def serve_repr(c: Ctx, stdout_path: str, home_dir: str, measured: dict, problems
         return
     log_text = read_text(log)
     prop = read_text(c.hashed(c.path("proposals.jsonl")))
-    verdict, why, facts = rc.serve_check(stdout_text, {log: log_text}, c.spec_repr, None, prop)
+    blocked = c.cell in sc.BLOCKED_PROPOSAL_EVIDENCE
+    # blocked proposal half: min_windows 0 keeps the representation half (and malformed proposal lines) gating; the window count is recorded only
+    verdict, why, facts = rc.serve_check(stdout_text, {log: log_text}, c.spec_repr, None, prop, min_windows=0 if blocked else rc.MIN_WINDOWS)
     measured[key] = {"repr_verdict": verdict, "proposals": facts.get("proposals"), "load_lines": facts.get("load_lines")}
+    if blocked:
+        measured[key]["proposal_evidence"] = {"status": "blocked", "reason": sc.BLOCKED_PROPOSAL_EVIDENCE[c.cell]}
+        dl = c.path(f"{c.cell}.draft.log")
+        if os.path.isfile(dl):              # diagnostic only: per-window accept counts from the server's --draft-log; never a pass criterion
+            d = spec_counters.parse_draft_log(read_text(c.hashed(dl)))
+            measured[key]["draft_log_diagnostic"] = {"qualifies": False, "windows": d["windows"], "drafter": d["drafter"], "lookup": d["lookup"], "width_hist": d["width_hist"]}
     if verdict != "pass":
         problems.append(f"{key}: serve-check {verdict}: {why[:2]}")
 def bench_counts(path: str, items: str, arm: str, problems: list[str], key: str) -> list[dict]:
@@ -539,7 +547,7 @@ def check_perf(c: Ctx, doc, measured: dict, problems: list[str]) -> str:
 def check_observe(c: Ctx, doc, measured: dict, problems: list[str]) -> str:
     """M-xx rows: read the producing cell's gpu samples and allocation lines; P-07: minimum free VRAM over this window's P cells."""
     pc = plan_cell(c.cell)
-    producers = [pc["observed_in"]] if c.cell.startswith("M-") else [i for i in sc.LAYERS["L9"] + sc.LAYERS["L10"] if (pathlib.Path(c.run_root) / c.plan_id / f"{i}.stdout.gpu.jsonl").exists()]
+    producers = [pc["observed_in"]] if c.cell.startswith("M-") else [i for i in sc.LAYERS["L9"] + sc.LAYERS["L10"] + sc.LAYERS["L9D"] if (pathlib.Path(c.run_root) / c.plan_id / f"{i}.stdout.gpu.jsonl").exists()]
     if not producers:
         problems.append("no producing cell left evidence in this run root")
         return "recorded"
@@ -598,9 +606,19 @@ def validate_cell(run_root: str, plan_id: str, cell: str, args) -> dict:
     out["verdict"] = "fail" if problems else verdict
     if cell in sc.BLOCKED_GATES:
         out["qualification"] = {"status": "blocked", "reason": sc.BLOCKED_GATES[cell]}
-    deps = [d for d in (plan_cell(cell).get("depends_on") or []) if d in sc.BLOCKED or d in sc.BLOCKED_GATES] if cell in sc.plan_cells() else []
+    if cell in sc.BLOCKED_PROPOSAL_EVIDENCE:
+        q = out.setdefault("qualification", {"status": "representation_only", "reason": "the loaded-representation gate is qualified; the proposal-log half is blocked"})
+        q["proposal_evidence"] = {"status": "blocked", "reason": sc.BLOCKED_PROPOSAL_EVIDENCE[cell]}
+        q["dflash2_throughput_and_acceptance"] = "measured, not qualified"
+    def why_unqualified(d: str) -> str:
+        if d in sc.BLOCKED:
+            return "cell blocked: " + sc.BLOCKED[d][:120]
+        if d in sc.BLOCKED_GATES:
+            return "gate blocked: " + sc.BLOCKED_GATES[d]
+        return "proposal evidence blocked: " + sc.BLOCKED_PROPOSAL_EVIDENCE[d][:160]
+    deps = [d for d in (plan_cell(cell).get("depends_on") or []) if d in sc.BLOCKED or d in sc.BLOCKED_GATES or d in sc.BLOCKED_PROPOSAL_EVIDENCE] if cell in sc.plan_cells() else []
     if deps:
-        out["unqualified_dependencies"] = {d: ("cell blocked: " + sc.BLOCKED[d][:120]) if d in sc.BLOCKED else ("gate blocked: " + sc.BLOCKED_GATES[d]) for d in deps}
+        out["unqualified_dependencies"] = {d: why_unqualified(d) for d in deps}
     return out
 def write_verdict(run_root: str, doc: dict, name: str | None = None) -> str:
     d = pathlib.Path(run_root) / "gates"

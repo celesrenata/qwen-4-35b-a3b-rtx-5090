@@ -89,3 +89,22 @@ def test_u7_stored_rule_is_the_only_preflight_change_and_does_not_loosen_other_e
     assert preflight.argv_rule_errors("c", "UPDF", u7, "serve")                                 # other engines still must name the weights
     assert preflight.argv_rule_errors("c", "UPDF", u7 + ["--dflash2-weights", "bf16"], "serve") == []
     assert preflight.argv_rule_errors("c", "U7", ["--drafter", "dflash2"], "generate")           # generate mode never drafts: still refused for U7
+def test_dflash2_cells_run_after_the_independent_cells_of_their_window():
+    """W1 attempt 2: S1-02-repr failed and the executor stopped before L1..L3. The DFlash2 cells now run in their own layers after the independent cells,
+    and every stage1-plan.json dependency still points backwards."""
+    order = [c["id"] for p in M["plans"] for c in SPECS[p["experiment_id"]]["commands"]]
+    pos = {i: n for n, i in enumerate(order)}
+    for dfl, later_than in (("S1-02", "gate-L3"), ("S1-16", "gate-L1D"), ("P-03", "gate-L10")):
+        assert pos[dfl] > pos[later_than], (dfl, later_than)
+    for cid in LAUNCHING:
+        for d in sc.plan_cells()[cid]["depends_on"]:
+            if d in pos:
+                assert pos[f"gate-{sc.LAYER_OF[d]}"] < pos[cid], (cid, d)
+    assert [w["cap_s"] for w in M["windows"]] == [6100, 4900, 5700]
+    assert all(c <= a for c, a in zip([w["cap_s"] for w in M["windows"]], g.APPROVED_3_WINDOW_CAPS_S))
+def test_proposal_half_blocked_only_for_the_dflash2_serve_checks():
+    assert set(sc.BLOCKED_PROPOSAL_EVIDENCE) == {"S1-02", "S1-16", "P-03"} == set(M["phoenix"]["blocked_proposal_evidence"])
+    for cid in sc.BLOCKED_PROPOSAL_EVIDENCE:
+        argv = STEPS[f"{cid}-repr"][1]["argv"]
+        assert argv[argv.index("--want") + 1] == "stored" and argv[argv.index("--min-windows") + 1] == "0"
+        assert "patch 0021" in sc.BLOCKED_PROPOSAL_EVIDENCE[cid] and "0016" in sc.BLOCKED_PROPOSAL_EVIDENCE[cid]

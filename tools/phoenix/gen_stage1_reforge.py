@@ -7,9 +7,9 @@ exactly as gen_flightcheck_campaign.patched() registers a plan. Everything else 
 admission arithmetic via gen_campaign_f.admission_of, cap_for, manifest assembly), campaign.required_evidence, gen_campaign_f.cell_step (baseline_harness wrapper, FOXFIRE_MEASURE).
 Nothing is hand-written: estimate_s, admission_total_s, cap_s, required_evidence and memory come from that code.
 Windows: contiguous slices of the topological order (cells, then the gate step of each layer), cut only after a gate step. --partition-report searches every set of cuts for 2, 3 and 4 windows
-with the real step lists and prints admission, cap and slack per candidate; the selected partition is the feasible one (each cap <= 7,200 s, sum(cap) <= 17,200 s) with the smallest cap spread,
+with the real step lists and prints admission, cap and slack per candidate; the selected partition is the feasible one (each cap <= 7,200 s, sum(cap) <= 17,200 s, and for 3 windows each cap within the owner-approved 6,500/4,900/5,700 s) with the smallest cap spread,
 ties to the lowest sum. If no partition is feasible, the report states the minimum required budget and nothing is generated.
-Writes recipes/foxfire/phoenix/phoenix-stage1-w<N>-v2.yaml, results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json (host_frozen false) and results/phoenix/reforge/identities-v3.json."""
+Writes recipes/foxfire/phoenix/phoenix-stage1-w<N>-v3.yaml, results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json (host_frozen false) and results/phoenix/reforge/identities-v3.json."""
 from __future__ import annotations
 import argparse
 import contextlib
@@ -30,17 +30,18 @@ import gen_campaign_specs as gcs  # noqa: E402
 import gen_wildfire2_campaign as gwc  # noqa: E402
 import preflight  # noqa: E402
 import stage1_cells as sc  # noqa: E402
-CAMPAIGN_ID = "foxfire-phoenix-stage1-v2"
+CAMPAIGN_ID = "foxfire-phoenix-stage1-v3"
 OUT_DIR = ROOT / "results" / "phoenix" / "reforge"
 FROZEN = OUT_DIR / "frozen" / "phoenix-stage1-frozen-plans.json"
 IDENTITIES = OUT_DIR / "identities-v3.json"
 RECIPES = ROOT / "recipes" / "foxfire" / "phoenix"
 MAX_WINDOW_S, COMBINED_CEILING_S, WINDOWS_APPROVED = 7200, 17200, 4
 RESERVE_S, START_MARGIN_MIN_S = 210, 30
+APPROVED_3_WINDOW_CAPS_S = (6500, 4900, 5700)   # execute-directive decision 1: the three consecutive windows the owner approved; a 3-window partition must fit each one
 def plan_id(n: int) -> str:
-    return f"phoenix-stage1-w{n}-v2"
+    return f"phoenix-stage1-w{n}-v3"
 def run_root(n: int) -> str:
-    return f"{gcs.HOST_RUNS}/phoenix-s1-w{n}-r2"
+    return f"{gcs.HOST_RUNS}/phoenix-s1-w{n}-r3"
 def sha_file(p: pathlib.Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 def closure_sha() -> str:
@@ -123,8 +124,9 @@ def evaluate(items: list[tuple[str, str]], cuts: tuple[int, ...]) -> dict:
                      "admission_s": adm, "need_s": need, "cap_s": cap, "slack_s": None if cap is None else round(cap - need, 1), "layers": [v for k, v in items[lo:hi] if k == "gate"]})
     caps = [r["cap_s"] for r in rows]
     total = None if None in caps else sum(caps)
-    feasible = ok and total <= COMBINED_CEILING_S
-    return {"cuts": list(cuts), "windows": rows, "sum_cap_s": total, "spread_s": None if not ok else max(caps) - min(caps), "feasible": feasible,
+    within_approved = ok and (len(caps) != 3 or all(c <= a for c, a in zip(caps, APPROVED_3_WINDOW_CAPS_S)))
+    feasible = ok and total <= COMBINED_CEILING_S and within_approved
+    return {"cuts": list(cuts), "windows": rows, "sum_cap_s": total, "spread_s": None if not ok else max(caps) - min(caps), "feasible": feasible, "within_approved_caps": within_approved,
             "minimum_required_budget_s": sum(r["need_s"] for r in rows)}
 def search(items: list[tuple[str, str]], n_windows: int) -> list[dict]:
     return [evaluate(items, c) for c in itertools.combinations(cuts_available(items), n_windows - 1)]
@@ -141,7 +143,7 @@ def report(items: list[tuple[str, str]]) -> tuple[dict, int]:
         min_need = min((c["minimum_required_budget_s"] for c in cands), default=None)
         min_caps = min((c["sum_cap_s"] for c in cands if c["sum_cap_s"] is not None), default=None)
         result[n] = {"candidates": len(cands), "feasible": len(feas), "best": b, "min_sum_need_s": min_need, "min_sum_cap_s": min_caps}
-        lines.append(f"{n} windows: {len(cands)} candidate cut sets, {len(feas)} feasible (each cap <= {MAX_WINDOW_S} s, combined <= {COMBINED_CEILING_S} s); lowest combined need {min_need} s, lowest combined cap {min_caps} s")
+        lines.append(f"{n} windows: {len(cands)} candidate cut sets, {len(feas)} feasible (each cap <= {MAX_WINDOW_S} s, combined <= {COMBINED_CEILING_S} s{', caps within the approved ' + str(APPROVED_3_WINDOW_CAPS_S) if n == 3 else ''}); lowest combined need {min_need} s, lowest combined cap {min_caps} s")
         shown = sorted([c for c in cands if c["sum_cap_s"] is not None], key=lambda c: (c["sum_cap_s"], c["spread_s"]))[:3] if not b else [b]
         for c in shown:
             lines.append(f"  {'SELECTED' if c is b else 'candidate'} cuts after item {c['cuts']}: combined cap {c['sum_cap_s']} s, spread {c['spread_s']} s, feasible {c['feasible']}")
@@ -196,6 +198,10 @@ def build(selected: dict, items: list[tuple[str, str]]) -> tuple[dict[pathlib.Pa
     top["phoenix"] = {"windows": [m["phoenix"] for m in manifests], "engine": {"key": "U7", "bin_sha256": sc.ENGINE_SHA256, "store_path": sc.ENGINE_STORE, "closure_manifest": sc.CLOSURE_MANIFEST,
                       "closure_manifest_sha256": closure_sha()}, "blocked": {k: {"status": "blocked", "executed": False, "reason": v} for k, v in sc.BLOCKED.items()},
                       "blocked_gates": {k: {"status": "blocked", "executed": True, "verdict": "recorded at best", "reason": v} for k, v in sc.BLOCKED_GATES.items()}, "cell_notes": sc.mode_notes(),
+                      "blocked_proposal_evidence": {k: {"status": "blocked", "executed": True, "gating": "loaded representation only", "diagnostic": "draft-log per-window accept counts", "reason": v}
+                                                    for k, v in sc.BLOCKED_PROPOSAL_EVIDENCE.items()},
+                      "supersedes": {"campaign_id": "foxfire-phoenix-stage1-v2", "host_manifest_sha256": "4a2492d623b6025568551dd46031543a97b081f40c0fe921849ab3c901d7b33a", "status": "superseded, non-executable",
+                                     "why": "W1 attempt 2 stopped at S1-02-repr (proposal-log evidence absent in serve mode) before L1..L3; DFlash2 cells moved to their own layers"},
                       "observation_rows": {k: f"gate-{v}" for k, v in sorted(sc.OBSERVATION_LAYER.items())}, "reading_choices": sc.READING, "partition": {k: v for k, v in selected.items() if k != "windows"} | {"table": selected["windows"]}}
     outs[FROZEN] = json.dumps(top, indent=1, sort_keys=True) + "\n"
     ident = {"schema": "phoenix-stage1-reforge-identities-v3", "campaign_id": CAMPAIGN_ID, "controller_sha256": sha_file(ROOT / "tools/wildfire/campaign.py"),

@@ -18,7 +18,7 @@ import stage1_cells as sc  # noqa: E402
 import stage1_drive as drive  # noqa: E402
 import stage1_validate as sv  # noqa: E402
 from server_regress import compare as sr_compare  # noqa: E402
-PLAN = "phoenix-stage1-w1-v2"
+PLAN = "phoenix-stage1-w1-v3"
 FAKE = textwrap.dedent('''\
     import hashlib, json, pathlib, sys
     import numpy as np
@@ -258,8 +258,20 @@ def dflash_cell(env, cid, props=None, log=True):
 def test_s1_02_serve_load_with_dflash2_proof(env):
     dflash_cell(env, "S1-02")
     bench(env, "S1-02")
-    assert env.validate("S1-02")["verdict"] == "pass"
-    dflash_cell(env, "S1-02", props="")                                               # the drafter never ran: no consumed proposals
+    v = env.validate("S1-02")
+    assert v["verdict"] == "pass" and v["qualification"]["status"] == "representation_only"
+    assert v["qualification"]["proposal_evidence"]["status"] == "blocked" and v["measured"]["repr"]["proposal_evidence"]["status"] == "blocked"
+    # proposal-log half blocked (patch 0021 does not log batched serve rounds): the window count is recorded, not gated; the draft log is diagnostic only
+    dflash_cell(env, "S1-02", props="")
+    (env.root / "S1-02/S1-02.draft.log").write_text("R temp=0 S=4\n" + "W 4 3 0 0.000 4.6 1.2 1.0 1.0 1.0\n" * 5 + "W 1 0 0 0.000 3.1 1.2\n")
+    v = env.validate("S1-02")
+    assert v["verdict"] == "pass" and v["measured"]["repr"]["proposals"]["dflash2_windows"] == 0
+    diag = v["measured"]["repr"]["draft_log_diagnostic"]
+    assert diag["qualifies"] is False and diag["windows"] == 6 and diag["drafter"]["drafts_accepted"] == 15
+    dflash_cell(env, "S1-02", props="{not json\n")                                   # malformed proposal lines still fail
+    assert failed(env.validate("S1-02"), "malformed")
+    dflash_cell(env, "S1-02")                                                         # the representation half stays a hard gate
+    (next((env.root / "S1-02/home").rglob("engine.log"))).write_text(LOADED.replace("loaded=bf16", "loaded=nvfp4").replace("dispatch big=bf16", "dispatch big=nvfp4"))
     assert failed(env.validate("S1-02"), "serve-check")
     dflash_cell(env, "S1-02", log=False)
     next((env.root / "S1-02/home").rglob("engine.log")).unlink()
@@ -293,7 +305,7 @@ def fake_smi(env, total):
     return str(p)
 def pre(env, monkeypatch, total, prior=None, need=""):
     monkeypatch.setenv("FL_NVIDIA_SMI", fake_smi(env, total))
-    a = argparse.Namespace(run_root=str(env.root / "w2"), plan_id="phoenix-stage1-w2-v2", window=2, prior_run_root=[str(env.root)] if prior is not False else [], require_cells=need,
+    a = argparse.Namespace(run_root=str(env.root / "w2"), plan_id="phoenix-stage1-w2-v3", window=2, prior_run_root=[str(env.root)] if prior is not False else [], require_cells=need,
                            gpu_mib_max=31583, min_free_mib=1024)
     return sv.precondition(a)
 def test_precondition_capacity_and_prior_verdicts(env, monkeypatch):

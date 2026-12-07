@@ -36,10 +36,13 @@ GATE_S = 10                       # gate-<layer> and pre-wN: CPU steps (JSON rea
 HOST_MIB_MAX, GPU_MIB_MAX, MIN_FREE_MIB, PRE_LOAD_USED_MAX_MIB = 49152, 31583, 1024, 1500
 DRIVER = "tools/phoenix/stage1_drive.py"
 VALIDATOR = "tools/phoenix/stage1_validate.py"
-LAYERS = {"L0": ["S1-01"], "L1": ["S1-02", "S1-03", "S1-04"], "L2": ["S1-05"],
-          "L3": ["S1-06", "S1-07", "S1-09", "S1-12", "S1-13", "S1-14", "S1-16", "S1-17-8K"],
+# The certified executor ends a plan at its first failing command, so the DFlash2 cells (S1-02, S1-16, P-03) and their serve-checks run in their own layers after the
+# independent cells of their window (L1D, L3D after L3; L9D after L10): a DFlash2 evidence or engine failure cannot stop an unrelated correctness or performance cell.
+# Every stage1-plan.json dependency still holds: S1-16 (needs S1-02, S1-05) follows gate-L1D, and every cell that needs S1-02 or S1-16 (S1-17-128K, S1-17-256K, M, P) comes later.
+LAYERS = {"L0": ["S1-01"], "L1": ["S1-03", "S1-04"], "L2": ["S1-05"],
+          "L3": ["S1-06", "S1-07", "S1-09", "S1-12", "S1-13", "S1-14", "S1-17-8K"], "L1D": ["S1-02"], "L3D": ["S1-16"],
           "L4": ["S1-08", "S1-10", "S1-18", "S1-17-16K"], "L5": ["S1-11", "S1-19", "S1-17-32K"], "L6": ["S1-17-64K"], "L7": ["S1-17-128K"], "L8": ["S1-17-256K"],
-          "L9": ["P-01", "P-02", "P-03", "P-04"], "L10": ["P-05", "P-06", "P-08"]}
+          "L9": ["P-01", "P-02", "P-04"], "L10": ["P-05", "P-06", "P-08"], "L9D": ["P-03"]}
 LAYER_ORDER = list(LAYERS)
 LAYER_OF = {c: l for l, cs in LAYERS.items() for c in cs}
 # observation rows have no command: their verdict is written by the gate of the layer that holds the producing cell (M rows: plan `observed_in`; P-07: the window's P cells, L10)
@@ -88,6 +91,8 @@ READING = {
     "j": "generate cells carry --max-context (certified preflight: prompt + max_new + CTX_SLACK must fit a configured context): the smallest multiple of 1,024 for the largest prompt of the cell",
     "g": "serve cells keep every flag of the plan (including --max-new); --max-context is the context named by the cell, else 8192 (32768 for S1-18's 32K needles)",
     "h": "S1-15 is blocked (BLOCKED): its 100 prompts have no recoverable documented source (regeneration attempted), and the cell would not fit its 420 s step",
+    "m": "the proposal-log half of the S1-02, S1-16 and P-03 serve-checks is blocked (BLOCKED_PROPOSAL_EVIDENCE: patch 0021 does not log batched serve rounds, patch 0016 not carried); "
+         "the loaded-representation half stays a hard gate; draft-log accept counts are diagnostic only; DFlash2 throughput and acceptance are measured, not qualified",
     "l": "S1-16's mtp_exact gate is blocked (BLOCKED_GATES: serve equivalence not shown); S1-16 still runs, DFlash2 executes and a text or count difference fails it. P-03's only_if "
          "(S1-02 and S1-16 passed) is read as: S1-02 passed and S1-16 did not fail; P-03 runs and its verdict lists S1-16 (and the blocked S1-15) under unqualified_dependencies, so its "
          "DFlash2 throughput is reported as unqualified",
@@ -101,11 +106,19 @@ BLOCKED = {"S1-15": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PL
 # Cells that execute and are validated, but whose qualification claim is blocked: the serve form cannot show the plan's threshold (execute-directive decision 4). Their verdict is
 # `recorded` (never `pass`) with qualification `blocked`; any measured violation still fails them. Cells that depend on them report them as unqualified dependencies.
 BLOCKED_GATES = {"S1-16": "mtp_exact is token-for-token identity; the serve API returns no token ids, so text plus completion count equality cannot establish it (serve-mode equivalence not shown)"}
+# Proposal-log half of the DFlash2 serve-checks: blocked (owner decision (A) on W1 attempt 2, execute-directive decision 4). The loaded-representation half (requested=stored,
+# loaded=bf16, bf16 dispatch, one load line under the cell's own HOME) stays a hard gate. The serve-check runs with --min-windows 0, so the proposal log is parsed and recorded
+# (malformed lines still fail) but its window count does not gate; the draft log's per-window accept counts are recorded as diagnostic evidence only. DFlash2 throughput and
+# acceptance are reported as measured, not qualified.
+PROPOSAL_EVIDENCE_BLOCKED_REASON = ("engine-instrumentation defect: patch 0021 (BASALT_QWEN4_PROPOSAL_LOG) logs only solo decode windows and does not log batched serve rounds; "
+                                    "patch 0016's batched proposal logging was not carried forward to UP07-R0D (docs/phoenix/LOCAL_PATCH_COMPATIBILITY.md). In serve mode DFlash2 "
+                                    "windows run in batch rounds, so the proposal log cannot show verifier consumption (W1 attempt 2: 188 draft-log windows, 2 proposal-log records)")
+BLOCKED_PROPOSAL_EVIDENCE = {c: PROPOSAL_EVIDENCE_BLOCKED_REASON for c in ("S1-02", "S1-16", "P-03")}
 # per-cell notes of cells whose execution form differs from the plan's generate argv (reviewer checks these)
 def mode_notes() -> dict[str, dict]:
     pcs = plan_cells()
     out = {}
-    for cid, why in (("S1-02", "dflash2_gate (exact): the loaded-representation line `dflash2: weights requested=stored loaded=bf16 ...` and the dispatch line are printed by the loader in both modes; serve-check reads them from the engine log and additionally requires consumed proposals. The quantity (requested=stored, loaded=bf16, big/small bf16) is the same; serve adds proof that the drafter ran."),
+    for cid, why in (("S1-02", "dflash2_gate (exact): the loaded-representation line `dflash2: weights requested=stored loaded=bf16 ...` and the dispatch line are printed by the loader in both modes; serve-check reads them from the engine log. The quantity (requested=stored, loaded=bf16, big/small bf16) is the same. The serve form's added proposal-log proof that the drafter's proposals reached the verifier is blocked (BLOCKED_PROPOSAL_EVIDENCE); the draft log is recorded as diagnostic evidence only."),
                      ("S1-16", "mtp_exact (exact): DFlash2 output equals drafter-off output at T=0, token for token. Serve compares the client's completion text and completion token count of the same request on a drafter-on and a --spec 0 server; the serve API returns no token ids, so the comparison is on text plus counts (necessary, not sufficient for token identity), and serve-check proves the drafter ran. Equivalence NOT established: the mtp_exact gate is blocked (BLOCKED_GATES); a text or count difference still fails the cell.")):
         flags = pcs[cid]["flags"]
         c = cell(cid)
@@ -249,10 +262,12 @@ def cell(cid: str) -> dict:
     return c
 def repr_cell(cid: str) -> dict:
     """serve-check of a DFlash2 serve cell (certified: the engine log named on the server's stdout under the cell's own HOME, plus consumed proposals)."""
+    blocked = cid in BLOCKED_PROPOSAL_EVIDENCE
     argv = [PY, "tools/wildfire/dflash2_repr_check.py", "serve-check", "--stdout", f"{cell_dir(cid)}/bench.server.stdout", "--home", f"{cell_dir(cid)}/home", "--want", "stored",
-            "--proposals", f"{cell_dir(cid)}/proposals.jsonl", "--min-windows", "3", "--json", f"{RUN}/{cid}-repr/repr.json"]
+            "--proposals", f"{cell_dir(cid)}/proposals.jsonl", "--min-windows", "0" if blocked else "3", "--json", f"{RUN}/{cid}-repr/repr.json"]
+    proof = ("the proposal-log window count is recorded, not gated (BLOCKED_PROPOSAL_EVIDENCE: " + BLOCKED_PROPOSAL_EVIDENCE[cid] + ")") if blocked else "at least 3 natural dflash2 windows consumed by the verifier"
     return _cpu(f"{cid}-repr", argv, ["tools/wildfire/dflash2_repr_check.py"], [f"{RUN}/{cid}-repr/repr.json"],
-                [f"`dflash2_repr_check.py serve-check --want stored` exits 0: one load line under {cid}'s isolated HOME, requested=stored loaded=bf16, dispatch seen, at least 3 natural dflash2 windows consumed by the verifier"],
+                [f"`dflash2_repr_check.py serve-check --want stored` exits 0: one load line under {cid}'s isolated HOME, requested=stored loaded=bf16, dispatch seen; {proof}"],
                 "exit 0; a non-zero exit ends the plan")
 def _cpu(cid: str, argv: list[str], inputs: list[str], outputs: list[str], assertions: list[str], acceptance: str) -> dict:
     return {"id": cid, "feat": "PHOENIX-STAGE1", "kind": "cpu-check", "engine_key": ENGINE_KEY, "mode": "cpu", "argv": argv, "inputs": sorted(set(inputs + [VALIDATOR, "results/phoenix/ignition/stage1-plan.json"])),
