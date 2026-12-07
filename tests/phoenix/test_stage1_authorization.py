@@ -10,6 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools" / "phoenix"))
 import gen_stage1_authorization as ga  # noqa: E402
 import stage1_certify_adapter as ad  # noqa: E402
+import stage1_engine_grammar as eg  # noqa: E402
 FAKE_RUNNER = '''
 import pathlib, stat
 class Sandbox:
@@ -109,7 +110,7 @@ def test_unsupported_generate_mode_is_classified_not_passed(tmp_path):
     repo, src = fake_repo(tmp_path, GOOD)
     # the real stub's refusal is exit 2 plus its marker text; emulate it with the fake engine via a command that prints the marker
     cmds = [{"id": "g", "kind": "engine", "argv": ["/bin/sh", "-c", "echo 'error: the stub engine implements only serve (generate mode is a GPU-only contract)' >&2; exit 2"], "env": {}}]
-    res = ad.certify(repo, cmds, src)
+    res = ad.certify(repo, cmds, src, grammar=None)  # no independent engine grammar: the old classification (the stub's refusal = unsupported)
     assert res["status"] == "NO SUPPORTED COMMANDS" and res["unsupported"] == ["g"] and res["supported_total"] == 0 and not res["all_passed"]
     assert res["results"][0]["supported"] is False
 def test_generated_commands_follow_the_plan():
@@ -165,3 +166,36 @@ def test_committed_package_matches_its_document():
     assert hashlib.sha256(ga.canonical(body)).hexdigest() == m["manifest_sha256"]
     assert m["status"] in ("FROZEN", "NOT FROZEN") and (m["status"] == "FROZEN") == (m["blocker"] is None)
     assert m["certification"]["certified"] or m["status"] == "NOT FROZEN"
+
+def _real_grammar():
+    g, texts, why = eg.load()
+    if g is None:
+        pytest.skip("pinned upstream source not on this machine: " + "; ".join(why))
+    return g, texts
+def test_every_generated_command_is_accepted_by_the_pinned_engine_grammar():
+    g, texts = _real_grammar()
+    assert eg.UPSTREAM_COMMIT == "a8c99e072946458da9744423202cb2d3795cefa9"
+    cmds = ga.build_commands(ga.load_plan(ROOT))
+    assert len(cmds) == 31
+    bad = {c["id"]: p for c in cmds if (p := eg.validate(eg.bind_inputs(c["argv"][1:]), g, texts))}
+    assert not bad
+def test_engine_grammar_rejects_unknown_flags_missing_and_bad_values():
+    g, texts = _real_grammar()
+    assert g["--greedy"]["value"] is False and g["--max-new"]["value"] and g["--drafter"]["value"] and g["--spec"]["value"]
+    assert eg.validate(["--bogus"], g, texts) == ["unknown flag --bogus"]
+    assert any("needs a value" in w for w in eg.validate(["--max-new"], g, texts))
+    assert any("integer" in w for w in eg.validate(["--spec", "x"], g, texts))
+    assert any("refused" in w for w in eg.validate(["--drafter", "foo"], g, texts))
+    assert any("needs a value, got flag" in w for w in eg.validate(["--gpu", "--greedy"], g, texts))
+def test_real_certified_stub_runs_good_commands_and_fails_a_bad_flag():
+    _real_grammar()
+    repo = ad.default_repo()
+    if not repo or not ad.source_state(repo)[0]:
+        pytest.skip("main repository with the pinned FLIGHTCHECK commit not on this machine")
+    good = [c for c in ga.build_commands(ga.load_plan(ROOT)) if c["id"] in ("S1-01", "S1-02")]
+    bad = {**good[0], "id": "bad", "argv": good[0]["argv"] + ["--bogus"]}
+    res = ad.certify(repo, good + [bad])
+    by = {r["id"]: r for r in res["results"]}
+    assert by["S1-01"]["ok"] and by["S1-02"]["ok"] and by["S1-01"]["direct_returncode"] == 2 and by["S1-01"]["serve_projection"]["healthy"]
+    assert not by["bad"]["ok"] and by["bad"]["supported"] and by["bad"]["grammar_problems"] == ["unknown flag --bogus"]
+    assert res["status"] == "STUB FAILED" and res["reasons"] == ["bad"] and "--greedy" in by["S1-01"]["generate_only_flags"]

@@ -10,10 +10,10 @@
 - campaign.py controller sha256: `d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5`
 - Stage 1 plan sha256: `bf44ad557ecb0aad82352b13b9acc1d9079a1a2f3ff18d4baa9ba1e0597a4f60`
 - Stage 1 plan file sha256: `c4fb233c5e65f820a7f8dac46b485e41e86240d3312932cd8b6d2efdcabfe4fa`
-- B6 identity sha256 (`b6-windows.json`, canonical JSON without this field): `c5ccb29bb4d3fe0ed82a00f6e315c4e8e1f3098db8b93430380e9bd2d2eccecc`
-- Stage 1 authorization manifest sha256 (`stage1-authorization-manifest.json`): `1dfc0ee2446bf155ca2146e20c9d130e0072569fb0e35598218352f26d24a991`
+- B6 identity sha256 (`b6-windows.json`, canonical JSON without this field): `4756cd946bdde65dbc12063589f1343a0945b8a242a6c8d139f49a71e693baf1`
+- Stage 1 authorization manifest sha256 (`stage1-authorization-manifest.json`): `5145b8e7d470eaf5da3526de1796f413355c5532a9f8928dc49c832a92c65c18`
 - Upstream baseline: `a8c99e072946458da9744423202cb2d3795cefa9`; fallback `7e84cb3512cb79fd0ea613a5f9fc2bedef914dae`; v0.7.1 or newer is not adopted.
-- Local commit: `712ac769f6e81ae6431f30d461fd27568800a744` on branch `phoenix` (the parent of the commit that stores this package).
+- Local commit: `5fb1521d6a7728e114f9919895eef4f7f24f51ba` on branch `phoenix` (the parent of the commit that stores this package).
 
 ### Engines and packs (never modified)
 

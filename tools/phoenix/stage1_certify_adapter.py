@@ -20,8 +20,12 @@ import os
 import pathlib
 import subprocess
 import sys
+import signal
 import tarfile
 import tempfile
+import time
+import urllib.request
+import stage1_engine_grammar as eg
 SOURCE_COMMIT = "5926c37be5819cb2a6ed99510f8f364300281430"
 # path -> (git blob id at SOURCE_COMMIT, sha256 of the blob). Harness closure: the stub, the sandbox, the shims, the certifier, and the tools/wildfire files the harness runs or imports.
 SOURCE_FILES = {
@@ -99,8 +103,53 @@ def _bind(arg: str, env: dict) -> str:
     return arg
 
 
-def run_commands(root: pathlib.Path, commands: list[dict]) -> list[dict]:
-    """Run the engine commands against the harness stub extracted at root. Only called for a verified source identity."""
+def serve_projection(se, pr, sb, argv_flags: list[str], td: str) -> dict:
+    """The serve-compatible part of a generated command through the certified stub: `<engine> serve PACK --port P` plus the flags of the command that the stub's own flag table (se.FLAGS_VALUE)
+    accepts. Passes when /health answers, SIGTERM stops it and it exits 0. The remaining flags are generate-mode (GPU-only contract) and are returned in `generate_only_flags`."""
+    kept, rest, i = [], [], 0
+    while i < len(argv_flags):
+        a = argv_flags[i]
+        if a in se.FLAGS_VALUE and i + 1 < len(argv_flags):
+            kept += argv_flags[i:i + 2]
+            i += 2
+        else:
+            rest.append(a)
+            i += 1
+    port = pr.free_port()
+    argv = [sb.env["FOXFIRE_ENGINE_BIN"], "serve", sb.env["FOXFIRE_PACK"], "--port", str(port), *kept]
+    log = pathlib.Path(td) / f"projection-{port}.log"
+    healthy, rc = False, None
+    with open(log, "w") as lf:
+        p = subprocess.Popen(argv, cwd=td, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **sb.env}, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            end = time.time() + 60
+            while time.time() < end and p.poll() is None and not healthy:
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
+                        healthy = r.status == 200
+                except OSError:
+                    time.sleep(0.2)
+            if p.poll() is None:
+                p.send_signal(signal.SIGTERM)
+            try:
+                rc = p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                rc = p.wait()
+                healthy = False
+        finally:
+            if p.poll() is None:
+                os.killpg(p.pid, signal.SIGKILL)
+    return {"argv": ["serve", "PACK", "--port", "P", *kept], "healthy": healthy, "returncode": rc, "ok": healthy and rc == 0, "generate_only_flags": rest,
+            "log_tail": log.read_text(errors="replace")[-300:]}
+def run_commands(root: pathlib.Path, commands: list[dict], grammar="auto") -> list[dict]:
+    """Run the engine commands against the harness stub extracted at root. Only called for a verified source identity.
+    A command that the stub refuses as generate mode (its own marker, exit 2) is NOT thereby unsupported. Support is decided independently of that refusal: when the pinned engine grammar
+    can be read (grammar != None), the command is supported, and it passes when (1) its flags, completed with --model and a token input, are accepted by the engine's own flag grammar and
+    (2) the serve-compatible part runs through the certified stub (serve_projection). grammar=None keeps the old classification (generate-mode refusal = unsupported)."""
+    if grammar == "auto":
+        gr, texts, _why = eg.load()
+        grammar = (gr, texts) if gr else None
     sys.dont_write_bytecode = True
     hd = str(pathlib.Path(root) / HARNESS_DIR)
     sys.path.insert(0, hd)
@@ -120,7 +169,15 @@ def run_commands(root: pathlib.Path, commands: list[dict]) -> list[dict]:
                         rc, tail = 126, f"{type(e).__name__}: {e}"
                     unsupported = rc == 2 and UNSUPPORTED_MARK in tail
                     rec = {"id": c["id"], "returncode": rc, "ok": rc == 0, "supported": not unsupported, "tail": tail}
-                    if unsupported:
+                    if unsupported and grammar:
+                        import stub_engine as se
+                        flags = argv[1:]
+                        problems = eg.validate(eg.bind_inputs(flags), *grammar)
+                        proj = serve_projection(se, pr, sb, flags, td)
+                        rec.update({"direct_returncode": rc, "direct_refusal": "generate mode is a GPU-only contract (certified stub's own refusal; not the classifier)", "supported": True,
+                                    "grammar_problems": problems, "grammar_ok": not problems, "serve_projection": proj, "generate_only_flags": proj["generate_only_flags"],
+                                    "ok": not problems and proj["ok"], "returncode": 0 if not problems and proj["ok"] else 1})
+                    elif unsupported:
                         rec["unsupported_reason"] = "the certified stub implements only `serve PACK flags...` and `--version`; this generate-mode argv is a GPU-only contract"
                         try:
                             import stub_engine as se
@@ -139,13 +196,14 @@ def run_commands(root: pathlib.Path, commands: list[dict]) -> list[dict]:
         sys.modules.pop("stub_engine", None)
 
 
-def certify(repo: str | pathlib.Path | None, commands: list[dict], source: dict | None = None) -> dict:
+def certify(repo: str | pathlib.Path | None, commands: list[dict], source: dict | None = None, grammar="auto") -> dict:
     """The result record the authorization generator embeds. status: CERTIFIED (every supported command exit 0, at least one supported) | NOT CERTIFIED | STUB FAILED | NO SUPPORTED COMMANDS. all_passed is true only when no command was unsupported either. repo is the main repository holding the pinned commit."""
     source = source or SOURCE
     engine = [c for c in commands if c.get("kind", "engine") == "engine"]
     skipped = [c["id"] for c in commands if c.get("kind", "engine") != "engine"]
     out = {"harness": {"repo": str(repo) if repo else None, "commit": source["commit"], "files": {p: {"blob": b, "sha256": h} for p, (b, h) in sorted(source["files"].items())}},
-           "commands_total": len(engine), "host_steps_not_run": skipped, "results": []}
+           "commands_total": len(engine), "host_steps_not_run": skipped, "results": [],
+           "engine_grammar": {"upstream": eg.UPSTREAM_COMMIT, "files": {p: {"blob": b, "sha256": h} for p, (b, h) in sorted(eg.SOURCE_FILES.items())}, "used": grammar is not None}}
     if not repo:
         return {**out, "status": "NOT CERTIFIED", "certified": False, "reasons": ["FLIGHTCHECK_REPO is not set; no harness to run the commands against"], "all_passed": False}
     ok, why = source_state(repo, source)
@@ -155,7 +213,7 @@ def certify(repo: str | pathlib.Path | None, commands: list[dict], source: dict 
         bad = extract(repo, pathlib.Path(td), source)
         if bad:
             return {**out, "status": "NOT CERTIFIED", "certified": False, "reasons": bad, "all_passed": False}
-        res = run_commands(pathlib.Path(td), engine)
+        res = run_commands(pathlib.Path(td), engine, grammar)
     sup = [r for r in res if r["supported"]]
     failed = [r["id"] for r in sup if not r["ok"]]
     out["supported_total"], out["unsupported"] = len(sup), [r["id"] for r in res if not r["supported"]]

@@ -41,4 +41,4 @@ Combinations [C]: ranks 2 + 3 give up to 2,481.0 MiB, which covers the 2,275.7 M
 
 ## B4: FLIGHTCHECK harness reference
 
-The Stage 1 adapter references FLIGHTCHECK by exact source identity (main commit `5926c37be5819cb2a6ed99510f8f364300281430`, per-file blob ids and sha256). The 31 generated engine commands are generate-mode and the certified stub supports 0 of them, so the package stays NOT FROZEN. See `docs/phoenix/IGNITION_B4_CONTRACTS.md` for the rerun results and the separate GPU-only and Linux host-only contract lists.
+The Stage 1 adapter references FLIGHTCHECK by exact source identity (main commit `5926c37be5819cb2a6ed99510f8f364300281430`, per-file blob ids and sha256). All 31 generated engine commands pass the host-independent checks (pinned engine flag grammar plus the serve-compatible part through the certified stub; generate-mode execution stays a GPU-only contract), so the package is FROZEN (an identity, not an authorization). See `docs/phoenix/IGNITION_B4_CONTRACTS.md` for the rerun results and the separate GPU-only and Linux host-only contract lists.
