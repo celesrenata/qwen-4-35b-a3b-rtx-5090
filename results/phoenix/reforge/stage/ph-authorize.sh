@@ -9,16 +9,16 @@ ON_FAIL="nothing recorded"
 fail() { echo "ph: $*; $ON_FAIL"; exit 1; }
 G=${1:?usage: ph-authorize.sh <group s1> <window> "<owner name>" "<note>"}; W=${2:?window}; name=${3:?owner name}; note=${4:?note}
 case "$G" in
-  s1) MANIFEST_SHA=362374b690ceaafb6dca5524bf4f0778bc5f029803413defc2a4da0eafd90c9a; NW=3;;
+  s1) MANIFEST_SHA=81e47bb769cfe7806779926ee17d00500d0e22678828276c1500da44aa154ef5; NW=3;;
   *) fail "unknown group '$G'";;
 esac
 case "$W" in ''|*[!0-9]*) fail "window must be an integer";; esac
 [ "$W" -ge 1 ] && [ "$W" -le "$NW" ] || fail "group $G has windows 1..$NW"
 M=/var/lib/foxfire/stage/ph-host-frozen-plans.json
-R=/var/lib/foxfire/phoenix/reforge-v4/tree
+R=/var/lib/foxfire/phoenix/reforge-v5/tree
 LEDGER=/var/lib/foxfire/repo/docs/QUANTIZATION_EXECUTION_LEDGER.md   # authoritative ledger (vllm:vllm 0640); the PHOENIX tree's own copy is never used
-ARCHIVE_SHA=2ee64718747b9b42583b70509b45a4d0d42f5483cb307bb81ad4e640f419decd
-TREE_SHA=b92180274248c330944ff800936febfbc1e0e7075a77956dad3f799980e15c0c
+ARCHIVE_SHA=6a09a215c74b05f467bf91d041f0f613c6ef5619a5fde3243fa6ec88c5bf7d6b
+TREE_SHA=ff7431527eadaa9837022775271ba6b9c077ff2c91fb5151f3cd8ee3b3c64e57
 VERIFIER_SHA=c9f9531b123a4b5f3c26396fd88f113e1212f2d9f16ac679e2029d972a22e1d9
 EVIDENCE_SHA=374c02272aed9e6eb0add75c519b99534574ad157f23c6e3436b495c095602a9
 ARM_RECORD=/var/lib/foxfire/stage/ph-$G-arm-record-w${W}.json
