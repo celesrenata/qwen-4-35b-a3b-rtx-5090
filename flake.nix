@@ -137,6 +137,15 @@ engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = up07G1Series; withTests = true; pname = "basalt-qwen4-up07-r0d-g1-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
         extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
       };
+      # PHOENIX UP07-BATCH-A (compile-only): series.up07-r0d plus patch 0031 (upstream PR #1554, rotated 4-bit K/V batch windows), isolated; never stacked with #1494 or with G1's #1445 (0030).
+      # The series is series.up07-r0d with the batch patch last, as series.up07-r0d-g1 has it, so BA and G1 differ in that one patch only. New outputs only.
+      upBatchASeries = seriesPatches ./patches/basalt/series.up07-batch-a;
+      engineUp07BatchA = mk { src = upstreamSrc07; patches = upBatchASeries; pname = "basalt-qwen4-up07-batch-a"; version = "0.7.0"; jobs = fastJobs; };
+      engineUp07BatchA135 = mk { cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc07; patches = upBatchASeries; pname = "basalt-qwen4-up07-batch-a-cuda135"; version = "0.7.0"; jobs = fastJobs; };
+      engineUp07BatchACpuTests = mk {
+        src = upstreamSrc07; patches = upBatchASeries; withTests = true; pname = "basalt-qwen4-up07-batch-a-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
+        extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
+      };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -181,6 +190,9 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-r0d-cuda135-cpu-tests = engineUp07R0d135CpuTests;
         basalt-up07-r0d-g1 = engineUp07R0dG1;
         basalt-up07-r0d-g1-cpu-tests = engineUp07R0dG1CpuTests;
+        basalt-up07-batch-a = engineUp07BatchA;
+        basalt-up07-batch-a-cuda135 = engineUp07BatchA135;
+        basalt-up07-batch-a-cpu-tests = engineUp07BatchACpuTests;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
           pname = "fp4-microbench"; version = "1";
