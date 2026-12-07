@@ -30,8 +30,17 @@ def test_generator_check_passes(mod, args):
     assert mod.main(args + ["--check"]) == 0
 
 
-def test_freeze_generator_check_passes():
-    assert fcc.main(["--check"]) == 0
+HISTORY_COMMIT = "58c8b84"          # main at the start of ASCENSION Part E: the FLIGHTCHECK v2 frozen files as executed (A3, C, E-A, B1) are history from here on
+def _blob(path: str) -> bytes:
+    import subprocess
+    return subprocess.run(["git", "-C", str(ROOT), "show", f"{HISTORY_COMMIT}:{path}"], check=True, capture_output=True).stdout
+def test_freeze_generator_outputs_are_history_and_the_v2_ea_plan_no_longer_passes_preflight():
+    """ASCENSION E2: the v2 outputs are not regenerated (four of the five plans ran under them); rebuilding them now stops at the repaired preflight, which refuses the E-A q/lat cells' 64.8K prompts."""
+    for rel in ["results/wildfire/wildfire2/flightcheck/identities-v2.json"] + [f"results/wildfire/wildfire2/flightcheck/frozen/{g}-frozen-plans.json" for g in ("a3", "c", "ea", "b1", "d1a")]:
+        assert (ROOT / rel).read_bytes() == _blob(rel), f"{rel} was rewritten: FLIGHTCHECK v2 identities are history"
+    import cli_conformance as cc
+    with pytest.raises(cc.ConformanceError, match=r"wf2e-lat-c256-upgl: rt-32k-d25: over context: 64781 prompt tokens"):
+        fcc.build()
 
 
 def test_d_generator_revision_is_reset_after_the_freeze_generator_ran():
@@ -205,10 +214,16 @@ def test_identities_order_windows_and_conditions():
 
 
 def test_identities_bound_inputs_are_the_files_of_this_tree_and_change_detection_works():
+    """The v2 bound inputs are the files of the history commit; a file changed since then marks the plan stale in the ASCENSION identities (identities-v3.json `flightcheck_v2_plans`)."""
+    v3 = json.loads((ROOT / "results/wildfire/wildfire2/flightcheck/ascension/identities-v3.json").read_text())["flightcheck_v2_plans"]
     for pid, p in IDENT["plans"].items():
         assert p["bound_inputs"], pid
+        changed = []
         for path, sha in p["bound_inputs"].items():
-            assert hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == sha, f"{pid}: {path} changed since the plans were generated: regenerate and re-freeze"
+            assert hashlib.sha256(_blob(path)).hexdigest() == sha, f"{pid}: {path} differs from the history commit's file"
+            if not (ROOT / path).is_file() or hashlib.sha256((ROOT / path).read_bytes()).hexdigest() != sha:
+                changed.append(path)
+        assert v3[pid]["changed_inputs"] == sorted(changed) and (v3[pid]["status"] != "inputs_unchanged") == bool(changed), pid
     d1 = IDENT["plans"]["wf2-d1-dflash2-bf16-v2"]["bound_inputs"]
     assert "results/wildfire/wildfire2/numerical-bf16.json" in d1 and "tools/wildfire/wildfire2_gates.py" in d1 and "tools/wildfire/dflash2_reconcile.py" in d1
     c = IDENT["plans"]["wf2-c-proposal-reconcile-v2"]["bound_inputs"]

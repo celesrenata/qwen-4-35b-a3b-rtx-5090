@@ -241,3 +241,38 @@ def test_v2_sentence_counts_are_the_fit_with_the_authoritative_encoder():
     for tid, toks, depth, seed, sentences in te.RETRIEVAL_SPECS_V2:
         n, tok = te.fit_sentences(enc.count, tid, toks, depth, seed)
         assert n == sentences and tok == sub["prompt_tokens"][tid] and tok + 64 + 8 <= toks
+# ---- ASCENSION E2: task_eval run must run the tasks it is given and fail a cell whose requests were refused ---------------------------------------------------
+def _status_server(status):
+    import threading
+    import http.server
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            out = json.dumps({"error": "over context"} if status != 200 else {"choices": [{"message": {"content": "x"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5}}).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+def test_run_sends_the_v3_128k_tasks_it_is_given_instead_of_dropping_them(tmp_path):
+    srv = _status_server(200)
+    try:
+        rep = te.run(f"http://127.0.0.1:{srv.server_address[1]}", tmp_path, ["rt-128k-d25-v3", "rt-128k-d75-v3"], concurrent=0)
+    finally:
+        srv.shutdown()
+    assert sorted(rep["requests"]) == ["rt-128k-d25-v3", "rt-128k-d75-v3"]
+def test_run_refuses_an_unknown_task_id(tmp_path):
+    with pytest.raises(ValueError, match="unknown task"):
+        te.run("http://127.0.0.1:9", tmp_path, ["rt-32k-d25-v9"], concurrent=0)
+def test_the_run_command_exits_nonzero_when_a_request_is_refused(tmp_path):
+    srv = _status_server(400)
+    try:
+        rc = te.main(["run", "--base-url", f"http://127.0.0.1:{srv.server_address[1]}", "--out", str(tmp_path / "o"), "--tasks", "rt-32k-d25"])
+    finally:
+        srv.shutdown()
+    rep = json.loads((tmp_path / "o" / "report.json").read_text())
+    assert rep["requests"]["rt-32k-d25"]["status"] == 400 and rc == 1 and rep["refused_requests"] == ["rt-32k-d25"]

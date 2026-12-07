@@ -23,7 +23,9 @@ RUNROOT_VAR = "${FOXFIRE_RUN_ROOT}"
 ENGINE_LOG_RE = re.compile(r"^\[server\] engine log: (\S+)", re.M)
 # The executed plan id of a stage: the id of the spec whose harness steps write <run root>/<plan id>/<cell>.stdout. One table, read by the generators and by the validators.
 STAGE_PLAN_ID = {"v1": {"E-A": "wf2-e1a-prefill-32k-v1", "E-B": "wf2-e1b-prefill-128k-v1", "E-C": "wf2-e1c-prefill-dispatch-quality-v1", "E2": "wf2-e2-prefill-toolchain-v1"},
-                 "v2": {"E-A": "wf2-e1a-prefill-32k-v2", "E-B": "wf2-e1b-prefill-128k-v2", "E-C": "wf2-e1c-prefill-dispatch-quality-v2", "E2": "wf2-e2-prefill-toolchain-v2"}}
+                 "v2": {"E-A": "wf2-e1a-prefill-32k-v2", "E-B": "wf2-e1b-prefill-128k-v2", "E-C": "wf2-e1c-prefill-dispatch-quality-v2", "E2": "wf2-e2-prefill-toolchain-v2"},
+                 # ASCENSION E2: the corrected 32K arm (quality and latency cells only) and the separate 128K arm; E-C and E2 are not regenerated in v3
+                 "v3": {"E-A": "wf2-e1a-prefill-32k-v3", "E-B": "wf2-e1b-prefill-128k-v3"}}
 
 
 class ContextError(ValueError):

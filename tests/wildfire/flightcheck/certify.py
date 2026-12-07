@@ -38,12 +38,12 @@ def sandbox(tmp: pathlib.Path, gate: str, **extra) -> "pr.Sandbox":
     if cfg:
         sb.write_engine_config(**cfg)
     return sb
-def spec_sha(gate: str) -> str:
-    spec, _ = pr.generated(gate, "flightcheck")
+def spec_sha(gate: str, revision: str = "flightcheck") -> str:
+    spec, _ = pr.generated(gate, revision)
     return cp.spec_canonical_sha256(yaml.safe_load(yaml.safe_dump(spec, sort_keys=False, width=200)))
-def substitution_diff(sb: "pr.Sandbox", gate: str) -> dict:
+def substitution_diff(sb: "pr.Sandbox", gate: str, revision: str = "flightcheck") -> dict:
     """What the sandbox changed in the generated plan, by class (everything else in every step is byte for byte the generator's output)."""
-    spec, _ = pr.generated(gate, "flightcheck")
+    spec, _ = pr.generated(gate, revision)
     sub = pr._subst(sb, spec, None)
     cnt: dict = {}
     def bump(k):
@@ -74,17 +74,17 @@ def output_paths(spec: dict, rr: "pr.RunResult") -> list[str]:
             if t in ("--json", "--out", "--report") and isinstance(a[i + 1], str) and a[i + 1].startswith("${FOXFIRE_RUN_ROOT}/"):
                 outs.append(a[i + 1].replace("${FOXFIRE_RUN_ROOT}", str(rr.run_root)))
     return sorted(set(outs))
-def positive(sb: "pr.Sandbox", gate: str, steps: list[str] | None = None) -> dict:
-    spec, _rec = pr.generated(gate, "flightcheck")
+def positive(sb: "pr.Sandbox", gate: str, steps: list[str] | None = None, revision: str = "flightcheck") -> dict:
+    spec, _rec = pr.generated(gate, revision)
     t0 = time.monotonic()
-    rr = pr.run(sb, gate, steps, "flightcheck")
+    rr = pr.run(sb, gate, steps, revision)
     wanted = [c["id"] for c in spec["commands"] if steps is None or c["id"] in steps or c["id"].startswith("version_")]
     outs = output_paths(spec, rr) if steps is None else []
-    rec = {"gate": gate, "plan_id": spec["id"], "spec_sha256": spec_sha(gate), "steps_in_spec": len(spec["commands"]), "steps_run": len(rr.commands), "complete_graph": steps is None and set(wanted) <= set(rr.commands),
+    rec = {"gate": gate, "plan_id": spec["id"], "spec_sha256": spec_sha(gate, revision), "steps_in_spec": len(spec["commands"]), "steps_run": len(rr.commands), "complete_graph": steps is None and set(wanted) <= set(rr.commands),
            "step_exit_codes": {s: c["returncode"] for s, c in rr.commands.items()}, "all_steps_zero": bool(rr.commands) and all(c["returncode"] == 0 for c in rr.commands.values()),
            "controller_exit": rr.code, "status": rr.plan.get("status"), "reason": rr.plan.get("reason"), "missing_evidence": rr.plan.get("missing"), "release": rr.plan.get("release"),
            "controller_duration_s": rr.plan.get("duration_s"), "wall_s": round(time.monotonic() - t0, 1), "evidence_outputs_named": len(outs), "evidence_outputs_missing": [o for o in outs if not pathlib.Path(o).exists()],
-           "substitutions": substitution_diff(sb, gate), "processes_left": [r[3][:120] for r in sb.processes()], "production_calls": sb.prod_calls()}
+           "substitutions": substitution_diff(sb, gate, revision), "processes_left": [r[3][:120] for r in sb.processes()], "production_calls": sb.prod_calls()}
     rec["ok"] = bool(rec["complete_graph"] and rec["all_steps_zero"] and rec["status"] == "evidence_complete" and not rec["missing_evidence"] and not rec["evidence_outputs_missing"]
                      and (rec["release"] or {}).get("ok") and not rec["processes_left"] and not rec["production_calls"])
     rec["_rr"] = rr

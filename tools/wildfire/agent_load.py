@@ -124,6 +124,9 @@ def done_gate(recs: list[dict], done: list[dict], server_expected: bool, stdout_
     m = match_done(recs, done)
     missing = [r["key"] for r in ok if r["key"] not in m]
     why = []
+    if stdout_text is not None:
+        import log_attribution as la                       # process identity and cut lines (ASCENSION E3): a restarted server, concatenated logs or a cut done line fail closed
+        why += la.log_findings(stdout_text)
     if not done:
         why.append("the server printed no `[server] sN done` line for any request")
     elif missing:

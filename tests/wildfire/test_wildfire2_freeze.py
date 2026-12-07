@@ -29,9 +29,15 @@ def test_committed_outputs_match_the_generator():
         if r.returncode:
             pytest.skip(f"commit {EXECUTED_AT} not available")
         assert (FROZEN / name).read_bytes() == r.stdout, f"{name} was rewritten after WILDFIRE II executed it"
-    outs = gw.render(write=False)
-    stale = sorted(p.name for p, t in outs.items() if p.read_text() != t)
-    assert stale == sorted([f"{g}-frozen-plans.json" for g in GROUPS] + ["identities.json"]), stale
+    for g in GROUPS:
+        if g == "e":
+            # ASCENSION E2: the repaired preflight resolves the task_eval cells' requests and refuses group E's v1 q/lat cells (the 64.8K-token rt-32k prompts at 40,960)
+            import cli_conformance as cc
+            with pytest.raises(cc.ConformanceError, match=r"rt-32k-d25: over context: 64781 prompt tokens"):
+                gw.make_group(g, write=False)
+            continue
+        text = json.dumps(gw.make_group(g, write=False), indent=1, sort_keys=True) + "\n"
+        assert (FROZEN / f"{g}-frozen-plans.json").read_text() != text, f"group {g}: regenerated identically although its bound inputs changed"
 def test_identities_bind_every_manifest_by_sha256(manifests):
     ident = json.loads((FROZEN / "identities.json").read_text())
     assert set(ident["groups"]) == set(GROUPS)

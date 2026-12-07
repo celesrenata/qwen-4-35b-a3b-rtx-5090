@@ -63,9 +63,16 @@ def test_c_whole_graph_finishes_with_a_proceed_verdict_that_names_the_plan(sb_fo
     assert list(rec["step_exit_codes"])[-1] == "wf2c-verdict"
 
 
-def test_ea_five_chunk_graph_finishes_each_step_resolves_its_cell_and_nothing_is_promoted(sb_for):
+def test_ea_v2_graph_runs_its_bench_cells_and_now_fails_at_the_first_quality_cell(sb_for):
+    """ASCENSION E2: the stub applies the server's admission check, so the v2 graph fails where the GPU run did: the q cell's 64.8K-token rt-32k prompts get HTTP 400 at 40,960 and
+    task_eval exits 1 (FLIGHTCHECK certified this graph only because the stub answered them). The 32K bench cells before it still finish and resolve their own cells; the corrected plan is E-A3."""
     rec = ce.positive(sb_for("E-A"), "E-A")
-    assert_positive(rec)
+    codes = rec["step_exit_codes"]
+    first_bad = [s for s, c in codes.items() if c]
+    assert first_bad == ["wf2e-q-c256-upgl"] and rec["status"] != "evidence_complete", codes
+    assert all(codes[f"wf2e-32k-c{c}-{x}"] == 0 for c in (256, 1024, 2048, 4096, 8192) for x in ("upgl", "upgl-vram", "sum"))
+    rep = json.loads(rec["_rr"].path("wf2e-q-c256-upgl", "report.json").read_text())
+    assert rep["refused_requests"] == ["rt-32k-d25", "rt-32k-d75"] and rep["requests"]["rt-8k-d25"]["status"] == 200
     a = ce.ea_analysis(rec["_rr"])
     assert a["ok"] and [c["chunk"] for c in a["chunks"]] == [256, 1024, 2048, 4096, 8192] and a["select_exit"] == 5 and a["selected"] in (None, False)
     for n in ce.ea_wrong_context_negatives(rec["_rr"]):

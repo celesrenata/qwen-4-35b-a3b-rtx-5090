@@ -1,0 +1,28 @@
+# ASCENSION Part E regression tests: red (before the repair) then green (after). Commands: .venv/bin/python -m pytest -q -p no:cacheprovider <file>
+## E3 tests/wildfire/test_log_attribution.py (red: anchored parser, no log_attribution module)
+19 failed, 1 passed in 0.14s
+## E3 green
+22 passed in 0.30s
+## E2 tests/wildfire/test_preflight_task_cells.py (red: preflight ignored task_eval argv, no CONTEXT_HEADROOM, no v3 tasks)
+11 failed in 0.29s
+E       AssertionError: []
+E       assert False
+E        +  where False = any(<generator object test_the_frozen_ea_latency_cell_is_refused_for_its_64k_prompts.<locals>.<genexpr> at 0x10b2c7d30>)
+E       AssertionError: []
+## E2 green
+11 passed in 0.46s
+## E2 tests/wildfire/test_stub_context_admission.py (red: stub answered the 64.8K prompt with 200)
+2 failed in 3.67s
+E           AssertionError: (200, {'choices': [{'message': {'role': 'assistant', 'content': ''}, 'finish_reason': 'length'}], 'usage': {'prompt_tokens': 54218, 'completion_tokens': 64, 'prompt_tokens_
+E           assert 200 == 400
+## E2 green
+2 passed in 3.61s
+## E2 tests/wildfire/test_task_eval.py (red: v3 tasks dropped, unknown id accepted, rc 0 on HTTP 400)
+3 failed, 37 passed in 3.56s
+## E2 green
+40 passed in 3.54s
+## E1 tests/wildfire/test_d1_staging.py (red: no stage_d1, precondition without provenance)
+12 failed in 0.30s
+## E1 green
+12 passed in 0.08s
+## Campaign Q rehearsal (tests/wildfire/test_campaign_q.py::test_rehearsal_runs_the_reserve_plans...): passed falsely before (every task_eval request got 404 from tests/wildfire/stub_server.py, task_eval exited 0); red after the task_eval exit-code repair (run_checks run 1: q-05b-prefill-quality-v2 failed); green after stub_server.py answers /v1/chat/completions: 20 passed
