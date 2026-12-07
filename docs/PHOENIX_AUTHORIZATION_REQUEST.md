@@ -8,18 +8,18 @@
 
 - FLIGHTCHECK harness commit: `5926c37be5819cb2a6ed99510f8f364300281430`
 - campaign.py controller sha256: `d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe02f5`
-- Stage 1 plan sha256: `bf44ad557ecb0aad82352b13b9acc1d9079a1a2f3ff18d4baa9ba1e0597a4f60`
-- Stage 1 plan file sha256: `c4fb233c5e65f820a7f8dac46b485e41e86240d3312932cd8b6d2efdcabfe4fa`
-- B6 identity sha256 (`b6-windows.json`, canonical JSON without this field): `cb20ab363d327e30755759a9af38e2d0992351fd94e90af2348dc504625eef35`
-- Stage 1 authorization manifest sha256 (`stage1-authorization-manifest.json`): `5145b8e7d470eaf5da3526de1796f413355c5532a9f8928dc49c832a92c65c18`
+- Stage 1 plan sha256: `9c08b9efb708dd4d26ab468cdaa2abed21be84fddacf779bdec7c04954846dad`
+- Stage 1 plan file sha256: `dd778890b39b3568b522a84b77dbaee24f0149b30695e5bdc77a38f5902a6ff6`
+- B6 identity sha256 (`b6-windows.json`, canonical JSON without this field): `3365a079de3a723d4f88e33b65fac5c40956bc018bf4115a73d2fbb69204fab5`
+- Stage 1 authorization manifest sha256 (`stage1-authorization-manifest.json`): `ceaafcd26896207e5df1901538155cd3b89507e242fdf4b72877055a2bdcfead`
 - Upstream baseline: `a8c99e072946458da9744423202cb2d3795cefa9`; fallback `7e84cb3512cb79fd0ea613a5f9fc2bedef914dae`; v0.7.1 or newer is not adopted.
-- Local commit: `09c3739b60a1675af497b069ca841f02eedfc232` on branch `phoenix` (the parent of the commit that stores this package).
+- Local commit: `a069e6fb81dcb809ebdcf640a7c3ce44813bd5a3` on branch `phoenix` (the parent of the commit that stores this package).
 
 ### Engines and packs (never modified)
 
 | id | store path or file | SHA-256 |
 |---|---|---|
-| U7-cuda133 | `/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0` | `286945e044724e9868a537b9a112d70055af922d057ca54212086d36ce799236` |
+| U7-cuda133 | `/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0` | `8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297` |
 | U7-cuda135 (not used in Stage 1) | `/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0` | `845175a0dc4127565301f1865fac479dd0a4c9f099f33738ef7e3b7a851b392b` |
 | R0 | `work/packs/qwen4-radixark-nvfp4-text.basalt` | `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa` |
 | R0D | `work/packs/qwen4-radixark-nvfp4-text-dflash2.basalt` | `7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141` |

@@ -24,7 +24,7 @@ ENGINE = {
     "series": "patches/basalt/series.up07-r0d",
     "flake_output": "basalt-up07-r0d",
     "store_path": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0",
-    "bin_sha256": "286945e044724e9868a537b9a112d70055af922d057ca54212086d36ce799236",
+    "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",  # B6 rebuild; the original 286945e044724e9868a537b9a112d70055af922d057ca54212086d36ce799236 no longer exists (docs/phoenix/B6_ENGINE_REBUILD_RECORD.md)
     "cuda": "13.3",
     "env_var": "FOXFIRE_ENGINE_BIN",
 }
