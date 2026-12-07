@@ -31,14 +31,14 @@ Common reference: baseline `jesdga95/basalt` `a8c99e072946458da9744423202cb2d379
 
 ```mermaid
 graph TD
-  CTRL["CTRL 53aa09a6 (production reference)"]
-  UP["UP bd262913"]
-  B["baseline B a8c99e07"]
+  CTRL["CTRL 53aa09a656f1d754ac9bdcc9ed01a174c100c1ac (production reference)"]
+  UP["UP bd2629131020bb88677af5a065a3d0046126d9ba"]
+  B["baseline B a8c99e072946458da9744423202cb2d3795cefa9"]
   U7["U7 UP07-R0D (built, 13.3)"]
   U7135["U7-135 (built, 13.5)"]
-  G1["G1 U7 + #1494 5d2eff8b"]
-  G2["G2 U7 + #1445 bb0270b3"]
-  G3["G3 U7 + #1554 12188917"]
+  G1["G1 U7 + #1494 5d2eff8b936f4ceb9051a7509d0b22416dcccdc9"]
+  G2["G2 U7 + #1445 bb0270b3072124695c035294e596919919582046"]
+  G3["G3 U7 + #1554 12188917f1fd661dd59e5cf9653580fc773e1998"]
   G4["G4 #1554 tail on #1494 (new work)"]
   D2["D2 DFlash2 runtime variant"]
   CH["CH prefill chunk default"]
@@ -50,7 +50,7 @@ graph TD
   X135["X135 CUDA 13.5 toggle"]
 
   CTRL -. "numerical reference data" .-> U7
-  UP -. "superseded; lacks 97c10413" .-> B
+  UP -. "superseded; lacks 97c10413a41a014a9163adab86623cc8c01d2a07" .-> B
   B --> U7
   PK0 --> U7
   U7 --> U7135
@@ -82,16 +82,16 @@ Solid arrows are "builds on / needs". Dotted arrows are comparisons or exclusion
 | relation | between | basis | tag |
 |---|---|---|---|
 | needs | U7 on B and on `series.up07-r0d` | built | [V] |
-| needs | G1, G2, G3 on U7 | all three merge-bases are older than B (`7e853f4c`, `a4c46abf`, `c4beef52`) and code applies or merges onto B | [V] |
+| needs | G1, G2, G3 on U7 | all three merge-bases are older than B (`7e853f4c6dae8096d9bdd88f7826e3b06215c943`, `a4c46abf8a0b1fc7850bba8bcd31e68de764b027`, `c4beef52cc8b6f3e45e8ce0faedee0588e83eaf2`) and code applies or merges onto B | [V] |
 | needs | patch 0010 (f6 scale search) on a kernel layout compatible with the PR | 0010 fails on B + #1494 (`kv_q4.cu` fwht256 refactor); applies on B + #1445 and B + #1554. 0010 is not in `series.up07-r0d` today (series is 0004, 0020 to 0023), so this matters only if 0010 is re-adopted | [V] |
 | needs | D2 on `dflash2_repr_check.py` `requested=stored` rule | open item from FEAT-001: without it the R0D load check cannot pass on U7 | [V] |
-| needs | D2 diagnostics on replacements for 0016 and 0019 | the draft-keep rule they log was replaced upstream (`a6052564`, `c30aefe1`, `70a26c27`); no replacement exists | [V] |
+| needs | D2 diagnostics on replacements for 0016 and 0019 | the draft-keep rule they log was replaced upstream (`a6052564e7bd0a3009f4dc7c54655f2f619f0959`, `c30aefe1ddb8fddad07b7cdb720722ce20cf4627`, `70a26c2707da2c87fbca5c5f47f8410f71fd6566`); no replacement exists | [V] |
 | mutually exclusive | G1, G2, G3 pairwise | pairwise merges conflict in `kv_batch.hpp`, `batch_sessions.cpp`, `record_qsa.cpp` and tests; #1494 against #1554 also in `fwht256.cuh` (add/add) and `qsa_dec_attn*` | [V, FEAT-002] |
 | same idea, three implementations | admission of rotated 4-bit slots into batch windows | one claim, counted once; the three speedups are not additive | [V] |
 | unique to one | NVFP4 v3 prompt kernel: #1494. In-merge inverse Hadamard: #1554. Separate Q4 segment launcher: #1445 | `NVFP4_BATCHING_PR_COMPARISON.md` section 2 | [V] |
 | touches single-agent path | G3 (#1554) changes the solo and MTP merge | the 312.7 / 474.7 tok/s single-agent references need re-checking after adoption | [V source, H effect] |
 | no pack dependence | G1, G2, G3 | none reads a pack section, tensor type, converter version, `hc_*`, `dense_i8` or `head_i8` | [V, FEAT-002] |
-| engine-vs-kernel confound | U7 against UP | baseline contains `e87ee046` (W4A16 tensor-core expert tiles) that UP lacks; decode differences mix engine and expert-kernel changes | [V] |
+| engine-vs-kernel confound | U7 against UP | baseline contains `e87ee046973a806e0c6a7c88a729b688a18b5e07` (W4A16 tensor-core expert tiles) that UP lacks; decode differences mix engine and expert-kernel changes | [V] |
 | pack vs engine confound | PK1 against PK0 | switching to a new-form pack turns on `dense_i8`, `head_i8`, `hc_fp8` fast paths that R0 lacks; an engine delta cannot be separated from a pack delta unless the pack axis is varied alone | [C] |
 | toolchain axis | X135 against any | nvcc, cudart, cuBLAS, nvrtc and CCCL change together; no per-component attribution | [V, `CUDA135_SM120_AUDIT.md`] |
 | path change | admission (G1 to G3) switches the NVFP4 slots from `turns` solo windows to shared windows; DFlash 2 slots then use the batch drafter path too | a GRIDLOCK difference may come from the drafter path, not only verify attention | [H, `DFLASH2_UPSTREAM_ANALYSIS.md`] |
@@ -146,12 +146,12 @@ G3 corresponds to BA (same PR #1554); G4 is superseded by BB, which takes #1494'
 - PK0 -> BA (no pack dependence by source review; numerics on `hc_bf16` unmeasured [U]).
 ### Non-stacking constraints
 - BA excludes G1, G2 and whole-PR #1494 and #1445. #1494 and #1554 conflict in `qsa_seg.hpp`, `kv_batch.hpp`, `batch_sessions.cpp`, `record_qsa.cpp`, `qsa_dec_attn.cu`, `qsa_dec_attn_body.inc`, `kv_batch_test.cpp`, `qsa_seg_parity.cpp`, `fwht256.cuh` and docs. #1554 and #1445 conflict in `kv_batch.hpp`, `batch_sessions.cpp`, `kv_batch_test.cpp` [V]. #1494's admission half is a subset of #1554's, so only the prompt-only diff may be added (BB).
-- BB must not be built from #1494's individual commits (`99089a75` conflicts in `qwen4exp.cmake`) [V].
+- BB must not be built from #1494's individual commits (`99089a752caa9320b6a8fc74719126ae15d724c8` conflicts in `qwen4exp.cmake`) [V].
 - Patch 0010 stays out of the first BA cell (changes the NVFP4 writer); it applies on BA and on BA+BB [V].
 - N1 stays out of any cell with BA or BB (unchanged from section 3).
 - BB is a separate cell from BA; its cells must not also change KV, toolchain or BA's flags. Its first cell is a 16K NVFP4-KV prefill, since the fp16-KV prefill reference does not exercise it.
 - BA changes the solo and MTP merge: its first cell includes a 1-session identity and throughput re-check against the 312.7 and 474.7 tok/s references [V source, H effect].
-- ed381d2 (`ed381d20abdf0fc5a2edab29a1495b9e787f38e5`) is in B, so BA is a performance candidate, not a correctness fix [V].
+- ed381d20abdf0fc5a2edab29a1495b9e787f38e5 (`ed381d20abdf0fc5a2edab29a1495b9e787f38e5`) is in B, so BA is a performance candidate, not a correctness fix [V].
 - v0.7.1 (`7f065b409ba365db6a44ad12d9b7e2fac203439d`) is not a node: no mandatory fix, baseline not advanced [V].
 ### Ordering change
 In section 5 step 3, take BA first among batching candidates (replacing the lowest-risk-first order for G3), then BB as a separate cell only if BA passes. G1 and G2 remain only as fallbacks if BA fails, one at a time.
