@@ -61,14 +61,40 @@ All open and unmerged; none of the heads is an ancestor of main; heads unchanged
 - Issue #1493 (batch identity on Qwen4-35B-A3B) still open. Maintainer jesdga95 (2026-12-06T13:03:17Z): `40c4079b` fixed one source of together-vs-alone differences. Contributor poakes28 reran on `7e853f4c6` with every expert resident (10240 slots): fp16 and int8 IDENTICAL at 2/8/16/64 slots (contributor-reported). Identity depends on all experts resident, which matches our configuration [C].
 
 ## Candidate UP07-BATCH-A
-PLACEHOLDER: build result, applied commit SHA, patch hash and test output to be filled after the build step.
+**Built, compile-only, CUDA 13.3 reference toolchain (nvcc 13.3.73), on gremlin-1. Nothing was run on a GPU. No runtime, quality or throughput claim is made; PR numbers quoted elsewhere are contributor-reported (vadimxpzl-gif, RTX 5070 Ti) and unreproduced.**
 
-### Recipe (isolated, not built)
+| item | value |
+|---|---|
+| base pin | `a8c99e072946458da9744423202cb2d3795cefa9` (unchanged) |
+| PR #1554 commits | `d75951779600c5c5df7e1e6d051084f2b7d69428`, `12188917f1fd661dd59e5cf9653580fc773e1998` |
+| local cherry-pick commit | `6ee3f35cf0a30fdc09e386a8e82a6d13c7f9083c` (committer-dependent, informational) |
+| carried patch | `patches/basalt/0030-qwen4exp-batch-windows-rotated-4bit-kv-pr1554.patch`, net `git diff a8c99e07 <cherry-pick>`, 12 files +214/-82, SHA-256 `a61d341cfaee062b345af40eaae5e7b39ad115ff332067b69811d999820c07ac` (equals the research hash) |
+| series | `patches/basalt/series.up07-batch-a` = 0030, then 0004, 0020, 0021, 0022, 0023 (the `series.up07-r0d` set). All applied with no fuzz failure. 0010 is not carried |
+| not stacked | no #1494 and no #1445 code. Dependency chain: none (merge-base `c4beef52`, which is an ancestor of the pin; the 12 files are byte-identical in the pin) |
+| flake | not changed in this repo (instruction). The three outputs were added only in a throwaway copy on gremlin-1 (`~/foxfire-phoenix-batch-a`, not a git worktree of this repo); the exact edit is `docs/phoenix/UP07-BATCH-A-flake-outputs.diff`, to apply after approval |
+| source | `upstreamSrc07` (same fetchTree and narHash as UP07-R0D) |
+
+| output | exit | store path | drv | bin/basalt SHA-256 |
+|---|---|---|---|---|
+| `basalt-up07-batch-a` | 0 | `/nix/store/0skm5dnqpcx6bgkzbbl6cs5xp64nd9v2-basalt-qwen4-up07-batch-a-0.7.0` | `2nwmsssd4vz6v30sxlccvzpsz8lgav79` | `ff5222a92f66d06ca026859e6cb1b70be75b3e386e8b00c20425a3938e89716e` |
+| `basalt-up07-batch-a-cuda135` (13.5 cross-check) | 0 | `/nix/store/kj3dfz3lfmsrjralha4bkkxz1h4v29ny-basalt-qwen4-up07-batch-a-cuda135-0.7.0` | `blczzhrhgij04cigl2w9fn1jlbnxv0nr` | `979ec48fdc2192293a3d99a7214ad8b16877a40fde60bd46ba864c44a7c00a69` |
+| `basalt-up07-batch-a-cpu-tests` | 0 | `/nix/store/b1j8fxc26dinp08ibhn5iak31mw63si7-basalt-qwen4-up07-batch-a-cpu-tests-0.7.0` | `3vq2mvl5wffqnzrh6lr0wb0gsyhi1r71` | test build, not an engine |
+
+Host tests (CPU, in the cpu-tests build):
+- ctest: 100% passed, 117 of 117 (same count as UP07-R0D), 112.54 s. `qwen4exp_kv_batch_test` Passed (the #1554-modified test; admission of `q4_0` and `nvfp4`, refusal of k8v4). Excluded as in UP07-R0D: `platform_cpu_test|model_layering|pdl_order` under ctest; the pdl_order audit ran separately with python3, cuobjdump and nvdisasm: `check_pdl_order: 335 PDL functions with loads before the wait, every one audited` (same count as UP07-R0D).
+- `qsa_seg_parity` (the #1554 test with the new Q4_0/NVFP4 chains) compiled and linked, but needs a GPU: not run. `qsa_dec_attn_parity`: GPU, not run.
+- SASS of `basalt-up07-batch-a` (cuobjdump 13.3.73, read only, binary not executed): 106 x sm_120 + 10 x sm_120a cubins, 704 `OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X`. Both counts equal UP07-R0D, so the NVFP4 expert MMA is retained.
+
+Unchanged derivations (`nix eval .#packages.x86_64-linux.<o>.drvPath` in the edited copy): `basalt-up07-r0d` `lbvaxwpghgd212hlfw8pmas4viiy2a4p`, `basalt-up07-r0d-cuda135` `zq6361fp8rb5jgpi16pf6zk39qgy12pd`, `basalt-up07-r0d-cpu-tests` `fxxidyi9zcg3dn2d7k95cyfyqz2fiv89`, `basalt-upstream-wildfire2` `fy77zfbk1hg41mjv1m4qx1r4mn4f6h8r`; all match the recorded UP07-R0D values. R0/R0D packs not touched.
+
+Still unverified [U]: all runtime behaviour (parity, KLD, batch identity at 2/8/16/64 slots on R0D, 1-session solo and MTP identity and throughput, streamed NVFP4), because no GPU was used.
+
+### Recipe (isolated; built as above)
 - Base pin `a8c99e07`. Cherry-pick, in order, `d75951779600c5c5df7e1e6d051084f2b7d69428` (batch windows for rotated 4-bit K/V) and `12188917f1fd661dd59e5cf9653580fc773e1998` (tests). Sources: `refs/pull/1554/head` on jesdga95/basalt; fork `https://github.com/vadimxpzl-gif/basalt.git` branch `pr-own`. Mirror commits locally in case of rewrite.
 - Equivalent patch: `git diff a8c99e07 <result>`, SHA-256 `a61d341cfaee062b345af40eaae5e7b39ad115ff332067b69811d999820c07ac` [V]. Local cherry-pick commit `b79bf5ae44ce6bf9bdf306fe0b9aeb61dea90461` depends on committer data; do not rely on it.
 - `series.up07-r0d` (0004, 0020, 0021, 0022, 0023) applies on top [V]; 0003, 0005, 0008, 0010 pass `git apply --check`. Keep 0010 out of the first cell (it changes the NVFP4 writer).
-- CPU test: `kv_batch_test.cpp` built with `g++ -std=c++20 -Isrc`, 11 checks passed (only the `kv_has_batch_kernels` predicate) [V].
-- Later authorised GPU window: `qsa_seg_parity`, `qsa_dec_attn_parity`, `tools/batch_identity.py` at 2/8/16/64 slots on R0D with every expert resident, 1-session identity and throughput re-check. A flake output needs separate approval; none made.
+- Earlier ad hoc CPU test: `kv_batch_test.cpp` built with `g++ -std=c++20 -Isrc`, 11 checks passed (only the `kv_has_batch_kernels` predicate) [V]. Superseded by the ctest run above.
+- Later authorised GPU window: `qsa_seg_parity`, `qsa_dec_attn_parity`, `tools/batch_identity.py` at 2/8/16/64 slots on R0D with every expert resident, 1-session identity and throughput re-check. A flake edit in this repo needs separate approval; none made.
 
 ## UP07-BATCH-B (later, independent of A's admission)
 Prompt-only #1494 diff, `git diff 7e853f4c6dae8096d9bdd88f7826e3b06215c943 5d2eff8b936f4ceb9051a7509d0b22416dcccdc9 --` over 11 files, applies with `git apply` on pin+#1554, SHA-256 `754438a31b557bfe15382b9ee304510a4661846a8eff8751fa7dae5641c2f280` [V]. Files: `include/basalt/models/qwen4exp/decode/layer.hpp`, `.../kernels/qsa_dec_fused.hpp`, `.../kernels/qsa_prompt_attn.hpp`, `src/kernels/cuda/expert_tile.cuh`, `src/kernels/cuda/fp4_cvt.cuh`, `src/models/qwen4exp/kernels/qsa_prompt_attn.cu`, `.../qsa_prompt_attn_body.inc`, `src/models/qwen4exp/prefill/qsa.cpp`, `src/models/qwen4exp/qwen4exp.cmake`, `src/models/qwen4exp/serve/verify.cpp`, `tests/models/qwen4exp/kernels/qsa_prompt_attn_parity.cpp`.
