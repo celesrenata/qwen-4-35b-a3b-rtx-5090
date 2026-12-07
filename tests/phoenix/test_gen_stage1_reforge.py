@@ -20,7 +20,8 @@ STEPS = {c["id"]: (pid, c) for pid, s in SPECS.items() for c in s["commands"]}
 LAUNCHING = sc.launching_ids()
 def test_thirty_launching_cells_and_two_blocked():
     dep = M["phoenix"]["dependency_failed"]
-    assert len(LAUNCHING) == 9 and len(sc.PRIOR_DONE) == 11 and len(dep) == 10 and set(M["phoenix"]["blocked"]) == {"S1-15", "S1-20"}
+    assert LAUNCHING == list(sc.UNQUALIFIED_RUN) and len(sc.PRIOR_DONE) == 20 and set(dep) == {"S1-08", "S1-17-128K", "S1-17-256K", "P-08"} and set(M["phoenix"]["blocked"]) == {"S1-15", "S1-20"}
+    assert set(M["phoenix"]["unqualified"]) == set(sc.UNQUALIFIED_RUN) and all(v["status"] == "UNQUALIFIED" for v in M["phoenix"]["unqualified"].values())
     assert not (set(LAUNCHING) & set(sc.PRIOR_DONE)) and not (set(LAUNCHING) & set(dep)) and not (set(dep) & set(sc.PRIOR_DONE))
     assert all(v["reason"].startswith("dependency failed: S1-06") or "S1-09" in v["reason"] for v in dep.values()) and not (set(dep) & set(STEPS))
     assert all(not v["executed"] and v["reason"] for v in M["phoenix"]["blocked"].values())
@@ -28,7 +29,7 @@ def test_thirty_launching_cells_and_two_blocked():
     assert sorted(c for w in M["phoenix"]["windows"] for c in w["launching_cells"] if c not in sc.DX_CELLS) == sorted(LAUNCHING)
     assert all(c in STEPS for c in LAUNCHING)
 def test_three_windows_one_plan_each_certified_estimates():
-    assert len(M["plans"]) == len(M["windows"]) == 1 and M["windows"][0]["index"] == 2 and M["windows"][0]["cap_s"] <= g.APPROVED_3_WINDOW_CAPS_S[1]
+    assert len(M["plans"]) == len(M["windows"]) == 1 and M["windows"][0]["index"] == 3 and M["windows"][0]["cap_s"] <= g.APPROVED_3_WINDOW_CAPS_S[2]
     for p in M["plans"]:
         spec = SPECS[p["experiment_id"]]
         assert p["estimate_s"] == sum(c["timeout_s"] for c in spec["commands"]) + 90
@@ -66,7 +67,7 @@ def test_controller_admits_every_window_at_t0_and_after_lag(tmp_path):
 def test_corrected_context_gate_covers_every_launching_cell():
     cells = sc.all_cells()
     errs = preflight.check_cells([cells[c] for c in cells])
-    assert errs == [] and len([c for c in cells if not c.endswith("-repr")]) == 9 + len(sc.DX_CELLS)
+    assert errs == [] and len([c for c in cells if not c.endswith("-repr")]) == 6 + len(sc.DX_CELLS)
 def test_serve_notes_for_s1_02_and_s1_16():
     n = M["phoenix"]["cell_notes"]
     for cid in ("S1-02", "S1-16"):
@@ -98,10 +99,11 @@ def test_dflash2_cells_run_after_the_independent_cells_of_their_window():
     every gate records only; gate-final is the last step."""
     order = [c["id"] for p in M["plans"] for c in SPECS[p["experiment_id"]]["commands"]]
     pos = {i: n for n, i in enumerate(order)}
-    for dfl, later_than in (("S1-02", "gate-L6"), ("S1-16", "gate-L1D")):
-        assert pos[dfl] > pos[later_than], (dfl, later_than)
-    pre = STEPS["pre-w2"][1]["argv"]
-    assert pre[pre.index("--prior-run-root") + 1] == sc.PRIOR_RUN["run_root"] and pre[pre.index("--prior-plan-id") + 1] == sc.PRIOR_RUN["plan_id"]
+    assert pos["P-03"] > pos["gate-L10"]
+    pre = STEPS["pre-w3"][1]["argv"]
+    roots = [pre[i + 1] for i, x in enumerate(pre) if x == "--prior-run-root"]
+    assert roots == [r["run_root"] for r in sc.PRIOR_RUNS] and [pre[i + 1] for i, x in enumerate(pre) if x == "--prior-plan-id"] == [r["plan_id"] for r in sc.PRIOR_RUNS]
+    assert not (set(pre[pre.index("--require-cells") + 1].split(",")) & set(sc.PRIOR_FAILED))
     assert set(pre[pre.index("--require-cells") + 1].split(",")) == set(sc.prior_requires())
     for cid in LAUNCHING:
         argv = STEPS[cid][1]["argv"]
@@ -109,7 +111,8 @@ def test_dflash2_cells_run_after_the_independent_cells_of_their_window():
             if d in pos:
                 assert pos[f"gate-{sc.LAYER_OF[d]}"] < pos[cid] and d in argv[argv.index("--requires") + 1].split(","), (cid, d)
             else:
-                assert d in sc.PRIOR_DONE, (cid, d)
+                assert d in sc.PRIOR_DONE or d.startswith("M-") or d in sc.BLOCKED or d in M["phoenix"]["dependency_failed"], (cid, d)
+        assert sc.OWNER_EXCEPTION_DOC in [i["path"] for i in SPECS[STEPS[cid][0]]["inputs"]]
         assert "guard" in argv
     for gid, (_, st) in STEPS.items():
         if gid.startswith("gate-") and gid != "gate-final":

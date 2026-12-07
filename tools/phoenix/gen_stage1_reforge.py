@@ -9,7 +9,7 @@ Nothing is hand-written: estimate_s, admission_total_s, cap_s, required_evidence
 Windows: contiguous slices of the topological order (cells, then the gate step of each layer), cut only after a gate step. --partition-report searches every set of cuts for 2, 3 and 4 windows
 with the real step lists and prints admission, cap and slack per candidate; the selected partition is the feasible one (each cap <= 7,200 s, sum(cap) <= 17,200 s, and for 3 windows each cap within the owner-approved 6,500/4,900/5,700 s) with the smallest cap spread,
 ties to the lowest sum. If no partition is feasible, the report states the minimum required budget and nothing is generated.
-Writes recipes/foxfire/phoenix/phoenix-stage1-w<N>-v5.yaml, results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json (host_frozen false) and results/phoenix/reforge/identities-v3.json."""
+Writes recipes/foxfire/phoenix/phoenix-stage1-w<N>-v6.yaml, results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json (host_frozen false) and results/phoenix/reforge/identities-v3.json."""
 from __future__ import annotations
 import argparse
 import contextlib
@@ -30,7 +30,7 @@ import gen_campaign_specs as gcs  # noqa: E402
 import gen_wildfire2_campaign as gwc  # noqa: E402
 import preflight  # noqa: E402
 import stage1_cells as sc  # noqa: E402
-CAMPAIGN_ID = "foxfire-phoenix-stage1-v5"
+CAMPAIGN_ID = "foxfire-phoenix-stage1-v6"
 OUT_DIR = ROOT / "results" / "phoenix" / "reforge"
 FROZEN = OUT_DIR / "frozen" / "phoenix-stage1-frozen-plans.json"
 IDENTITIES = OUT_DIR / "identities-v3.json"
@@ -38,12 +38,12 @@ RECIPES = ROOT / "recipes" / "foxfire" / "phoenix"
 MAX_WINDOW_S, COMBINED_CEILING_S, WINDOWS_APPROVED = 7200, 17200, 4
 RESERVE_S, START_MARGIN_MIN_S = 210, 30
 APPROVED_3_WINDOW_CAPS_S = (6500, 4900, 5700)
-FIRST_WINDOW = 2                 # v5 is the pass plan of window slot 2 (W1 remainder + W2): W1 ran as plan phoenix-stage1-w1-v4; W3 is held (owner decision on B)
+FIRST_WINDOW = 3                 # v6 is W3 (P cells, UNQUALIFIED, owner exception): W1 ran as phoenix-stage1-w1-v4, the W1 remainder + W2 as phoenix-stage1-w2-v5
 N_WINDOWS = 1   # execute-directive decision 1: the three consecutive windows the owner approved; a 3-window partition must fit each one
 def plan_id(n: int) -> str:
-    return f"phoenix-stage1-w{n}-v5"
+    return f"phoenix-stage1-w{n}-v6"
 def run_root(n: int) -> str:
-    return f"{gcs.HOST_RUNS}/phoenix-s1-w{n}-r5"
+    return f"{gcs.HOST_RUNS}/phoenix-s1-w{n}-r6"
 def sha_file(p: pathlib.Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 def closure_sha() -> str:
@@ -74,7 +74,7 @@ def window_items(items: list[tuple[str, str]], n: int, prior: list[tuple[str, st
     """(the ordered cell ids of window n with their o2 cells). Steps: pre-wN, then the slice."""
     cells = sc.all_cells()
     pid = plan_id(n)
-    pre = sc.pre_cell(n, pid, [sc.PRIOR_RUN["run_root"]], sc.prior_requires(), [sc.PRIOR_RUN["plan_id"]])
+    pre = sc.pre_cell(n, pid, [r["run_root"] for r in sc.PRIOR_RUNS], sc.prior_requires(), [r["plan_id"] for r in sc.PRIOR_RUNS])
     body = [cells[v] if k == "cell" else sc.gate_cell(v, pid) for k, v in items]
     allc = [pre] + body
     return allc, {c["id"]: c for c in allc}
@@ -201,10 +201,12 @@ def build(selected: dict, items: list[tuple[str, str]]) -> tuple[dict[pathlib.Pa
                       "blocked_proposal_evidence": {k: {"status": "blocked", "executed": True, "gating": "loaded representation only", "diagnostic": "draft-log per-window accept counts", "reason": v}
                                                     for k, v in sc.BLOCKED_PROPOSAL_EVIDENCE.items()},
                       "dependency_failed": {k: {"status": "dependency_failed", "executed": False, "reason": v} for k, v in sc._dependency_failed().items()},
-                      "prior_run": dict(sc.PRIOR_RUN, cells=list(sc.PRIOR_DONE), required_by_pre=sc.prior_requires(), failed=sc.PRIOR_FAILED),
+                      "prior_runs": sc.PRIOR_RUNS, "required_by_pre": sc.prior_requires(), "prior_failed": sc.PRIOR_FAILED,
+                      "unqualified": {c: {"status": "UNQUALIFIED", "owner_exception": sc.OWNER_EXCEPTION, "doc": sc.OWNER_EXCEPTION_DOC} for c in sc.UNQUALIFIED_RUN},
                       "diagnostic_only": {c: {"for": "S1-09", "chunk": v, "forced_ids": sc.DX_IDS, "score_from": sc.DX_SCORE_FROM, "divergence_index": sc.DX_DIVERGE_AT} for c, v in sc.DX_CELLS.items()},
                       "failure_tolerance": "gate steps --record-only; every launching step under stage1_validate.py guard (skips on a not-passed in-plan dependency, kills at step timeout - 15 s, exit 0); gate-final exits 1 on any fail",
-                      "held": {"window": 3, "reason": "owner decision on (B) pending; its cells are dependency_failed in any case"},
+
+                      "supersedes_v5": {"campaign_id": "foxfire-phoenix-stage1-v5", "host_manifest_sha256": "81e47bb769cfe7806779926ee17d00500d0e22678828276c1500da44aa154ef5", "status": "ran (W2 v5, r5); non-executable"},
                       "supersedes_v4": {"campaign_id": "foxfire-phoenix-stage1-v4", "host_manifest_sha256": "362374b690ceaafb6dca5524bf4f0778bc5f029803413defc2a4da0eafd90c9a", "status": "superseded, non-executable",
                                         "why": "W1 v4 ran (r4); v5 runs its remainder and W2 failure-tolerantly"},
                       "supersedes_v3": {"campaign_id": "foxfire-phoenix-stage1-v3", "host_manifest_sha256": "1bc91dd9ce5e1911b8222e49e368970b39be4b30b811305de5cf6330b3683e2d", "status": "superseded, non-executable",

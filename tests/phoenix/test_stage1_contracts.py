@@ -30,8 +30,9 @@ def test_limits_are_enforced():
     m = copy.deepcopy(M)
     m["plans"][0]["memory"] = {"host_mib_max": 49152, "gpu_mib_max": 31744}
     assert any("memory" in x for x in sct.check(m, ROOT))
+V5 = json.loads((ROOT / "results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans-v5-superseded.json").read_text())   # holds qualification cells (the v6 W3 plan holds only P cells)
 def _mutated(tmp_path, cid, new_argv):
-    m = copy.deepcopy(M)
+    m = copy.deepcopy(V5)
     p = m["plans"][0]
     spec = yaml.safe_load((ROOT / p["spec_path"]).read_text())
     next(c for c in spec["commands"] if c["id"] == cid)["argv"] = new_argv

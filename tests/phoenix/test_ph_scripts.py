@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT / "tools" / "phoenix"))
 import render_ph_scripts as rp  # noqa: E402
 
 ALLOWED_NEW = [r"^fail\(\) \{ echo \"ph: ", r"^G=\$\{1:\?usage: ph-(authorize|window)\.sh <group s1>", r"^  s1\) MANIFEST_SHA=[0-9a-f]{64}; NW=3;;$", r"^M=/var/lib/foxfire/stage/ph-host-frozen-plans\.json$",
-               r"^R=/var/lib/foxfire/phoenix/reforge-v5/tree$", r"^LEDGER=/var/lib/foxfire/repo/docs/QUANTIZATION_EXECUTION_LEDGER\.md ", r"^(ARCHIVE|TREE|VERIFIER|EVIDENCE|WRAPPER_V2|GATES|PROCS)_SHA=[0-9a-f]{64}",
+               r"^R=/var/lib/foxfire/phoenix/reforge-v6/tree$", r"^LEDGER=/var/lib/foxfire/repo/docs/QUANTIZATION_EXECUTION_LEDGER\.md ", r"^(ARCHIVE|TREE|VERIFIER|EVIDENCE|WRAPPER_V2|GATES|PROCS)_SHA=[0-9a-f]{64}",
                r"^ARM_RECORD=/var/lib/foxfire/stage/ph-\$G-arm-record-w\$\{W\}\.json", r"^ENG_U7=/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0\.7\.0; ENG_U7_SHA=8ca94396",
                r"^for e in U7; do ", r"^ID=\"group=\$G window=\$W .* engines=8ca94396\"$", r"^for v in FOXFIRE_ENGINE_BIN_U7 .*ph-campaign\.env",
                r"^export CAMPAIGN_ENV_FILE=/var/lib/foxfire/stage/ph-campaign\.env REPO_ROOT=\$R LEDGER$", r"ledger_path=sys\.argv\[5\]\)$", r"\"\$W\" \"\$M\" \"\$LEDGER\"$"]
@@ -49,7 +49,7 @@ def test_bound_to_the_host_staging_record_and_the_authoritative_ledger():
     w = (rp.OUT / "ph-window.sh").read_text()
     assert 'exec bash tools/deploy/qwen4-campaign-v2.sh run "$M" "$W" "$CAP" --max-window "$CAP"' in w and "unset MAX_WINDOW" in w
     m = json.loads((ROOT / "results/phoenix/reforge/host/phoenix-host-frozen-plans.json").read_text())
-    assert [(w["index"], w["cap_s"]) for w in m["windows"]] == [(2, 4800)] and all(len(w["plans"]) == 1 for w in m["windows"]) and m["host_frozen"] is True
+    assert [(w["index"], w["cap_s"]) for w in m["windows"]] == [(3, 4200)] and all(len(w["plans"]) == 1 for w in m["windows"]) and m["host_frozen"] is True
     import hashlib
     assert hashlib.sha256((ROOT / "results/phoenix/reforge/host/phoenix-host-frozen-plans.json").read_bytes()).hexdigest() == st["freeze"]["sha256"]
     assert {p["experiment_id"]: p["plan_sha256"] for p in m["plans"]} == st["freeze"]["plans"]

@@ -123,10 +123,24 @@ PROPOSAL_EVIDENCE_BLOCKED_REASON = ("engine-instrumentation defect: patch 0021 (
                                     "windows run in batch rounds, so the proposal log cannot show verifier consumption (W1 attempt 2: 188 draft-log windows, 2 proposal-log records)")
 BLOCKED_PROPOSAL_EVIDENCE = {c: PROPOSAL_EVIDENCE_BLOCKED_REASON for c in ("S1-02", "S1-16", "P-03")}
 # W1 v4 (/var/lib/foxfire/runs/phoenix-s1-w1-r4, plan phoenix-stage1-w1-v4) already holds these verdicts: they are not re-run; the pass plan's pre step requires the ones its cells depend on.
-PRIOR_RUN = {"run_root": "/var/lib/foxfire/runs/phoenix-s1-w1-r4", "plan_id": "phoenix-stage1-w1-v4"}
-PRIOR_DONE = ("S1-01", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07", "S1-09", "S1-12", "S1-13", "S1-14", "S1-17-8K")
+# Runs whose verdicts this package reads (v6: W3; W1 v4 and the W2 v5 pass plan). pre-w3 refuses unless every passed/recorded prerequisite verdict exists there.
+PRIOR_RUNS = [{"run_root": "/var/lib/foxfire/runs/phoenix-s1-w1-r4", "plan_id": "phoenix-stage1-w1-v4",
+               "cells": ["S1-01", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07", "S1-09", "S1-12", "S1-13", "S1-14", "S1-17-8K", "M-01", "M-02", "M-03", "M-04", "M-05", "M-08", "M-10", "M-11"]},
+              {"run_root": "/var/lib/foxfire/runs/phoenix-s1-w2-r5", "plan_id": "phoenix-stage1-w2-v5",
+               "cells": ["S1-02", "S1-10", "S1-11", "S1-16", "S1-17-16K", "S1-17-32K", "S1-17-64K", "S1-18", "S1-19", "M-06", "M-07", "M-09"]}]
+PRIOR_RUN = PRIOR_RUNS[0]
+PRIOR_DONE = tuple(c for r in PRIOR_RUNS for c in r["cells"] if not c.startswith("M-"))
 PRIOR_FAILED = {"S1-06": "W1 v4 verdict fail: no --diag-logits file (engine defect, BLOCKED_GATES)",
-                "S1-09": "W1 v4 verdict fail: ramp_1024 greedy ids at --prefill 1024 and 256 differ from generated index 32 of 64 (token_identity)"}
+                "S1-09": "W1 v4 verdict fail: ramp_1024 greedy ids at --prefill 1024 and 256 differ from generated index 32 of 64 (token_identity); S1-09 diagnostic: "
+                         "chunk-dependent drift, teacher-forced max |dNLL| 0.51 nats (SUSPECT), both chunk sizes log `prefill MMQ`",
+                "S1-11": "W2 v5 verdict fail: cache-reuse scenario, 0 output mismatches, 4 cache assertions failed (no usage cached_tokens; new chat with the same system prompt 0 cached)"}
+# Owner exception (chat, relayed by the parent session after W2 v5): "run them" -- the W3 P cells run as UNQUALIFIED performance measurements despite the failed prerequisites.
+# Correctness-before-performance is waived for these W3 measurements only. P-08 stays excluded (it depends on S1-06, and its only_if needs S1-09 passed).
+OWNER_EXCEPTION = ("owner decision in chat (relayed 2026-12-07 after W2 v5): correctness-before-performance waived for the W3 P-cell measurements only; every W3 result is UNQUALIFIED "
+                   "and is never a qualification pass. Failed prerequisites: S1-09 (chunk-dependent drift, max |dNLL| 0.51 nats, both chunk sizes logging MMQ), S1-06 (--diag-logits "
+                   "ignored under MTP), S1-11 (cache-reuse assertions). P-08 excluded. Memory limits, the 1,024 MiB free-VRAM reserve, deadman, exclusive GPU and the restoration verifier unchanged.")
+OWNER_EXCEPTION_DOC = "results/phoenix/reforge/W3_OWNER_EXCEPTION.md"
+UNQUALIFIED_RUN = ("P-01", "P-02", "P-03", "P-04", "P-05", "P-06")
 def _dependency_failed() -> dict[str, str]:
     """Cells not launched because a stage1-plan.json dependency failed in W1 v4 (owner decision A); the reason names the failed dependency."""
     out = {}
@@ -134,12 +148,12 @@ def _dependency_failed() -> dict[str, str]:
         if c["status"] != "planned" or not c["flags"] or c["id"] in BLOCKED:
             continue
         bad = [d for d in c["depends_on"] if d in PRIOR_FAILED]
-        if bad and not c["id"].startswith("M-"):
+        if bad and not c["id"].startswith("M-") and c["id"] not in UNQUALIFIED_RUN:
             out[c["id"]] = "dependency failed: " + "; ".join(f"{d} ({PRIOR_FAILED[d]})" for d in bad)
     return out
 # Pass plan (W1 remainder + W2, window slot 2): independent chains run in this order; every gate step records verdicts and exits 0, and a cell whose in-plan dependency
 # did not pass is skipped by its guard (verdict dependency_failed), so one failed chain does not stop the others. gate-final exits 1 if any verdict failed.
-PASS_LAYER_ORDER = ["L4", "L5", "L6", "L1D", "L3D", "DX"]
+PASS_LAYER_ORDER = ["L9", "L10", "L9D"]          # v6 = W3 (v5 ran L4, L5, L6, L1D, L3D, DX)
 GUARD_SLACK_S = 15                 # the guard kills its command this long before the step timeout, so a hang never ends the plan
 # S1-09 diagnostic (diagnostic only, never a qualification): teacher-force W1 v4's chunk-1024 greedy stream (prompt 1052 ids + 64 generated) through the --serve score= mode
 # at --prefill 1024 and 256 with score_top 20, and read top-1/top-2 at generated index 32 (stream position 1083), where the free-running chunk-256 run chose 1 instead of 1149.
@@ -222,7 +236,8 @@ def gate_targets(layer: str) -> list[str]:
     live = set(ordered_ids())
     if layer == "final":
         return [t for l in PASS_LAYER_ORDER for t in gate_targets(l)]
-    return [i for i in ordered_ids() if LAYER_OF[i] == layer] + [o for o in OBSERVATION_LAYER if OBSERVATION_LAYER[o] == layer and plan_cells()[o]["observed_in"] in live]
+    obs = [o for o in OBSERVATION_LAYER if OBSERVATION_LAYER[o] == layer and (plan_cells()[o].get("observed_in") in live if plan_cells()[o].get("observed_in") else any(LAYER_OF.get(i) in ("L9", "L10", "L9D") for i in live))]
+    return [i for i in ordered_ids() if LAYER_OF[i] == layer] + obs
 def in_plan_requires(cid: str) -> list[str]:
     """stage1-plan.json dependencies of a cell that this pass itself runs (prior ones are checked by pre-w2)."""
     if cid not in plan_cells():
@@ -234,7 +249,7 @@ def prior_requires() -> list[str]:
     out: list[str] = []
     for cid in ordered_ids():
         for d in plan_cells().get(cid, {}).get("depends_on", []) if cid in plan_cells() else []:
-            if d in PRIOR_DONE and d not in out:
+            if (d in PRIOR_DONE or (d.startswith("M-") and any(d in r["cells"] for r in PRIOR_RUNS))) and d not in PRIOR_FAILED and d not in out:
                 out.append(d)
     return out
 def guard(cid: str, timeout_s: int) -> list[str]:
@@ -329,6 +344,10 @@ def cell(cid: str) -> dict:
     ex = body.get("extra") or {}
     c["workload"].update(ex.pop("workload", {}))
     c.update(ex)
+    if cid in UNQUALIFIED_RUN:
+        c["inputs"] = sorted(set(c["inputs"] + [OWNER_EXCEPTION_DOC]))
+        c["evidence_class"] = "runtime dispatch"
+        c["assertions"] = c["assertions"] + ["UNQUALIFIED performance measurement (owner exception, " + OWNER_EXCEPTION_DOC + "): never a qualification pass"]
     if c["mode"] == "generate":
         c["wrapper"] = guard(cid, worst) + list(c["wrapper"])
     else:

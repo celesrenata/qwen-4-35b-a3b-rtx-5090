@@ -541,16 +541,35 @@ def check_perf(c: Ctx, doc, measured: dict, problems: list[str]) -> str:
         c.spec_repr = spec["repr"]
         serve_repr(c, c.rt.server_stdout, c.path("home"), measured, problems, "repr")
     try:
-        done = spec_counters.parse_done_lines(read_text(c.hashed(c.rt.server_stdout)))
+        stdout_text = read_text(c.hashed(c.rt.server_stdout))
+        done = spec_counters.parse_done_lines(stdout_text)
         measured["done_lines"] = len(done)
+        measured["server_done"] = [x for x in (spec_counters.parse_server_done_line(l) for l in stdout_text.splitlines()) if x]
+        measured["prefill"] = prefill_record(c, stdout_text)
     except (Evidence, rctx.ContextError) as e:
         problems.append(str(e))
+
     try:
         v = vram_measure.measure(gpu_rows(c.rt.gpu_jsonl))
         measured["vram"] = {k: v.get(k) for k in ("baseline_used_mib", "peak_used_mib", "min_free_mib", "steady_free_mib")}
     except Evidence:
         pass
     return "recorded"
+PREFILL_PATH_RE = re.compile(r"prefill (MMQ|native[^,;]*|FP4[^,;]*|dp4a[^,;]*)", re.I)
+def prefill_record(c: Ctx, stdout_text: str) -> dict:
+    """The prefill chunk the server reported (`prefill=N` on its banner) and every logged prefill kernel-path phrase, from the server stdout/stderr and the engine log it names."""
+    banner = re.findall(r"\bprefill=(\d+)", stdout_text)
+    texts = {"server.stdout": stdout_text}
+    for name in ("bench.server.stderr",):
+        p = os.path.join(c.run_root, c.cell, name)
+        if os.path.isfile(p):
+            texts[name] = read_text(p)
+    for log in rc.ENGINE_LOG_RE.findall(stdout_text)[:1]:
+        if os.path.isfile(log):
+            texts["engine.log"] = read_text(log)
+    paths = {k: sorted(set(m.group(0) for m in PREFILL_PATH_RE.finditer(v))) for k, v in texts.items()}
+    argv_chunk = flag_value(plan_cell(c.cell)["flags"], "--prefill") if c.cell in sc.plan_cells() else None
+    return {"argv_chunk": argv_chunk, "server_reported_chunk": sorted(set(banner)), "kernel_path_logged": {k: v for k, v in paths.items() if v} or "not logged"}
 def check_observe(c: Ctx, doc, measured: dict, problems: list[str]) -> str:
     """M-xx rows: read the producing cell's gpu samples and allocation lines; P-07: minimum free VRAM over this window's P cells."""
     pc = plan_cell(c.cell)
@@ -685,12 +704,23 @@ def validate_cell(run_root: str, plan_id: str, cell: str, args) -> dict:
         problems.append(str(e))
     except rctx.ContextError as e:
         problems.append(str(e))
+    if kind == "perf" and sc.SPEC.get(cell, {}).get("dflash2"):
+        g = measured.get("guard") or {}
+        if g.get("timed_out") or not measured.get("server_done"):
+            measured["dflash2_1734_signature"] = {"suspected": True, "guard_timed_out": bool(g.get("timed_out")), "server_done_lines": len(measured.get("server_done") or []),
+                                                  "why": "the DFlash2 request with 4-bit KV did not complete (guard timeout or no server done line); logs kept in the cell directory",
+                                                  "classification": "engine defect (upstream #1734: lazy CUDA module loading vs a running verify graph)"}
     th_name = plan_cell(cell)["threshold"] if cell in sc.plan_cells() else None
     out = {"schema": SCHEMA, "cell": cell, "plan_id": plan_id, "run_root": str(run_root), "kind": kind, "threshold": th_name, "threshold_values": thresholds().get(th_name) if th_name else None,
            "engine_sha256": args.engine_sha256, "measured": measured, "problems": problems, "evidence_sha256": dict(sorted(c.evidence.items()))}
     out["verdict"] = "fail" if problems else verdict
     if cell in sc.BLOCKED_GATES:
         out["qualification"] = {"status": "blocked", "reason": sc.BLOCKED_GATES[cell]}
+    if cell in sc.UNQUALIFIED_RUN or (cell == "P-07" and any(x in sc.UNQUALIFIED_RUN for x in sc.launching_ids())):
+        out["qualification"] = {"status": "UNQUALIFIED", "owner_exception": sc.OWNER_EXCEPTION, "failed_prerequisites": dict(sc.PRIOR_FAILED),
+                                "not_run_prerequisites": sorted(d for d in (plan_cell(cell).get("depends_on") or []) if d in sc._dependency_failed() or d in sc.BLOCKED)}
+        if out["verdict"] == "pass":
+            out["verdict"] = "recorded"
     if cell in sc.DX_CELLS:
         out["qualification"] = {"status": "diagnostic_only", "reason": "S1-09 diagnostic: its threshold is unchanged and this cell qualifies nothing"}
         if out["verdict"] == "pass":
