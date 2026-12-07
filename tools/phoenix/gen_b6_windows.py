@@ -27,6 +27,7 @@ CAMPAIGN_SHA256 = "d37f3addceaf14b94efe5fdaec69e62baed60a2f730ee98cda844f0ec5fe0
 CAMPAIGN_ID = "phoenix-stage1-v1"
 HOST_RUNS = "/var/lib/foxfire/runs"
 HOST_PACKS = "/var/lib/foxfire/packs"  # esnixi: the packs stay where FLIGHTCHECK left them; the specs name them by absolute host path (the repo-relative work/packs/ path does not exist on the host)
+HOST_MANIFESTS = "host-manifests"
 HOST_FROZEN = "host-frozen-plans.json"  # written by the host freeze, copied back next to the other b6 outputs
 # B6 approved planning limits (owner directive, PART B6). They approve a planning budget, not GPU execution.
 B6 = {"max_individual_window_s": 7200, "combined_absolute_ceiling_s": 16400, "estimated_total_outage_s": 8430, "protected_restoration_reserve_s": 210}
@@ -177,6 +178,11 @@ def render_doc(root: pathlib.Path, ident: dict, manifest: dict) -> str:
     for p in manifest["plans"]:
         hp = next((h for h in host["plans"] if h["window"] == p["window"]), None) if host else None
         L += [f"- W{p['window']} spec sha256: `{p['spec_sha256']}`", f"- W{p['window']} host-frozen plan sha256: " + (f"`{hp['plan_sha256']}`" if hp else "PENDING (bound at the host freeze)")]
+    hm = root / OUT_DIR / HOST_MANIFESTS
+    if host and hm.is_dir():
+        L += ["", "### Host manifests (saved copies of the esnixi freeze outputs, `host-manifests/`)", ""]
+        for f in sorted(hm.iterdir()):
+            L.append(f"- host-manifest {f.name} sha256: `{sha256_file(f)}`")
     L += ["", "### Cells per window, in execution order (B7 priority in brackets)", ""]
     for w in ident["windows"]:
         L.append(f"- W{w['index']}: " + ", ".join(f"{c['id']} [{c['b7_priority']}]" for c in w["cells"]))

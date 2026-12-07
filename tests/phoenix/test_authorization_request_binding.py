@@ -72,3 +72,18 @@ def test_priorities_and_gates_recorded():
     assert order.index("S1-17-128K") > order.index("S1-16")
     assert ident["a3_reduction"]["applied"] is False and ident["s1_20"]["waived"] is False and ident["combined_1554_1445"] is False
     assert ident["batch_a_gate"]["launching_commands_in_these_windows"] == 0
+
+def test_doc_binds_saved_host_manifests():
+    hm = B6 / "host-manifests"
+    if not HOST.is_file():
+        pytest.skip("no host freeze")
+    files = sorted(hm.iterdir())
+    assert len(files) == 6
+    assert labelled("host-manifest phoenix-host-frozen-plans.json sha256") == [sha(HOST)] == [sha(hm / "phoenix-host-frozen-plans.json")]
+    for f in files:
+        assert labelled(f"host-manifest {f.name} sha256") == [sha(f)]
+    host = load(HOST)
+    for h in host["plans"]:
+        body = load(hm / f"plan-body-{h['experiment_id']}.json")
+        assert hashlib.sha256(gb.canonical(body)).hexdigest() == h["plan_sha256"]
+        assert re.search(rf"^{h['experiment_id']} {h['plan_sha256']}$", (hm / "phoenix-freeze.log").read_text(), re.M)

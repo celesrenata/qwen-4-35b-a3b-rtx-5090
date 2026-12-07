@@ -43,6 +43,15 @@ Approved B6 planning limits: individual window at most 7,200 s; combined absolut
 - W3 spec sha256: `6d1a8132fc23c299cf2d76eb868f95f1149f32c5d831fe648d1636faf5dff794`
 - W3 host-frozen plan sha256: `9f15b3a77e5f2fd81d7d57389259a8c16f1de76c9633bcc67be252e38ea37d91`
 
+### Host manifests (saved copies of the esnixi freeze outputs, `host-manifests/`)
+
+- host-manifest pack-sha256.txt sha256: `3b66d2a575f16ba18f17fca96e5ec9d0901977c48f4084cee45a72cc554668bc`
+- host-manifest phoenix-freeze.log sha256: `e1fb0799cbcab42d8c4e2c895ce9dc3c38f76d923b64d74bea0e342cbd331cbe`
+- host-manifest phoenix-host-frozen-plans.json sha256: `7909b9ea67134a1f0e6cd714c0f619cd5543fdef1255628904e58f1ca337fc1c`
+- host-manifest plan-body-phoenix-stage1-w1-v1.json sha256: `9c70c8ed32efafc0afe1e05eb65b29220c513622b774121b55594c74b90c3ab3`
+- host-manifest plan-body-phoenix-stage1-w2-v1.json sha256: `76f4155dae2b5854e2667082880e58199967485b8e45f28af5392d7cb19aa811`
+- host-manifest plan-body-phoenix-stage1-w3-v1.json sha256: `3deab06405420e8eb47ca19dfdd38cfd2f42bff8abf976625f1db1434bfb9a5e`
+
 ### Cells per window, in execution order (B7 priority in brackets)
 
 - W1: S1-01 [1], S1-02 [1], S1-03 [1], S1-04 [2], S1-05 [2], S1-06 [2], S1-08 [2], S1-09 [2], S1-14 [2], S1-15 [2], S1-17-8K [4], S1-17-16K [4], S1-17-32K [4], S1-17-64K [4], S1-12 [5], S1-13 [5]
