@@ -25,7 +25,8 @@ def qualification_cells() -> dict[str, str]:
     """{cell id: threshold name} of the launching cells whose threshold kind is exact or bound."""
     plan = json.loads((ROOT / "results" / "phoenix" / "ignition" / "stage1-plan.json").read_text())
     kinds = {k: v["kind"] for k, v in plan["thresholds"].items()}
-    return {c["id"]: c["threshold"] for c in plan["cells"] if c["status"] == "planned" and c["flags"] and kinds.get(c["threshold"]) in ("exact", "bound")}
+    import stage1_cells as sc
+    return {c["id"]: c["threshold"] for c in plan["cells"] if c["status"] == "planned" and c["flags"] and c["id"] not in sc.BLOCKED and kinds.get(c["threshold"]) in ("exact", "bound")}
 def load_spec(plan: dict, root: pathlib.Path) -> dict | None:
     if plan.get("spec_path") and (root / plan["spec_path"]).is_file():
         return yaml.safe_load((root / plan["spec_path"]).read_text())

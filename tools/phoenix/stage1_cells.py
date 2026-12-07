@@ -37,7 +37,7 @@ HOST_MIB_MAX, GPU_MIB_MAX, MIN_FREE_MIB, PRE_LOAD_USED_MAX_MIB = 49152, 31583, 1
 DRIVER = "tools/phoenix/stage1_drive.py"
 VALIDATOR = "tools/phoenix/stage1_validate.py"
 LAYERS = {"L0": ["S1-01"], "L1": ["S1-02", "S1-03", "S1-04"], "L2": ["S1-05"],
-          "L3": ["S1-06", "S1-07", "S1-09", "S1-12", "S1-13", "S1-14", "S1-15", "S1-16", "S1-17-8K"],
+          "L3": ["S1-06", "S1-07", "S1-09", "S1-12", "S1-13", "S1-14", "S1-16", "S1-17-8K"],
           "L4": ["S1-08", "S1-10", "S1-18", "S1-17-16K"], "L5": ["S1-11", "S1-19", "S1-17-32K"], "L6": ["S1-17-64K"], "L7": ["S1-17-128K"], "L8": ["S1-17-256K"],
           "L9": ["P-01", "P-02", "P-03", "P-04"], "L10": ["P-05", "P-06", "P-08"]}
 LAYER_ORDER = list(LAYERS)
@@ -48,7 +48,7 @@ def _observation_layer() -> dict[str, str]:
     out["P-07"] = "L10"
     return out
 OBSERVATION_LAYER = _observation_layer()
-GENERATE = {"S1-01", "S1-03", "S1-04", "S1-05", "S1-06", "S1-08", "S1-09", "S1-15", "S1-17-8K", "S1-17-16K", "S1-17-32K", "S1-17-64K", "S1-17-128K", "S1-17-256K"}
+GENERATE = {"S1-01", "S1-03", "S1-04", "S1-05", "S1-06", "S1-08", "S1-09", "S1-17-8K", "S1-17-16K", "S1-17-32K", "S1-17-64K", "S1-17-128K", "S1-17-256K"}
 # validator kind per cell (plan.md section 2) and its parameters
 SPEC = {
     "S1-01": dict(kind="load", ids="greedy_short", runs=1, resident=False),
@@ -59,7 +59,6 @@ SPEC = {
     "S1-06": dict(kind="forced", ids="greedy_short", runs=2, pairs=[["base.r1", "base.r2"]]),
     "S1-08": dict(kind="forced", ids="greedy_short", runs=1, variants=["w1:set:--mtp-max-t=1", "w3:set:--mtp-max-t=3"], pairs=[["base.r1", "w1.r1"], ["base.r1", "w3.r1"]]),
     "S1-09": dict(kind="ids", ids="ramp_1024", runs=1, variants=["c256:set:--prefill=256"], pairs=[["base.r1", "c256.r1"]], chunk_pair=True),
-    "S1-15": dict(kind="mtp", ids_dir=FIRSTLIGHT, runs=1, variants=["clean:del:--spec-corrupt", "off:del:--spec-corrupt;set:--mtp-max-t=1"], min_prompts=100),
     "S1-16": dict(kind="mtp", serve="bench-pair", items="novel_code-8K-0", label="8K", ctx=8192, repr="stored", dflash2=True, variants=["off:del:--drafter;del:--draft-log;set:--spec=0"]),
     "S1-07": dict(kind="regress", scenarios="six-sessions", ctx=8192),
     "S1-10": dict(kind="regress", scenarios="ple-reused-slot", ctx=8192),
@@ -88,14 +87,30 @@ READING = {
     "k": "retrieval tasks are the corrected v2 tasks of task_eval.py (the v1 `rt-8k-*` prompts are 15.7K tokens and fail the certified context preflight)",
     "j": "generate cells carry --max-context (certified preflight: prompt + max_new + CTX_SLACK must fit a configured context): the smallest multiple of 1,024 for the largest prompt of the cell",
     "g": "serve cells keep every flag of the plan (including --max-new); --max-context is the context named by the cell, else 8192 (32768 for S1-18's 32K needles)",
-    "h": "S1-15 needs at least 100 prompts (min_prompts) and the tree holds 7 firstlight prompts: the validator fails closed on the count (see findings)",
+    "h": "S1-15 is blocked (BLOCKED): its 100 prompts have no defined source in the tree, and the cell would not fit its 420 s step",
 }
+# Blocked cells stay in stage1-plan.json and are never launched, gated or counted among the launching cells (S1-20 is blocked there already).
+BLOCKED = {"S1-15": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PLAN.md Q6; stage1-plan.json min_prompts 100). No document, generator or corpus in the tree defines those prompts "
+                    "(results/firstlight/ids holds 7, results/wildfire/ids 22 sizes of 5 kinds, results/ignition_calibration 48 samples), and 100 prompts x 3 arms with one model load each cannot fit the 420 s step. "
+                    "Not shrunk to the 7 available prompts: blocked until an owner-defined 100-prompt set (hashed) and its step budget exist.",
+           "S1-20": "RATFIRE/FOXFIRE corpus: Qwen4 rendering and qualification inputs not ready (stage1-plan.json)"}
+# per-cell notes of cells whose execution form differs from the plan's generate argv (reviewer checks these)
+def mode_notes() -> dict[str, dict]:
+    pcs = plan_cells()
+    out = {}
+    for cid, why in (("S1-02", "dflash2_gate (exact): the loaded-representation line `dflash2: weights requested=stored loaded=bf16 ...` and the dispatch line are printed by the loader in both modes; serve-check reads them from the engine log and additionally requires consumed proposals. The quantity (requested=stored, loaded=bf16, big/small bf16) is the same; serve adds proof that the drafter ran."),
+                     ("S1-16", "mtp_exact (exact): DFlash2 output equals drafter-off output at T=0. Serve compares the client's completion text and completion token count of the same request on a drafter-on and a --spec 0 server; the serve API returns no token ids, so the comparison is on text plus counts (weaker than ids), and serve-check proves the drafter ran. Reported, not hidden.")):
+        flags = pcs[cid]["flags"]
+        c = cell(cid)
+        out[cid] = {"original_generate_argv": eg.bind_inputs(flags, PACK_VAR[pcs[cid]["pack"]], ids_path("greedy_short")), "serve_argv": c["argv"], "request": SPEC[cid]["items"],
+                    "threshold": pcs[cid]["threshold"], "same_quantity": why, "reason_for_serve": "certified preflight.argv_rule_errors: generate mode never drafts with DFlash2 (load/decode.cpp, Campaign Q2)"}
+    return out
 def load_plan() -> dict:
     return json.loads(PLAN_FILE.read_text())
 def plan_cells() -> dict[str, dict]:
     return {c["id"]: c for c in load_plan()["cells"]}
 def launching_ids() -> list[str]:
-    return [c["id"] for c in load_plan()["cells"] if c["status"] == "planned" and c["flags"]]
+    return [c["id"] for c in load_plan()["cells"] if c["status"] == "planned" and c["flags"] and c["id"] not in BLOCKED]
 def timeout_of(cell: dict) -> int:
     return ga._timeout(cell)
 DERIVED_IDS = "results/phoenix/reforge/ids"

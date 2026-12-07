@@ -420,8 +420,6 @@ def check_mtp(c: Ctx, doc: dict, measured: dict, problems: list[str]) -> str:
         return check_mtp_serve(c, doc, measured, problems)
     spec, by = sc.SPEC[c.cell], runs_by(doc)
     files = sorted({r["ids"] for r in doc["runs"]})
-    if spec.get("min_prompts") and len(files) < spec["min_prompts"]:
-        problems.append(f"{len(files)} prompts, at least {spec['min_prompts']} required (mtp_exact)")
     spec_n = int(flag_value(plan_cell(c.cell)["flags"], "--spec") or 2)
     for f in files:
         base = by.get((f, "base", 1))

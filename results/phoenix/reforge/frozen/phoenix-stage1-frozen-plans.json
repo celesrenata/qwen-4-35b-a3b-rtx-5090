@@ -32,11 +32,11 @@
  "campaign_id": "foxfire-phoenix-stage1-v2",
  "cap": {
   "basis": "one plan per window; each cap_s explicit, validated against MAX_WINDOW 7,200 s; the sum stays within the 17,200 s combined planning ceiling",
-  "combined_cap_s": 17100,
+  "combined_cap_s": 16700,
   "combined_ceiling_s": 17200,
   "default_s": 7200,
   "owner_may_change": false,
-  "used_s": 6500
+  "used_s": 6100
  },
  "decisions": [
   {
@@ -182,6 +182,177 @@
   "sha256": "e1896dcbb5de961be31d30a42c07a51355791998ba34d1c8a7b19c2781c3d577"
  },
  "phoenix": {
+  "blocked": {
+   "S1-15": {
+    "executed": false,
+    "reason": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PLAN.md Q6; stage1-plan.json min_prompts 100). No document, generator or corpus in the tree defines those prompts (results/firstlight/ids holds 7, results/wildfire/ids 22 sizes of 5 kinds, results/ignition_calibration 48 samples), and 100 prompts x 3 arms with one model load each cannot fit the 420 s step. Not shrunk to the 7 available prompts: blocked until an owner-defined 100-prompt set (hashed) and its step budget exist.",
+    "status": "blocked"
+   },
+   "S1-20": {
+    "executed": false,
+    "reason": "RATFIRE/FOXFIRE corpus: Qwen4 rendering and qualification inputs not ready (stage1-plan.json)",
+    "status": "blocked"
+   }
+  },
+  "cell_notes": {
+   "S1-02": {
+    "original_generate_argv": [
+     "--model",
+     "${FOXFIRE_PACK_DFLASH2}",
+     "--tokens-file",
+     "results/firstlight/ids/greedy_short.txt",
+     "--greedy",
+     "--gpu",
+     "0",
+     "--vram-reserve-mib",
+     "1024",
+     "--eos-ids",
+     "248046,248044",
+     "--spec",
+     "2",
+     "--prefill",
+     "256",
+     "--kv",
+     "fp16",
+     "--drafter",
+     "dflash2",
+     "--max-new",
+     "64"
+    ],
+    "reason_for_serve": "certified preflight.argv_rule_errors: generate mode never drafts with DFlash2 (load/decode.cpp, Campaign Q2)",
+    "request": "novel_code-8K-0",
+    "same_quantity": "dflash2_gate (exact): the loaded-representation line `dflash2: weights requested=stored loaded=bf16 ...` and the dispatch line are printed by the loader in both modes; serve-check reads them from the engine log and additionally requires consumed proposals. The quantity (requested=stored, loaded=bf16, big/small bf16) is the same; serve adds proof that the drafter ran.",
+    "serve_argv": [
+     "${FOXFIRE_PY}",
+     "tools/wildfire/spec_bench_client.py",
+     "--base-url",
+     "http://127.0.0.1:18190",
+     "--workloads",
+     "results/wildfire/firebreak/workloads",
+     "--arm",
+     "s1-02",
+     "--label",
+     "8K",
+     "--items",
+     "novel_code-8K-0",
+     "--out",
+     "${FOXFIRE_RUN_ROOT}/S1-02/bench.json",
+     "--draft-log",
+     "${FOXFIRE_RUN_ROOT}/S1-02/S1-02.draft.log",
+     "--",
+     "${FOXFIRE_ENGINE_BIN_U7}",
+     "serve",
+     "${FOXFIRE_PACK_DFLASH2}",
+     "--python",
+     "${FOXFIRE_SERVE_PY}/bin/python3",
+     "--port",
+     "18190",
+     "--max-context",
+     "8192",
+     "--greedy",
+     "--gpu",
+     "0",
+     "--vram-reserve-mib",
+     "1024",
+     "--eos-ids",
+     "248046,248044",
+     "--spec",
+     "2",
+     "--prefill",
+     "256",
+     "--kv",
+     "fp16",
+     "--drafter",
+     "dflash2",
+     "--max-new",
+     "64",
+     "--expert-profile",
+     "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+     "--draft-log",
+     "${FOXFIRE_RUN_ROOT}/S1-02/S1-02.draft.log"
+    ],
+    "threshold": "dflash2_gate"
+   },
+   "S1-16": {
+    "original_generate_argv": [
+     "--model",
+     "${FOXFIRE_PACK_DFLASH2}",
+     "--tokens-file",
+     "results/firstlight/ids/greedy_short.txt",
+     "--greedy",
+     "--gpu",
+     "0",
+     "--vram-reserve-mib",
+     "1024",
+     "--eos-ids",
+     "248046,248044",
+     "--spec",
+     "2",
+     "--prefill",
+     "256",
+     "--kv",
+     "fp16",
+     "--drafter",
+     "dflash2",
+     "--max-new",
+     "64"
+    ],
+    "reason_for_serve": "certified preflight.argv_rule_errors: generate mode never drafts with DFlash2 (load/decode.cpp, Campaign Q2)",
+    "request": "novel_code-8K-0",
+    "same_quantity": "mtp_exact (exact): DFlash2 output equals drafter-off output at T=0. Serve compares the client's completion text and completion token count of the same request on a drafter-on and a --spec 0 server; the serve API returns no token ids, so the comparison is on text plus counts (weaker than ids), and serve-check proves the drafter ran. Reported, not hidden.",
+    "serve_argv": [
+     "${FOXFIRE_PY}",
+     "tools/phoenix/stage1_drive.py",
+     "serve-bench",
+     "--cell-id",
+     "S1-16",
+     "--out",
+     "${FOXFIRE_RUN_ROOT}/S1-16",
+     "--workloads",
+     "results/wildfire/firebreak/workloads",
+     "--label",
+     "8K",
+     "--items",
+     "novel_code-8K-0",
+     "--base-url",
+     "http://127.0.0.1:18190",
+     "--variant",
+     "off:del:--drafter;del:--draft-log;set:--spec=0",
+     "--",
+     "${FOXFIRE_ENGINE_BIN_U7}",
+     "serve",
+     "${FOXFIRE_PACK_DFLASH2}",
+     "--python",
+     "${FOXFIRE_SERVE_PY}/bin/python3",
+     "--port",
+     "18190",
+     "--max-context",
+     "8192",
+     "--greedy",
+     "--gpu",
+     "0",
+     "--vram-reserve-mib",
+     "1024",
+     "--eos-ids",
+     "248046,248044",
+     "--spec",
+     "2",
+     "--prefill",
+     "256",
+     "--kv",
+     "fp16",
+     "--drafter",
+     "dflash2",
+     "--max-new",
+     "64",
+     "--expert-profile",
+     "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+     "--draft-log",
+     "${FOXFIRE_RUN_ROOT}/S1-16/S1-16.draft.log"
+    ],
+    "threshold": "mtp_exact"
+   }
+  },
   "engine": {
    "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
    "closure_manifest": "results/phoenix/ignition/u7-closure-manifest.txt",
@@ -205,18 +376,18 @@
   },
   "partition": {
    "cuts": [
-    20,
-    33
+    19,
+    32
    ],
    "feasible": true,
-   "minimum_required_budget_s": 16964.0,
-   "spread_s": 1600,
-   "sum_cap_s": 17100,
+   "minimum_required_budget_s": 16544.0,
+   "spread_s": 1200,
+   "sum_cap_s": 16700,
    "table": [
     {
-     "admission_s": 6228.0,
-     "cap_s": 6500,
-     "estimate_s": 6060,
+     "admission_s": 5808.0,
+     "cap_s": 6100,
+     "estimate_s": 5640,
      "first": "S1-01",
      "last": "L3",
      "layers": [
@@ -225,10 +396,10 @@
       "L2",
       "L3"
      ],
-     "need_s": 6468.0,
-     "slack_s": 32.0,
-     "steps": 22,
-     "timeout_sum_s": 5970,
+     "need_s": 6048.0,
+     "slack_s": 52.0,
+     "steps": 21,
+     "timeout_sum_s": 5550,
      "window": 1
     },
     {
@@ -276,15 +447,10 @@
    "e": "S1-15's MTP-off arm is --mtp-max-t 1 (no draft tokens; generate mode refuses --spec < 2); S1-16's drafter-off arm is the same server with --spec 0 and without --drafter",
    "f": "overlap reference arm: --prefill 128 (a different chunking of the same prompt); no 64K ids file exists, so results/phoenix/reforge/ids/coding_64K.txt is the first 65,000 ids of coding_128K (derived, hashed)",
    "g": "serve cells keep every flag of the plan (including --max-new); --max-context is the context named by the cell, else 8192 (32768 for S1-18's 32K needles)",
-   "h": "S1-15 needs at least 100 prompts (min_prompts) and the tree holds 7 firstlight prompts: the validator fails closed on the count (see findings)",
+   "h": "S1-15 is blocked (BLOCKED): its 100 prompts have no defined source in the tree, and the cell would not fit its 420 s step",
    "i": "S1-02 and S1-16 are serve cells (not generate): the certified preflight refuses a DFlash2 cell in generate mode (it never drafts there); each has a serve-check step <cell>-repr",
    "j": "generate cells carry --max-context (certified preflight: prompt + max_new + CTX_SLACK must fit a configured context): the smallest multiple of 1,024 for the largest prompt of the cell",
    "k": "retrieval tasks are the corrected v2 tasks of task_eval.py (the v1 `rt-8k-*` prompts are 15.7K tokens and fail the certified context preflight)"
-  },
-  "s1_20": {
-   "executed": false,
-   "reason": "the RATFIRE split hashes are not present locally (results/ignition_calibration/corpus_report.json: ratfire_split BLOCKED); no RATFIRE or FOXFIRE coding-agent transcript corpus was found under work/, results/ or recipes/. Not invented.",
-   "status": "blocked"
   },
   "windows": [
    {
@@ -304,7 +470,6 @@
      "S1-06",
      "S1-09",
      "S1-14",
-     "S1-15",
      "S1-17-8K",
      "S1-12",
      "S1-13",
@@ -360,7 +525,7 @@
    "acceptance": [
     "every gate step exits 0 (gate-L0, gate-L1, gate-L2, gate-L3); per-cell thresholds are read from results/phoenix/ignition/stage1-plan.json"
    ],
-   "admission_total_s": 6228.0,
+   "admission_total_s": 5808.0,
    "also_uses_engines": [
     "U7"
    ],
@@ -865,54 +1030,6 @@
     },
     {
      "acceptance": [
-      "threshold mtp_exact: MTP-on output equals MTP-off output at T=0, token for token"
-     ],
-     "assertions": [
-      "--spec-corrupt 3 against clean MTP and MTP-off at T=0, at least 100 prompts",
-      "gate-L3 runs `stage1_validate.py mtp` over this cell and writes gates/S1-15.verdict.json (threshold mtp_exact)",
-      "effective argv, engine sha256 8ca94396, pack path, prompt/completion token counts, step stdout/stderr/gpu.jsonl, peak used <= 31,583 MiB and free >= 1,024 MiB are checked by the validator"
-     ],
-     "cell": "S1-15",
-     "comparison": false,
-     "engine": "U7",
-     "est_s": 140,
-     "evidence_class": "measured numerical correctness",
-     "feat": "PHOENIX-STAGE1",
-     "kind": "stage1-mtp",
-     "mode": "generate",
-     "step": "S1-15",
-     "timeout_s": 420,
-     "workload": {
-      "b7_own_priority": 2,
-      "depends_on": [
-       "S1-05"
-      ],
-      "flags": [
-       "--greedy",
-       "--gpu",
-       "0",
-       "--vram-reserve-mib",
-       "1024",
-       "--eos-ids",
-       "248046,248044",
-       "--spec",
-       "2",
-       "--prefill",
-       "256",
-       "--kv",
-       "fp16",
-       "--spec-corrupt",
-       "3",
-       "--max-new",
-       "64"
-      ],
-      "layer": "L3",
-      "pack": "R0"
-     },
-     "worst_s": 420
-    },
-    {
-     "acceptance": [
       "threshold overlap_repro: output equals the non-overlapped reference; a divergence is the recorded result"
      ],
      "assertions": [
@@ -1184,7 +1301,7 @@
       "exit 0 and one verdict file per target, none `fail`"
      ],
      "assertions": [
-      "validates S1-06, S1-09, S1-14, S1-15, S1-17-8K, S1-12, S1-13, S1-07, S1-16, M-05, M-08 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
+      "validates S1-06, S1-09, S1-14, S1-17-8K, S1-12, S1-13, S1-07, S1-16, M-05, M-08 with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"
      ],
      "cell": "gate-L3",
      "comparison": false,
@@ -1209,8 +1326,8 @@
     "role": "control"
    },
    "engine_role": "control",
-   "estimate_s": 6060,
-   "expected_s": 2014.0,
+   "estimate_s": 5640,
+   "expected_s": 1874.0,
    "experiment_id": "phoenix-stage1-w1-v2",
    "feat": "FOXFIRE-PHOENIX-STAGE1",
    "gate": "W1",
@@ -1227,7 +1344,7 @@
     "FOXFIRE_PACK_DFLASH2"
    ],
    "plan_sha256": null,
-   "plan_sha256_precomputed": "fa781fc49a23c7cf1fd4416b81ddad8dbd34ddaadd36a5273204652e5d0b493c",
+   "plan_sha256_precomputed": "668d76e4282ca8fb984a93d29744d8f3ff39e9a41525a39047e666270a91e463",
    "ports": [
     18190
    ],
@@ -1286,10 +1403,6 @@
      "measure": "S1-14"
     },
     {
-     "command": "S1-15",
-     "measure": "S1-15"
-    },
-    {
      "command": "S1-17-8K",
      "measure": "S1-17-8K"
     },
@@ -1322,7 +1435,7 @@
    "run_root": "/var/lib/foxfire/runs/phoenix-s1-w1-r2",
    "single_use": true,
    "spec_path": "recipes/foxfire/phoenix/phoenix-stage1-w1-v2.yaml",
-   "spec_sha256": "5321f0af013b12a4573daf830717e4e7086b751781996597f59a3cc14e3bf8cf",
+   "spec_sha256": "e60776bb85b412d33599f127ceed16fa3a602f275551fee24979a6f6f1fe0a59",
    "split_from": null,
    "step_timeouts_s": {
     "S1-01": 420,
@@ -1337,7 +1450,6 @@
     "S1-12": 420,
     "S1-13": 420,
     "S1-14": 420,
-    "S1-15": 420,
     "S1-16": 420,
     "S1-16-repr": 10,
     "S1-17-8K": 420,
@@ -1363,7 +1475,6 @@
     "S1-06",
     "S1-09",
     "S1-14",
-    "S1-15",
     "S1-17-8K",
     "S1-12",
     "S1-13",
@@ -1381,14 +1492,14 @@
     "campaign_h_analog": "Stage 1 step timeouts are hypotheses (no U7 measurement exists); admission uses the full timeouts",
     "campaign_h_gate": "H-04",
     "campaign_h_used_over_admitted": 0.0812,
-    "cell_est_sum_s": 1981.0,
+    "cell_est_sum_s": 1841.0,
     "estimate_basis": "cells",
-    "estimate_s": 1981,
-    "expected_s_manifest_rule": 2014.0,
-    "h_calibrated_estimate_s": 506,
+    "estimate_s": 1841,
+    "expected_s_manifest_rule": 1874.0,
+    "h_calibrated_estimate_s": 472,
     "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
     "stage_budget_rule_s": 3600,
-    "worst_case_admission_s": 6228.0
+    "worst_case_admission_s": 5808.0
    },
    "window": 1
   },
@@ -1993,7 +2104,7 @@
     "FOXFIRE_PACK"
    ],
    "plan_sha256": null,
-   "plan_sha256_precomputed": "312471553185f7b679fd4edff4f61d371f7ef1cf2f6b34356d9d5d76ff247eab",
+   "plan_sha256_precomputed": "c375f866d9e07920c18e20100e5bb8d7e8f09a4c7d0ca7938a279810168464e8",
    "ports": [
     18190
    ],
@@ -2060,7 +2171,7 @@
    "run_root": "/var/lib/foxfire/runs/phoenix-s1-w2-r2",
    "single_use": true,
    "spec_path": "recipes/foxfire/phoenix/phoenix-stage1-w2-v2.yaml",
-   "spec_sha256": "ef323f85d18867dbd7d05c50cdc6b9f94622797a97688a83691ff516420e2c5d",
+   "spec_sha256": "302df0f084706d149d50118c788e705fb7884d9668b7ca2564c6524c5b9600b9",
    "split_from": null,
    "step_timeouts_s": {
     "S1-08": 420,
@@ -2915,7 +3026,7 @@
     "FOXFIRE_PACK_DFLASH2"
    ],
    "plan_sha256": null,
-   "plan_sha256_precomputed": "4bb659ea1ea6c889ea9cfe48c57bc213536f4490676637c26c9af907de3e5a0e",
+   "plan_sha256_precomputed": "dff6b1b9f58b4c0867e897432ea47e953230e596d3376765c789de3547815bde",
    "ports": [
     18190
    ],
@@ -2978,7 +3089,7 @@
    "run_root": "/var/lib/foxfire/runs/phoenix-s1-w3-r2",
    "single_use": true,
    "spec_path": "recipes/foxfire/phoenix/phoenix-stage1-w3-v2.yaml",
-   "spec_sha256": "547c1fc81b91da153ba4c6cc1992e7c8d86fbc8d46b5d9047d70b0996f6931ea",
+   "spec_sha256": "ac65d364df1ac1a2708470304af8b9bb57b13e5af1c89d22866c452a8f521233",
    "split_from": null,
    "step_timeouts_s": {
     "P-01": 600,
@@ -3038,7 +3149,7 @@
   "manifest_errors": [],
   "windows": [
    {
-    "commands_checked": 15,
+    "commands_checked": 14,
     "not_checked_other_programs": [
      "phoenix-stage1-w1-v2/pre-w1",
      "phoenix-stage1-w1-v2/gate-L0",
@@ -3049,7 +3160,7 @@
      "phoenix-stage1-w1-v2/gate-L3"
     ],
     "preflight": {
-     "cells": 21,
+     "cells": 20,
      "gpu_only_contracts": [
       "engine-log-lines",
       "proposal-log-in-serve",
@@ -3130,24 +3241,24 @@
  "windows": [
   {
    "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
-   "cap_s": 6500,
+   "cap_s": 6100,
    "core_plans": [
     "phoenix-stage1-w1-v2"
    ],
-   "core_slack_s": 32.0,
-   "core_worst_case_admission_s": 6468.0,
+   "core_slack_s": 52.0,
+   "core_worst_case_admission_s": 6048.0,
    "exceeds_cap": false,
-   "expected_s": 2254.0,
+   "expected_s": 2114.0,
    "gates": [
     "W1"
    ],
    "group": "a",
    "index": 1,
-   "max_outage_s": 6500,
-   "max_window_s": 6500,
-   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 6500",
+   "max_outage_s": 6100,
+   "max_window_s": 6100,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 6100",
    "overhead_s": 330,
-   "plan_s": 6060,
+   "plan_s": 5640,
    "plans": [
     "phoenix-stage1-w1-v2"
    ],
@@ -3155,7 +3266,7 @@
    "run_root": "/var/lib/foxfire/runs/phoenix-s1-w1-r2",
    "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
    "start_margin_s": 30,
-   "total_s": 6500
+   "total_s": 6100
   },
   {
    "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
