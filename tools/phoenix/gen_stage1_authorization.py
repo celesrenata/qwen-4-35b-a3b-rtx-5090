@@ -264,7 +264,7 @@ def render_doc(m: dict) -> str:
     win_of = {cid: w["id"] for w in m["windows"] for cid in w["commands"]}
     for c in m["commands"]:
         L.append(f"| {c['id']} | `{c['env'].get('FOXFIRE_PACK', '').split('/')[-1]}` | {c['timeout_s']} | {win_of.get(c['id'])} |")
-    L += ["", "Observe-only memory cells (M-01 to M-11) read inside the numerical cells and launch no engine; S1-20 is blocked (no RATFIRE/FOXFIRE corpus locally) and does not gate [V, IGNITION_STAGE1_PLAN.md].", "",
+    L += ["", "Observe-only memory cells (M-01 to M-11) read inside the numerical cells and launch no engine; S1-20 is blocked (no RATFIRE/FOXFIRE corpus locally) and does not gate the start of the window [V, IGNITION_STAGE1_PLAN.md]. A Stage 1 pass without S1-20 is not a promotion basis: synthetic retrieval alone must not promote a candidate, so promotion stays open until a coding-agent corpus cell has run [per directive section 5].", "",
           "## 3. Thresholds and stop conditions", "", "Thresholds are data in the plan and were fixed before any run.", "", "| threshold | definition |", "|---|---|"]
     for k, v in m["thresholds"].items():
         L.append(f"| {k} | {v.get('what') or v.get('source') or json.dumps(v, sort_keys=True)[:200]} |")

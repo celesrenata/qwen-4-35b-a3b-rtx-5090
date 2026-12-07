@@ -71,6 +71,9 @@ Rows: 41 ids = 40 phoenix (37 failed + 3 errors) and 41 clean (38 failed + 3 err
 - clean-only: `tests/wildfire/test_gridlock_critical_path.py::test_index_copy_is_under_tmp_only_and_leaves_the_source_untouched` [V]. It passes on phoenix at `.worktrees/phoenix` and fails in any tree below `/tmp` (it also fails in the fixture overlay), so the difference is the location of the clean checkout, not the code [V].
 - The 3 collection errors are the same 3 modules on both sides.
 
+## Reconciliation with results/phoenix/pytest-data.txt (commit 0a0e8f3)
+That file's run D records 1782 passed, 3 skipped, 0 failed, 0 errors (1785 tests); the overlay run above records 1723 passed, 1 failed, 5 skipped, 56 deselected (also 1785 tests) [V, both files]. The totals match, so the two runs cover the same tests. The differences are the run setup [C]: run D used no marker filter, so the 56 `gpu`/`realweights` tests that the overlay run deselects were executed in D; and run D linked the data inside the worktree itself, while the overlay run works from a clone under `/tmp/ph-fixtures/overlay`. The one overlay failure, `test_index_copy_is_under_tmp_only_and_leaves_the_source_untouched`, checks that the source is not under `/tmp`, which only the `/tmp` clone violates; it passes with in-worktree links [C, matches run D]. Run D's links write into the worktree (gitignored) and were not used for the ledger, which needs the immutable `/tmp` materialization.
+
 ## After fixtures
 
 Pass-count differences between clean and phoenix (1571 vs 1585) come from tests added after `484c1a0`; they are not an inference about regressions, which rest on the id comparison above.

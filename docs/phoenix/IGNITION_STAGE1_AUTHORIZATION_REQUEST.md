@@ -9,10 +9,10 @@ The package is frozen only when every generated engine command has run against F
 ## 1. Identities
 
 - Upstream baseline `a8c99e072946458da9744423202cb2d3795cefa9`; fallback `7e84cb3512cb79fd0ea613a5f9fc2bedef914dae`; the v0.7.0 release tag is not adopted [V, pins/upstream.lock].
-- Local commit: `78b33dbe3d0b246c409483b30fd13f150f1f9420` on branch `phoenix`; phoenix HEAD at generation, i.e. the parent of the commit that stores this package.
+- Local commit: `30b2bec90a81f0d0e0565920e382658d27b2c951` on branch `phoenix`; phoenix HEAD at generation, i.e. the parent of the commit that stores this package.
 - Stage 1 plan `results/phoenix/ignition/stage1-plan.json`: plan_sha256 `bf44ad557ecb0aad82352b13b9acc1d9079a1a2f3ff18d4baa9ba1e0597a4f60`, file sha256 `c4fb233c5e65f820a7f8dac46b485e41e86240d3312932cd8b6d2efdcabfe4fa`, 44 cells, 31 engine commands.
 - Frozen plan copy `results/phoenix/ignition/stage1-frozen-plan.json`: plan_sha256 `e9507efc8f4ac89db085bcd114df61c0ee17fc41649f3a2305ba59da55c65022` (executor.freeze on a spec copy under results/phoenix/ignition; executable hashes are null where the store path is not readable here; the hash also covers this worktree's absolute path).
-- Manifest sha256 (`stage1-authorization-manifest.json`, over its canonical JSON without this field): `f975c1309b3cfff5c3ab010d0d2c2c5cbfc83148743bbe8aa68d4f303297d8cb`.
+- Manifest sha256 (`stage1-authorization-manifest.json`, over its canonical JSON without this field): `f86536a1bccaa1a9a39b67542231a73a81e9ca644c277378bf772b501d9bd847`.
 
 ### Engines
 
@@ -70,7 +70,7 @@ numerical cells, then memory observations, then performance smoke; 128K and 256K
 | P-06 | `qwen4-radixark-nvfp4-text.basalt` | 600 | W3 |
 | P-08 | `qwen4-radixark-nvfp4-text.basalt` | 600 | W3 |
 
-Observe-only memory cells (M-01 to M-11) read inside the numerical cells and launch no engine; S1-20 is blocked (no RATFIRE/FOXFIRE corpus locally) and does not gate [V, IGNITION_STAGE1_PLAN.md].
+Observe-only memory cells (M-01 to M-11) read inside the numerical cells and launch no engine; S1-20 is blocked (no RATFIRE/FOXFIRE corpus locally) and does not gate the start of the window [V, IGNITION_STAGE1_PLAN.md]. A Stage 1 pass without S1-20 is not a promotion basis: synthetic retrieval alone must not promote a candidate, so promotion stays open until a coding-agent corpus cell has run [per directive section 5].
 
 ## 3. Thresholds and stop conditions
 

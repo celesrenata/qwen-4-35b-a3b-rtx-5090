@@ -28,7 +28,7 @@ Demand D = 1,572,864 positions. Gap to the 10,046 MiB free figure: 2,275.7 MiB w
 | 1 | Measure first: free VRAM, fixed part, granule, batch windows (memory cells M-01 to M-11) | 0 | [V plan] | the gap is a model, not a measurement; the deficit may differ in either direction |
 | 2 | FP8 pooled indexer | 1,425.0 | [C] | largest single lever; one storage change, one accuracy gate |
 | 3 | Drafter K/V as a ring instead of resident | up to 1,056 | [H] | the ring-versus-resident question is open; `ring = -1` says resident at the pin |
-| 4 | Extra sessions borrow the first state's RoPE tables | 320.0 | [E] | only if source shows `slot_state_bytes` omits them; whether they are allocated elsewhere is [U] |
+| 4 | Extra sessions borrow the first state's RoPE tables | 320.0 | [U] | only if source shows `slot_state_bytes` omits them; whether they are allocated elsewhere is [U] |
 | 5 | DFlash2 BF16 in place of the MTP head and draft K/V | 240.9 | [C] | already in R0D; not a new change; the baseline plan counts more terms than `dflash2_capacity.py` [U] |
 
 Combinations [C]: ranks 2 + 3 give up to 2,481.0 MiB, which covers the 2,275.7 MiB gap but not the 2,755.7 MiB one. Ranks 2 + 3 + 4 give up to 2,801.0 MiB, which covers both. No single item closes either gap. Each rank is a separate qualification; the sums show what a later combined candidate would need, not a plan to ship them together. Reducing demand (about 200,000 to 219,000 tokens per agent at six agents, `CONTEXT_MEMORY_MODEL.md` section 6) needs no engine change and remains the fallback.
