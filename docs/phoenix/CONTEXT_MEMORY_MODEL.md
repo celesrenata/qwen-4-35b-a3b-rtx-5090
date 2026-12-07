@@ -119,4 +119,20 @@ Sum of the first two (FP8 indexer, DFlash 2 in place of MTP) is 1,665.9 MiB, aga
 5. [U] Whole-card measured slope: Campaign O sampled 7,350 B/position against 8,015 from allocation lines at 0.5 s sampling; it could not resolve the 156 MiB difference (`OVERDRIVE_CAMPAIGN_O_RESULTS.md` section 6).
 6. [U] Pack-side `hc8` residency at 359.7 MiB is source-read; no log line was seen at the baseline.
 
+## 8. Measurement checklist and revised slopes (IGNITION, for later HAWKEYE FP8 work)
+**The 1.212 to 1.316 million position pool is a prediction [C, E], not a measured capacity.** Nothing in this file is measured at the baseline. Stage 1 (`IGNITION_STAGE1_PLAN.md`, cells M-01 to M-11) records the items below, keeps the 1,024 MiB free-VRAM reserve and never allocates six x 262,144 positions:
+- [ ] baseline GPU memory before load
+- [ ] model load allocations
+- [ ] actual free VRAM after load (replaces the 10,046 MiB figure from pin `53aa09a6`)
+- [ ] fixed runtime allocations
+- [ ] per-slot backing
+- [ ] NVFP4 cache allocation at two positions of one session (gives the slope)
+- [ ] pool granularity
+- [ ] batch-window allocation
+- [ ] DFlash2 allocations (R0D)
+- [ ] PLE residency
+- [ ] expert residency
+
+Revised slope derivation, reproduced by `tools/phoenix/memory_slopes.py` (tested in `tests/phoenix/test_gen_stage1_plan.py`): per-position bytes main 7,310 + draft 705 = 8,015 [M]; 8,004 at the baseline after page tables [C]. Required bytes for D positions over S sessions: `fixed[U] + (S - 1) x 66,198,272 + D x 8,004 + batch windows 360 MiB [E] + granule bound 120 MiB [E]`. The fixed part, pool granularity and the batch-window allocation are unknowns to measure, not assumptions. At six x 256K (D = 1,572,864) the required total is 12,801.7 MiB against 10,046 MiB free: **deficit 2.34 to 2.69 GiB** (2,391.6 to 2,755.7 MiB across the two methods) [C, E]. An FP8 pooled indexer saves 950 B per position, 1,425.0 MiB at that demand, which alone does not close it. After the window, replace each [U] with its measured value and rerun the script.
+
 Sibling documents: `GRIDLOCK_SOURCE_ANALYSIS.md` (why NVFP4 takes turns at the baseline), `NVFP4_BATCHING_PR_COMPARISON.md`, `DFLASH2_UPSTREAM_ANALYSIS.md`, `PHOENIX_QUALIFICATION_PLAN.md`, and the pre-existing `../KV_ALLOCATION_MODEL.md`, `../KV_SIX_AGENT_POOL.md`, `../VRAM_BUDGET.md`, `../HAWKEYE_ALLOCATION.md`.
