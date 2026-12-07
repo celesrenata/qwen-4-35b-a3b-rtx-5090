@@ -9,7 +9,7 @@ Nothing is hand-written: estimate_s, admission_total_s, cap_s, required_evidence
 Windows: contiguous slices of the topological order (cells, then the gate step of each layer), cut only after a gate step. --partition-report searches every set of cuts for 2, 3 and 4 windows
 with the real step lists and prints admission, cap and slack per candidate; the selected partition is the feasible one (each cap <= 7,200 s, sum(cap) <= 17,200 s, and for 3 windows each cap within the owner-approved 6,500/4,900/5,700 s) with the smallest cap spread,
 ties to the lowest sum. If no partition is feasible, the report states the minimum required budget and nothing is generated.
-Writes recipes/foxfire/phoenix/phoenix-stage1-w<N>-v3.yaml, results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json (host_frozen false) and results/phoenix/reforge/identities-v3.json."""
+Writes recipes/foxfire/phoenix/phoenix-stage1-w<N>-v4.yaml, results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json (host_frozen false) and results/phoenix/reforge/identities-v3.json."""
 from __future__ import annotations
 import argparse
 import contextlib
@@ -30,7 +30,7 @@ import gen_campaign_specs as gcs  # noqa: E402
 import gen_wildfire2_campaign as gwc  # noqa: E402
 import preflight  # noqa: E402
 import stage1_cells as sc  # noqa: E402
-CAMPAIGN_ID = "foxfire-phoenix-stage1-v3"
+CAMPAIGN_ID = "foxfire-phoenix-stage1-v4"
 OUT_DIR = ROOT / "results" / "phoenix" / "reforge"
 FROZEN = OUT_DIR / "frozen" / "phoenix-stage1-frozen-plans.json"
 IDENTITIES = OUT_DIR / "identities-v3.json"
@@ -39,9 +39,9 @@ MAX_WINDOW_S, COMBINED_CEILING_S, WINDOWS_APPROVED = 7200, 17200, 4
 RESERVE_S, START_MARGIN_MIN_S = 210, 30
 APPROVED_3_WINDOW_CAPS_S = (6500, 4900, 5700)   # execute-directive decision 1: the three consecutive windows the owner approved; a 3-window partition must fit each one
 def plan_id(n: int) -> str:
-    return f"phoenix-stage1-w{n}-v3"
+    return f"phoenix-stage1-w{n}-v4"
 def run_root(n: int) -> str:
-    return f"{gcs.HOST_RUNS}/phoenix-s1-w{n}-r3"
+    return f"{gcs.HOST_RUNS}/phoenix-s1-w{n}-r4"
 def sha_file(p: pathlib.Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 def closure_sha() -> str:
@@ -200,6 +200,8 @@ def build(selected: dict, items: list[tuple[str, str]]) -> tuple[dict[pathlib.Pa
                       "blocked_gates": {k: {"status": "blocked", "executed": True, "verdict": "recorded at best", "reason": v} for k, v in sc.BLOCKED_GATES.items()}, "cell_notes": sc.mode_notes(),
                       "blocked_proposal_evidence": {k: {"status": "blocked", "executed": True, "gating": "loaded representation only", "diagnostic": "draft-log per-window accept counts", "reason": v}
                                                     for k, v in sc.BLOCKED_PROPOSAL_EVIDENCE.items()},
+                      "supersedes_v3": {"campaign_id": "foxfire-phoenix-stage1-v3", "host_manifest_sha256": "1bc91dd9ce5e1911b8222e49e368970b39be4b30b811305de5cf6330b3683e2d", "status": "superseded, non-executable",
+                                        "why": "W1 v3 stopped at gate-L1: S1-04 cut_behaviour has no cut= evidence in the U7 generate path; that gate is now blocked (BLOCKED_GATES), its prompt-id half still gates"},
                       "supersedes": {"campaign_id": "foxfire-phoenix-stage1-v2", "host_manifest_sha256": "4a2492d623b6025568551dd46031543a97b081f40c0fe921849ab3c901d7b33a", "status": "superseded, non-executable",
                                      "why": "W1 attempt 2 stopped at S1-02-repr (proposal-log evidence absent in serve mode) before L1..L3; DFlash2 cells moved to their own layers"},
                       "observation_rows": {k: f"gate-{v}" for k, v in sorted(sc.OBSERVATION_LAYER.items())}, "reading_choices": sc.READING, "partition": {k: v for k, v in selected.items() if k != "windows"} | {"table": selected["windows"]}}

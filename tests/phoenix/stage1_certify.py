@@ -44,7 +44,7 @@ PHOENIX_SUBSTITUTIONS = [
      "why": "the stub's synthetic 120-360 token thinking phase would exhaust task_eval's 64-256 token budgets; task grading itself (task_eval.grade) is unchanged and is shown to fail on wrong answers"},
     {"id": "stub-prefix-cache", "real": "the server's conversation cache (usage.prompt_tokens_details.cached_tokens)", "stub": "stub-config prefix_cache: common character prefix with an earlier prompt / 4",
      "why": "S1-11 cache-reuse asserts a cache hit; the stub has no KV cache"},
-    {"id": "run-roots", "real": "/var/lib/foxfire/runs/phoenix-s1-w<N>-r3", "stub": "<sandbox>/runs/w<N>, substituted textually (also in --prior-run-root)", "why": "isolation"},
+    {"id": "run-roots", "real": "/var/lib/foxfire/runs/phoenix-s1-w<N>-r4", "stub": "<sandbox>/runs/w<N>, substituted textually (also in --prior-run-root)", "why": "isolation"},
 ]
 SANDBOX_KEEP = ("U7",)
 
@@ -85,7 +85,7 @@ def substitute(sb, spec: dict, n: int, engine_sha: str) -> dict:
     def fix(a: str) -> str:
         a = a.replace("18190", port).replace(sha_real, engine_sha)
         for w in (1, 2, 3):
-            a = a.replace(f"{HOST_RUN}/phoenix-s1-w{w}-r3", str(window_run_root(sb, w)))
+            a = a.replace(f"{HOST_RUN}/phoenix-s1-w{w}-r4", str(window_run_root(sb, w)))
         return a
 
     for c in spec["commands"]:
@@ -416,7 +416,7 @@ def neg_identity(tmp, pos: Package) -> list[dict]:
     out.append(neg("pack identity: S1-01's effective argv names the R0D pack", "fails (effective argv does not name pack R0)", {"rc": rc}, rc == 1 and "does not name pack" in txt))
     y = copy_root(rr, pathlib.Path(tmp) / "id-y")
     rc, txt = validate_cli(pos, "load", "--run-root", str(y), "--plan-id", pos.recs[2]["experiment_id"], "--cell", "S1-01", *eng(pos))
-    out.append(neg("plan identity: window 1 evidence validated as plan phoenix-stage1-w2-v3", "fails (no evidence of that plan)", {"rc": rc}, rc == 1))
+    out.append(neg("plan identity: window 1 evidence validated as plan phoenix-stage1-w2-v4", "fails (no evidence of that plan)", {"rc": rc}, rc == 1))
     c = copy_root(rr, pathlib.Path(tmp) / "id-c")
     (c / pid / "S1-01.stdout.gpu.jsonl").write_text((c / pid / "S1-03.stdout.gpu.jsonl").read_text())
     (c / "S1-01").rename(c / "S1-01-x")
@@ -550,7 +550,7 @@ def neg_prerequisite(tmp, pos: Package) -> list[dict]:
         rewrite_root(g)
         for f in g.glob("*.verdict.json"):
             d = json.loads(f.read_text())
-            d["plan_id"] = "phoenix-stage1-w3-v3"
+            d["plan_id"] = "phoenix-stage1-w3-v4"
             f.write_text(json.dumps(d))
     rc, txt, _ = run_pre(other_plan)
     out.append(neg("window 1 verdicts bearing another plan id", "pre-w2 exits 5", {"rc": rc}, rc == 5 and "belongs to" in txt))

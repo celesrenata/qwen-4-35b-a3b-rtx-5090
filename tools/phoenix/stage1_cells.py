@@ -105,7 +105,10 @@ BLOCKED = {"S1-15": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PL
            "S1-20": "RATFIRE/FOXFIRE corpus: Qwen4 rendering and qualification inputs not ready (stage1-plan.json)"}
 # Cells that execute and are validated, but whose qualification claim is blocked: the serve form cannot show the plan's threshold (execute-directive decision 4). Their verdict is
 # `recorded` (never `pass`) with qualification `blocked`; any measured violation still fails them. Cells that depend on them report them as unqualified dependencies.
-BLOCKED_GATES = {"S1-16": "mtp_exact is token-for-token identity; the serve API returns no token ids, so text plus completion count equality cannot establish it (serve-mode equivalence not shown)"}
+BLOCKED_GATES = {"S1-04": "cut_behaviour needs the engine's reported cut= value; the U7 generate path prints none (W1 v3: 0 of 7 prompts, stdout and stderr), and the cut= plumbing is exercised "
+                          "only by a started server (docs/phoenix/LOCAL_PATCH_COMPATIBILITY.md section 7, [U]); the FLIGHTCHECK stub's `prompt cut=` line has no counterpart in the real engine. "
+                          "The prompt-id identity check of S1-04 still gates; a reported cut= that differs from the adapter's still fails",
+                 "S1-16": "mtp_exact is token-for-token identity; the serve API returns no token ids, so text plus completion count equality cannot establish it (serve-mode equivalence not shown)"}
 # Proposal-log half of the DFlash2 serve-checks: blocked (owner decision (A) on W1 attempt 2, execute-directive decision 4). The loaded-representation half (requested=stored,
 # loaded=bf16, bf16 dispatch, one load line under the cell's own HOME) stays a hard gate. The serve-check runs with --min-windows 0, so the proposal log is parsed and recorded
 # (malformed lines still fail) but its window count does not gate; the draft log's per-window accept counts are recorded as diagnostic evidence only. DFlash2 throughput and

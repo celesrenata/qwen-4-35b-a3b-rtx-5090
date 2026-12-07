@@ -336,12 +336,14 @@ def check_cut(c: Ctx, doc: dict, measured: dict, problems: list[str]) -> str:
         if pc.get("prompt_ids") is not None and pc["prompt_ids"] != ids:
             problems.append(f"{r['stem']}: engine prompt ids differ from the adapter's ids file")
         m = re.findall(r"\bcut=(-?\d+)", out + "\n" + err)
-        if not m:
+        if not m and c.cell in sc.BLOCKED_GATES:
+            pass                                 # cut_behaviour blocked: the generate path reports no cut= (recorded below as an empty list); no qualification is claimed
+        elif not m:
             problems.append(f"{r['stem']}: no `cut=` value reported by the engine")
         elif {int(x) for x in m} != {len(ids)}:
             problems.append(f"{r['stem']}: engine cut={sorted(set(m))} differs from the adapter's {len(ids)}")
         measured[r["stem"]] = {"prompt_tokens": len(pc.get("prompt_ids") or []), "cut": [int(x) for x in m], "adapter_cut": len(ids)}
-    return "pass"
+    return "recorded" if c.cell in sc.BLOCKED_GATES else "pass"
 def _ids_of(c: Ctx, r: dict, name: str, problems: list[str]) -> list[int] | None:
     pc = prompt_completion(stdout_of(c, r), r["n_ids"], max_new_of(c), eos_of(c), name, problems)
     return pc.get("output_ids")

@@ -18,7 +18,7 @@ import stage1_cells as sc  # noqa: E402
 import stage1_drive as drive  # noqa: E402
 import stage1_validate as sv  # noqa: E402
 from server_regress import compare as sr_compare  # noqa: E402
-PLAN = "phoenix-stage1-w1-v3"
+PLAN = "phoenix-stage1-w1-v4"
 FAKE = textwrap.dedent('''\
     import hashlib, json, pathlib, sys
     import numpy as np
@@ -37,7 +37,8 @@ FAKE = textwrap.dedent('''\
         out = out[:-2]
     print("prompt  : " + " ".join(ids[: len(ids) - (1 if fault.get("wrong_prompt") else 0)]))
     print("output  : " + " ".join(map(str, out)))
-    print("cut=%s" % (fault.get("cut") or len(ids)))
+    if not fault.get("no_cut"):                                  # the real U7 generate path prints no cut= (W1 v3)
+        print("cut=%s" % (fault.get("cut") or len(ids)))
     sys.stderr.write("basalt load: kv cuda0 1048576 64 1048576\\nbasalt generate: expert cache 10240 slots, 20.0 GiB of VRAM\\nevery expert is resident\\n")
     if v("--diag-logits"):
         rng = np.random.default_rng(h % 2**32)
@@ -143,10 +144,18 @@ def test_resident_line_is_required_for_s1_03(env):
     d = env.validate("S1-03")
     assert failed(d, "every expert is resident") or failed(d, "differs from its recorded sha256")
 def test_cut_ids_and_forced(env):
-    assert env.generate("S1-04") == 0 and env.validate("S1-04")["verdict"] == "pass"
+    assert env.generate("S1-04") == 0
+    v = env.validate("S1-04")
+    assert v["verdict"] == "recorded" and v["qualification"]["status"] == "blocked" and not v["problems"]   # cut_behaviour blocked: never claimed as pass
     env.fault(cut=7)
     env.generate("S1-04")
     assert failed(env.validate("S1-04"), "cut=")
+    env.fault(no_cut=True)                                         # as on esnixi: no cut= at all; recorded, not pass, not fail
+    env.generate("S1-04")
+    assert env.validate("S1-04")["verdict"] == "recorded"
+    env.fault(no_cut=True, wrong_prompt=True)                      # the prompt-id half still gates
+    env.generate("S1-04")
+    assert failed(env.validate("S1-04"))
     env.fault()
     assert env.generate("S1-05") == 0 and env.validate("S1-05")["verdict"] == "pass"
     env.fault(flip_after=7)                                           # the second run of every prompt differs from the first
@@ -305,7 +314,7 @@ def fake_smi(env, total):
     return str(p)
 def pre(env, monkeypatch, total, prior=None, need=""):
     monkeypatch.setenv("FL_NVIDIA_SMI", fake_smi(env, total))
-    a = argparse.Namespace(run_root=str(env.root / "w2"), plan_id="phoenix-stage1-w2-v3", window=2, prior_run_root=[str(env.root)] if prior is not False else [], require_cells=need,
+    a = argparse.Namespace(run_root=str(env.root / "w2"), plan_id="phoenix-stage1-w2-v4", window=2, prior_run_root=[str(env.root)] if prior is not False else [], require_cells=need,
                            gpu_mib_max=31583, min_free_mib=1024)
     return sv.precondition(a)
 def test_precondition_capacity_and_prior_verdicts(env, monkeypatch):
