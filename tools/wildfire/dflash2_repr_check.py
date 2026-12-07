@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
 """Reject a DFlash 2 cell whose loaded weight representation differs from the requested precision (CPU only, reads logs).
-  dflash2_repr_check.py check --stderr FILE [--also FILE ...] --want bf16|nvfp4 [--engine legacy|updf] [--json OUT]   (--also: more log files read as one, e.g. the server's stdout)
-  dflash2_repr_check.py serve-check --stdout SERVER.stdout --home HOME --want bf16|nvfp4 [--provenance FILE] [--proposals FILE] [--min-windows N] [--json OUT]
+  dflash2_repr_check.py check --stderr FILE [--also FILE ...] --want bf16|nvfp4|stored [--engine legacy|updf] [--json OUT]   (--also: more log files read as one, e.g. the server's stdout)
+  dflash2_repr_check.py serve-check --stdout SERVER.stdout --home HOME --want bf16|nvfp4|stored [--provenance FILE] [--proposals FILE] [--min-windows N] [--json OUT]
                                                    serve mode: the evidence is the engine log the server NAMES on its stdout (`[server] engine log: PATH`) under an isolated
                                                    per-cell HOME, bound to this server process, engine identity and request, plus real proposals consumed by the verifier
   dflash2_repr_check.py provenance-begin --out FILE --cell ID --home HOME --engine-bin BIN --expected-sha256 SHA [--prompt-tokens N]
                                                    written by a CPU step BEFORE the server cell: start stamp (engine-log clock), the engine binary's real SHA-256 against the frozen one
-  dflash2_repr_check.py argv  --cells FILE        every `--drafter dflash2` cell must pass --dflash2-weights explicitly and run in --serve mode
+  dflash2_repr_check.py argv  --cells FILE [--want stored]   every `--drafter dflash2` cell must pass --dflash2-weights explicitly and run in --serve mode
+                                                   (--want stored, U7 engines: the flag no longer exists, so a cell must NOT pass it)
   dflash2_repr_check.py drafted --stdout FILE --spec N   a generate-mode report whose non-lookup windows are all full width with no accepted draft:
                                                    the signature of a loop that never called the drafter (see GENERATE_NEVER_DRAFTS)
 Exit 0 pass, 5 mismatch (the cell is invalid), 2 usage.
 Why (docs/FIREBREAK_DFLASH2_RECOVERY.md): the bd262913 default of --dflash2-weights is "nvfp4" (options.hpp:87, commit a904ebd2), so a cell
 that names no precision runs NVFP4, and the engine logs a line for NVFP4 only; BF16 is silent.
+Three representations (want):
+  bf16 / nvfp4  the UPDF candidate on bd262913 (`--dflash2-weights` exists); behaviour unchanged.
+  stored        the U7 engine (a8c99e07, patch 0020): `--dflash2-weights` was removed in 0.7.0, the pack's tensor types decide and the line says
+                `requested=stored`.  For the R0D drafter (BF16 as stored) the gate demands loaded=bf16 big=bf16 small=bf16, exactly 81 tensors
+                (6 + 15 x 5 layers) all BF16, q8=0 nvfp4=0, device_weight_bytes >= section_bytes, dispatch big=bf16 small=bf16 selector=bf16.
+                Every string must be one the loader can print (unknown requested/loaded/format/selector is a mismatch).  The loader prints no tensor
+                names, so tensor provenance is: the counts above plus the absence of the new-pack-only evidence (`draft head over N listed tokens`,
+                printed only when the pack has a draft vocabulary; the legacy NVFP4 rounding line).  New-pack-only tensors are never required.
 Two engine kinds:
   updf    the UPDF candidate (patch 0012) logs `dflash2: weights requested=R loaded=L big=B small=S tensors ... ` and, at the first
           draft, `dflash2: dispatch big=B small=S selector=bf16`.  Both must equal the request; BF16 means big=bf16 small=bf16.
@@ -34,8 +43,11 @@ LOADED_RE = re.compile(r"dflash2: weights requested=(\w+) loaded=(\w+) big=(\w+)
 DISPATCH_RE = re.compile(r"dflash2: dispatch big=(\w+) small=(\w+) selector=(\w+)")
 NO_POOL_CELL_PREFIXES = ("g02-dump",)                  # G-02 capture cells run `--no-capture --no-pool` (diagnostic_only); the cell id is in the provenance stamp
 RESIDENT_LINE = "every expert is resident"
-WANT = {"bf16": {"big": "bf16", "small": "bf16"}, "nvfp4": {"big": "nvfp4", "small": "q8"}}
+WANT = {"bf16": {"big": "bf16", "small": "bf16"}, "nvfp4": {"big": "nvfp4", "small": "q8"}, "stored": {"big": "bf16", "small": "bf16"}}
 N_BIG_PER_LAYER, N_LAYERS = 7, 5   # q k v o gate up down
+STORED_TENSORS = 6 + 15 * N_LAYERS   # patch 0020 dflash2_report_problem: 6 besides each layer's 15 -> 81 for the R0D drafter
+KNOWN_LOADED, KNOWN_FORMATS, KNOWN_REQUESTED = ("bf16", "q8", "nvfp4"), ("bf16", "q8", "nvfp4"), ("stored",)   # strings patch 0020's loader can print
+DRAFT_VOCAB_RE = re.compile(r"draft head over (\d+) listed tokens")   # src/models/qwen4exp/decode/dflash2.cpp:420 (a8c99e07): only when the pack has a draft vocabulary
 
 
 def parse(text):
@@ -50,7 +62,8 @@ def parse(text):
         m = DISPATCH_RE.search(line)
         if m and dispatch is None:
             dispatch = {"big": m.group(1), "small": m.group(2), "selector": m.group(3)}
-    return {"legacy_nvfp4_line": LEGACY_NVFP4_LINE in text, "loaded": loaded, "dispatch": dispatch}
+    return {"legacy_nvfp4_line": LEGACY_NVFP4_LINE in text, "loaded": loaded, "dispatch": dispatch,
+            "draft_vocab_tokens": [int(n) for n in DRAFT_VOCAB_RE.findall(text)]}
 
 
 def requested_in_argv(argv):
@@ -68,7 +81,7 @@ def requested_in_argv(argv):
 def check(text, want, engine="updf"):
     """Returns (verdict, reasons). verdict: pass | mismatch | unproven. A cell may only be used for the precision when pass."""
     if want not in WANT:
-        raise ValueError(f"want must be bf16 or nvfp4, not {want!r}")
+        raise ValueError(f"want must be bf16, nvfp4 or stored, not {want!r}")
     f = parse(text)
     why = []
     if engine == "legacy":
@@ -83,6 +96,8 @@ def check(text, want, engine="updf"):
             return "mismatch", ["BF16 requested but the engine rounded the projections to NVFP4 (the Campaign Q v2 d8 defect)"]
         return "unproven", ["BF16 requested; a legacy engine logs nothing for BF16, so the representation is not proven"]
     ld, dp = f["loaded"], f["dispatch"]
+    if want == "stored":
+        return _check_stored(f)
     if ld is None:
         why.append("no `dflash2: weights requested=... loaded=...` line (is this an UPDF engine?)")
     else:
@@ -111,6 +126,44 @@ def check(text, want, engine="updf"):
     return ("pass" if not why else "mismatch"), why
 
 
+def _check_stored(f):
+    """The U7 `requested=stored` rule for a BF16-stored R0D drafter. Unknown strings are rejected, not passed. Returns (verdict, reasons)."""
+    ld, dp, why = f["loaded"], f["dispatch"], []
+    if ld is None:
+        why.append("no `dflash2: weights requested=... loaded=...` line (is this a U7 engine with patch 0020?)")
+    else:
+        if ld["requested"] not in KNOWN_REQUESTED:
+            why.append(f"unknown requested={ld['requested']!r}: a U7 engine prints requested=stored (it has no --dflash2-weights)")
+        elif ld["requested"] != "stored":
+            why.append(f"engine saw requested={ld['requested']}, the cell wanted stored")
+        for k in ("loaded",):
+            if ld[k] not in KNOWN_LOADED:
+                why.append(f"unknown {k}={ld[k]!r}")
+        for k in ("big", "small"):
+            if ld[k] not in KNOWN_FORMATS:
+                why.append(f"unknown {k} format {ld[k]!r}")
+        if ld["loaded"] in KNOWN_LOADED and ld["loaded"] != "bf16":
+            why.append(f"loaded={ld['loaded']}, the R0D drafter is stored BF16")
+        if ld["big"] in KNOWN_FORMATS and ld["small"] in KNOWN_FORMATS and (ld["big"], ld["small"]) != ("bf16", "bf16"):
+            why.append(f"formats big={ld['big']} small={ld['small']}, the stored BF16 drafter is big=bf16 small=bf16")
+        if ld["q8"] or ld["nvfp4"]:
+            why.append(f"stored BF16 load reports q8={ld['q8']} nvfp4={ld['nvfp4']} tensors")
+        if ld["bf16"] != STORED_TENSORS:
+            why.append(f"tensor provenance: bf16={ld['bf16']} tensors, the R0D drafter section has exactly {STORED_TENSORS} (6 + 15 x {N_LAYERS} layers)")
+        if ld["device_weight_bytes"] < ld["section_bytes"]:
+            why.append("device weight bytes are smaller than the section: something was rounded")
+    if f["legacy_nvfp4_line"]:
+        why.append("the engine logged the NVFP4 rounding line: not a stored-BF16 load")
+    if f["draft_vocab_tokens"]:
+        why.append(f"`draft head over {f['draft_vocab_tokens'][0]} listed tokens`: the pack has a draft vocabulary, which R0D does not (a different target-weight identity)")
+    if dp is None:
+        why.append("no `dflash2: dispatch big=... small=...` line: the first draft never ran, so the kernel path is unproven")
+    else:
+        if (dp["big"], dp["small"]) != ("bf16", "bf16"):
+            why.append(f"dispatch big={dp['big']} small={dp['small']}, wanted big=bf16 small=bf16")
+        if dp["selector"] != "bf16":
+            why.append(f"selector={dp['selector']}, expected bf16")
+    return ("pass" if not why else "mismatch"), why
 # ---------------------------------------------------------------- serve mode (FOXFIRE FIREBREAK recovery)
 # Campaign F's check read server.stdout/stderr, but a serve-mode engine writes the representation and dispatch lines only to HOME/.cache/basalt/<id>/engine.log.
 # The server names that file on its own stdout, so the log of THIS process is found by what the process says, never by globbing a shared HOME.
@@ -233,8 +286,17 @@ def with_precision(argv, want):
     """argv with exactly one `--dflash2-weights WANT` (any earlier occurrence, either spelling, is removed): a generator calls this so no cell
     can rely on the engine's default."""
     if want not in WANT:
-        raise ValueError(f"want must be bf16 or nvfp4, not {want!r}")
+        raise ValueError(f"want must be bf16, nvfp4 or stored, not {want!r}")
     out, skip = [], False
+    if want == "stored":   # U7: the flag no longer exists (0.7.0), a cell passes none; every earlier occurrence is removed
+        for a in argv:
+            if skip:
+                skip = False
+            elif a == "--dflash2-weights":
+                skip = True
+            elif not a.startswith("--dflash2-weights="):
+                out.append(a)
+        return out
     for a in argv:
         if skip:
             skip = False
@@ -249,14 +311,18 @@ def cell_assertions(want, stderr_name="stderr"):
     """The assertion strings a DFlash 2 cell of precision `want` carries (the o2_cells `assertions` field): the harness runs
     `dflash2_repr_check.py check` on the cell's stderr and the cell is invalid unless it exits 0."""
     if want not in WANT:
-        raise ValueError(f"want must be bf16 or nvfp4, not {want!r}")
+        raise ValueError(f"want must be bf16, nvfp4 or stored, not {want!r}")
     w = WANT[want]
+    if want == "stored":
+        return [f"{stderr_name}: `dflash2_repr_check.py check --engine updf --want stored` exits 0: 'dflash2: weights requested=stored loaded=bf16 big=bf16 small=bf16 tensors bf16=81 q8=0 nvfp4=0' "
+                f"and 'dflash2: dispatch big=bf16 small=bf16 selector=bf16' are present; a cell whose loaded representation is anything else is invalid",
+                "argv passes no --dflash2-weights (0.7.0 removed the flag; the pack's stored types decide) and runs --serve"]
     return [f"{stderr_name}: `dflash2_repr_check.py check --engine updf --want {want}` exits 0: 'dflash2: weights requested={want} loaded={want} big={w['big']} small={w['small']}' "
             f"and 'dflash2: dispatch big={w['big']} small={w['small']} selector=bf16' are present and equal; a cell whose loaded representation differs from the request is invalid",
             f"argv names --dflash2-weights {want} explicitly (the engine's default is nvfp4) and runs --serve (the generate loop never drafts with the block drafter)"]
 
 
-def check_cells(doc, serve_only=True):
+def check_cells(doc, serve_only=True, want=None):
     """Findings for a cells document: every `--drafter dflash2` cell must name --dflash2-weights bf16|nvfp4 and, because the generate
     decode loop never drafts with the block drafter, must run in serve mode (`mode` of the cell, or `--serve` in its argv)."""
     out = []
@@ -264,7 +330,10 @@ def check_cells(doc, serve_only=True):
         a = c.get("argv", [])
         if "--drafter" in a and a[a.index("--drafter") + 1] == "dflash2":
             r = requested_in_argv(a)
-            if r not in WANT:
+            if want == "stored":
+                if r is not None:
+                    out.append({"cell": c["id"], "finding": f"--dflash2-weights {r!r} on a U7 engine: the flag was removed in 0.7.0 and the engine would refuse to start"})
+            elif r not in ("bf16", "nvfp4"):
                 out.append({"cell": c["id"], "finding": "no explicit --dflash2-weights" if r is None else f"bad value {r!r}"})
             if serve_only and c.get("mode") == "generate" and "--serve" not in a:
                 out.append({"cell": c["id"], "finding": "generate mode never drafts with DFlash2 (" + GENERATE_NEVER_DRAFTS[:60] + "...)"})
@@ -298,6 +367,7 @@ def main(argv):
     c.add_argument("--json")
     g = sub.add_parser("argv")
     g.add_argument("--cells", required=True)
+    g.add_argument("--want", choices=("stored",), help="U7 engines: the cells must not pass --dflash2-weights")
     sv = sub.add_parser("serve-check")
     sv.add_argument("--stdout", required=True)
     sv.add_argument("--home", required=True)
@@ -334,7 +404,7 @@ def main(argv):
         return EXIT_OK if doc["engine_sha256"] == a.expected_sha256 else EXIT_MISMATCH
     if a.cmd == "serve-check":
         if a.want not in WANT:
-            print(f"dflash2_repr_check: --want must be bf16 or nvfp4, not {a.want!r}", file=sys.stderr)
+            print(f"dflash2_repr_check: --want must be bf16, nvfp4 or stored, not {a.want!r}", file=sys.stderr)
             return EXIT_USAGE
         so = pathlib.Path(a.stdout)
         if not so.is_file():
@@ -360,13 +430,13 @@ def main(argv):
         print("dflash2_repr_check: drafted", "NEVER (the drafter was not called)" if never else "no never-drafted signature")
         return EXIT_MISMATCH if never else EXIT_OK
     if a.cmd == "argv":
-        findings = check_cells(json.loads(pathlib.Path(a.cells).read_text()))
+        findings = check_cells(json.loads(pathlib.Path(a.cells).read_text()), want=a.want)
         for f in findings:
             print(f"dflash2_repr_check: {f['cell']}: {f['finding']}")
         print(f"dflash2_repr_check: argv {'OK' if not findings else 'FAILED'} ({len(findings)} cells without an explicit precision)")
         return EXIT_OK if not findings else EXIT_MISMATCH
     if a.want not in WANT:
-        print(f"dflash2_repr_check: --want must be bf16 or nvfp4, not {a.want!r}", file=sys.stderr)
+        print(f"dflash2_repr_check: --want must be bf16, nvfp4 or stored, not {a.want!r}", file=sys.stderr)
         return EXIT_USAGE
     p = pathlib.Path(a.stderr)
     if not p.is_file():
