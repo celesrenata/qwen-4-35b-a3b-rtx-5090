@@ -7,6 +7,7 @@
 - **Baseline: `jesdga95/basalt` `a8c99e072946458da9744423202cb2d3795cefa9`** (main, 2026-12-06T20:16:21Z). Fallback `7e84cb3512cb79fd0ea613a5f9fc2bedef914dae`. The `v0.7.0` tag (`bf55f01d0fcaa512f683524e24eaae744f4209d8`) is rejected: it lacks `97c10413a41a014a9163adab86623cc8c01d2a07`, the fix for #1540, and R0/R0D have BF16 hyper-connection matrices, the pack class that bug hits [V, `UPSTREAM_CORRECTNESS_AUDIT.md` sections 1 and 4].
 - **Candidate UP07-R0D** (baseline + patches 0004, 0020 to 0023, packs R0/R0D unchanged) compiled: CUDA 13.3 `/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0`, CUDA 13.5 `/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0`, host tests 117 of 117 on 13.3 [V, `LOCAL_PATCH_COMPATIBILITY.md` section 5]. Static SASS: 704 native FP4 `OMMA` instructions in the ten `sm_120a` cubins of both builds, none lost, none in `sm_120` cubins [V, `CUDA135_SM120_AUDIT.md` section 3]. Nothing was loaded or run.
 - Eighteen local patches classified; four are incompatible with 0.7.0 and not carried (0014, 0016, 0018, 0019), so DFlash2 stage dumps and proposal identities are lost until redesigned [V, `LOCAL_PATCH_COMPATIBILITY.md`].
+- **Gate S0-6 closed on CPU:** patch 0002 is dropped; the baseline's Qwen4 prompt ids equal the checkpoint's `encoding_qwen4.py` ids on 443 of 443 conversations for R0 and R0D, and the missing `chat_template.jinja` section does not matter [V, `LOCAL_PATCH_COMPATIBILITY.md` section 7, `results/phoenix/s0-6/`]. Engine-level prompt plumbing (`cut=`) is first exercised at the stage-1 server start [U].
 - Drift: `origin/main` has since moved to `c12e85b59740e08b3ef54173d49669e72ff1420a` with no change under `qwen4exp`; the baseline stays, and moving it is a coordinator decision [V, `PHOENIX_QUALIFICATION_PLAN.md` S0-5].
 
 ## Top findings
@@ -33,6 +34,6 @@
 
 ## Open questions
 
-Free VRAM at the baseline, granule size and batch-window allocation for NVFP4 turns (`CONTEXT_MEMORY_MODEL.md` section 7); whether 0002 can be dropped (token identity against `encoding_qwen4.py`, gate S0-6); #1638 foreign-script tokens, #1448 wait timeouts on a 5090 and #1493 batch identity (all open upstream); whether to move the baseline to `c12e85b5`.
+Free VRAM at the baseline, granule size and batch-window allocation for NVFP4 turns (`CONTEXT_MEMORY_MODEL.md` section 7); #1638 foreign-script tokens, #1448 wait timeouts on a 5090 and #1493 batch identity (all open upstream); whether to move the baseline to `c12e85b5`.
 
 All GPU work needs an owner-signed window and `docs/DEPLOYMENT_AND_ROLLBACK.md`; none is authorised. Details: `CANDIDATE_DEPENDENCY_GRAPH.md`, `PHOENIX_QUALIFICATION_PLAN.md`, `UPSTREAM_DISCOVERY.md`.
