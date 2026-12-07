@@ -1,0 +1,805 @@
+{
+ "b0b": {
+  "graph_level_nsys_b0b_sqlites_parsed": [
+   "b0b",
+   "b0b2"
+  ],
+  "note": "B0b sleep-based lifecycle probes: 0 iterations, no kernels (CPU-only dummy), parity identical"
+ },
+ "cells_never_run": [
+  "wf2b-b1-{off,ctl,graph,node}-s0-l2-upgl",
+  "wf2b-b1-{ctl,graph,node}-mtp2-l{1,2}-upgl",
+  "wf2b-b1-enum-*",
+  "wf2b-b1-families-*"
+ ],
+ "cells_run": [
+  "off",
+  "ctl",
+  "graph",
+  "node"
+ ],
+ "controller": {
+  "armed_removed_epoch": 1796653623,
+  "ceiling_s": 3900,
+  "checks_passed": 13,
+  "checks_total": 13,
+  "controller_child_rc": 1,
+  "controller_duration_s": 261.47,
+  "controller_status": "failed",
+  "launched_epoch": 1796653353,
+  "outage_record": "outage-1796653348.txt",
+  "outage_s_epoch_derived_record_to_armed_removed": 275,
+  "outage_s_from_outage_record_window_note": 271,
+  "peak_gpu_mib": 21919.0,
+  "reason": "production restored and independently verified",
+  "spare_s_vs_ceiling": 3625,
+  "verdict": "VERIFIED",
+  "verdict_sha256": "ff79892eca90f23d5ffa93a4f971642f67acb242c523ce97bbc0566cadb0bdfa",
+  "verdict_written_epoch": 1796653623.740685,
+  "verifier_armed_epoch": 1796653298,
+  "within_ceiling": true
+ },
+ "critical_path": {
+  "graph": {
+   "label": "diagnostic_only",
+   "n_iterations": 6,
+   "sync_share": 0.794057286609586,
+   "sync_spans": 13
+  },
+  "node": {
+   "analyzed_ns": 4379372555,
+   "classes": {
+    "blocked": {
+     "definition": "GPU idle inside a non-dependency sync span with a launch issued right after it returns",
+     "ns": 30137971,
+     "share": 0.006881801130527476
+    },
+    "dependency": {
+     "definition": "sync spans that resolve a dependency (D2H copy in or just after the span, or same-stream consumer launch): union of those spans",
+     "ns": 2231811393,
+     "share": 0.5096189842199895
+    },
+    "exposed": {
+     "definition": "host sync time with no GPU work running: S minus G",
+     "ns": 90221180,
+     "share": 0.02060139411911714
+    },
+    "extension_lower": {
+     "definition": "blocked + host_scheduling: lower bound of critical-path extension",
+     "ns": 93350486,
+     "share": 0.02131594990552248
+    },
+    "extension_upper": {
+     "definition": "exposed + host_scheduling: upper bound of critical-path extension",
+     "ns": 153433695,
+     "share": 0.03503554289411215
+    },
+    "host_scheduling": {
+     "definition": "GPU idle outside syncs before a kernel whose launch call began after the GPU went idle",
+     "ns": 63212515,
+     "share": 0.014434148774995006
+    },
+    "overlap": {
+     "definition": "host sync time while the GPU executes: S intersect G",
+     "ns": 3982245898,
+     "share": 0.9093188231847062
+    }
+   },
+   "dependency_spans": 1466,
+   "gpu_busy_ns": 4093505476,
+   "label": "diagnostic_only",
+   "n_iterations": 231,
+   "sync_overlap_fraction": 0.9778460627742366,
+   "sync_share": 0.9299202173038233,
+   "sync_spans": 7778,
+   "verdict": "no_removal_recommended"
+  }
+ },
+ "failure_of_node_cell": {
+  "cause_class": "nsys node-mode export writes progress to the same stdout as the server while the last request is still completing (capture ends at 42 s, run continues to ~56 s): a harness stdout-interleaving defect, not an engine fault; stated from the log, not proven",
+  "done_lines_found": 11,
+  "done_lines_matched": 0,
+  "evidence": "the last server line `s6 done ... tg=512 291.8t/s ttft=0.1s` is spliced into nsys export progress text on one stdout line; the first 11 done lines are intact. A tolerant recount (diagnostic, NOT a gate pass) finds 12 done lines with prompt and generated counts",
+  "gate": "server-done-line",
+  "requests": 12,
+  "spliced_line_excerpt": [
+   "[1/2] [========================100%] wf2b-b1-node-s0-l1-upgl ... nsys-rep[server] s6 done  pp=50/46c 0.0s  tg=512 291.8t/s  ttft=0.1s  end=length"
+  ],
+  "stopped_line_at_line_start": false,
+  "stopped_text_present_but_spliced_into_progress_line": true,
+  "verdict_preserved": "executor outcome `failed`, controller status failed, child_rc 1; unchanged"
+ },
+ "item": "B1 actual one-to-two-session runtime kernel attribution",
+ "lifecycle_graph": {
+  "highest_state": "export",
+  "label": "qualified_eligible",
+  "rated": {
+   "label": "qualified_eligible",
+   "overhead": {
+    "limit_ratio": 0.8,
+    "ratio": 0.96305692088156,
+    "reason": "profiled/unprofiled = 0.963 >= 0.8",
+    "slowdown": 1.0383602239051697,
+    "verdict": "quantitative"
+   }
+  }
+ },
+ "lifecycle_node": {
+  "highest_state": "requests_complete",
+  "label": "diagnostic_only",
+  "reasons": {
+   "clean_shutdown": "server.stdout has no `[server] stopped` line"
+  }
+ },
+ "nsys_breakdown_limitation": "nsys_breakdown.py raised sqlite3.OperationalError (no CUPTI_ACTIVITY_KIND_MEMSET) on the graph-trace sqlite; the node sqlite ran (tools/nsys_breakdown.node.json)",
+ "nsys_overhead_gate_runtime_gates": {
+  "graph_vs_ctl": {
+   "gate": "nsys-overhead",
+   "level": 1,
+   "limit": 0.1,
+   "overhead": 0.0384,
+   "pattern": "conc",
+   "reasons": [],
+   "reference_requests": 12,
+   "result": "pass",
+   "traced_requests": 12
+  },
+  "node_vs_ctl": {
+   "gate": "nsys-overhead",
+   "reasons": [
+    "no per-request server rates at pattern 'conc' level 1 (traced 0, reference 12)"
+   ],
+   "result": "inconclusive"
+  }
+ },
+ "one_session_node_level_attribution": {
+  "arithmetic_note": "launch counts divided by ~1,315 decode iterations: k_mid 39,460 = ~30 per iteration, attn_chunk_v2 13,153 = ~10, native_gu_multi 52,613 = ~40, hc_fused 106,541 = ~81: consistent with 30 GDN-layer + 10 attention-layer + 40 MoE-layer structure; stated as consistency, not as established mapping",
+  "decode_iterations_in_window_by_sampler_greedy_launches": 1315,
+  "expert_path": "integer_dot only (native_gu_multi + native_down_sub8: dp4a family); zero tensor_core expert launches in this window",
+  "families": {
+   "dense/tensor_core_projection": {
+    "kernels": {
+     "basalt::kernels::::dense_tc_one_kernel": 39459,
+     "basalt::kernels::::dense_tc_tile_kernel": 13153
+    },
+    "launches": 52612
+   },
+   "expert/integer_dot": {
+    "kernels": {
+     "basalt::kernels::::native_down_sub8_kernel": 52612,
+     "basalt::kernels::::native_gu_multi_kernel": 52613
+    },
+    "launches": 105225
+   },
+   "expert/support": {
+    "kernels": {
+     "basalt::kernels::::native_quantize_q8_1_kernel": 52613,
+     "basalt::kernels::::native_swiglu_quantize_q8_1_kernel": 52613,
+     "basalt::kernels::::route_plan": 52613
+    },
+    "launches": 157839
+   },
+   "gdn_mid_layer/multi_launch_path": {
+    "kernels": {
+     "basalt::kernels::::gdn_commit_begin_kernel": 1316,
+     "basalt::kernels::::gdn_commit_finish_kernel": 1316,
+     "basalt::kernels::::gdn_commit_layers_dyn_kernel": 1316
+    },
+    "launches": 3948
+   },
+   "hyper_connection/fused_read": {
+    "kernels": {
+     "basalt::kernels::::hc_fused_kernel": 106541
+    },
+    "launches": 106541
+   },
+   "output_head/exact_mmvq": {
+    "kernels": {
+     "basalt::kernels::::native_small_q80_kernel": 1315
+    },
+    "launches": 1315
+   }
+  },
+  "kernel_launches_total": 1154861,
+  "launches_mapped_to_a_family": 427480,
+  "launches_unmapped": 727381,
+  "trace_sqlite": "wf2b-b1-node-s0-l1-upgl.sqlite (index copy), cuda-graph-trace=node, capture window 32-42 s",
+  "unmapped": {
+   "basalt::core::::region_copy_kernel": 6,
+   "basalt::kernels::::apply": 39459,
+   "basalt::kernels::::bf16_f32_mmvf_kernel": 134163,
+   "basalt::kernels::::block_scores_rg_kernel": 13153,
+   "basalt::kernels::::block_topk_cluster_kernel": 13153,
+   "basalt::kernels::::broadcast_streams_kernel": 1316,
+   "basalt::kernels::::combine": 52612,
+   "basalt::kernels::::copy_indexed_kernel": 1316,
+   "basalt::kernels::::embed_rows_kernel": 1316,
+   "basalt::kernels::::kv_append_kernel": 13153,
+   "basalt::kernels::::native_q6_k_mmvq_kernel": 157839,
+   "basalt::kernels::::norm": 39459,
+   "basalt::kernels::::quantize_q8_1_kernel": 52613,
+   "basalt::kernels::::sampler_greedy_cluster_kernel": 1315,
+   "basalt::kernels::::sigmoid_scale_rows_kernel": 52612,
+   "basalt::kernels::::swiglu_q8_1_entries_pdl_kernel": 52612,
+   "basalt::kernels::copy_from_mapped_kernel": 14469,
+   "basalt::kernels::copy_i32_from_mapped_kernel": 1316,
+   "basalt::kernels::copy_i32x3_from_mapped_kernel": 1316,
+   "basalt::kernels::ple_2048::::ple_win_conv_kernel": 1316,
+   "basalt::kernels::ple_2048::::ple_win_rows_kernel": 1316,
+   "basalt::kernels::q4_flash::::append": 13153,
+   "basalt::kernels::q4_flash::::commit_layers": 1316,
+   "basalt::kernels::q4_moe::::attn_chunk_v2": 13153,
+   "basalt::kernels::q4_moe::::attn_merge_v2": 13153,
+   "basalt::kernels::wait_flag_ge_kernel": 1316,
+   "mkmid_a3b::k_mid": 39460
+  },
+  "unmapped_names": 27
+ },
+ "parallel_trace_analyzer_parity": {
+  "b0b": {
+   "documents_identical": true,
+   "parallel16_s": 0.08,
+   "parallel_rc": 0,
+   "serial_rc": 0,
+   "serial_s": 0.078,
+   "stdout": "gridlock_trace: 0 iterations, target path unknown, supported: none"
+  },
+  "b0b2": {
+   "documents_identical": true,
+   "parallel16_s": 0.081,
+   "parallel_rc": 0,
+   "serial_rc": 0,
+   "serial_s": 0.077,
+   "stdout": "gridlock_trace: 0 iterations, target path unknown, supported: none"
+  },
+  "graph": {
+   "documents_identical": true,
+   "parallel16_s": 0.129,
+   "parallel_rc": 0,
+   "serial_rc": 0,
+   "serial_s": 0.114,
+   "stdout": "gridlock_trace: 6 iterations, target path unknown, supported: ['lost_cuda_graph_eligibility', 'host_sync']"
+  },
+  "node": {
+   "documents_identical": true,
+   "parallel16_s": 4.04,
+   "parallel_rc": 0,
+   "serial_rc": 0,
+   "serial_s": 18.943,
+   "stdout": "gridlock_trace: 231 iterations, target path unknown, supported: ['host_sync']"
+  }
+ },
+ "profiled_over_unprofiled": {
+  "graph_vs_ctl": 0.9631,
+  "node_vs_ctl_reported_by_h_evidence": 0.9369106372524225
+ },
+ "profiling_labels_h_evidence": {
+  "graph": {
+   "kind": "trace",
+   "label": "qualified",
+   "profiling": {
+    "label": "quantitative",
+    "overhead": {
+     "limit_ratio": 0.8,
+     "ratio": 0.9653975571629176,
+     "reason": "profiled/unprofiled = 0.965 >= 0.8",
+     "slowdown": 1.0358426873782145,
+     "verdict": "quantitative"
+    },
+    "reasons": [],
+    "shutdown": {
+     "clean": true,
+     "reasons": [],
+     "server_stop": {
+      "clean": true,
+      "cleanup": {
+       "gpu_released": true,
+       "group_empty": true,
+       "leftover_pids": [],
+       "port_free": true,
+       "supervisor_exited": true
+      },
+      "escalation": "none",
+      "exit_latency_s": 1.8,
+      "explicit_stop": true,
+      "killed_after_grace": false,
+      "owned_group": 3891793,
+      "returncode": 0,
+      "server_alive_at_stop": true
+     }
+    }
+   },
+   "reasons": []
+  },
+  "node": {
+   "kind": "node",
+   "label": "diagnostic_only",
+   "overhead": {
+    "limit_ratio": 0.8,
+    "ratio": 0.9369106372524225,
+    "reason": "profiled/unprofiled = 0.937 >= 0.8",
+    "slowdown": 1.067337652321456,
+    "verdict": "quantitative"
+   },
+   "reasons": [
+    "node-level enumeration pass: diagnostic_only by declaration (profiling_plan RECIPE graph_trace); it says which kernels ran, never how fast. Profiled/unprofiled ratio reported: 0.9369106372524225"
+   ]
+  }
+ },
+ "runtime_gates": {
+  "failed": [
+   "server-done-line@wf2b-b1-node-s0-l1-upgl"
+  ],
+  "inconclusive": [
+   "decode-overlap@wf2b-b1-off-s0-l1-upgl",
+   "decode-overlap@wf2b-b1-ctl-s0-l1-upgl",
+   "decode-overlap@wf2b-b1-graph-s0-l1-upgl",
+   "decode-overlap@wf2b-b1-node-s0-l1-upgl",
+   "server-done-line@wf2b-b1-off-s0-l2-upgl",
+   "decode-overlap@wf2b-b1-off-s0-l2-upgl",
+   "server-done-line@wf2b-b1-ctl-s0-l2-upgl",
+   "decode-overlap@wf2b-b1-ctl-s0-l2-upgl",
+   "server-done-line@wf2b-b1-graph-s0-l2-upgl",
+   "decode-overlap@wf2b-b1-graph-s0-l2-upgl",
+   "server-done-line@wf2b-b1-node-s0-l2-upgl",
+   "decode-overlap@wf2b-b1-node-s0-l2-upgl",
+   "server-done-line@wf2b-b1-ctl-mtp2-l1-upgl",
+   "decode-overlap@wf2b-b1-ctl-mtp2-l1-upgl",
+   "server-done-line@wf2b-b1-graph-mtp2-l1-upgl",
+   "decode-overlap@wf2b-b1-graph-mtp2-l1-upgl",
+   "server-done-line@wf2b-b1-node-mtp2-l1-upgl",
+   "decode-overlap@wf2b-b1-node-mtp2-l1-upgl",
+   "server-done-line@wf2b-b1-ctl-mtp2-l2-upgl",
+   "decode-overlap@wf2b-b1-ctl-mtp2-l2-upgl",
+   "server-done-line@wf2b-b1-graph-mtp2-l2-upgl",
+   "decode-overlap@wf2b-b1-graph-mtp2-l2-upgl",
+   "server-done-line@wf2b-b1-node-mtp2-l2-upgl",
+   "decode-overlap@wf2b-b1-node-mtp2-l2-upgl"
+  ],
+  "result": "fail",
+  "stop_window": true
+ },
+ "sass_correlation": {
+  "mapped_rows": [
+   {
+    "family": "dense/tensor_core_projection",
+    "kernel": "basalt::kernels::::dense_tc_one_kernel",
+    "launches": 39459,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 8,
+     "OMMA": 0,
+     "sass_instr": 656
+    }
+   },
+   {
+    "family": "dense/tensor_core_projection",
+    "kernel": "basalt::kernels::::dense_tc_tile_kernel",
+    "launches": 13153,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 8,
+     "OMMA": 0,
+     "sass_instr": 760
+    }
+   },
+   {
+    "family": "expert/integer_dot",
+    "kernel": "basalt::kernels::::native_down_sub8_kernel",
+    "launches": 52612,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 288,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 3496
+    }
+   },
+   {
+    "family": "expert/integer_dot",
+    "kernel": "basalt::kernels::::native_gu_multi_kernel",
+    "launches": 52613,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 72,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 1176
+    }
+   },
+   {
+    "family": "expert/support",
+    "kernel": "basalt::kernels::::native_quantize_q8_1_kernel",
+    "launches": 52613,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 88
+    }
+   },
+   {
+    "family": "expert/support",
+    "kernel": "basalt::kernels::::native_swiglu_quantize_q8_1_kernel",
+    "launches": 52613,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 96
+    }
+   },
+   {
+    "family": "expert/support",
+    "kernel": "basalt::kernels::::route_plan",
+    "launches": 52613,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 2128
+    }
+   },
+   {
+    "family": "gdn_mid_layer/multi_launch_path",
+    "kernel": "basalt::kernels::::gdn_commit_begin_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 40
+    }
+   },
+   {
+    "family": "gdn_mid_layer/multi_launch_path",
+    "kernel": "basalt::kernels::::gdn_commit_finish_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 2384
+    }
+   },
+   {
+    "family": "gdn_mid_layer/multi_launch_path",
+    "kernel": "basalt::kernels::::gdn_commit_layers_dyn_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 2216
+    }
+   },
+   {
+    "family": "hyper_connection/fused_read",
+    "kernel": "basalt::kernels::::hc_fused_kernel",
+    "launches": 106541,
+    "sass": {
+     "HMMA": 40,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 7552
+    }
+   },
+   {
+    "family": "output_head/exact_mmvq",
+    "kernel": "basalt::kernels::::native_small_q80_kernel",
+    "launches": 1315,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 16,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 328
+    }
+   }
+  ],
+  "reading": "native_gu_multi_kernel IDP=72 and native_down_sub8_kernel IDP=288 with IMMA/HMMA=0 -> dp4a integer-dot (CUDA cores); dense_tc_* carry IMMA; hc_fused carries HMMA",
+  "source": "Campaign H cuobjdump tables (gremlin-1, same basalt binary 19c488ac...); static instruction counts",
+  "unmapped_rows_with_sass_lookup": [
+   {
+    "kernel": "basalt::core::::region_copy_kernel",
+    "launches": 6,
+    "sass": null
+   },
+   {
+    "kernel": "basalt::kernels::::apply",
+    "launches": 39459,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 120
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::bf16_f32_mmvf_kernel",
+    "launches": 134163,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 272
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::block_scores_rg_kernel",
+    "launches": 13153,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 584
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::block_topk_cluster_kernel",
+    "launches": 13153,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 1592
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::broadcast_streams_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 144
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::combine",
+    "launches": 52612,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 176
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::copy_indexed_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 192
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::embed_rows_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 1856
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::kv_append_kernel",
+    "launches": 13153,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 552
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::native_q6_k_mmvq_kernel",
+    "launches": 157839,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 6,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 296
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::norm",
+    "launches": 39459,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 456
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::quantize_q8_1_kernel",
+    "launches": 52613,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 224
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::sampler_greedy_cluster_kernel",
+    "launches": 1315,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 680
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::sigmoid_scale_rows_kernel",
+    "launches": 52612,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 48
+    }
+   },
+   {
+    "kernel": "basalt::kernels::::swiglu_q8_1_entries_pdl_kernel",
+    "launches": 52612,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 352
+    }
+   },
+   {
+    "kernel": "basalt::kernels::copy_from_mapped_kernel",
+    "launches": 14469,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 176
+    }
+   },
+   {
+    "kernel": "basalt::kernels::copy_i32_from_mapped_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 32
+    }
+   },
+   {
+    "kernel": "basalt::kernels::copy_i32x3_from_mapped_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 56
+    }
+   },
+   {
+    "kernel": "basalt::kernels::ple_2048::::ple_win_conv_kernel",
+    "launches": 1316,
+    "sass": null
+   },
+   {
+    "kernel": "basalt::kernels::ple_2048::::ple_win_rows_kernel",
+    "launches": 1316,
+    "sass": null
+   },
+   {
+    "kernel": "basalt::kernels::q4_flash::::append",
+    "launches": 13153,
+    "sass": null
+   },
+   {
+    "kernel": "basalt::kernels::q4_flash::::commit_layers",
+    "launches": 1316,
+    "sass": null
+   },
+   {
+    "kernel": "basalt::kernels::q4_moe::::attn_chunk_v2",
+    "launches": 13153,
+    "sass": null
+   },
+   {
+    "kernel": "basalt::kernels::q4_moe::::attn_merge_v2",
+    "launches": 13153,
+    "sass": null
+   },
+   {
+    "kernel": "basalt::kernels::wait_flag_ge_kernel",
+    "launches": 1316,
+    "sass": {
+     "HMMA": 0,
+     "IDP": 0,
+     "IMMA": 0,
+     "OMMA": 0,
+     "sass_instr": 32
+    }
+   },
+   {
+    "kernel": "mkmid_a3b::k_mid",
+    "launches": 39460,
+    "sass": null
+   }
+  ]
+ },
+ "scheduler_kpath_events_by_cell": {
+  "ctl": {
+   "ev:begin": 1,
+   "ev:end": 1,
+   "ev:iter": 6456,
+   "solo:rows1:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows2:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows3:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows4:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows5:pdl290:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows6:pdl290:head_screened=False:device_planned_tail=False": 2
+  },
+  "graph": {
+   "ev:begin": 1,
+   "ev:end": 1,
+   "ev:iter": 6456,
+   "solo:rows1:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows2:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows3:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows4:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows5:pdl290:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows6:pdl290:head_screened=False:device_planned_tail=False": 2
+  },
+  "node": {
+   "ev:begin": 1,
+   "ev:end": 1,
+   "ev:iter": 6456,
+   "solo:rows1:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows2:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows3:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows4:pdl229:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows5:pdl290:head_screened=False:device_planned_tail=False": 2,
+   "solo:rows6:pdl290:head_screened=False:device_planned_tail=False": 2
+  }
+ },
+ "status": "PARTIAL_ONE_SESSION_ONLY: the plan stopped at the first failed command (wf2b-b1-node-s0-l1-upgl, rc 1); 5 of 22 commands ran (version, then off, ctl, graph, node at s0/level 1). No level-2 cell, no mtp2 cell and no families.json compare ran, so the 1 -> 2 session change was NOT measured",
+ "throughput_conc_l1_server_tok_s_median": {
+  "ctl": 315.35,
+  "graph": 303.7,
+  "node": null,
+  "off": 315.6
+ }
+}
