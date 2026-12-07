@@ -297,6 +297,8 @@ def check_mtp_serve(c: Ctx, doc: dict, measured: dict, problems: list[str]) -> s
             if not same:
                 problems.append(f"{r['id']}: base and {v} arms differ (mtp_exact)")
     serve_repr(c, c.rt.server_stdout, c.path("home"), measured, problems, "repr")
+    if c.cell in sc.BLOCKED_GATES:
+        return "recorded"                    # text and counts agree and the drafter ran; token identity (the threshold) is not shown: no qualification is claimed
     return "pass"
 def check_load(c: Ctx, doc: dict, measured: dict, problems: list[str]) -> str:
     spec = sc.SPEC[c.cell]
@@ -594,6 +596,11 @@ def validate_cell(run_root: str, plan_id: str, cell: str, args) -> dict:
     out = {"schema": SCHEMA, "cell": cell, "plan_id": plan_id, "run_root": str(run_root), "kind": kind, "threshold": th_name, "threshold_values": thresholds().get(th_name) if th_name else None,
            "engine_sha256": args.engine_sha256, "measured": measured, "problems": problems, "evidence_sha256": dict(sorted(c.evidence.items()))}
     out["verdict"] = "fail" if problems else verdict
+    if cell in sc.BLOCKED_GATES:
+        out["qualification"] = {"status": "blocked", "reason": sc.BLOCKED_GATES[cell]}
+    deps = [d for d in (plan_cell(cell).get("depends_on") or []) if d in sc.BLOCKED or d in sc.BLOCKED_GATES] if cell in sc.plan_cells() else []
+    if deps:
+        out["unqualified_dependencies"] = {d: ("cell blocked: " + sc.BLOCKED[d][:120]) if d in sc.BLOCKED else ("gate blocked: " + sc.BLOCKED_GATES[d]) for d in deps}
     return out
 def write_verdict(run_root: str, doc: dict, name: str | None = None) -> str:
     d = pathlib.Path(run_root) / "gates"
@@ -618,7 +625,12 @@ def precondition(a) -> tuple[int, dict]:
         why.append(f"runtime capacity {total:.0f} MiB - {a.min_free_mib} MiB reserve = {total - a.min_free_mib:.0f} MiB is below the {a.gpu_mib_max} MiB limit")
     need = [x for x in (a.require_cells or "").split(",") if x]
     seen = {}
-    for root in a.prior_run_root or []:
+    roots = a.prior_run_root or []
+    pids = getattr(a, "prior_plan_id", None) or []
+    if pids and len(pids) != len(roots):
+        why.append(f"{len(pids)} --prior-plan-id for {len(roots)} --prior-run-root")
+    for i, root in enumerate(roots):
+        want_pid = pids[i] if i < len(pids) else None
         for p in pathlib.Path(root, "gates").glob("*.verdict.json"):
             try:
                 d = json.loads(p.read_text())
@@ -626,6 +638,9 @@ def precondition(a) -> tuple[int, dict]:
                 why.append(f"{p}: malformed verdict")
                 continue
             if d.get("schema") == SCHEMA and d.get("cell") == p.name.removesuffix(".verdict.json") and str(d.get("plan_id", "")).startswith("phoenix-stage1-w") and d.get("run_root") == str(root):
+                if want_pid is not None and d.get("plan_id") != want_pid:
+                    why.append(f"{p.name}: verdict of plan {d.get('plan_id')!r}, the run root {root} belongs to {want_pid!r}")
+                    continue
                 seen[d["cell"]] = d
     for cell in need:
         d = seen.get(cell)
@@ -658,6 +673,7 @@ def main(argv=None) -> int:
     pre.add_argument("--plan-id", required=True)
     pre.add_argument("--window", type=int, required=True)
     pre.add_argument("--prior-run-root", action="append")
+    pre.add_argument("--prior-plan-id", action="append")
     pre.add_argument("--require-cells")
     pre.add_argument("--gpu-mib-max", type=int, default=sc.GPU_MIB_MAX)
     pre.add_argument("--min-free-mib", type=int, default=sc.MIN_FREE_MIB)

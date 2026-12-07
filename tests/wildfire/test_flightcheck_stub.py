@@ -47,12 +47,16 @@ def test_startup_readiness_and_port_ownership(sandbox):
     assert "[server] stopped" in stdout(sandbox)
 
 
-def test_unknown_flag_and_generate_mode_are_refused(sandbox):
+def test_unknown_flags_are_refused_in_serve_and_generate_mode(sandbox):
     p = pr.start_server(sandbox, flags=["--no-such-flag", "1"], wait=False)
     assert p.wait(15) == 2 and "unknown flag --no-such-flag" in (sandbox.tmp / "server.stderr").read_text()
     eng = sandbox.env["FOXFIRE_ENGINE_BIN_UPW2"]
-    r = subprocess.run([eng, "--model", "x"], capture_output=True, text=True)
-    assert r.returncode == 2 and "generate mode is a GPU-only contract" in r.stderr
+    r = subprocess.run([eng, "--model", "x"], capture_output=True, text=True)              # generate mode (PHOENIX Stage 1, additive) needs its prompt
+    assert r.returncode == 2 and "--tokens-file is required" in r.stderr
+    r = subprocess.run([eng, "--model", "x", "--tokens-file", "y", "--no-such-flag", "1"], capture_output=True, text=True)
+    assert r.returncode == 2 and "unknown flag --no-such-flag" in r.stderr
+    r = subprocess.run([eng, "frobnicate"], capture_output=True, text=True)
+    assert r.returncode == 2 and "implements `serve`, `--version`" in r.stderr
     assert subprocess.run([eng, "--version"], capture_output=True, text=True).stdout.startswith("basalt 0.6.2 (STUB")
 
 

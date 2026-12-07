@@ -31,8 +31,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FLAGS_VALUE = {"--python", "--port", "--max-context", "--spec", "--prefill", "--max-running", "--gpu", "--vram-reserve-mib", "--expert-profile", "--kv", "--drafter",
-               "--suffix-draft", "--dflash2-weights", "--draft-log"}
-FLAGS_BOOL: set[str] = set()
+               "--suffix-draft", "--dflash2-weights", "--draft-log",
+               "--eos-ids", "--max-new", "--mtp-max-t"}            # PHOENIX Stage 1 (U7) serve flags: accepted, recorded in the effective command line, not simulated
+FLAGS_BOOL: set[str] = {"--greedy"}
 DEFAULTS = {"restart": True, "restart_delay_s": 0.2, "tok_s": 20000.0, "prefill_tok_s": 400000.0, "load_s": 1.0, "coalesce": 0, "think_budget": 240, "wrapup_tokens": 16,
             "output_cap": 512, "accept_p": 0.9, "fallback_p": 0.05, "ignore_sigint": False, "shutdown_delay_s": 0.0, "gpu_state": None, "call_log": None,
             "gpu_total_mib": 32607, "gpu_base_mib": 600, "gpu_engine_mib": 24000, "tools_dir": None, "live_period_s": 0.5, "vram_free_report_mib": 9800,
@@ -374,7 +375,7 @@ class Child:
                 self._log_window(w)
                 if not prefill and props and not self.dispatch_logged and self.drafter == "dflash2":
                     self.dispatch_logged = True
-                    wq = self.f.get("--dflash2-weights", "nvfp4")
+                    wq = self.f.get("--dflash2-weights", "bf16" if self.cfg.get("dflash2_stored") else "nvfp4")
                     self._append(os.environ.get("STUB_ENGINE_LOG"), f"{time.strftime('%m-%d %H:%M:%S')} basalt generate: dflash2: dispatch big={wq} small={'bf16' if wq == 'bf16' else 'q8'} selector={wq}")
                 if not prefill:
                     self._append(self.reasons_log, {"ev": "window_decision", "t_ns": time.monotonic_ns(), "slot": slot - 1, "pos": pos, "T": T, "submitted": len(props),
@@ -489,6 +490,7 @@ class QuietServer(ThreadingHTTPServer):
 class Supervisor:
     def __init__(self, engine_path: str, flags: dict, cfg: dict):
         self.engine, self.f, self.cfg = engine_path, flags, cfg
+        self.seen_prompts: list[str] = []
         self.port = int(flags["--port"])
         self.cell_id = os.environ.get("FOXFIRE_CELL_ID")
         self.child: subprocess.Popen | None = None
@@ -573,7 +575,10 @@ class Supervisor:
             w = f.get("--dflash2-weights", "nvfp4")
             small = "bf16" if w == "bf16" else "q8"
             tens = "bf16=81 q8=0 nvfp4=0" if w == "bf16" else "bf16=0 q8=46 nvfp4=35"
-            lines += [f"basalt generate: dflash2: weights requested={w} loaded={w} big={w} small={small} tensors {tens} section_bytes=790326352 device_weight_bytes=790757456"]
+            if cfg.get("dflash2_stored") and "--dflash2-weights" not in f:       # U7 (UP07-R0D): no --dflash2-weights; the R0D drafter is stored BF16 and loaded as stored
+                lines += ["basalt generate: dflash2: weights requested=stored loaded=bf16 big=bf16 small=bf16 tensors bf16=81 q8=0 nvfp4=0 section_bytes=790326352 device_weight_bytes=790757456"]
+            else:
+                lines += [f"basalt generate: dflash2: weights requested={w} loaded={w} big={w} small={small} tensors {tens} section_bytes=790326352 device_weight_bytes=790757456"]
         stamp = time.strftime("%m-%d %H:%M:%S")
         pathlib.Path(path).write_text("".join(f"{stamp} {x}\n" for x in lines))
         os.environ["STUB_ENGINE_LOG"] = path                         # inherited by the engine child (the supervisor's own environment, never the plan's)
@@ -675,16 +680,27 @@ def make_handler(sup: Supervisor):
             if self.path == "/stub/identity":                      # test-only introspection; no harness code reads it
                 return self._json(200, {"pid": os.getpid(), "child_pid": sup.child_pid, "child_starts": sup.child_starts, "cell_id": sup.cell_id, "port": sup.port,
                                         "engine": sup.engine, "flags": sup.f})
+            if self.path == "/metrics":                            # PHOENIX Stage 1 (serve_regress client): an empty Prometheus page
+                b = b"# stub engine: no metrics\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+                return
             self._json(404, {"error": "not found"})
 
         def do_POST(self):
-            if self.path != "/v1/chat/completions":
+            if self.path not in ("/v1/chat/completions", "/v1/completions", "/tokenize"):
                 return self._json(404, {"error": "not found"})
             n = int(self.headers.get("Content-Length") or 0)
             body = json.loads(self.rfile.read(n) or b"{}")
+            if self.path == "/tokenize":                           # PHOENIX Stage 1: the same length rule the stub uses for prompt tokens (count_tokens)
+                return self._json(200, {"tokens": list(range(count_tokens(str(body.get("content", "")))))})
+            plain = self.path == "/v1/completions"                 # PHOENIX Stage 1: the plain completions API of the serve_regress client (string prompt)
             if not (sup.ready.is_set() and sup.child_ready.wait(30)):
                 return self._json(503, {"error": "engine not ready"})
-            msgs = body.get("messages") or []
+            msgs = [{"role": "user", "content": str(body.get("prompt", ""))}] if plain else (body.get("messages") or [])
             prompt = "\n".join(str(m.get("content")) for m in msgs)
             with sup.lock:
                 sup.next_id += 1
@@ -712,17 +728,25 @@ def make_handler(sup: Supervisor):
                     if ev["ev"] == "tokens":
                         text_parts.append(ev["text"])
                         if stream:
-                            self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": ev["text"]}}]}) + "\n\n").encode())
+                            chunk = {"choices": [{"text": ev["text"]}]} if plain else {"choices": [{"delta": {"content": ev["text"]}}]}
+                            self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
                             self.wfile.flush()
                     elif ev["ev"] == "done":
-                        usage = {"prompt_tokens": ev["prompt_tokens"], "completion_tokens": ev["completion_tokens"], "prompt_tokens_details": {"cached_tokens": 0}}
+                        cached = 0
+                        if sup.cfg.get("prefix_cache"):                 # PHOENIX Stage 1 (config only): a conversation cache hit is the common prefix with an earlier prompt (len/4 rule)
+                            with sup.lock:
+                                best = max((len(os.path.commonprefix([prompt, p0])) for p0 in sup.seen_prompts), default=0)
+                                sup.seen_prompts.append(prompt)
+                            cached = min(best // 4, max(int(ev["prompt_tokens"]) - 1, 0))
+                        usage = {"prompt_tokens": ev["prompt_tokens"], "completion_tokens": ev["completion_tokens"], "prompt_tokens_details": {"cached_tokens": cached}}
                         if stream:
-                            self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": ev["finish"]}]}) + "\n\n").encode())
+                            self.wfile.write(("data: " + json.dumps({"choices": [{"text": "", "finish_reason": ev["finish"]}] if plain else [{"delta": {}, "finish_reason": ev["finish"]}]}) + "\n\n").encode())
                             self.wfile.write(("data: " + json.dumps({"choices": [], "usage": usage}) + "\n\n").encode())
                             self.wfile.write(b"data: [DONE]\n\n")
                             self.wfile.flush()
                         else:
-                            self._json(200, {"choices": [{"message": {"role": "assistant", "content": "".join(text_parts)}, "finish_reason": ev["finish"]}], "usage": usage})
+                            msg = {"text": "".join(text_parts)} if plain else {"message": {"role": "assistant", "content": "".join(text_parts)}}
+                            self._json(200, {"choices": [{**msg, "finish_reason": ev["finish"]}], "usage": usage})
                         return
                     else:
                         if not stream:
@@ -787,6 +811,138 @@ def child_main(argv: list[str]) -> int:
     os._exit(rc)
 
 
+
+# ---------------------------------------------------------------------------------------------------------------------------------- generate mode (PHOENIX Stage 1, additive)
+# `<engine> --model PACK --tokens-file IDS <flags>`: one prompt, one completion, the real output format (prompt/output id lines, speculation and window lines, load lines on stderr).
+# Never evidence. The completion ids depend only on (the ids file, --max-context): they do not change with --spec, --prefill, --drafter, --mtp-max-t or --kv, which is the property the
+# token-identity cells test. Faults come only from stub-config.json ("gen_faults"), never from the environment, and are keyed by the cell directory of the ids file (<run root>/<cell>/...).
+GEN_VALUE = {"--model", "--tokens-file", "--gpu", "--vram-reserve-mib", "--eos-ids", "--spec", "--prefill", "--kv", "--max-new", "--max-context", "--diag-logits", "--ppl-out",
+             "--spec-corrupt", "--mtp-max-t", "--drafter", "--dflash2-weights", "--expert-profile", "--max-running", "--draft-log"}
+GEN_BOOL = {"--greedy", "--no-pool", "--no-capture"}
+N_VOCAB = 248320
+def gen_flags(argv: list[str]) -> tuple[dict, str | None]:
+    out, i = {}, 0
+    while i < len(argv):
+        a = argv[i]
+        if a in GEN_VALUE:
+            if i + 1 >= len(argv):
+                return out, f"flag {a} needs a value"
+            out[a] = argv[i + 1]
+            i += 2
+        elif a in GEN_BOOL:
+            out[a] = True
+            i += 1
+        else:
+            return out, f"unknown flag {a}"
+    return out, None
+def gen_call_no(cfg: dict, key: str) -> int:
+    """How many generate calls the sandbox has served for `key` (the cell directory), this one included: a counter file beside the synthetic GPU state (never inside the engine
+    root, which the plan freeze hashes)."""
+    base = pathlib.Path(cfg["gpu_state"]).resolve().parent if cfg.get("gpu_state") else pathlib.Path(os.environ.get("TMPDIR", "/tmp"))
+    p = base / "gen-calls" / f"{re.sub(r'[^A-Za-z0-9_.-]', '_', key)}.count"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    n = int(p.read_text()) + 1 if p.is_file() else 1
+    p.write_text(str(n))
+    return n
+def gen_fault(cfg: dict, key: str, call: int, name: str):
+    f = (cfg.get("gen_faults") or {}).get(name)
+    if f and f.get("cell") == key and call >= int(f.get("from_call", 2)):
+        return f
+    return None
+def generate_main(argv: list[str]) -> int:
+    from array import array
+    engine = argv[0]
+    cfg = load_config(engine)
+    flags, err = gen_flags(argv[1:])
+    if err:
+        print(f"error: {err}", file=sys.stderr)
+        return 2
+    for need in ("--model", "--tokens-file"):
+        if need not in flags:
+            print(f"error: {need} is required", file=sys.stderr)
+            return 2
+    if not pathlib.Path(flags["--model"]).is_file():
+        print(f"error: cannot open pack {flags['--model']}", file=sys.stderr)
+        return 1
+    try:
+        raw = pathlib.Path(flags["--tokens-file"]).read_text()
+    except OSError as e:
+        print(f"error: cannot read {flags['--tokens-file']}: {e.strerror}", file=sys.stderr)
+        return 1
+    ids = [int(x) for x in re.findall(r"-?\d+", raw)]
+    if not ids:
+        print("error: empty prompt", file=sys.stderr)
+        return 1
+    n_new = int(flags.get("--max-new", 64))
+    ctx = int(flags.get("--max-context", 4096))
+    if len(ids) + n_new + CTX_SLACK > ctx:
+        print(f"error: prompt {len(ids)} + max-new {n_new} + {CTX_SLACK} does not fit --max-context {ctx}", file=sys.stderr)
+        return 1
+    if int(flags.get("--spec", 0)) == 1:
+        print("error: --spec must be 0 or at least 2 in generate mode", file=sys.stderr)
+        return 2
+    eos = {int(x) for x in flags.get("--eos-ids", "").split(",") if x}
+    key = pathlib.Path(flags["--tokens-file"]).resolve().parent.name
+    call = gen_call_no(cfg, key)
+    digest = hashlib.sha256((" ".join(map(str, ids)) + f"|{ctx}").encode()).digest()
+    out_ids = [1000 + int.from_bytes(hashlib.sha256(digest + k.to_bytes(4, "big")).digest()[:4], "big") % 200000 for k in range(n_new)]
+    div = gen_fault(cfg, key, call, "diverge_at")
+    if div:
+        k = min(int(div.get("index", 3)), n_new - 1)
+        out_ids[k] = out_ids[k] + 1
+    gpu = GpuState(cfg.get("gpu_state"), cfg)
+    extra = int((gen_fault(cfg, key, call, "extra_gpu_mib") or {}).get("mib", 0))
+    t0 = time.time()
+    time.sleep(float(cfg.get("gen_preload_s", 0.4)))         # the process is up, the card still holds only the base (the first GPU sample of the step must see the pre-load state)
+    for i in range(1, 5):                                     # the weights load in steps
+        gpu.set(os.getpid(), int((int(cfg["gpu_engine_mib"]) + extra) * i / 4))
+        time.sleep(float(cfg.get("gen_load_s", 0.2)) / 4)
+    ctx_kv = int(175320576 * max(ctx, 1) / 8192)
+    err_lines = ["basalt: system: STUB (no GPU), CPU-only stand-in", "basalt generate: GPU 0: NVIDIA GeForce RTX 5090 (SYNTHETIC), compute capability 12.0",
+                 f"basalt generate: experts NVFP4/NVFP4, layers 0-39: decode fused flat NVFP4, prefill {'native FP4 gemm' if int(flags.get('--prefill', 256)) >= 1024 else 'MMQ'}, CPU tier none",
+                 f"basalt load: kv cuda0 {ctx_kv} {ctx} {ctx_kv + 1048576}",
+                 "basalt generate: expert cache auto: 26.46 GiB free, 1024 MiB reserved -> 10240 slots",
+                 "basalt generate: expert cache 10240 slots, 26.46 GiB of VRAM",
+                 "basalt generate: every expert is resident (no CPU tier)", "basalt generate: experts live in VRAM, session is up, prompt experts from the pool",
+                 f"basalt generate: prompt cut={len(ids)}"]
+    if flags.get("--drafter") == "dflash2":
+        err_lines.append("basalt generate: dflash2: weights requested=stored loaded=bf16 big=bf16 small=bf16 tensors bf16=81 q8=0 nvfp4=0 section_bytes=790326352 device_weight_bytes=790757456")
+    sys.stderr.write("\n".join(err_lines) + "\n")
+    sys.stderr.flush()
+    if flags.get("--diag-logits"):
+        base = array("f", [((i * 2654435761) % 1000) / 1000.0 for i in range(N_VOCAB)])
+        dn = gen_fault(cfg, key, call, "dnll")
+        shift = float((dn or {}).get("value", 0.0))
+        noise_key = "|".join(f"{k}={flags.get(k)}" for k in ("--spec", "--prefill", "--mtp-max-t", "--drafter", "--kv"))
+        noise = (int.from_bytes(hashlib.sha256(noise_key.encode()).digest()[:2], "big") % 1000) / 1000.0 * float(cfg.get("gen_noise_logit", 0.01))
+        with open(flags["--diag-logits"], "wb") as fh:
+            for r, tok in enumerate(out_ids):
+                row = array("f", base)
+                row[tok % N_VOCAB] = 12.0 + noise + shift
+                row.tofile(fh)
+    if flags.get("--ppl-out"):
+        with open(flags["--ppl-out"], "w") as fh:
+            fh.write("row\ttoken\tnll\n")
+            for r, tok in enumerate(out_ids):
+                fh.write(f"{r}\t{tok}\t{0.5 + (r % 7) * 0.01:.4f}\n")
+    time.sleep(float(cfg.get("gen_hold_s", 0.3)))
+    rounds = max(1, n_new // 2)
+    print(f"prompt : {' '.join(map(str, ids))}")
+    print(f"output : {' '.join(map(str, out_ids))}")
+    if int(flags.get("--spec", 0)) >= 2:
+        print(f"speculation {rounds} rounds of {flags['--spec']}, drafts accepted {n_new // 2} of {n_new} (0.50), 2.00 tokens per round")
+        print(f"window sizes T1:{rounds // 2} T2:{rounds - rounds // 2} (rounds)")
+    ms = max((time.time() - t0) * 1000.0, 1.0)
+    print(f"prefill {len(ids)} tokens in {ms / 4:.1f} ms")
+    print(f"decode {n_new} tokens in {ms:.1f} ms -> {n_new / ms * 1000.0:.1f} tok/s")
+    sys.stdout.flush()
+    gpu.drop(os.getpid())
+    orphan = gen_fault(cfg, key, call, "orphan_gpu")
+    if orphan:                                                # a detached process (its own session) that keeps holding GPU memory after the engine exits: a failed release
+        o = subprocess.Popen([sys.executable, "-c", "import sys, time; time.sleep(float(sys.argv[1]))", str(orphan.get("hold_s", 60)), str(pathlib.Path(engine).resolve())],
+                             start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        gpu.set(o.pid, int(orphan.get("mib", 2000)))
+    return 0
 def main(argv: list[str]) -> int:
     """argv[0] is the engine path. `--version`, `serve PACK flags...`, or the internal `--stub-child serve PACK flags...`."""
     if len(argv) >= 2 and argv[1] == "--version":
@@ -796,7 +952,9 @@ def main(argv: list[str]) -> int:
         return child_main([argv[0]] + argv[2:])
     if len(argv) >= 3 and argv[1] == "serve":
         return serve_main(argv)
-    print("error: the stub engine implements only `serve` and `--version` (generate mode is a GPU-only contract)", file=sys.stderr)
+    if len(argv) >= 2 and argv[1].startswith("--"):
+        return generate_main(argv)                       # `--model PACK --tokens-file IDS ...` (generate mode)
+    print("error: the stub engine implements `serve`, `--version` and `--model PACK --tokens-file IDS ...` (generate)", file=sys.stderr)
     return 2
 
 

@@ -153,6 +153,7 @@ def run_commands(root: pathlib.Path, commands: list[dict], grammar="auto") -> li
     sys.dont_write_bytecode = True
     hd = str(pathlib.Path(root) / HARNESS_DIR)
     sys.path.insert(0, hd)
+    shadowed = {m: sys.modules.pop(m) for m in ("plan_runner", "stub_engine") if m in sys.modules}   # a same-named module imported earlier (the working tree's) must not stand in for the pinned one
     try:
         import plan_runner as pr  # the harness's own module, from the extracted archive of the pinned commit
         results = []
@@ -194,6 +195,7 @@ def run_commands(root: pathlib.Path, commands: list[dict], grammar="auto") -> li
             sys.path.remove(hd)
         sys.modules.pop("plan_runner", None)
         sys.modules.pop("stub_engine", None)
+        sys.modules.update(shadowed)
 
 
 def certify(repo: str | pathlib.Path | None, commands: list[dict], source: dict | None = None, grammar="auto") -> dict:

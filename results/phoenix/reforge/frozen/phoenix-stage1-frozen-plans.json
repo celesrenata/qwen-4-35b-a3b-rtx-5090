@@ -185,7 +185,7 @@
   "blocked": {
    "S1-15": {
     "executed": false,
-    "reason": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PLAN.md Q6; stage1-plan.json min_prompts 100). No document, generator or corpus in the tree defines those prompts (results/firstlight/ids holds 7, results/wildfire/ids 22 sizes of 5 kinds, results/ignition_calibration 48 samples), and 100 prompts x 3 arms with one model load each cannot fit the 420 s step. Not shrunk to the 7 available prompts: blocked until an owner-defined 100-prompt set (hashed) and its step budget exist.",
+    "reason": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PLAN.md Q6; stage1-plan.json min_prompts 100). Regeneration from the original documented source was attempted (execute-directive decision 3): Q6, docs/phoenix/PHOENIX_QUALIFICATION_PLAN.md S1-5, docs/phoenix/IGNITION_STAGE1_PLAN.md and stage1-plan.json state only the count; no document, generator, seed or corpus in this tree, its git history or the Inkling repository defines the 100 prompts (results/firstlight/ids holds 7, results/wildfire/ids 22 sizes of 5 kinds, results/ignition_calibration 48 samples). Not shrunk to the 7 available prompts: blocked until an owner-defined 100-prompt set (hashed) and its step budget exist.",
     "status": "blocked"
    },
    "S1-20": {
@@ -194,8 +194,18 @@
     "status": "blocked"
    }
   },
+  "blocked_gates": {
+   "S1-16": {
+    "executed": true,
+    "reason": "mtp_exact is token-for-token identity; the serve API returns no token ids, so text plus completion count equality cannot establish it (serve-mode equivalence not shown)",
+    "status": "blocked",
+    "verdict": "recorded at best"
+   }
+  },
   "cell_notes": {
    "S1-02": {
+    "equivalence": "established",
+    "gate": "qualifying",
     "original_generate_argv": [
      "--model",
      "${FOXFIRE_PACK_DFLASH2}",
@@ -274,6 +284,8 @@
     "threshold": "dflash2_gate"
    },
    "S1-16": {
+    "equivalence": "not_established",
+    "gate": "blocked",
     "original_generate_argv": [
      "--model",
      "${FOXFIRE_PACK_DFLASH2}",
@@ -299,7 +311,7 @@
     ],
     "reason_for_serve": "certified preflight.argv_rule_errors: generate mode never drafts with DFlash2 (load/decode.cpp, Campaign Q2)",
     "request": "novel_code-8K-0",
-    "same_quantity": "mtp_exact (exact): DFlash2 output equals drafter-off output at T=0. Serve compares the client's completion text and completion token count of the same request on a drafter-on and a --spec 0 server; the serve API returns no token ids, so the comparison is on text plus counts (weaker than ids), and serve-check proves the drafter ran. Reported, not hidden.",
+    "same_quantity": "mtp_exact (exact): DFlash2 output equals drafter-off output at T=0, token for token. Serve compares the client's completion text and completion token count of the same request on a drafter-on and a --spec 0 server; the serve API returns no token ids, so the comparison is on text plus counts (necessary, not sufficient for token identity), and serve-check proves the drafter ran. Equivalence NOT established: the mtp_exact gate is blocked (BLOCKED_GATES); a text or count difference still fails the cell.",
     "serve_argv": [
      "${FOXFIRE_PY}",
      "tools/phoenix/stage1_drive.py",
@@ -447,10 +459,11 @@
    "e": "S1-15's MTP-off arm is --mtp-max-t 1 (no draft tokens; generate mode refuses --spec < 2); S1-16's drafter-off arm is the same server with --spec 0 and without --drafter",
    "f": "overlap reference arm: --prefill 128 (a different chunking of the same prompt); no 64K ids file exists, so results/phoenix/reforge/ids/coding_64K.txt is the first 65,000 ids of coding_128K (derived, hashed)",
    "g": "serve cells keep every flag of the plan (including --max-new); --max-context is the context named by the cell, else 8192 (32768 for S1-18's 32K needles)",
-   "h": "S1-15 is blocked (BLOCKED): its 100 prompts have no defined source in the tree, and the cell would not fit its 420 s step",
+   "h": "S1-15 is blocked (BLOCKED): its 100 prompts have no recoverable documented source (regeneration attempted), and the cell would not fit its 420 s step",
    "i": "S1-02 and S1-16 are serve cells (not generate): the certified preflight refuses a DFlash2 cell in generate mode (it never drafts there); each has a serve-check step <cell>-repr",
    "j": "generate cells carry --max-context (certified preflight: prompt + max_new + CTX_SLACK must fit a configured context): the smallest multiple of 1,024 for the largest prompt of the cell",
-   "k": "retrieval tasks are the corrected v2 tasks of task_eval.py (the v1 `rt-8k-*` prompts are 15.7K tokens and fail the certified context preflight)"
+   "k": "retrieval tasks are the corrected v2 tasks of task_eval.py (the v1 `rt-8k-*` prompts are 15.7K tokens and fail the certified context preflight)",
+   "l": "S1-16's mtp_exact gate is blocked (BLOCKED_GATES: serve equivalence not shown); S1-16 still runs, DFlash2 executes and a text or count difference fails it. P-03's only_if (S1-02 and S1-16 passed) is read as: S1-02 passed and S1-16 did not fail; P-03 runs and its verdict lists S1-16 (and the blocked S1-15) under unqualified_dependencies, so its DFlash2 throughput is reported as unqualified"
   },
   "windows": [
    {
@@ -2104,7 +2117,7 @@
     "FOXFIRE_PACK"
    ],
    "plan_sha256": null,
-   "plan_sha256_precomputed": "c375f866d9e07920c18e20100e5bb8d7e8f09a4c7d0ca7938a279810168464e8",
+   "plan_sha256_precomputed": "c46906d6edd0b2d868c7aec9d908577a9290465483a099f4fa97bd68faf09b27",
    "ports": [
     18190
    ],
@@ -2171,7 +2184,7 @@
    "run_root": "/var/lib/foxfire/runs/phoenix-s1-w2-r2",
    "single_use": true,
    "spec_path": "recipes/foxfire/phoenix/phoenix-stage1-w2-v2.yaml",
-   "spec_sha256": "302df0f084706d149d50118c788e705fb7884d9668b7ca2564c6524c5b9600b9",
+   "spec_sha256": "316a4c06b229b23ba32708cc44902dfb597d7bec15ef2c9f25289a1361b0376b",
    "split_from": null,
    "step_timeouts_s": {
     "S1-08": 420,
@@ -3026,7 +3039,7 @@
     "FOXFIRE_PACK_DFLASH2"
    ],
    "plan_sha256": null,
-   "plan_sha256_precomputed": "dff6b1b9f58b4c0867e897432ea47e953230e596d3376765c789de3547815bde",
+   "plan_sha256_precomputed": "fbfbc0b27d24b1ca2b6c734eb716decefdd07d8d153634c66df118e71115538d",
    "ports": [
     18190
    ],
@@ -3089,7 +3102,7 @@
    "run_root": "/var/lib/foxfire/runs/phoenix-s1-w3-r2",
    "single_use": true,
    "spec_path": "recipes/foxfire/phoenix/phoenix-stage1-w3-v2.yaml",
-   "spec_sha256": "ac65d364df1ac1a2708470304af8b9bb57b13e5af1c89d22866c452a8f521233",
+   "spec_sha256": "c01bf1f98b19e5cfaf87115eb522791ad68aebfdaac5ef378cac504762e7af80",
    "split_from": null,
    "step_timeouts_s": {
     "P-01": 600,

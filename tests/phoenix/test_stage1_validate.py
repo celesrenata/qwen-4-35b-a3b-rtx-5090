@@ -272,7 +272,8 @@ def test_s1_16_drafter_on_equals_drafter_off(env):
     bench(env, "S1-16", text="same")
     bench(env, "S1-16", arm="s1-16-off", text="same", where=env.root / "S1-16/off")
     (env.root / "S1-16/runs.json").write_text(json.dumps({"schema": "phoenix-stage1-runs-v1", "mode": "serve-bench", "cell": "S1-16", "commands": {"base": {"returncode": 0}, "off": {"returncode": 0}}}))
-    assert env.validate("S1-16")["verdict"] == "pass"
+    v = env.validate("S1-16")
+    assert v["verdict"] == "recorded" and v["qualification"]["status"] == "blocked" and not v["problems"]   # serve equivalence of mtp_exact not shown: no qualification is claimed
     bench(env, "S1-16", arm="s1-16-off", text="different", where=env.root / "S1-16/off")
     assert failed(env.validate("S1-16"), "mtp_exact")
     bench(env, "S1-16", arm="s1-16", text="same", where=env.root / "S1-16/off")      # the off arm presented with the base arm's name

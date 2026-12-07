@@ -87,23 +87,31 @@ READING = {
     "k": "retrieval tasks are the corrected v2 tasks of task_eval.py (the v1 `rt-8k-*` prompts are 15.7K tokens and fail the certified context preflight)",
     "j": "generate cells carry --max-context (certified preflight: prompt + max_new + CTX_SLACK must fit a configured context): the smallest multiple of 1,024 for the largest prompt of the cell",
     "g": "serve cells keep every flag of the plan (including --max-new); --max-context is the context named by the cell, else 8192 (32768 for S1-18's 32K needles)",
-    "h": "S1-15 is blocked (BLOCKED): its 100 prompts have no defined source in the tree, and the cell would not fit its 420 s step",
+    "h": "S1-15 is blocked (BLOCKED): its 100 prompts have no recoverable documented source (regeneration attempted), and the cell would not fit its 420 s step",
+    "l": "S1-16's mtp_exact gate is blocked (BLOCKED_GATES: serve equivalence not shown); S1-16 still runs, DFlash2 executes and a text or count difference fails it. P-03's only_if "
+         "(S1-02 and S1-16 passed) is read as: S1-02 passed and S1-16 did not fail; P-03 runs and its verdict lists S1-16 (and the blocked S1-15) under unqualified_dependencies, so its "
+         "DFlash2 throughput is reported as unqualified",
 }
 # Blocked cells stay in stage1-plan.json and are never launched, gated or counted among the launching cells (S1-20 is blocked there already).
-BLOCKED = {"S1-15": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PLAN.md Q6; stage1-plan.json min_prompts 100). No document, generator or corpus in the tree defines those prompts "
-                    "(results/firstlight/ids holds 7, results/wildfire/ids 22 sizes of 5 kinds, results/ignition_calibration 48 samples), and 100 prompts x 3 arms with one model load each cannot fit the 420 s step. "
-                    "Not shrunk to the 7 available prompts: blocked until an owner-defined 100-prompt set (hashed) and its step budget exist.",
+BLOCKED = {"S1-15": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PLAN.md Q6; stage1-plan.json min_prompts 100). Regeneration from the original documented source was attempted "
+                    "(execute-directive decision 3): Q6, docs/phoenix/PHOENIX_QUALIFICATION_PLAN.md S1-5, docs/phoenix/IGNITION_STAGE1_PLAN.md and stage1-plan.json state only the count; no "
+                    "document, generator, seed or corpus in this tree, its git history or the Inkling repository defines the 100 prompts (results/firstlight/ids holds 7, results/wildfire/ids 22 "
+                    "sizes of 5 kinds, results/ignition_calibration 48 samples). Not shrunk to the 7 available prompts: blocked until an owner-defined 100-prompt set (hashed) and its step budget exist.",
            "S1-20": "RATFIRE/FOXFIRE corpus: Qwen4 rendering and qualification inputs not ready (stage1-plan.json)"}
+# Cells that execute and are validated, but whose qualification claim is blocked: the serve form cannot show the plan's threshold (execute-directive decision 4). Their verdict is
+# `recorded` (never `pass`) with qualification `blocked`; any measured violation still fails them. Cells that depend on them report them as unqualified dependencies.
+BLOCKED_GATES = {"S1-16": "mtp_exact is token-for-token identity; the serve API returns no token ids, so text plus completion count equality cannot establish it (serve-mode equivalence not shown)"}
 # per-cell notes of cells whose execution form differs from the plan's generate argv (reviewer checks these)
 def mode_notes() -> dict[str, dict]:
     pcs = plan_cells()
     out = {}
     for cid, why in (("S1-02", "dflash2_gate (exact): the loaded-representation line `dflash2: weights requested=stored loaded=bf16 ...` and the dispatch line are printed by the loader in both modes; serve-check reads them from the engine log and additionally requires consumed proposals. The quantity (requested=stored, loaded=bf16, big/small bf16) is the same; serve adds proof that the drafter ran."),
-                     ("S1-16", "mtp_exact (exact): DFlash2 output equals drafter-off output at T=0. Serve compares the client's completion text and completion token count of the same request on a drafter-on and a --spec 0 server; the serve API returns no token ids, so the comparison is on text plus counts (weaker than ids), and serve-check proves the drafter ran. Reported, not hidden.")):
+                     ("S1-16", "mtp_exact (exact): DFlash2 output equals drafter-off output at T=0, token for token. Serve compares the client's completion text and completion token count of the same request on a drafter-on and a --spec 0 server; the serve API returns no token ids, so the comparison is on text plus counts (necessary, not sufficient for token identity), and serve-check proves the drafter ran. Equivalence NOT established: the mtp_exact gate is blocked (BLOCKED_GATES); a text or count difference still fails the cell.")):
         flags = pcs[cid]["flags"]
         c = cell(cid)
         out[cid] = {"original_generate_argv": eg.bind_inputs(flags, PACK_VAR[pcs[cid]["pack"]], ids_path("greedy_short")), "serve_argv": c["argv"], "request": SPEC[cid]["items"],
-                    "threshold": pcs[cid]["threshold"], "same_quantity": why, "reason_for_serve": "certified preflight.argv_rule_errors: generate mode never drafts with DFlash2 (load/decode.cpp, Campaign Q2)"}
+                    "threshold": pcs[cid]["threshold"], "same_quantity": why, "reason_for_serve": "certified preflight.argv_rule_errors: generate mode never drafts with DFlash2 (load/decode.cpp, Campaign Q2)",
+                    "equivalence": "not_established" if cid in BLOCKED_GATES else "established", "gate": "blocked" if cid in BLOCKED_GATES else "qualifying"}
     return out
 def load_plan() -> dict:
     return json.loads(PLAN_FILE.read_text())
@@ -255,10 +263,12 @@ def gate_cell(layer: str, plan_id: str) -> dict:
     return _cpu(f"gate-{layer}", argv, ["tools/wildfire/runtime_context.py"], [f"{RUN}/gates/{t}.verdict.json" for t in targets],
                 [f"validates {', '.join(targets)} with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"],
                 "exit 0 and one verdict file per target, none `fail`")
-def pre_cell(n: int, plan_id: str, prior_roots: list[str], prior_cells: list[str]) -> dict:
+def pre_cell(n: int, plan_id: str, prior_roots: list[str], prior_cells: list[str], prior_plan_ids: list[str] | None = None) -> dict:
     argv = [PY, VALIDATOR, "precondition", "--run-root", RUN, "--plan-id", plan_id, "--window", str(n), "--gpu-mib-max", str(GPU_MIB_MAX), "--min-free-mib", str(MIN_FREE_MIB)]
     for r in prior_roots:
         argv += ["--prior-run-root", r]
+    for q in prior_plan_ids or []:                      # paired with --prior-run-root in order: a verdict counts only if it names the plan of its own run root
+        argv += ["--prior-plan-id", q]
     if prior_cells:
         argv += ["--require-cells", ",".join(prior_cells)]
     return _cpu(f"pre-w{n}", argv, [], [f"{RUN}/gates/pre-w{n}.verdict.json"],

@@ -72,7 +72,7 @@ def window_items(items: list[tuple[str, str]], n: int, prior: list[tuple[str, st
     cells = sc.all_cells()
     pid = plan_id(n)
     prior_cells = [t for k, v in prior if k == "gate" for t in sc.gate_targets(v)]
-    pre = sc.pre_cell(n, pid, [run_root(w) for w in range(1, n)], prior_cells)
+    pre = sc.pre_cell(n, pid, [run_root(w) for w in range(1, n)], prior_cells, [plan_id(w) for w in range(1, n)])
     body = [cells[v] if k == "cell" else sc.gate_cell(v, pid) for k, v in items]
     allc = [pre] + body
     return allc, {c["id"]: c for c in allc}
@@ -194,7 +194,8 @@ def build(selected: dict, items: list[tuple[str, str]]) -> tuple[dict[pathlib.Pa
     top["preflight"] = {"windows": [m["preflight"] for m in manifests], "manifest_errors": preflight.check_manifest(top)}
     assert not top["preflight"]["manifest_errors"], top["preflight"]["manifest_errors"]
     top["phoenix"] = {"windows": [m["phoenix"] for m in manifests], "engine": {"key": "U7", "bin_sha256": sc.ENGINE_SHA256, "store_path": sc.ENGINE_STORE, "closure_manifest": sc.CLOSURE_MANIFEST,
-                      "closure_manifest_sha256": closure_sha()}, "blocked": {k: {"status": "blocked", "executed": False, "reason": v} for k, v in sc.BLOCKED.items()}, "cell_notes": sc.mode_notes(),
+                      "closure_manifest_sha256": closure_sha()}, "blocked": {k: {"status": "blocked", "executed": False, "reason": v} for k, v in sc.BLOCKED.items()},
+                      "blocked_gates": {k: {"status": "blocked", "executed": True, "verdict": "recorded at best", "reason": v} for k, v in sc.BLOCKED_GATES.items()}, "cell_notes": sc.mode_notes(),
                       "observation_rows": {k: f"gate-{v}" for k, v in sorted(sc.OBSERVATION_LAYER.items())}, "reading_choices": sc.READING, "partition": {k: v for k, v in selected.items() if k != "windows"} | {"table": selected["windows"]}}
     outs[FROZEN] = json.dumps(top, indent=1, sort_keys=True) + "\n"
     ident = {"schema": "phoenix-stage1-reforge-identities-v3", "campaign_id": CAMPAIGN_ID, "controller_sha256": sha_file(ROOT / "tools/wildfire/campaign.py"),
