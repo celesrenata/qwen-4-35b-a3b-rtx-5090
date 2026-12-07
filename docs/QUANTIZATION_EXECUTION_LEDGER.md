@@ -9528,3 +9528,179 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-06T20:00:13Z"
 }
 ```
+
+## Entry 2026-12-07T14:48:44Z (run)
+
+```json
+{
+  "command": "FLIGHTCHECK window a3 (wf2-a3-repro-config-v2) executed on host; CPU ledger record (host ledger is authorization authority; this entry only records the pulled evidence)",
+  "duration_s": 217.0,
+  "inputs": {
+    "authorization_id": "2221305d31c2401895a9c0427137e6f0",
+    "authorization_text": ".agents/tasks/foxfire-convergence/directive.md Part A (sha256 60e153df09569bad1c3ce487ddf3720d27bc27e6b8076a86fb6ba7b6b3ee94ab)",
+    "experiment_id": "wf2-a3-repro-config-v2",
+    "host_ledger_start_sha256": "63487a7c51661dade37d288da7fd888904d6b9906d4e2cac359048c417c5665a",
+    "plan_sha256": "7ecba9f352014f4dee99c13c4d461ddddf09008467c14f7ed1344f93eafa217a",
+    "raw_manifest_sha256": "f50e0656d9e88588dd2861c1cc2d8030ec265dc77cefbe507ecdc0bad36624e7",
+    "restoration_verdict_sha256": "aa8acdcc859078df3620f2742c9bb2077a92d1b6b4140e7aa4c864c1ffd0e2f4"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 217,
+    "ceiling_s": 1200,
+    "host_ledger_final_sha256": "16c2802f90ad57d9e89bec2832e4d25320e4b923ccc8143aba9bcf83f3174c74",
+    "plan_status": "evidence_complete",
+    "restoration_verdict": "VERIFIED",
+    "results_doc": {
+      "path": "docs/FLIGHTCHECK_RESULTS.md",
+      "sha256": "35f7795f131d0e4d083673ec7d895cf912b19c1b076e712d341d3032a98f6680"
+    }
+  },
+  "revisions": {
+    "analysis_commit": "316acc4",
+    "approved_integration_head": "5926c37"
+  },
+  "timestamp": "2026-12-07T14:48:44Z"
+}
+```
+
+## Entry 2026-12-07T14:48:44Z (run)
+
+```json
+{
+  "command": "FLIGHTCHECK window c (wf2-c-proposal-reconcile-v2) executed on host; CPU ledger record (host ledger is authorization authority; this entry only records the pulled evidence)",
+  "duration_s": 114.0,
+  "inputs": {
+    "authorization_id": "612380056e564f4c931ba3dc2ce4bfc1",
+    "authorization_text": ".agents/tasks/foxfire-convergence/directive.md Part A (sha256 60e153df09569bad1c3ce487ddf3720d27bc27e6b8076a86fb6ba7b6b3ee94ab)",
+    "experiment_id": "wf2-c-proposal-reconcile-v2",
+    "host_ledger_start_sha256": "63487a7c51661dade37d288da7fd888904d6b9906d4e2cac359048c417c5665a",
+    "plan_sha256": "ead0dc6e9482c09a69fadab53f4e98d6b21dfeb3fad4f5295fe7bf65f9a16b1e",
+    "raw_manifest_sha256": "e61cc538ef6afe9604ce3f7afaaf48a2bbcdc5742f860bed81fbdf591edd0186",
+    "restoration_verdict_sha256": "66c7688f057f940d8bf3185cbe9f065e53f57353405202982e31357af7cd5ac2"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 114,
+    "ceiling_s": 1400,
+    "host_ledger_final_sha256": "16c2802f90ad57d9e89bec2832e4d25320e4b923ccc8143aba9bcf83f3174c74",
+    "plan_status": "evidence_complete; Plan C verdict proceed",
+    "restoration_verdict": "VERIFIED",
+    "results_doc": {
+      "path": "docs/FLIGHTCHECK_RESULTS.md",
+      "sha256": "35f7795f131d0e4d083673ec7d895cf912b19c1b076e712d341d3032a98f6680"
+    }
+  },
+  "revisions": {
+    "analysis_commit": "316acc4",
+    "approved_integration_head": "5926c37"
+  },
+  "timestamp": "2026-12-07T14:48:44Z"
+}
+```
+
+## Entry 2026-12-07T14:48:44Z (run)
+
+```json
+{
+  "command": "FLIGHTCHECK window ea (wf2-e1a-prefill-32k-v2) executed on host; CPU ledger record (host ledger is authorization authority; this entry only records the pulled evidence)",
+  "duration_s": 353.0,
+  "inputs": {
+    "authorization_id": "3fc0aae3bca34a10b0f0d1da7428c086",
+    "authorization_text": ".agents/tasks/foxfire-convergence/directive.md Part A (sha256 60e153df09569bad1c3ce487ddf3720d27bc27e6b8076a86fb6ba7b6b3ee94ab)",
+    "experiment_id": "wf2-e1a-prefill-32k-v2",
+    "host_ledger_start_sha256": "63487a7c51661dade37d288da7fd888904d6b9906d4e2cac359048c417c5665a",
+    "plan_sha256": "c6f5cfafb10776185dc902bd56c494963db330d190e08b470efb5fe0cf6393f2",
+    "raw_manifest_sha256": "b0cbb66bd7c93555a7a0fab4700c7e2af6178537cc994656a883c1907a4a1993",
+    "restoration_verdict_sha256": "4235534a092c642f92b9a0c9d1596bf64a64889ed129d0c53d55d2ec2bccb497"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 353,
+    "ceiling_s": 5100,
+    "host_ledger_final_sha256": "16c2802f90ad57d9e89bec2832e4d25320e4b923ccc8143aba9bcf83f3174c74",
+    "plan_status": "evidence_complete",
+    "restoration_verdict": "VERIFIED",
+    "results_doc": {
+      "path": "docs/FLIGHTCHECK_RESULTS.md",
+      "sha256": "35f7795f131d0e4d083673ec7d895cf912b19c1b076e712d341d3032a98f6680"
+    }
+  },
+  "revisions": {
+    "analysis_commit": "316acc4",
+    "approved_integration_head": "5926c37"
+  },
+  "timestamp": "2026-12-07T14:48:44Z"
+}
+```
+
+## Entry 2026-12-07T14:48:44Z (run)
+
+```json
+{
+  "command": "FLIGHTCHECK window b1 (wf2-b1-gridlock-traces-h-config-v2) executed on host; CPU ledger record (host ledger is authorization authority; this entry only records the pulled evidence)",
+  "duration_s": 271.0,
+  "inputs": {
+    "authorization_id": "cd601146e615412a97babe017d299760",
+    "authorization_text": ".agents/tasks/foxfire-convergence/directive.md Part A (sha256 60e153df09569bad1c3ce487ddf3720d27bc27e6b8076a86fb6ba7b6b3ee94ab)",
+    "experiment_id": "wf2-b1-gridlock-traces-h-config-v2",
+    "host_ledger_start_sha256": "63487a7c51661dade37d288da7fd888904d6b9906d4e2cac359048c417c5665a",
+    "plan_sha256": "fee5145d6bb8c2119a5a662c883824967682034ae6e0c649b52dfebf0e363ef2",
+    "raw_manifest_sha256": "6897eeb16ebee9b245dbd87e70e8a35c4a8dd781d043760e1a8f5f23508a0b61",
+    "restoration_verdict_sha256": "ff79892eca90f23d5ffa93a4f971642f67acb242c523ce97bbc0566cadb0bdfa"
+  },
+  "kind": "run",
+  "outcome": "failed",
+  "outputs": {
+    "actual_outage_s": 271,
+    "ceiling_s": 3900,
+    "host_ledger_final_sha256": "16c2802f90ad57d9e89bec2832e4d25320e4b923ccc8143aba9bcf83f3174c74",
+    "plan_status": "experimental_failure: wf2b-b1-node-s0-l1-upgl rc 1",
+    "restoration_verdict": "VERIFIED",
+    "results_doc": {
+      "path": "docs/FLIGHTCHECK_RESULTS.md",
+      "sha256": "35f7795f131d0e4d083673ec7d895cf912b19c1b076e712d341d3032a98f6680"
+    }
+  },
+  "revisions": {
+    "analysis_commit": "316acc4",
+    "approved_integration_head": "5926c37"
+  },
+  "timestamp": "2026-12-07T14:48:44Z"
+}
+```
+
+## Entry 2026-12-07T14:48:44Z (run)
+
+```json
+{
+  "command": "FLIGHTCHECK plan D1-A (BF16 DFlash2 performance qualification) SKIPPED: BF16 numerical qualification and staged bound verdict missing on host; no authorization recorded or consumed, no window",
+  "duration_s": 0.0,
+  "inputs": {
+    "authorization_text": ".agents/tasks/foxfire-convergence/directive.md Part A (sha256 60e153df09569bad1c3ce487ddf3720d27bc27e6b8076a86fb6ba7b6b3ee94ab)",
+    "d1a_not_executed_sha256": "d511e4c048493bf241892c4b0cd543ecabd0698695eeac2777076078385e1d34",
+    "gate": "directive Part A1 D1-A conditional",
+    "plan_sha256": "9d3ebbc02c3b813c16ce1ba7d22cf1d447a141751098878c7420558bb3d5051d"
+  },
+  "kind": "run",
+  "outcome": "skipped",
+  "outputs": {
+    "actual_outage_s": 0,
+    "authorization_recorded": false,
+    "consumed": false,
+    "gpu_actions": 0,
+    "results_doc": {
+      "path": "docs/FLIGHTCHECK_RESULTS.md",
+      "sha256": "35f7795f131d0e4d083673ec7d895cf912b19c1b076e712d341d3032a98f6680"
+    }
+  },
+  "revisions": {
+    "analysis_commit": "316acc4",
+    "approved_integration_head": "5926c37"
+  },
+  "timestamp": "2026-12-07T14:48:44Z"
+}
+```
