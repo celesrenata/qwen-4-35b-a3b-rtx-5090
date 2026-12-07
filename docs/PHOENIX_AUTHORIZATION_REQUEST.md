@@ -21,8 +21,8 @@
 |---|---|---|
 | U7-cuda133 | `/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0` | `8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297` |
 | U7-cuda135 (not used in Stage 1) | `/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0` | `845175a0dc4127565301f1865fac479dd0a4c9f099f33738ef7e3b7a851b392b` |
-| R0 | `work/packs/qwen4-radixark-nvfp4-text.basalt` | `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa` |
-| R0D | `work/packs/qwen4-radixark-nvfp4-text-dflash2.basalt` | `7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141` |
+| R0 | `/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt` | `6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa` |
+| R0D | `/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt` | `7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141` |
 
 ## 2. Windows
 

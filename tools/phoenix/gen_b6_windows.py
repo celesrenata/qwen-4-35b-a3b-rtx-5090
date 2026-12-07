@@ -165,7 +165,7 @@ def render_doc(root: pathlib.Path, ident: dict, manifest: dict) -> str:
     for e in s1["engines"]:
         L.append(f"| {e['id']}{'' if e['used_in_stage1'] else ' (not used in Stage 1)'} | `{e['store_path']}` | `{e['bin_sha256']}` |")
     for k in s1["packs"]:
-        L.append(f"| {k['id']} | `{k['path']}` | `{k['sha256']}` |")
+        L.append(f"| {k['id']} | `{HOST_PACKS}/{pathlib.PurePosixPath(k['path']).name}` | `{k['sha256']}` |")
     L += ["", "## 2. Windows", "",
           f"Approved B6 planning limits: individual window at most {B6['max_individual_window_s']:,} s; combined absolute ceilings at most {B6['combined_absolute_ceiling_s']:,} s; estimated total outage {B6['estimated_total_outage_s']:,} s; "
           f"protected restoration reserve {B6['protected_restoration_reserve_s']} s per window. Planned: {o['windows']} windows, estimated {o['expected_total_s']:,} s, combined absolute ceilings {o['absolute_ceiling_total_s']:,} s, largest window "
