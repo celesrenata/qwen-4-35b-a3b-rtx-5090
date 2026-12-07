@@ -18,7 +18,7 @@ import stage1_cells as sc  # noqa: E402
 import stage1_drive as drive  # noqa: E402
 import stage1_validate as sv  # noqa: E402
 from server_regress import compare as sr_compare  # noqa: E402
-PLAN = "phoenix-stage1-w1-v4"
+PLAN = "phoenix-stage1-w1-v5"
 FAKE = textwrap.dedent('''\
     import hashlib, json, pathlib, sys
     import numpy as np
@@ -76,7 +76,8 @@ class Env:
     def generate(self, cid):
         c = sc.cell(cid)
         w = [self.sub(x, cid) for x in c["wrapper"]]
-        assert w[2] == "generate"
+        assert w[2] == "guard" and w[w.index("--") + 3] == "generate"             # the tolerant guard wraps the driver
+        w = w[w.index("--") + 1:]
         argv = [self.sub(x, cid) for x in c["argv"]]
         rc = drive.main(w[2:-1] + ["--", sys.executable, str(self.script)] + argv)
         self.harness(cid)
@@ -164,7 +165,7 @@ def test_cut_ids_and_forced(env):
     env.fault()
     assert env.generate("S1-06") == 0
     d = env.validate("S1-06")
-    assert d["verdict"] == "pass" and d["measured"]["base.r1~base.r2"]["max_abs_dnll"] == 0.0
+    assert d["verdict"] == "recorded" and d["qualification"]["status"] == "blocked" and d["measured"]["base.r1~base.r2"]["max_abs_dnll"] == 0.0   # S1-06 gate blocked (engine defect)
     env.fault(flip_after=1)                                           # logits differ between the runs by more than the noise bound
     env.generate("S1-06")
     assert failed(env.validate("S1-06"))
@@ -341,3 +342,46 @@ def test_gate_cli_writes_verdicts_and_exits_nonzero_on_fail(env, capsys):
     argv[-1] = "1" * 64
     assert sv.main(argv) == 1
     assert json.loads((env.root / "gates/S1-01.verdict.json").read_text())["verdict"] == "fail"
+
+def test_s1_06_no_logits_file_is_recorded_not_pass(env):
+    """The esnixi engine defect: --diag-logits accepted, no file written. Blocked gate: recorded, never pass; the other evidence still gates."""
+    env.generate("S1-06")
+    for f in (env.root / "S1-06").glob("*.logits.bin"):
+        f.unlink()
+    d = env.validate("S1-06")
+    assert d["verdict"] == "recorded" and not d["problems"] and d["measured"]["base.r1~base.r2"] == {"diag_logits_written": False}
+def write_tsv(path, rows):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{p}\t{t}\t{-lps[0][1]:.4f}\t0.0\t" + "\t".join(f"{i}:{lp}" for i, lp in lps) + "\n" for p, t, lps in rows))
+def test_s1_09_diagnostic_reads_the_margin_at_the_divergence(env):
+    pos = sc.DX_SCORE_FROM + sc.DX_DIVERGE_AT
+    base = [(p, 7, [(7, -0.1), (8, -2.5)]) for p in range(sc.DX_SCORE_FROM, pos)]
+    write_tsv(env.root / "S1-09-DX-c1024/score.tsv", base + [(pos, 1149, [(1149, -0.70), (1, -0.72)])])
+    write_tsv(env.root / "S1-09-DX-c256/score.tsv", base + [(pos, 1149, [(1, -0.70), (1149, -0.73)])])
+    d = sv.validate_cell(str(env.root), PLAN, "S1-09-DX-c1024", env.args)
+    assert d["verdict"] == "recorded" and d["qualification"]["status"] == "diagnostic_only" and d["measured"]["at_divergence"]["top1_top2_margin_nats"] == 0.02
+    d = sv.validate_cell(str(env.root), PLAN, "S1-09-DX-c256", env.args)
+    assert d["verdict"] == "recorded" and d["measured"]["reading"].startswith("near-tie flip")
+    write_tsv(env.root / "S1-09-DX-c256/score.tsv", base + [(pos, 1149, [(1, -0.1), (1149, -3.0)])])
+    assert sv.validate_cell(str(env.root), PLAN, "S1-09-DX-c256", env.args)["measured"]["reading"].startswith("top-1 differs at the divergence with a margin at or above")
+    (env.root / "S1-09-DX-c256/score.tsv").unlink()
+    assert failed(sv.validate_cell(str(env.root), PLAN, "S1-09-DX-c256", env.args), "missing evidence")
+def test_guard_skips_on_a_failed_dependency_and_tolerates_failure_and_hangs(env):
+    root = str(env.root)
+    (env.root / "gates").mkdir(parents=True, exist_ok=True)
+    (env.root / "gates/S1-10.verdict.json").write_text(json.dumps({"cell": "S1-10", "run_root": root, "verdict": "fail", "problems": ["x"]}))
+    assert sv.main(["guard", "--run-root", root, "--cell", "S1-11", "--requires", "S1-10", "--timeout", "5", "--", sys.executable, "-c", f"open({str(env.root / 'ran')!r},'w')"]) == 0
+    assert (env.root / "S1-11/dependency_failed.json").is_file() and not (env.root / "ran").exists()
+    assert sv.validate_cell(root, PLAN, "S1-11", env.args)["verdict"] == "dependency_failed"
+    assert sv.main(["guard", "--run-root", root, "--cell", "S1-18", "--timeout", "5", "--", sys.executable, "-c", "raise SystemExit(3)"]) == 0
+    assert json.loads((env.root / "S1-18/guard.json").read_text())["returncode"] == 3
+    assert failed(sv.validate_cell(root, PLAN, "S1-18", env.args), "exited 3")
+    assert sv.main(["guard", "--run-root", root, "--cell", "S1-19", "--timeout", "1", "--", sys.executable, "-c", "import time; time.sleep(30)"]) == 0
+    assert json.loads((env.root / "S1-19/guard.json").read_text())["timed_out"] is True
+    (env.root / "gates/S1-10.verdict.json").write_text(json.dumps({"cell": "S1-10", "run_root": root, "verdict": "pass", "problems": []}))
+    assert sv.main(["guard", "--run-root", root, "--cell", "S1-11", "--requires", "S1-10", "--timeout", "5", "--", sys.executable, "-c", "pass"]) == 0
+def test_record_only_gate_exits_0_and_summary_exits_1_on_a_fail(env):
+    argv = ["gate", "--run-root", str(env.root), "--plan-id", PLAN, "--layer", "L0", "--cells", "S1-01", "--engine-root", str(env.eng), "--engine-sha256", env.sha]
+    assert sv.main(argv) == 1 and sv.main(argv[:1] + ["--record-only"] + argv[1:]) == 0          # nothing ran: S1-01 fails, the record-only gate still exits 0
+    assert sv.main(["summary", "--run-root", str(env.root), "--plan-id", PLAN, "--cells", "S1-01"]) == 1
+    assert json.loads((env.root / "gates/summary.json").read_text())["failed"] == ["S1-01"]

@@ -44,7 +44,7 @@ PHOENIX_SUBSTITUTIONS = [
      "why": "the stub's synthetic 120-360 token thinking phase would exhaust task_eval's 64-256 token budgets; task grading itself (task_eval.grade) is unchanged and is shown to fail on wrong answers"},
     {"id": "stub-prefix-cache", "real": "the server's conversation cache (usage.prompt_tokens_details.cached_tokens)", "stub": "stub-config prefix_cache: common character prefix with an earlier prompt / 4",
      "why": "S1-11 cache-reuse asserts a cache hit; the stub has no KV cache"},
-    {"id": "run-roots", "real": "/var/lib/foxfire/runs/phoenix-s1-w<N>-r4", "stub": "<sandbox>/runs/w<N>, substituted textually (also in --prior-run-root)", "why": "isolation"},
+    {"id": "run-roots", "real": "/var/lib/foxfire/runs/phoenix-s1-w<N>-r<K>", "stub": "<sandbox>/runs/w<N>, substituted textually (also in --prior-run-root)", "why": "isolation"},
 ]
 SANDBOX_KEEP = ("U7",)
 
@@ -84,9 +84,7 @@ def substitute(sb, spec: dict, n: int, engine_sha: str) -> dict:
 
     def fix(a: str) -> str:
         a = a.replace("18190", port).replace(sha_real, engine_sha)
-        for w in (1, 2, 3):
-            a = a.replace(f"{HOST_RUN}/phoenix-s1-w{w}-r4", str(window_run_root(sb, w)))
-        return a
+        return re.sub(re.escape(HOST_RUN) + r"/phoenix-s1-w(\d)-r\d+", lambda m: str(window_run_root(sb, int(m.group(1)))), a)
 
     for c in spec["commands"]:
         env = c.get("env", {})

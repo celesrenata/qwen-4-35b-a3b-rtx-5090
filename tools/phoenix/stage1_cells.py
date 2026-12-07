@@ -105,7 +105,12 @@ BLOCKED = {"S1-15": "mtp_exact needs at least 100 prompts (docs/QUALIFICATION_PL
            "S1-20": "RATFIRE/FOXFIRE corpus: Qwen4 rendering and qualification inputs not ready (stage1-plan.json)"}
 # Cells that execute and are validated, but whose qualification claim is blocked: the serve form cannot show the plan's threshold (execute-directive decision 4). Their verdict is
 # `recorded` (never `pass`) with qualification `blocked`; any measured violation still fails them. Cells that depend on them report them as unqualified dependencies.
-BLOCKED_GATES = {"S1-04": "cut_behaviour needs the engine's reported cut= value; the U7 generate path prints none (W1 v3: 0 of 7 prompts, stdout and stderr), and the cut= plumbing is exercised "
+BLOCKED_GATES = {"S1-06": "forced_score needs the --diag-logits rows; ENGINE DEFECT: the U7 generate path accepts --diag-logits FILE and exits 0 without writing FILE while MTP drafts. "
+                          "Reproduction (W1 v4, /var/lib/foxfire/runs/phoenix-s1-w1-r4/S1-06/runs.json): basalt --model R0 --tokens-file greedy_short.ids.txt --greedy --gpu 0 --vram-reserve-mib 1024 "
+                          "--eos-ids 248046,248044 --spec 2 --prefill 256 --kv fp16 --max-new 16 --diag-logits greedy_short.base.r1.logits.bin --max-context 1024 -> rc 0, stdout `speculation 9 rounds of 4, "
+                          "drafts accepted 9 of 10`, no logits file; the binary's own string `--diag-logits: no drafting, one row per window` never printed. Both runs (r1, r2) identical. "
+                          "Producing the rows would need a different engine argument (no drafting), outside the approved scope; its W1 v4 verdict `fail` stands",
+                 "S1-04": "cut_behaviour needs the engine's reported cut= value; the U7 generate path prints none (W1 v3: 0 of 7 prompts, stdout and stderr), and the cut= plumbing is exercised "
                           "only by a started server (docs/phoenix/LOCAL_PATCH_COMPATIBILITY.md section 7, [U]); the FLIGHTCHECK stub's `prompt cut=` line has no counterpart in the real engine. "
                           "The prompt-id identity check of S1-04 still gates; a reported cut= that differs from the adapter's still fails",
                  "S1-16": "mtp_exact is token-for-token identity; the serve API returns no token ids, so text plus completion count equality cannot establish it (serve-mode equivalence not shown)"}
@@ -117,6 +122,32 @@ PROPOSAL_EVIDENCE_BLOCKED_REASON = ("engine-instrumentation defect: patch 0021 (
                                     "patch 0016's batched proposal logging was not carried forward to UP07-R0D (docs/phoenix/LOCAL_PATCH_COMPATIBILITY.md). In serve mode DFlash2 "
                                     "windows run in batch rounds, so the proposal log cannot show verifier consumption (W1 attempt 2: 188 draft-log windows, 2 proposal-log records)")
 BLOCKED_PROPOSAL_EVIDENCE = {c: PROPOSAL_EVIDENCE_BLOCKED_REASON for c in ("S1-02", "S1-16", "P-03")}
+# W1 v4 (/var/lib/foxfire/runs/phoenix-s1-w1-r4, plan phoenix-stage1-w1-v4) already holds these verdicts: they are not re-run; the pass plan's pre step requires the ones its cells depend on.
+PRIOR_RUN = {"run_root": "/var/lib/foxfire/runs/phoenix-s1-w1-r4", "plan_id": "phoenix-stage1-w1-v4"}
+PRIOR_DONE = ("S1-01", "S1-03", "S1-04", "S1-05", "S1-06", "S1-07", "S1-09", "S1-12", "S1-13", "S1-14", "S1-17-8K")
+PRIOR_FAILED = {"S1-06": "W1 v4 verdict fail: no --diag-logits file (engine defect, BLOCKED_GATES)",
+                "S1-09": "W1 v4 verdict fail: ramp_1024 greedy ids at --prefill 1024 and 256 differ from generated index 32 of 64 (token_identity)"}
+def _dependency_failed() -> dict[str, str]:
+    """Cells not launched because a stage1-plan.json dependency failed in W1 v4 (owner decision A); the reason names the failed dependency."""
+    out = {}
+    for c in load_plan()["cells"]:
+        if c["status"] != "planned" or not c["flags"] or c["id"] in BLOCKED:
+            continue
+        bad = [d for d in c["depends_on"] if d in PRIOR_FAILED]
+        if bad and not c["id"].startswith("M-"):
+            out[c["id"]] = "dependency failed: " + "; ".join(f"{d} ({PRIOR_FAILED[d]})" for d in bad)
+    return out
+# Pass plan (W1 remainder + W2, window slot 2): independent chains run in this order; every gate step records verdicts and exits 0, and a cell whose in-plan dependency
+# did not pass is skipped by its guard (verdict dependency_failed), so one failed chain does not stop the others. gate-final exits 1 if any verdict failed.
+PASS_LAYER_ORDER = ["L4", "L5", "L6", "L1D", "L3D", "DX"]
+GUARD_SLACK_S = 15                 # the guard kills its command this long before the step timeout, so a hang never ends the plan
+# S1-09 diagnostic (diagnostic only, never a qualification): teacher-force W1 v4's chunk-1024 greedy stream (prompt 1052 ids + 64 generated) through the --serve score= mode
+# at --prefill 1024 and 256 with score_top 20, and read top-1/top-2 at generated index 32 (stream position 1083), where the free-running chunk-256 run chose 1 instead of 1149.
+DX_IDS = "results/phoenix/reforge/ids/s1-09-forced-base-c1024.txt"
+DX_SCORE_FROM, DX_DIVERGE_AT, DX_TOP = 1051, 32, 20
+DX_CELLS = {"S1-09-DX-c1024": "1024", "S1-09-DX-c256": "256"}
+LAYERS["DX"] = list(DX_CELLS)
+LAYER_OF.update({c: "DX" for c in DX_CELLS})
 # per-cell notes of cells whose execution form differs from the plan's generate argv (reviewer checks these)
 def mode_notes() -> dict[str, dict]:
     pcs = plan_cells()
@@ -134,7 +165,9 @@ def load_plan() -> dict:
 def plan_cells() -> dict[str, dict]:
     return {c["id"]: c for c in load_plan()["cells"]}
 def launching_ids() -> list[str]:
-    return [c["id"] for c in load_plan()["cells"] if c["status"] == "planned" and c["flags"] and c["id"] not in BLOCKED]
+    """The plan cells this package launches: planned, not blocked, not already done in W1 v4, no failed dependency."""
+    dep = _dependency_failed()
+    return [c["id"] for c in load_plan()["cells"] if c["status"] == "planned" and c["flags"] and c["id"] not in BLOCKED and c["id"] not in PRIOR_DONE and c["id"] not in dep]
 def timeout_of(cell: dict) -> int:
     return ga._timeout(cell)
 DERIVED_IDS = "results/phoenix/reforge/ids"
@@ -161,24 +194,58 @@ def context_for(paths: list[str], max_new: int) -> int:
     need = max(n_ids(p) for p in paths) + max_new + preflight.ctx_slack(ENGINE_KEY)
     return -(-need // 1024) * 1024
 def ordered_ids() -> list[str]:
-    """Within a layer: own B7 priority, then position in the plan."""
+    """Launching cells of the pass in PASS_LAYER_ORDER; within a layer: own B7 priority, then position in the plan; the DX cells last."""
     pos = {c["id"]: n for n, c in enumerate(load_plan()["cells"])}
+    live = set(launching_ids())
     out: list[str] = []
-    for layer in LAYER_ORDER:
-        out += sorted(LAYERS[layer], key=lambda i: (b6.OWN_PRIORITY[i], pos[i]))
+    for layer in PASS_LAYER_ORDER:
+        if layer == "DX":
+            out += list(DX_CELLS)
+            continue
+        out += sorted([i for i in LAYERS[layer] if i in live], key=lambda i: (b6.OWN_PRIORITY[i], pos[i]))
     return out
 def items() -> list[tuple[str, str]]:
-    """The topological order of the whole stage: ("cell", id) and ("gate", layer); gate-<layer> follows the last cell of its layer."""
+    """The order of the pass: ("cell", id) and ("gate", layer); gate-<layer> follows the last cell of its layer; empty layers have no gate; gate-final closes the plan."""
     order = ordered_ids()
     out: list[tuple[str, str]] = []
-    for layer in LAYER_ORDER:
-        for i in [i for i in order if LAYER_OF[i] == layer]:
+    for layer in PASS_LAYER_ORDER:
+        cells = [i for i in order if LAYER_OF[i] == layer]
+        if not cells:
+            continue
+        for i in cells:
             out += [("cell", i)] + ([("cell", f"{i}-repr")] if i in REPR_CELLS else [])
         out.append(("gate", layer))
+    out.append(("gate", "final"))
     return out
 def gate_targets(layer: str) -> list[str]:
-    """Cells whose verdict gate-<layer> writes: the layer's launching cells and the observation rows produced in that layer."""
-    return [i for i in ordered_ids() if LAYER_OF[i] == layer] + [o for o in OBSERVATION_LAYER if OBSERVATION_LAYER[o] == layer]
+    """Cells whose verdict gate-<layer> writes: the layer's launching cells and the observation rows produced by them; gate-final names every cell of the pass."""
+    live = set(ordered_ids())
+    if layer == "final":
+        return [t for l in PASS_LAYER_ORDER for t in gate_targets(l)]
+    return [i for i in ordered_ids() if LAYER_OF[i] == layer] + [o for o in OBSERVATION_LAYER if OBSERVATION_LAYER[o] == layer and plan_cells()[o]["observed_in"] in live]
+def in_plan_requires(cid: str) -> list[str]:
+    """stage1-plan.json dependencies of a cell that this pass itself runs (prior ones are checked by pre-w2)."""
+    if cid not in plan_cells():
+        return []
+    live = set(ordered_ids())
+    return [d for d in plan_cells()[cid]["depends_on"] if d in live]
+def prior_requires() -> list[str]:
+    """W1 v4 cells the pass cells depend on: pre-w2 refuses unless each has a pass or recorded verdict there."""
+    out: list[str] = []
+    for cid in ordered_ids():
+        for d in plan_cells().get(cid, {}).get("depends_on", []) if cid in plan_cells() else []:
+            if d in PRIOR_DONE and d not in out:
+                out.append(d)
+    return out
+def guard(cid: str, timeout_s: int) -> list[str]:
+    """The tolerant guard every launching step runs under (stage1_validate.py guard): skips the command when an in-plan dependency's verdict is not pass/recorded,
+    kills it GUARD_SLACK_S before the step timeout, records the command's exit code in <cell>/guard.json, and exits 0."""
+    t = timeout_s - GUARD_SLACK_S if timeout_s > 2 * GUARD_SLACK_S else max(3, timeout_s - 3)
+    g = [PY, VALIDATOR, "guard", "--run-root", RUN, "--cell", cid, "--timeout", str(t)]
+    req = in_plan_requires(cid)
+    if req:
+        g += ["--requires", ",".join(req)]
+    return g + ["--"]
 def cell_dir(cid: str) -> str:
     return f"{RUN}/{cid}"
 def _variant_args(spec: dict) -> list[str]:
@@ -262,6 +329,10 @@ def cell(cid: str) -> dict:
     ex = body.get("extra") or {}
     c["workload"].update(ex.pop("workload", {}))
     c.update(ex)
+    if c["mode"] == "generate":
+        c["wrapper"] = guard(cid, worst) + list(c["wrapper"])
+    else:
+        c["argv"] = guard(cid, worst) + list(c["argv"])
     return c
 def repr_cell(cid: str) -> dict:
     """serve-check of a DFlash2 serve cell (certified: the engine log named on the server's stdout under the cell's own HOME, plus consumed proposals)."""
@@ -269,6 +340,7 @@ def repr_cell(cid: str) -> dict:
     argv = [PY, "tools/wildfire/dflash2_repr_check.py", "serve-check", "--stdout", f"{cell_dir(cid)}/bench.server.stdout", "--home", f"{cell_dir(cid)}/home", "--want", "stored",
             "--proposals", f"{cell_dir(cid)}/proposals.jsonl", "--min-windows", "0" if blocked else "3", "--json", f"{RUN}/{cid}-repr/repr.json"]
     proof = ("the proposal-log window count is recorded, not gated (BLOCKED_PROPOSAL_EVIDENCE: " + BLOCKED_PROPOSAL_EVIDENCE[cid] + ")") if blocked else "at least 3 natural dflash2 windows consumed by the verifier"
+    argv = guard(f"{cid}-repr", GATE_S) + argv
     return _cpu(f"{cid}-repr", argv, ["tools/wildfire/dflash2_repr_check.py"], [f"{RUN}/{cid}-repr/repr.json"],
                 [f"`dflash2_repr_check.py serve-check --want stored` exits 0: one load line under {cid}'s isolated HOME, requested=stored loaded=bf16, dispatch seen; {proof}"],
                 "exit 0; a non-zero exit ends the plan")
@@ -277,10 +349,16 @@ def _cpu(cid: str, argv: list[str], inputs: list[str], outputs: list[str], asser
             "est_s": 3, "worst_s": GATE_S, "evidence_class": "measured numerical correctness", "assertions": assertions, "acceptance": [acceptance], "outputs": outputs, "workload": {}}
 def gate_cell(layer: str, plan_id: str) -> dict:
     targets = gate_targets(layer)
-    argv = [PY, VALIDATOR, "gate", "--run-root", RUN, "--plan-id", plan_id, "--layer", layer, "--cells", ",".join(targets), "--engine-root", "${FOXFIRE_ENGINE_ROOT_U7}", "--engine-sha256", ENGINE_SHA256]
+    if layer == "final":
+        argv = [PY, VALIDATOR, "summary", "--run-root", RUN, "--plan-id", plan_id, "--cells", ",".join(targets)]
+        return _cpu("gate-final", argv, ["tools/wildfire/runtime_context.py"], [f"{RUN}/gates/summary.json"],
+                    [f"reads the verdicts of {', '.join(targets)}; writes gates/summary.json; exit 1 if any is fail (the plan's outcome), after every other step ran"],
+                    "exit 0 when no verdict is fail")
+    argv = [PY, VALIDATOR, "gate", "--record-only", "--run-root", RUN, "--plan-id", plan_id, "--layer", layer, "--cells", ",".join(targets), "--engine-root", "${FOXFIRE_ENGINE_ROOT_U7}", "--engine-sha256", ENGINE_SHA256]
     return _cpu(f"gate-{layer}", argv, ["tools/wildfire/runtime_context.py"], [f"{RUN}/gates/{t}.verdict.json" for t in targets],
-                [f"validates {', '.join(targets)} with their own validators; exit 1 on any fail, which ends the plan (the executor stops at the first failing command)"],
-                "exit 0 and one verdict file per target, none `fail`")
+                [f"validates {', '.join(targets)} with their own validators and writes one verdict per target; exits 0 (--record-only): a fail is carried by the verdict, "
+                 "the dependents' guards skip on it and gate-final ends the plan with exit 1"],
+                "exit 0 and one verdict file per target")
 def pre_cell(n: int, plan_id: str, prior_roots: list[str], prior_cells: list[str], prior_plan_ids: list[str] | None = None) -> dict:
     argv = [PY, VALIDATOR, "precondition", "--run-root", RUN, "--plan-id", plan_id, "--window", str(n), "--gpu-mib-max", str(GPU_MIB_MAX), "--min-free-mib", str(MIN_FREE_MIB)]
     for r in prior_roots:
@@ -292,10 +370,29 @@ def pre_cell(n: int, plan_id: str, prior_roots: list[str], prior_cells: list[str
     return _cpu(f"pre-w{n}", argv, [], [f"{RUN}/gates/pre-w{n}.verdict.json"],
                 ["exit 5 (refused) unless runtime GPU capacity total - 1,024 >= 31,583 MiB and every earlier window's gate verdict exists for the same campaign and none is fail"],
                 "exit 0 writes gates/pre-wN.verdict.json; exit 5 refuses the plan")
-REPR_CELLS = [i for i, v in SPEC.items() if v.get("dflash2")]
+REPR_CELLS = [i for i, v in SPEC.items() if v.get("dflash2") and i in launching_ids()]
+def dx_cell(cid: str) -> dict:
+    """S1-09 diagnostic (diagnostic only): teacher-forced scoring of W1 v4's chunk-1024 greedy stream through the engine's --serve `score=` mode (serve_stdin.py feeds the line)."""
+    chunk = DX_CELLS[cid]
+    flags = plan_cells()["S1-09"]["flags"]
+    fl = [f for f in flags]
+    fl[fl.index("--prefill") + 1] = chunk
+    worst = 180
+    tsv = f"{cell_dir(cid)}/score.tsv"
+    eng = [BIN, "--serve", "--model", PACK_VAR["R0"], *fl, "--max-context", "2048", "--expert-profile", PROFILE, "--ppl-out", tsv]
+    feed = [PY, "tools/wildfire/serve_stdin.py", "--gen", f"GEN 1 temperature=0 score={DX_SCORE_FROM} score_top={DX_TOP} ppl_t=1", "--ids-file", DX_IDS, "--out-dir", cell_dir(cid),
+            "--timeout", str(worst - GUARD_SLACK_S - 10), "--require-done", "--require-file", tsv, "--"]
+    argv = guard(cid, worst) + feed + eng
+    return {"id": cid, "feat": "PHOENIX-STAGE1", "kind": "stage1-diag", "engine_key": ENGINE_KEY, "mode": "serve", "argv": argv,
+            "outputs": [f"{cell_dir(cid)}/score.tsv"], "inputs": sorted({DX_IDS, VALIDATOR, "tools/wildfire/serve_stdin.py", "tools/wildfire/agreement_parse.py", PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")}),
+            "est_s": 60, "worst_s": worst, "evidence_class": "engine-log claim", "workload": {"pack": "R0", "flags": fl, "depends_on": [], "layer": "DX", "diagnostic_only": True},
+            "assertions": [f"DIAGNOSTIC ONLY: S1-09's threshold is unchanged and this cell qualifies nothing; rows {DX_SCORE_FROM}.. of the forced stream at --prefill {chunk}, top {DX_TOP} logprobs per row"],
+            "acceptance": ["diagnostic only: gate-DX records top-1/top-2 and their margin at generated index 32 for both chunk sizes and max |dNLL| between them; verdict `recorded`"],
+            "mkdirs": [cell_dir(cid)]}
 def all_cells() -> dict[str, dict]:
     out = {i: cell(i) for i in launching_ids()}
     out.update({f"{i}-repr": repr_cell(i) for i in REPR_CELLS})
+    out.update({c: dx_cell(c) for c in DX_CELLS})
     return out
 if __name__ == "__main__":
     ids = launching_ids()

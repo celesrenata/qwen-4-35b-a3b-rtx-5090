@@ -21,6 +21,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "tools" / "wildfire"))
+import agreement_parse as ap_  # noqa: E402
 import dflash2_repr_check as rc  # noqa: E402
 import divergence  # noqa: E402
 import kv_measure  # noqa: E402
@@ -32,7 +33,8 @@ import stage1_drive as drive  # noqa: E402
 import task_eval  # noqa: E402
 import vram_measure  # noqa: E402
 SCHEMA = "phoenix-stage1-verdict-v1"
-KINDS = ("load", "cut", "ids", "forced", "regress", "mtp", "overlap", "grade", "perf", "observe")
+KINDS = ("load", "cut", "ids", "forced", "regress", "mtp", "overlap", "grade", "perf", "observe", "diag")
+OK_VERDICTS = ("pass", "recorded")
 class Evidence(Exception):
     """Evidence that is missing, malformed or of another cell: the cell fails with this reason."""
 def sha256_file(p) -> str:
@@ -186,7 +188,7 @@ def generate_runs(c: Ctx, problems: list[str], measured: dict) -> dict | None:
                     problems.append(f"{name}: {k} differs from its recorded sha256")
             except (Evidence, KeyError, rctx.ContextError) as e:
                 problems.append(f"{name}: {k} evidence: {e}")
-        if r.get("logits"):
+        if r.get("logits") and not (c.cell in sc.BLOCKED_GATES and not os.path.isfile(c.path(r["logits"]))):   # blocked S1-06: the engine wrote no file (defect)
             try:
                 c.hashed(c.path(r["logits"]))
             except (rctx.ContextError, OSError) as e:
@@ -374,6 +376,9 @@ def check_forced(c: Ctx, doc: dict, measured: dict, problems: list[str]) -> str:
         if a is None or b is None or not a.get("logits") or not b.get("logits"):
             problems.append(f"{pa}~{pb}: a run or its diag-logits file is missing")
             continue
+        if c.cell in sc.BLOCKED_GATES and not all(os.path.isfile(c.path(r["logits"])) for r in (a, b)):
+            measured[f"{pa}~{pb}"] = {"diag_logits_written": False}
+            continue                                 # engine defect (BLOCKED_GATES): the flag writes nothing; no qualification is claimed
         for r in (a, b):
             prompt_completion(stdout_of(c, r), r["n_ids"], max_new_of(c), eos_of(c), r["stem"], problems)
         try:
@@ -391,7 +396,7 @@ def check_forced(c: Ctx, doc: dict, measured: dict, problems: list[str]) -> str:
             problems.append(f"{pa}~{pb}: top-1 differs at row {cmp_['divergence']['row']} (margin {min(cmp_['divergence']['margin_a'], cmp_['divergence']['margin_b']):.4f})")
         if cmp_["max_abs_dnll"] is not None and not cmp_["max_abs_dnll"] < th["noise_max"]:
             problems.append(f"{pa}~{pb}: max |dNLL| {cmp_['max_abs_dnll']:.4f} is not below {th['noise_max']} nats ({cmp_['verdict']})")
-    return "pass"
+    return "recorded" if c.cell in sc.BLOCKED_GATES else "pass"
 def check_regress(c: Ctx, doc: dict, measured: dict, problems: list[str]) -> str:
     spec = sc.SPEC[c.cell]
     base = pathlib.Path(c.path("run"))
@@ -575,9 +580,54 @@ def check_observe(c: Ctx, doc, measured: dict, problems: list[str]) -> str:
     if mins:
         measured["window_min_free_mib"] = min(mins)
     return "recorded"
-CHECKS = {"load": check_load, "cut": check_cut, "ids": check_ids, "forced": check_forced, "regress": check_regress, "mtp": check_mtp, "overlap": check_overlap, "grade": check_grade,
+def dx_row(rows: dict, pos: int) -> dict | None:
+    r = rows.get(pos)
+    if r is None:
+        return None
+    top = sorted(r["alts"].items(), key=lambda kv: -kv[1])
+    out = {"pos": pos, "target": r["target"], "nll": r["nll"], "top": [[t, lp] for t, lp in top[:3]]}
+    if len(top) >= 2:
+        out["top1_top2_margin_nats"] = round(top[0][1] - top[1][1], 4)
+    out["target_is_top1"] = bool(top) and top[0][0] == r["target"]
+    return out
+def check_diag(c: Ctx, doc, measured: dict, problems: list[str]) -> str:
+    """S1-09 diagnostic only: the forced stream's rows at the divergence (generated index 32, stream position DX_SCORE_FROM + 32), for this chunk size; c256 also compares itself
+    with c1024 (agreement_parse.forced_score_compare). Never pass: the verdict is `recorded`; only missing or malformed evidence is a problem."""
+    measured["diagnostic_only"] = True
+    try:
+        rows = ap_.parse_score_tsv(read_text(c.hashed(c.path("score.tsv"))))
+    except (Evidence, rctx.ContextError) as e:
+        problems.append(str(e))
+        return "recorded"
+    if not rows:
+        problems.append("score.tsv holds no rows")
+        return "recorded"
+    pos = sc.DX_SCORE_FROM + sc.DX_DIVERGE_AT
+    measured["rows"] = len(rows)
+    measured["at_divergence"] = dx_row(rows, pos)
+    measured["min_margin_rows"] = sorted((dx_row(rows, p) for p in rows), key=lambda r: r.get("top1_top2_margin_nats", 99))[:3]
+    if measured["at_divergence"] is None:
+        problems.append(f"no row at stream position {pos}")
+    if c.cell == "S1-09-DX-c256":
+        other = Ctx(c.run_root, c.plan_id, "S1-09-DX-c1024")
+        try:
+            ref = ap_.parse_score_tsv(read_text(other.hashed(other.path("score.tsv"))))
+            cmp_ = ap_.forced_score_compare(ref, rows)
+            measured["vs_c1024"] = {k: cmp_.get(k) for k in cmp_ if k not in ("rows",)}
+            a, b = dx_row(ref, pos), dx_row(rows, pos)
+            if a and b:
+                flip = a["top"][0][0] != b["top"][0][0]
+                measured["reading"] = ("near-tie flip: top-1 differs between chunk sizes at the divergence and both top-1/top-2 margins are below 0.05 nats" if flip and max(a.get("top1_top2_margin_nats", 9), b.get("top1_top2_margin_nats", 9)) < ap_.NOISE_NATS
+                                       else "top-1 differs at the divergence with a margin at or above the noise bound: a larger deviation than a near-tie" if flip
+                                       else "teacher-forced top-1 agrees at the divergence: the free-running difference does not come from the forced rows at this position")
+        except (Evidence, rctx.ContextError, KeyError, ValueError) as e:
+            problems.append(f"c1024 comparison: {e}")
+    return "recorded"
+CHECKS = {"diag": check_diag, "load": check_load, "cut": check_cut, "ids": check_ids, "forced": check_forced, "regress": check_regress, "mtp": check_mtp, "overlap": check_overlap, "grade": check_grade,
           "perf": check_perf, "observe": check_observe}
 def kind_of(cell: str) -> str:
+    if cell in sc.DX_CELLS:
+        return "diag"
     return sc.SPEC[cell]["kind"] if cell in sc.SPEC else "observe"
 def validate_cell(run_root: str, plan_id: str, cell: str, args) -> dict:
     """The verdict document of one cell (not written)."""
@@ -586,8 +636,41 @@ def validate_cell(run_root: str, plan_id: str, cell: str, args) -> dict:
     problems: list[str] = []
     measured: dict = {}
     verdict = "pass"
+    skip = pathlib.Path(run_root) / cell / "dependency_failed.json"
+    if kind == "observe" and cell in sc.plan_cells() and sc.plan_cells()[cell].get("observed_in"):
+        prod_skip = pathlib.Path(run_root) / sc.plan_cells()[cell]["observed_in"] / "dependency_failed.json"
+        if prod_skip.is_file() and not skip.is_file():
+            skip = prod_skip
+            cell_for_skip = sc.plan_cells()[cell]["observed_in"]
+        else:
+            cell_for_skip = cell
+    else:
+        cell_for_skip = cell
+    guard_rec = pathlib.Path(run_root) / cell / "guard.json"
+    if skip.is_file():
+        try:
+            d = json.loads(skip.read_text())
+        except ValueError:
+            d = {"malformed": True}
+        out = {"schema": SCHEMA, "cell": cell, "plan_id": plan_id, "run_root": str(run_root), "kind": kind, "verdict": "dependency_failed", "dependency": d, "problems": [] if d.get("cell") == cell_for_skip else ["dependency_failed.json of another cell"],
+               "measured": {}, "evidence_sha256": {f"{cell}/dependency_failed.json": sha256_file(skip)}}
+        if out["problems"]:
+            out["verdict"] = "fail"
+        return out
+    if guard_rec.is_file():
+        try:
+            g = json.loads(guard_rec.read_text())
+            measured["guard"] = g
+            if g.get("cell") != cell:
+                problems.append("guard.json of another cell")
+            elif g.get("returncode") != 0:
+                problems.append(f"the cell's command exited {g.get('returncode')}{' (killed at the guard timeout)' if g.get('timed_out') else ''}")
+        except ValueError:
+            problems.append("guard.json malformed")
     try:
-        if kind == "observe":
+        if kind == "diag":
+            verdict = check_diag(c, None, measured, problems)
+        elif kind == "observe":
             verdict = check_observe(c, None, measured, problems)
         else:
             doc = identity(c, args, problems, measured)
@@ -608,6 +691,10 @@ def validate_cell(run_root: str, plan_id: str, cell: str, args) -> dict:
     out["verdict"] = "fail" if problems else verdict
     if cell in sc.BLOCKED_GATES:
         out["qualification"] = {"status": "blocked", "reason": sc.BLOCKED_GATES[cell]}
+    if cell in sc.DX_CELLS:
+        out["qualification"] = {"status": "diagnostic_only", "reason": "S1-09 diagnostic: its threshold is unchanged and this cell qualifies nothing"}
+        if out["verdict"] == "pass":
+            out["verdict"] = "recorded"
     if cell in sc.BLOCKED_PROPOSAL_EVIDENCE:
         q = out.setdefault("qualification", {"status": "representation_only", "reason": "the loaded-representation gate is qualified; the proposal-log half is blocked"})
         q["proposal_evidence"] = {"status": "blocked", "reason": sc.BLOCKED_PROPOSAL_EVIDENCE[cell]}
@@ -688,6 +775,17 @@ def main(argv=None) -> int:
         p = sub.add_parser(k)
         common(p)
         p.add_argument("--cell", required=True)
+    gd = sub.add_parser("guard")
+    gd.add_argument("--run-root", required=True)
+    gd.add_argument("--cell", required=True)
+    gd.add_argument("--requires", default="")
+    gd.add_argument("--timeout", type=float, required=True)
+    gd.add_argument("command", nargs=argparse.REMAINDER)
+    sm = sub.add_parser("summary")
+    sm.add_argument("--run-root", required=True)
+    sm.add_argument("--plan-id", required=True)
+    sm.add_argument("--cells", required=True)
+    g.add_argument("--record-only", action="store_true", help="exit 0 whatever the verdicts (a fail is carried by the verdict file; gate-final decides the plan's outcome)")
     pre = sub.add_parser("precondition")
     pre.add_argument("--run-root", required=True)
     pre.add_argument("--plan-id", required=True)
@@ -698,6 +796,10 @@ def main(argv=None) -> int:
     pre.add_argument("--gpu-mib-max", type=int, default=sc.GPU_MIB_MAX)
     pre.add_argument("--min-free-mib", type=int, default=sc.MIN_FREE_MIB)
     a = ap.parse_args(argv)
+    if a.cmd == "guard":
+        return guard(a)
+    if a.cmd == "summary":
+        return summary(a)
     if a.cmd == "precondition":
         rc_, doc = precondition(a)
         write_verdict(a.run_root, doc, doc["cell"])
@@ -718,6 +820,76 @@ def main(argv=None) -> int:
         write_verdict(a.run_root, doc)
         print(json.dumps({"cell": cell, "verdict": doc["verdict"], "problems": doc["problems"][:3]}, sort_keys=True))
         bad += doc["verdict"] == "fail"
+    return 0 if (a.cmd == "gate" and a.record_only) else (1 if bad else 0)
+def guard(a) -> int:
+    """Tolerant step guard: skip when an in-plan dependency's verdict is not pass/recorded (writes <cell>/dependency_failed.json), else run the command in its own process group,
+    kill it at --timeout, write <cell>/guard.json (returncode, timed_out, wall_s) and exit 0. The command's stdout and stderr pass through unchanged."""
+    import signal
+    import time
+    cmd = a.command[1:] if a.command and a.command[0] == "--" else a.command
+    d = pathlib.Path(a.run_root) / a.cell
+    d.mkdir(parents=True, exist_ok=True)
+    bad = {}
+    for req in [x for x in a.requires.split(",") if x]:
+        p = pathlib.Path(a.run_root) / "gates" / f"{req}.verdict.json"
+        try:
+            v = json.loads(p.read_text())
+            if v.get("cell") != req or v.get("run_root") != str(a.run_root) or v.get("verdict") not in OK_VERDICTS or v.get("problems"):
+                bad[req] = v.get("verdict") if v.get("cell") == req and v.get("run_root") == str(a.run_root) else "verdict of another cell or run root"
+        except (OSError, ValueError):
+            bad[req] = "no verdict"
+    if bad:
+        (d / "dependency_failed.json").write_text(json.dumps({"cell": a.cell, "requires": a.requires.split(","), "not_passed": bad, "skipped_command": cmd}, indent=1, sort_keys=True) + "\n")
+        print(f"guard {a.cell}: skipped, dependency not passed: {bad}")
+        return 0
+    t0 = time.time()
+    proc = subprocess.Popen(cmd)                 # same process group as the harness: the controller's memory monitor and release check keep seeing it
+    timed_out = False
+    try:
+        rc_ = proc.wait(timeout=a.timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        for pid in reversed(descendants(proc.pid)):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        proc.kill()
+        rc_ = proc.wait()
+    (d / "guard.json").write_text(json.dumps({"cell": a.cell, "returncode": rc_, "timed_out": timed_out, "wall_s": round(time.time() - t0, 2), "command": cmd}, indent=1, sort_keys=True) + "\n")
+    print(f"guard {a.cell}: command exited {rc_}{' (timeout)' if timed_out else ''}", file=sys.stderr)
+    return 0
+def descendants(root: int) -> list[int]:
+    """Child processes of root, breadth first, from /proc (Linux); [] where /proc has no stat files."""
+    kids: dict[int, list[int]] = {}
+    for st in pathlib.Path("/proc").glob("[0-9]*/stat"):
+        try:
+            f = st.read_text().rsplit(")", 1)[1].split()
+            kids.setdefault(int(f[1]), []).append(int(st.parent.name))
+        except (OSError, IndexError, ValueError):
+            continue
+    out, todo = [], [root]
+    while todo:
+        for k in kids.get(todo.pop(0), []):
+            out.append(k)
+            todo.append(k)
+    return out
+def summary(a) -> int:
+    """gate-final: the verdict of every named cell; exit 1 if any is fail or missing."""
+    out, bad = {}, []
+    for cell in a.cells.split(","):
+        p = pathlib.Path(a.run_root) / "gates" / f"{cell}.verdict.json"
+        try:
+            v = json.loads(p.read_text())
+            out[cell] = v.get("verdict") if v.get("cell") == cell and v.get("plan_id") == a.plan_id and v.get("run_root") == str(a.run_root) else "foreign"
+        except (OSError, ValueError):
+            out[cell] = "missing"
+        if out[cell] in ("fail", "missing", "foreign"):
+            bad.append(cell)
+    doc = {"schema": SCHEMA, "cell": "summary", "plan_id": a.plan_id, "run_root": str(a.run_root), "verdicts": out, "failed": bad, "verdict": "fail" if bad else "pass"}
+    write_verdict(a.run_root, doc, "summary")
+    (pathlib.Path(a.run_root) / "gates" / "summary.verdict.json").rename(pathlib.Path(a.run_root) / "gates" / "summary.json")
+    print(json.dumps({"failed": bad, "verdicts": out}, sort_keys=True))
     return 1 if bad else 0
 if __name__ == "__main__":
     sys.exit(main())

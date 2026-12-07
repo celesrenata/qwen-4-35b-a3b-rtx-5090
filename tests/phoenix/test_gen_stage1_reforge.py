@@ -1,4 +1,5 @@
-"""PHOENIX Stage 1 REFORGE generator: the frozen CPU manifest through the certified generator (30 launching cells, S1-15 and S1-20 blocked, three windows, certified admission)."""
+"""PHOENIX Stage 1 REFORGE generator, v5 pass plan: the frozen CPU manifest through the certified generator (W1 remainder + W2 in window slot 2; the 30 launching cells are
+accounted for as 11 done in W1 v4, 10 dependency_failed, 9 launched here; S1-15 and S1-20 blocked; certified admission; failure-tolerant guards and record-only gates)."""
 import json
 import pathlib
 import subprocess
@@ -18,13 +19,16 @@ SPECS = {p["experiment_id"]: yaml.safe_load((ROOT / p["spec_path"]).read_text())
 STEPS = {c["id"]: (pid, c) for pid, s in SPECS.items() for c in s["commands"]}
 LAUNCHING = sc.launching_ids()
 def test_thirty_launching_cells_and_two_blocked():
-    assert len(LAUNCHING) == 30 and set(M["phoenix"]["blocked"]) == {"S1-15", "S1-20"}
+    dep = M["phoenix"]["dependency_failed"]
+    assert len(LAUNCHING) == 9 and len(sc.PRIOR_DONE) == 11 and len(dep) == 10 and set(M["phoenix"]["blocked"]) == {"S1-15", "S1-20"}
+    assert not (set(LAUNCHING) & set(sc.PRIOR_DONE)) and not (set(LAUNCHING) & set(dep)) and not (set(dep) & set(sc.PRIOR_DONE))
+    assert all(v["reason"].startswith("dependency failed: S1-06") or "S1-09" in v["reason"] for v in dep.values()) and not (set(dep) & set(STEPS))
     assert all(not v["executed"] and v["reason"] for v in M["phoenix"]["blocked"].values())
     assert not (set(M["phoenix"]["blocked"]) & set(STEPS))
-    assert sorted(c for w in M["phoenix"]["windows"] for c in w["launching_cells"]) == sorted(LAUNCHING)
+    assert sorted(c for w in M["phoenix"]["windows"] for c in w["launching_cells"] if c not in sc.DX_CELLS) == sorted(LAUNCHING)
     assert all(c in STEPS for c in LAUNCHING)
 def test_three_windows_one_plan_each_certified_estimates():
-    assert len(M["plans"]) == len(M["windows"]) == 3 and all(len(w["plans"]) == 1 for w in M["windows"])
+    assert len(M["plans"]) == len(M["windows"]) == 1 and M["windows"][0]["index"] == 2 and M["windows"][0]["cap_s"] <= g.APPROVED_3_WINDOW_CAPS_S[1]
     for p in M["plans"]:
         spec = SPECS[p["experiment_id"]]
         assert p["estimate_s"] == sum(c["timeout_s"] for c in spec["commands"]) + 90
@@ -62,7 +66,7 @@ def test_controller_admits_every_window_at_t0_and_after_lag(tmp_path):
 def test_corrected_context_gate_covers_every_launching_cell():
     cells = sc.all_cells()
     errs = preflight.check_cells([cells[c] for c in cells])
-    assert errs == [] and len([c for c in cells if not c.endswith("-repr")]) == 30
+    assert errs == [] and len([c for c in cells if not c.endswith("-repr")]) == 9 + len(sc.DX_CELLS)
 def test_serve_notes_for_s1_02_and_s1_16():
     n = M["phoenix"]["cell_notes"]
     for cid in ("S1-02", "S1-16"):
@@ -90,21 +94,30 @@ def test_u7_stored_rule_is_the_only_preflight_change_and_does_not_loosen_other_e
     assert preflight.argv_rule_errors("c", "UPDF", u7 + ["--dflash2-weights", "bf16"], "serve") == []
     assert preflight.argv_rule_errors("c", "U7", ["--drafter", "dflash2"], "generate")           # generate mode never drafts: still refused for U7
 def test_dflash2_cells_run_after_the_independent_cells_of_their_window():
-    """W1 attempt 2: S1-02-repr failed and the executor stopped before L1..L3. The DFlash2 cells now run in their own layers after the independent cells,
-    and every stage1-plan.json dependency still points backwards."""
+    """The DFlash2 cells run after the independent cells; every in-plan dependency is gated before its dependent and named in its guard; W1 v4 dependencies are required by pre-w2;
+    every gate records only; gate-final is the last step."""
     order = [c["id"] for p in M["plans"] for c in SPECS[p["experiment_id"]]["commands"]]
     pos = {i: n for n, i in enumerate(order)}
-    for dfl, later_than in (("S1-02", "gate-L3"), ("S1-16", "gate-L1D"), ("P-03", "gate-L10")):
+    for dfl, later_than in (("S1-02", "gate-L6"), ("S1-16", "gate-L1D")):
         assert pos[dfl] > pos[later_than], (dfl, later_than)
+    pre = STEPS["pre-w2"][1]["argv"]
+    assert pre[pre.index("--prior-run-root") + 1] == sc.PRIOR_RUN["run_root"] and pre[pre.index("--prior-plan-id") + 1] == sc.PRIOR_RUN["plan_id"]
+    assert set(pre[pre.index("--require-cells") + 1].split(",")) == set(sc.prior_requires())
     for cid in LAUNCHING:
+        argv = STEPS[cid][1]["argv"]
         for d in sc.plan_cells()[cid]["depends_on"]:
             if d in pos:
-                assert pos[f"gate-{sc.LAYER_OF[d]}"] < pos[cid], (cid, d)
-    assert [w["cap_s"] for w in M["windows"]] == [6100, 4900, 5700]
-    assert all(c <= a for c, a in zip([w["cap_s"] for w in M["windows"]], g.APPROVED_3_WINDOW_CAPS_S))
+                assert pos[f"gate-{sc.LAYER_OF[d]}"] < pos[cid] and d in argv[argv.index("--requires") + 1].split(","), (cid, d)
+            else:
+                assert d in sc.PRIOR_DONE, (cid, d)
+        assert "guard" in argv
+    for gid, (_, st) in STEPS.items():
+        if gid.startswith("gate-") and gid != "gate-final":
+            assert "--record-only" in st["argv"], gid
+    assert order[-1] == "gate-final"
 def test_proposal_half_blocked_only_for_the_dflash2_serve_checks():
     assert set(sc.BLOCKED_PROPOSAL_EVIDENCE) == {"S1-02", "S1-16", "P-03"} == set(M["phoenix"]["blocked_proposal_evidence"])
-    for cid in sc.BLOCKED_PROPOSAL_EVIDENCE:
+    for cid in [x for x in sc.BLOCKED_PROPOSAL_EVIDENCE if f"{x}-repr" in STEPS]:
         argv = STEPS[f"{cid}-repr"][1]["argv"]
         assert argv[argv.index("--want") + 1] == "stored" and argv[argv.index("--min-windows") + 1] == "0"
         assert "patch 0021" in sc.BLOCKED_PROPOSAL_EVIDENCE[cid] and "0016" in sc.BLOCKED_PROPOSAL_EVIDENCE[cid]

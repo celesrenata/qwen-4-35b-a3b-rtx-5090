@@ -9,7 +9,7 @@ Nothing is hand-written: estimate_s, admission_total_s, cap_s, required_evidence
 Windows: contiguous slices of the topological order (cells, then the gate step of each layer), cut only after a gate step. --partition-report searches every set of cuts for 2, 3 and 4 windows
 with the real step lists and prints admission, cap and slack per candidate; the selected partition is the feasible one (each cap <= 7,200 s, sum(cap) <= 17,200 s, and for 3 windows each cap within the owner-approved 6,500/4,900/5,700 s) with the smallest cap spread,
 ties to the lowest sum. If no partition is feasible, the report states the minimum required budget and nothing is generated.
-Writes recipes/foxfire/phoenix/phoenix-stage1-w<N>-v4.yaml, results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json (host_frozen false) and results/phoenix/reforge/identities-v3.json."""
+Writes recipes/foxfire/phoenix/phoenix-stage1-w<N>-v5.yaml, results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json (host_frozen false) and results/phoenix/reforge/identities-v3.json."""
 from __future__ import annotations
 import argparse
 import contextlib
@@ -30,18 +30,20 @@ import gen_campaign_specs as gcs  # noqa: E402
 import gen_wildfire2_campaign as gwc  # noqa: E402
 import preflight  # noqa: E402
 import stage1_cells as sc  # noqa: E402
-CAMPAIGN_ID = "foxfire-phoenix-stage1-v4"
+CAMPAIGN_ID = "foxfire-phoenix-stage1-v5"
 OUT_DIR = ROOT / "results" / "phoenix" / "reforge"
 FROZEN = OUT_DIR / "frozen" / "phoenix-stage1-frozen-plans.json"
 IDENTITIES = OUT_DIR / "identities-v3.json"
 RECIPES = ROOT / "recipes" / "foxfire" / "phoenix"
 MAX_WINDOW_S, COMBINED_CEILING_S, WINDOWS_APPROVED = 7200, 17200, 4
 RESERVE_S, START_MARGIN_MIN_S = 210, 30
-APPROVED_3_WINDOW_CAPS_S = (6500, 4900, 5700)   # execute-directive decision 1: the three consecutive windows the owner approved; a 3-window partition must fit each one
+APPROVED_3_WINDOW_CAPS_S = (6500, 4900, 5700)
+FIRST_WINDOW = 2                 # v5 is the pass plan of window slot 2 (W1 remainder + W2): W1 ran as plan phoenix-stage1-w1-v4; W3 is held (owner decision on B)
+N_WINDOWS = 1   # execute-directive decision 1: the three consecutive windows the owner approved; a 3-window partition must fit each one
 def plan_id(n: int) -> str:
-    return f"phoenix-stage1-w{n}-v4"
+    return f"phoenix-stage1-w{n}-v5"
 def run_root(n: int) -> str:
-    return f"{gcs.HOST_RUNS}/phoenix-s1-w{n}-r4"
+    return f"{gcs.HOST_RUNS}/phoenix-s1-w{n}-r5"
 def sha_file(p: pathlib.Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
 def closure_sha() -> str:
@@ -72,8 +74,7 @@ def window_items(items: list[tuple[str, str]], n: int, prior: list[tuple[str, st
     """(the ordered cell ids of window n with their o2 cells). Steps: pre-wN, then the slice."""
     cells = sc.all_cells()
     pid = plan_id(n)
-    prior_cells = [t for k, v in prior if k == "gate" for t in sc.gate_targets(v)]
-    pre = sc.pre_cell(n, pid, [run_root(w) for w in range(1, n)], prior_cells, [plan_id(w) for w in range(1, n)])
+    pre = sc.pre_cell(n, pid, [sc.PRIOR_RUN["run_root"]], sc.prior_requires(), [sc.PRIOR_RUN["plan_id"]])
     body = [cells[v] if k == "cell" else sc.gate_cell(v, pid) for k, v in items]
     allc = [pre] + body
     return allc, {c["id"]: c for c in allc}
@@ -112,7 +113,7 @@ def cuts_available(items: list[tuple[str, str]]) -> list[int]:
 def evaluate(items: list[tuple[str, str]], cuts: tuple[int, ...]) -> dict:
     bounds = [0, *cuts, len(items)]
     rows, ok = [], True
-    for n, (lo, hi) in enumerate(zip(bounds, bounds[1:]), 1):
+    for n, (lo, hi) in enumerate(zip(bounds, bounds[1:]), FIRST_WINDOW):
         s, _ = slice_spec(items, lo, hi, n)
         est, adm, ports = gfc.admission_of(s)
         need = adm + gfc.reserve_s()
@@ -124,7 +125,7 @@ def evaluate(items: list[tuple[str, str]], cuts: tuple[int, ...]) -> dict:
                      "admission_s": adm, "need_s": need, "cap_s": cap, "slack_s": None if cap is None else round(cap - need, 1), "layers": [v for k, v in items[lo:hi] if k == "gate"]})
     caps = [r["cap_s"] for r in rows]
     total = None if None in caps else sum(caps)
-    within_approved = ok and (len(caps) != 3 or all(c <= a for c, a in zip(caps, APPROVED_3_WINDOW_CAPS_S)))
+    within_approved = ok and all(c <= APPROVED_3_WINDOW_CAPS_S[r["window"] - 1] for c, r in zip(caps, rows))
     feasible = ok and total <= COMBINED_CEILING_S and within_approved
     return {"cuts": list(cuts), "windows": rows, "sum_cap_s": total, "spread_s": None if not ok else max(caps) - min(caps), "feasible": feasible, "within_approved_caps": within_approved,
             "minimum_required_budget_s": sum(r["need_s"] for r in rows)}
@@ -136,7 +137,7 @@ def best(cands: list[dict]) -> dict | None:
 def report(items: list[tuple[str, str]]) -> tuple[dict, int]:
     result = {}
     lines = []
-    for n in (2, 3, 4):
+    for n in (N_WINDOWS,):
         cands = search(items, n)
         b = best(cands)
         feas = [c for c in cands if c["feasible"]]
@@ -150,13 +151,12 @@ def report(items: list[tuple[str, str]]) -> tuple[dict, int]:
             for r in c["windows"]:
                 lines.append(f"    W{r['window']} {r['first']}..{r['last']} steps {r['steps']} timeouts {r['timeout_sum_s']} s estimate {r['estimate_s']} s admission {r['admission_s']} s "
                              f"+ reserve/margin {r['need_s'] - r['admission_s']} s = {r['need_s']} s -> cap {r['cap_s']} s slack {r['slack_s']} s")
-    chosen = result[3]["best"] or None
+    chosen = result[N_WINDOWS]["best"] or None
     print("\n".join(lines))
     if chosen:
-        print(f"SELECTED: 3 windows, cuts {chosen['cuts']}, caps {[r['cap_s'] for r in chosen['windows']]}, combined {chosen['sum_cap_s']} s (ceiling {COMBINED_CEILING_S} s); "
-              f"4 windows feasible: {result[4]['best'] is not None}")
+        print(f"SELECTED: {N_WINDOWS} window(s) from slot {FIRST_WINDOW}, caps {[r['cap_s'] for r in chosen['windows']]}, combined {chosen['sum_cap_s']} s (ceiling {COMBINED_CEILING_S} s)")
         return result, 0
-    n = result[3]
+    n = result[N_WINDOWS]
     print(f"NO FEASIBLE 3-WINDOW PARTITION: lowest combined cap {n['min_sum_cap_s']} s, lowest combined need {n['min_sum_need_s']} s (window need = admission + 210 s reserve + 30 s margin) "
           f"against the ceiling {COMBINED_CEILING_S} s; no timeout was shortened and no gate dropped")
     return result, 1
@@ -164,7 +164,7 @@ def build(selected: dict, items: list[tuple[str, str]]) -> tuple[dict[pathlib.Pa
     bounds = [0, *selected["cuts"], len(items)]
     outs: dict[pathlib.Path, str] = {}
     manifests, plans = [], {}
-    for n, (lo, hi) in enumerate(zip(bounds, bounds[1:]), 1):
+    for n, (lo, hi) in enumerate(zip(bounds, bounds[1:]), FIRST_WINDOW):
         allc, byid = window_items(items[lo:hi], n, items[:lo])
         defn = defn_of(n, allc, items[lo:hi])
         with patched(n, {"cells": allc}, defn):
@@ -200,6 +200,13 @@ def build(selected: dict, items: list[tuple[str, str]]) -> tuple[dict[pathlib.Pa
                       "blocked_gates": {k: {"status": "blocked", "executed": True, "verdict": "recorded at best", "reason": v} for k, v in sc.BLOCKED_GATES.items()}, "cell_notes": sc.mode_notes(),
                       "blocked_proposal_evidence": {k: {"status": "blocked", "executed": True, "gating": "loaded representation only", "diagnostic": "draft-log per-window accept counts", "reason": v}
                                                     for k, v in sc.BLOCKED_PROPOSAL_EVIDENCE.items()},
+                      "dependency_failed": {k: {"status": "dependency_failed", "executed": False, "reason": v} for k, v in sc._dependency_failed().items()},
+                      "prior_run": dict(sc.PRIOR_RUN, cells=list(sc.PRIOR_DONE), required_by_pre=sc.prior_requires(), failed=sc.PRIOR_FAILED),
+                      "diagnostic_only": {c: {"for": "S1-09", "chunk": v, "forced_ids": sc.DX_IDS, "score_from": sc.DX_SCORE_FROM, "divergence_index": sc.DX_DIVERGE_AT} for c, v in sc.DX_CELLS.items()},
+                      "failure_tolerance": "gate steps --record-only; every launching step under stage1_validate.py guard (skips on a not-passed in-plan dependency, kills at step timeout - 15 s, exit 0); gate-final exits 1 on any fail",
+                      "held": {"window": 3, "reason": "owner decision on (B) pending; its cells are dependency_failed in any case"},
+                      "supersedes_v4": {"campaign_id": "foxfire-phoenix-stage1-v4", "host_manifest_sha256": "362374b690ceaafb6dca5524bf4f0778bc5f029803413defc2a4da0eafd90c9a", "status": "superseded, non-executable",
+                                        "why": "W1 v4 ran (r4); v5 runs its remainder and W2 failure-tolerantly"},
                       "supersedes_v3": {"campaign_id": "foxfire-phoenix-stage1-v3", "host_manifest_sha256": "1bc91dd9ce5e1911b8222e49e368970b39be4b30b811305de5cf6330b3683e2d", "status": "superseded, non-executable",
                                         "why": "W1 v3 stopped at gate-L1: S1-04 cut_behaviour has no cut= evidence in the U7 generate path; that gate is now blocked (BLOCKED_GATES), its prompt-id half still gates"},
                       "supersedes": {"campaign_id": "foxfire-phoenix-stage1-v2", "host_manifest_sha256": "4a2492d623b6025568551dd46031543a97b081f40c0fe921849ab3c901d7b33a", "status": "superseded, non-executable",
@@ -219,9 +226,9 @@ def build(selected: dict, items: list[tuple[str, str]]) -> tuple[dict[pathlib.Pa
         outs[ROOT / rel] = text
     return outs, ident
 def selected_partition(items: list[tuple[str, str]]) -> dict:
-    b = best(search(items, 3))
+    b = best(search(items, N_WINDOWS))
     if b is None:
-        raise SystemExit("no feasible 3-window partition: run --partition-report for the admission table and the minimum required budget")
+        raise SystemExit(f"no feasible {N_WINDOWS}-window partition: run --partition-report for the admission table and the minimum required budget")
     return b
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])

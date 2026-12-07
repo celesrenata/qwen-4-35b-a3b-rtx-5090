@@ -19,12 +19,12 @@ def test_window_admission_shortfall_is_caught():
     m = copy.deepcopy(M)
     p, w = m["plans"][0], m["windows"][0]
     w["cap_s"] = int(p["admission_total_s"]) + 210 - 1
-    assert any("slack" in x and "window 1" in x for x in sct.check(m, ROOT))
+    assert any("slack" in x and f"window {w['index']}" in x for x in sct.check(m, ROOT))
 def test_limits_are_enforced():
     m = copy.deepcopy(M)
     m["windows"][0]["cap_s"] = 7300
-    m["windows"][1]["restoration_reserve_s"] = 100
-    m["windows"][2]["start_margin_s"] = 10
+    m["windows"][0]["restoration_reserve_s"] = 100
+    m["windows"][0]["start_margin_s"] = 10
     t = "\n".join(sct.check(m, ROOT))
     assert "exceeds 7200" in t and "below 210" in t and "below 30" in t
     m = copy.deepcopy(M)
@@ -44,11 +44,11 @@ def _mutated(tmp_path, cid, new_argv):
         d.write_text((ROOT / q["spec_path"]).read_text())
     return m
 def test_bare_qualification_step_is_caught(tmp_path):
-    m = _mutated(tmp_path, "S1-06", ["${FOXFIRE_ENGINE_BIN_U7}", "--greedy"])
+    m = _mutated(tmp_path, "S1-10", ["${FOXFIRE_ENGINE_BIN_U7}", "--greedy"])
     v = sct.check(m, tmp_path)
-    assert any("S1-06 has no required FOXFIRE_MEASURE" in x for x in v) and any("required_evidence differs" in x for x in v)
+    assert any("S1-10 has no required FOXFIRE_MEASURE" in x for x in v) and any("required_evidence differs" in x for x in v)
 def test_empty_required_evidence_for_a_qualification_plan_is_caught(tmp_path):
-    m = _mutated(tmp_path, "S1-06", ["${FOXFIRE_PY}", "tools/wildfire/baseline_harness.py", "run", "--step", "S1-06", "--", "true"])
+    m = _mutated(tmp_path, "S1-10", ["${FOXFIRE_PY}", "tools/wildfire/baseline_harness.py", "run", "--step", "S1-10", "--", "true"])
     for c in (tmp_path / m["plans"][0]["spec_path"],):
         spec = yaml.safe_load(c.read_text())
         for s in spec["commands"]:
@@ -58,5 +58,5 @@ def test_empty_required_evidence_for_a_qualification_plan_is_caught(tmp_path):
     v = sct.check(m, tmp_path)
     assert any("required-evidence list is empty" in x for x in v)
 def test_gate_step_missing_for_a_cell_is_caught(tmp_path):
-    m = _mutated(tmp_path, "gate-L2", ["${FOXFIRE_PY}", "tools/wildfire/baseline_harness.py", "run", "--step", "gate-L2", "--", "true"])
-    assert any("S1-05 is named by no gate step" in x for x in sct.check(m, tmp_path))
+    m = _mutated(tmp_path, "gate-L4", ["${FOXFIRE_PY}", "tools/wildfire/baseline_harness.py", "run", "--step", "gate-L4", "--", "true"])
+    assert any("S1-10 is named by no gate step" in x for x in sct.check(m, tmp_path))
