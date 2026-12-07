@@ -27,81 +27,91 @@ class Sandbox:
 
 
 def git(wt, *a):
-    subprocess.run(["git", "-C", str(wt), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True)
-
-
-def fake_harness(tmp_path, cert=None, commit_cert=True, dirty=False):
-    wt = tmp_path / "fc"
-    h = wt / "tests/wildfire/flightcheck"
+    return subprocess.run(["git", "-C", str(wt), "-c", "user.email=t@t", "-c", "user.name=t", *a], check=True, capture_output=True, text=True).stdout.strip()
+def fake_repo(tmp_path, cert=None, tamper=False, runner=None):
+    """A fake main repository with a committed fake harness; -> (repo, source identity pinned from the commit). tamper pins a different sha256 than the committed bytes."""
+    repo = tmp_path / "main"
+    h = repo / "tests/wildfire/flightcheck"
     h.mkdir(parents=True)
-    (h / "plan_runner.py").write_text(FAKE_RUNNER)
+    (h / "plan_runner.py").write_text(runner or FAKE_RUNNER)
     (h / "stub_engine.py").write_text("# stub\n")
-    (wt / "tools/wildfire").mkdir(parents=True)
-    (wt / "tools/wildfire/x.py").write_text("x = 1\n")
-    if cert is not None and commit_cert:
-        c = wt / ad.CERT_RECORD
+    for d in ("tools/wildfire", "pins", "results"):
+        (repo / d).mkdir(parents=True, exist_ok=True)
+        (repo / d / "x.txt").write_text("x\n")
+    if cert is not None:
+        c = repo / ad.CERT_RECORD
         c.parent.mkdir(parents=True)
         c.write_text(json.dumps(cert))
-    git(wt.parent, "init", "-q", str(wt))
-    git(wt, "add", "-A")
-    git(wt, "commit", "-qm", "harness")
-    if dirty:
-        (h / "plan_runner.py").write_text(FAKE_RUNNER + "# wip\n")
-    return wt
-
-
+    git(tmp_path, "init", "-q", str(repo))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "harness")
+    commit = git(repo, "rev-parse", "HEAD")
+    files = {}
+    for rel in ("tests/wildfire/flightcheck/plan_runner.py", "tests/wildfire/flightcheck/stub_engine.py"):
+        files[rel] = (git(repo, "rev-parse", f"{commit}:{rel}"), hashlib.sha256((repo / rel).read_bytes()).hexdigest())
+    if tamper:
+        rel = "tests/wildfire/flightcheck/stub_engine.py"
+        files[rel] = (files[rel][0], "0" * 64)
+    return repo, {"commit": commit, "files": files}
 GOOD = {"all_ok": True, "negatives_all_caught": True}
 CMDS = [{"id": "a", "kind": "engine", "argv": ["${FOXFIRE_ENGINE_BIN}", "--x"], "env": {"FOXFIRE_PACK": "p"}},
         {"id": "b", "kind": "engine", "argv": ["${FOXFIRE_ENGINE_BIN}", "--y"], "env": {}},
         {"id": "h", "kind": "host", "argv": ["tools/deploy/foxfire-restoration-verify.sh", "scan-experimental"]}]
-
-
 def snapshot(d):
     return sorted((str(p.relative_to(d)), p.stat().st_mtime_ns) for p in d.rglob("*") if ".git" not in p.parts)
-
-
-def test_missing_harness_exits_5_not_certified(tmp_path, capsys):
+def test_missing_repo_exits_5_not_certified(tmp_path, capsys):
     cf = tmp_path / "c.json"
     cf.write_text(json.dumps(CMDS))
-    assert ad.main(["--commands", str(cf), "--flightcheck-wt", str(tmp_path / "nowhere")]) == 5
+    assert ad.main(["--commands", str(cf), "--flightcheck-repo", str(tmp_path / "nowhere")]) == 5
     assert capsys.readouterr().out.startswith("NOT CERTIFIED")
-    assert ad.main(["--commands", str(cf), "--flightcheck-wt", ""]) == 5
-
-
-def test_real_flightcheck_state_is_reported_not_run(capsys):
-    wt = pathlib.Path(os.environ.get("FLIGHTCHECK_WT", ROOT.parents[1] / ".agents/scratch/flightcheck-wt"))
-    if not wt.is_dir():
-        pytest.skip("no FLIGHTCHECK worktree on this machine")
-    ok, why = ad.harness_state(wt)
-    assert ok or why  # either certified, or a named reason; never silently passes
-
-
-def test_dirty_or_uncommitted_certification_is_not_certified(tmp_path):
-    ok, why = ad.harness_state(fake_harness(tmp_path / "a", GOOD, dirty=True))
-    assert not ok and any("uncommitted" in w for w in why)
-    ok, why = ad.harness_state(fake_harness(tmp_path / "b", None))
+    assert ad.main(["--commands", str(cf), "--flightcheck-repo", ""]) == 5
+def test_pinned_identity_is_exact_and_matches_the_real_main_repo():
+    assert ad.SOURCE_COMMIT == "5926c37be5819cb2a6ed99510f8f364300281430" and len(ad.SOURCE_FILES) == 13
+    assert "tests/wildfire/flightcheck/stub_engine.py" in ad.SOURCE_FILES and "tools/wildfire/proc_scope.py" in ad.SOURCE_FILES
+    repo = ad.default_repo()
+    if not repo or subprocess.run(["git", "-C", repo, "cat-file", "-e", ad.SOURCE_COMMIT + "^{commit}"], capture_output=True).returncode != 0:
+        pytest.skip("main repository with the pinned FLIGHTCHECK commit not on this machine")
+    ok, why = ad.source_state(repo)
+    assert ok, why
+def test_wrong_pin_missing_commit_or_certification_is_not_certified(tmp_path):
+    repo, src = fake_repo(tmp_path / "a", GOOD, tamper=True)
+    ok, why = ad.source_state(repo, src)
+    assert not ok and any("sha256 differs" in w for w in why)
+    repo, src = fake_repo(tmp_path / "b", None)
+    ok, why = ad.source_state(repo, src)
     assert not ok and any("not committed" in w for w in why)
-    ok, why = ad.harness_state(fake_harness(tmp_path / "c", {"all_ok": False, "negatives_all_caught": True}))
+    repo, src = fake_repo(tmp_path / "c", {"all_ok": False, "negatives_all_caught": True})
+    ok, why = ad.source_state(repo, src)
     assert not ok and any("all_ok" in w for w in why)
-
-
+    ok, why = ad.source_state(repo, {**src, "commit": "1" * 40})
+    assert not ok and any("not in" in w for w in why)
+def test_worktree_edits_do_not_matter_only_the_committed_identity(tmp_path):
+    repo, src = fake_repo(tmp_path, GOOD)
+    (repo / "tests/wildfire/flightcheck/plan_runner.py").write_text("# uncommitted edit\n")
+    res = ad.certify(repo, CMDS, src)
+    assert res["status"] == "CERTIFIED" and res["harness"]["commit"] == src["commit"]
 def test_certified_fake_harness_runs_every_engine_command_read_only(tmp_path):
-    wt = fake_harness(tmp_path, GOOD)
-    before = snapshot(wt)
-    res = ad.certify(wt, CMDS)
-    assert res["status"] == "CERTIFIED" and res["all_passed"] and res["commands_total"] == 2 and res["host_steps_not_run"] == ["h"]
+    repo, src = fake_repo(tmp_path, GOOD)
+    before = snapshot(repo)
+    res = ad.certify(repo, CMDS, src)
+    assert res["status"] == "CERTIFIED" and res["all_passed"] and res["commands_total"] == 2 and res["supported_total"] == 2 and res["host_steps_not_run"] == ["h"]
     assert [r["returncode"] for r in res["results"]] == [0, 0]
-    assert snapshot(wt) == before and not list(wt.rglob("__pycache__"))
-
-
-def test_a_failing_command_is_stub_failed_exit_5(tmp_path, capsys):
-    wt = fake_harness(tmp_path, GOOD)
+    assert snapshot(repo) == before and not list(repo.rglob("__pycache__"))
+def test_a_failing_supported_command_is_stub_failed_exit_5(tmp_path, capsys, monkeypatch):
+    repo, src = fake_repo(tmp_path, GOOD)
+    monkeypatch.setattr(ad, "SOURCE", src)
     cf = tmp_path / "c.json"
     cf.write_text(json.dumps(CMDS[:1] + [{"id": "bad", "kind": "engine", "argv": ["${FOXFIRE_ENGINE_BIN}", "--fail-me"], "env": {}}]))
-    assert ad.main(["--commands", str(cf), "--flightcheck-wt", str(wt)]) == 5
+    assert ad.main(["--commands", str(cf), "--flightcheck-repo", str(repo)]) == 5
     assert capsys.readouterr().out.startswith("STUB FAILED")
-
-
+    assert ad.certify(repo, json.loads(cf.read_text()), src)["reasons"] == ["bad"]
+def test_unsupported_generate_mode_is_classified_not_passed(tmp_path):
+    repo, src = fake_repo(tmp_path, GOOD)
+    # the real stub's refusal is exit 2 plus its marker text; emulate it with the fake engine via a command that prints the marker
+    cmds = [{"id": "g", "kind": "engine", "argv": ["/bin/sh", "-c", "echo 'error: the stub engine implements only serve (generate mode is a GPU-only contract)' >&2; exit 2"], "env": {}}]
+    res = ad.certify(repo, cmds, src)
+    assert res["status"] == "NO SUPPORTED COMMANDS" and res["unsupported"] == ["g"] and res["supported_total"] == 0 and not res["all_passed"]
+    assert res["results"][0]["supported"] is False
 def test_generated_commands_follow_the_plan():
     plan = ga.load_plan(ROOT)
     cmds = ga.build_commands(plan)
@@ -125,7 +135,7 @@ def test_host_steps_preserve_verifier_and_deadman_scripts():
 def test_not_frozen_without_certified_harness_and_open_fields_stay_open(tmp_path):
     pkg = ga.build_package(ROOT, None, head="0" * 40)
     m = pkg["manifest"]
-    assert m["status"] == "NOT FROZEN" and "FLIGHTCHECK_WT is not set" in m["blocker"]
+    assert m["status"] == "NOT FROZEN" and "FLIGHTCHECK_REPO is not set" in m["blocker"]
     assert m["open_fields"]["maintenance_ceiling_s"].startswith("OPEN") and m["open_fields"]["authorization_signature"].startswith("OPEN")
     assert m["upstream"]["primary"] == "a8c99e072946458da9744423202cb2d3795cefa9" and m["upstream"]["fallback"] == "7e84cb3512cb79fd0ea613a5f9fc2bedef914dae"
     body = {k: v for k, v in m.items() if k != "manifest_sha256"}
@@ -135,17 +145,16 @@ def test_not_frozen_without_certified_harness_and_open_fields_stay_open(tmp_path
     assert again["manifest_sha256"] == m["manifest_sha256"]
 
 
-def test_frozen_only_when_every_command_passes_the_stub(tmp_path):
-    wt = fake_harness(tmp_path, GOOD)
-    m = ga.build_package(ROOT, str(wt), head="0" * 40)["manifest"]
+def test_frozen_only_when_every_supported_command_passes_the_stub(tmp_path, monkeypatch):
+    repo, src = fake_repo(tmp_path, GOOD)
+    monkeypatch.setattr(ad, "SOURCE", src)
+    m = ga.build_package(ROOT, str(repo), head="0" * 40)["manifest"]
     assert m["status"] == "FROZEN" and m["blocker"] is None
     assert m["certification"]["commands_total"] == len(m["commands"]) == len(m["certification"]["results"])
     out, doc = tmp_path / "out", tmp_path / "doc.md"
-    ga.write_package(ROOT, ga.build_package(ROOT, str(wt), head="0" * 40), out, doc)
+    ga.write_package(ROOT, ga.build_package(ROOT, str(repo), head="0" * 40), out, doc)
     assert doc.read_text().startswith("# IGNITION Stage 1 authorization request (FROZEN)")
     assert sorted(p.name for p in out.iterdir()) == ["stage1-authorization-manifest.json", "stage1-certification.json", "stage1-frozen-plan.json", "stage1-spec.json"]
-
-
 def test_committed_package_matches_its_document():
     mp = ROOT / "results/phoenix/ignition/stage1-authorization-manifest.json"
     if not mp.is_file():

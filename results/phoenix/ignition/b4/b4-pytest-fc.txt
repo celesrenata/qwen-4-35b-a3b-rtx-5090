@@ -1,0 +1,48 @@
+..........................F..........ss.....................s            [100%]
+=================================== FAILURES ===================================
+______________________ test_freeze_generator_check_passes ______________________
+
+    def test_freeze_generator_check_passes():
+>       assert fcc.main(["--check"]) == 0
+               ^^^^^^^^^^^^^^^^^^^^^
+
+tests/wildfire/test_flightcheck_plans.py:34: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tools/wildfire/gen_flightcheck_campaign.py:166: in main
+    outs, ident = build()
+                  ^^^^^^^
+tools/wildfire/gen_flightcheck_campaign.py:125: in build
+    m = gwc.make_group(d["group"], write=False)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/wildfire/gen_wildfire2_campaign.py:325: in make_group
+    m["preflight"] = cc.gate({p["spec"]["id"]: p["spec"] for p in plans}, {v: k for k, v in gfc.SUFFIX.items()}, gfc.IDENT, preflight_cells=cells_all, manifest=m)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+specs = {'wf2-a3-repro-config-v2': {'id': 'wf2-a3-repro-config-v2', 'description': 'Configuration isolation of the Campaign G ...al prompt lengths, KV allocation, active sequences and scheduler geometry.', 'backend': 'gpu', 'target': 'local', ...}}
+suffix_to_key = {'': 'A', '_UP': 'UP', '_UPDIAG': 'UPDIAG', '_UPDF': 'UPDF', ...}
+identities = {'schema': 1, 'note': "Engine, pack and harness identities for OVERDRIVE phase 2 cells. engine_key in a cell names an ...2d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141', 'bytes': 45241546237, 'derived_from': 'r0', ...}}, ...}
+preflight_cells = [{'id': 'wf2a-g-up-nvfp48k-l1_2', 'feat': 'FOXFIRE-WILDFIRE2', 'kind': 'gridlock-concurrency', 'comparison': True, ......on': True, ...}, {'id': 'wf2a-a3-geometry', 'feat': 'FOXFIRE-WILDFIRE2', 'kind': 'cpu-check', 'engine_key': 'UP', ...}]
+manifest = {'schema': 1, 'campaign_id': 'foxfire-flightcheck-a3-v2', 'title': 'FLIGHTCHECK A3: Plan A: throughput-accounting and concurrency reproduction', 'base_campaign': 'foxfire-gridlock-h-v1', ...}
+
+    def gate(specs: dict[str, dict], suffix_to_key: dict[str, str], identities: dict, preflight_cells: list[dict] | None = None, manifest: dict | None = None) -> dict:
+        """Raises before anything is frozen. With `preflight_cells` (the cells of the plans) and/or `manifest`, the FOXFIRE pre-freeze certification
+        (tools/wildfire/preflight.py: context with the authoritative encoder and the derived CTX_SLACK, runtime dependencies, evidence provenance, plan-to-window) runs too."""
+        errors, report = check_plans(specs, suffix_to_key, identities)
+        if preflight_cells is not None or manifest is not None:
+            import preflight
+            try:
+                errors += preflight.check_cells(preflight_cells or [])
+                errors += preflight.check_manifest(manifest) if manifest is not None else []
+            except preflight.PreflightError as e:
+                errors.append(f"preflight: {e}")
+            report["preflight"] = {"cells": len(preflight_cells or []), "manifest": manifest is not None, "gpu_only_contracts": [g["id"] for g in preflight.GPU_ONLY_CONTRACTS]}
+        if errors:
+>           raise ConformanceError("CLI conformance failed, the plans are not frozen:\n  " + "\n  ".join(errors))
+E           cli_conformance.ConformanceError: CLI conformance failed, the plans are not frozen:
+E             preflight: authoritative encoder input /private/tmp/b4-clone/work/packs/qwen4-radixark-nvfp4-text.basalt is absent: prompt tokens cannot be counted (never assumed)
+
+tools/wildfire/cli_conformance.py:253: ConformanceError
+=========================== short test summary info ============================
+FAILED tests/wildfire/test_flightcheck_plans.py::test_freeze_generator_check_passes
+1 failed, 57 passed, 3 skipped in 116.69s (0:01:56)
