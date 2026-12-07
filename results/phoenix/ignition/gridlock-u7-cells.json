@@ -1,0 +1,1476 @@
+{
+ "cells": [
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-fp16-8k-n1",
+    "--burst",
+    "conc",
+    "--levels",
+    "1",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 8192,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "fp16",
+    "max_context": 8192,
+    "sessions": 1
+   },
+   "id": "u7-fp16-8k-n1",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-fp16-8k-n2",
+    "--burst",
+    "conc",
+    "--levels",
+    "2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 8192,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "fp16",
+    "max_context": 8192,
+    "sessions": 2
+   },
+   "id": "u7-fp16-8k-n2",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-fp16-16k-n1",
+    "--burst",
+    "conc",
+    "--levels",
+    "1",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "16384",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 16384,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "fp16",
+    "max_context": 16384,
+    "sessions": 1
+   },
+   "id": "u7-fp16-16k-n1",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-fp16-16k-n2",
+    "--burst",
+    "conc",
+    "--levels",
+    "2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "16384",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 16384,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "fp16",
+    "max_context": 16384,
+    "sessions": 2
+   },
+   "id": "u7-fp16-16k-n2",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-int8-8k-n1",
+    "--burst",
+    "conc",
+    "--levels",
+    "1",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "int8"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 8192,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "int8",
+    "max_context": 8192,
+    "sessions": 1
+   },
+   "id": "u7-int8-8k-n1",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-int8-8k-n2",
+    "--burst",
+    "conc",
+    "--levels",
+    "2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "int8"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 8192,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "int8",
+    "max_context": 8192,
+    "sessions": 2
+   },
+   "id": "u7-int8-8k-n2",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-int8-16k-n1",
+    "--burst",
+    "conc",
+    "--levels",
+    "1",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "16384",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "int8"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 16384,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "int8",
+    "max_context": 16384,
+    "sessions": 1
+   },
+   "id": "u7-int8-16k-n1",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-int8-16k-n2",
+    "--burst",
+    "conc",
+    "--levels",
+    "2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "16384",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "int8"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 16384,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "int8",
+    "max_context": 16384,
+    "sessions": 2
+   },
+   "id": "u7-int8-16k-n2",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-nvfp4-8k-n1",
+    "--burst",
+    "conc",
+    "--levels",
+    "1",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 8192,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "nvfp4",
+    "max_context": 8192,
+    "sessions": 1
+   },
+   "id": "u7-nvfp4-8k-n1",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-nvfp4-8k-n2",
+    "--burst",
+    "conc",
+    "--levels",
+    "2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 8192,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "nvfp4",
+    "max_context": 8192,
+    "sessions": 2
+   },
+   "id": "u7-nvfp4-8k-n2",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-nvfp4-16k-n1",
+    "--burst",
+    "conc",
+    "--levels",
+    "1",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "16384",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 16384,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "nvfp4",
+    "max_context": 16384,
+    "sessions": 1
+   },
+   "id": "u7-nvfp4-16k-n1",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  },
+  {
+   "accounting": {
+    "analyzer": "tools/wildfire/gridlock_accounting.py --cell <cell dir>",
+    "basis": "server_decode_interval",
+    "gate": "decode-overlap: every burst of level >= 2 has overlap >= 0.80; level 1 has no overlap gate",
+    "module": "tools/wildfire/throughput_accounting.py",
+    "overlap_min": 0.8
+   },
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/agent_load.py",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/u7-nvfp4-16k-n2",
+    "--burst",
+    "conc",
+    "--levels",
+    "2",
+    "--repeats",
+    "3",
+    "--seed",
+    "20260101",
+    "--workloads",
+    "results/wildfire/firebreak/workloads",
+    "--",
+    "${FOXFIRE_ENGINE_BIN}",
+    "serve",
+    "${FOXFIRE_PACK}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "16384",
+    "--spec",
+    "0",
+    "--prefill",
+    "256",
+    "--max-running",
+    "6",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "nvfp4"
+   ],
+   "constants": {
+    "drafter": null,
+    "instrumentation": "off (no BASALT_QWEN4_SCHED_* variable): the uninstrumented throughput control",
+    "max_running": 6,
+    "prefill_chunk": 256,
+    "repeats": 3,
+    "seed": 20260101,
+    "spec": 0,
+    "vram_reserve_mib": 1024,
+    "workload": "agent_load conc pattern: sequence i sends decode prompt i and a 512-token budget at every level (same as gen_gridlock_cells_h.py)"
+   },
+   "context_record": {
+    "configured": 16384,
+    "configured_flag": "--max-context",
+    "occupied": "usage.prompt_tokens + completion_tokens per request (requests.json); report configured / occupied, never one for the other"
+   },
+   "engine": "U7",
+   "engine_facts": [
+    {
+     "id": "turns",
+     "source": "selector + sched events (patch 0022, BASALT_QWEN4_SCHED_EVENTS, follow-up cell only)",
+     "what": "whether the slots take turns (kv_has_batch_kernels false). The baseline prints no line for it [V, GRIDLOCK_SOURCE_ANALYSIS.md section 1]: derive it from the selector (Q4/cli/kv_batch.hpp:10, serve/verify.cpp:181) and from the scheduler events when a follow-up cell enables them; absence of a line is not evidence of batching."
+    },
+    {
+     "id": "solo_window_warnings",
+     "pattern": "slot \\d+'s solo windows",
+     "source": "server.stdout",
+     "what": "lines matching `slot <N>'s solo windows` (serve/qfn_solo.cpp:41)"
+    },
+    {
+     "id": "expert_cache_shrink",
+     "pattern": "(shrink|would take experts out of VRAM)",
+     "source": "server.stdout",
+     "what": "expert-cache shrink or `would take experts out of VRAM` lines made by graph_room (serve/kv.cpp:439-470)"
+    },
+    {
+     "id": "residency",
+     "pattern": "(VRAM resident|zero-doorbell|device-planned)",
+     "source": "server.stdout",
+     "what": "the residency lines (`100% VRAM resident: zero-doorbell graph`, the device-planned-tail line)"
+    },
+    {
+     "id": "pool",
+     "pattern": "(slots|pool)",
+     "source": "server.stdout",
+     "what": "the planner's slot count and KV pool lines when below --max-running"
+    }
+   ],
+   "env": {},
+   "factors": {
+    "kv": "nvfp4",
+    "max_context": 16384,
+    "sessions": 2
+   },
+   "id": "u7-nvfp4-16k-n2",
+   "kind": "gridlock-concurrency",
+   "label": "observe-only mechanism and throughput measurement; a cell does not by itself establish the cause of the historical collapse",
+   "mode": "serve",
+   "plan": "U7-GRIDLOCK"
+  }
+ ],
+ "engine": {
+  "cuda": "13.3",
+  "id": "U7",
+  "series": "patches/basalt/series.up07-r0d",
+  "upstream": "a8c99e072946458da9744423202cb2d3795cefa9"
+ },
+ "factors": {
+  "kv": [
+   "fp16",
+   "int8",
+   "nvfp4"
+  ],
+  "max_context": [
+   8192,
+   16384
+  ],
+  "sessions": [
+   1,
+   2
+  ]
+ },
+ "flightcheck_a3": {
+  "env": "FLIGHTCHECK_A3_RESULTS",
+  "reader": "read_a3_results",
+  "writes": "never"
+ },
+ "mechanism_note": "kv_has_batch_kernels is a mechanism read from source at a8c99e07 (docs/phoenix/IGNITION_GRIDLOCK_U7_PLAN.md), not proof of the cause of the historical 312 -> 81 tok/s collapse.",
+ "order_note": "PHOENIX_QUALIFICATION_PLAN.md section 6 order 1: the 2-session cells first; the 1-session cells give each pair its single-stream reference",
+ "pairs": [
+  {
+   "a": "u7-fp16-8k-n1",
+   "b": "u7-fp16-8k-n2",
+   "factor": "sessions"
+  },
+  {
+   "a": "u7-fp16-8k-n1",
+   "b": "u7-fp16-16k-n1",
+   "factor": "max_context"
+  },
+  {
+   "a": "u7-fp16-8k-n1",
+   "b": "u7-int8-8k-n1",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-fp16-8k-n1",
+   "b": "u7-nvfp4-8k-n1",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-fp16-8k-n2",
+   "b": "u7-fp16-16k-n2",
+   "factor": "max_context"
+  },
+  {
+   "a": "u7-fp16-8k-n2",
+   "b": "u7-int8-8k-n2",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-fp16-8k-n2",
+   "b": "u7-nvfp4-8k-n2",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-fp16-16k-n1",
+   "b": "u7-fp16-16k-n2",
+   "factor": "sessions"
+  },
+  {
+   "a": "u7-fp16-16k-n1",
+   "b": "u7-int8-16k-n1",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-fp16-16k-n1",
+   "b": "u7-nvfp4-16k-n1",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-fp16-16k-n2",
+   "b": "u7-int8-16k-n2",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-fp16-16k-n2",
+   "b": "u7-nvfp4-16k-n2",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-int8-8k-n1",
+   "b": "u7-int8-8k-n2",
+   "factor": "sessions"
+  },
+  {
+   "a": "u7-int8-8k-n1",
+   "b": "u7-int8-16k-n1",
+   "factor": "max_context"
+  },
+  {
+   "a": "u7-int8-8k-n1",
+   "b": "u7-nvfp4-8k-n1",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-int8-8k-n2",
+   "b": "u7-int8-16k-n2",
+   "factor": "max_context"
+  },
+  {
+   "a": "u7-int8-8k-n2",
+   "b": "u7-nvfp4-8k-n2",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-int8-16k-n1",
+   "b": "u7-int8-16k-n2",
+   "factor": "sessions"
+  },
+  {
+   "a": "u7-int8-16k-n1",
+   "b": "u7-nvfp4-16k-n1",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-int8-16k-n2",
+   "b": "u7-nvfp4-16k-n2",
+   "factor": "kv"
+  },
+  {
+   "a": "u7-nvfp4-8k-n1",
+   "b": "u7-nvfp4-8k-n2",
+   "factor": "sessions"
+  },
+  {
+   "a": "u7-nvfp4-8k-n1",
+   "b": "u7-nvfp4-16k-n1",
+   "factor": "max_context"
+  },
+  {
+   "a": "u7-nvfp4-8k-n2",
+   "b": "u7-nvfp4-16k-n2",
+   "factor": "max_context"
+  },
+  {
+   "a": "u7-nvfp4-16k-n1",
+   "b": "u7-nvfp4-16k-n2",
+   "factor": "sessions"
+  }
+ ],
+ "plan_sha256": "1f6de221ce7babc65745eb21ae00a00aef98cd7a006b27202421928fa99bb857",
+ "schema": "phoenix-gridlock-u7-cells-1"
+}

@@ -130,6 +130,13 @@ engineUp07R0dCpuTests = mk {
         cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc07; patches = up07Series; withTests = true; pname = "basalt-qwen4-up07-r0d-cuda135-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # PHOENIX IGNITION FEAT-004 GRIDLOCK G1 (compile-only candidate): series.up07-r0d + patch 0030 (upstream PR #1445, resident NVFP4/Q4_0 batch windows). New outputs only.
+      up07G1Series = seriesPatches ./patches/basalt/series.up07-r0d-g1;
+      engineUp07R0dG1 = mk { src = upstreamSrc07; patches = up07G1Series; pname = "basalt-qwen4-up07-r0d-g1"; version = "0.7.0"; jobs = fastJobs; };
+      engineUp07R0dG1CpuTests = mk {
+        src = upstreamSrc07; patches = up07G1Series; withTests = true; pname = "basalt-qwen4-up07-r0d-g1-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
+        extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
+      };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -172,6 +179,8 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-r0d-cuda135 = engineUp07R0d135;
         basalt-up07-r0d-cpu-tests = engineUp07R0dCpuTests;
         basalt-up07-r0d-cuda135-cpu-tests = engineUp07R0d135CpuTests;
+        basalt-up07-r0d-g1 = engineUp07R0dG1;
+        basalt-up07-r0d-g1-cpu-tests = engineUp07R0dG1CpuTests;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
           pname = "fp4-microbench"; version = "1";

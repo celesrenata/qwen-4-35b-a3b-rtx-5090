@@ -1,0 +1,15 @@
+FEAT-004 compile-only candidate G1 = a8c99e07 + series.up07-r0d + 0030 (upstream PR #1445 head bb0270b3072124695c035294e596919919582046, code only). CPU only; the binary was never run, no GPU.
+builder: gremlin-1 (x86_64-linux); source: rsync of the phoenix worktree to ~/ph-feat4, flake ref path:.; logs gremlin-1:~/ph-feat4-tests.log and ~/ph-feat4-engine.log
+1) nix build path:.#basalt-up07-r0d-g1-cpu-tests --no-link --print-out-paths -L   exit 0
+   drvPath: /nix/store/8kafasxyq26iy79nzsmv3rl0hdxhlxj3-basalt-qwen4-up07-r0d-g1-cpu-tests-0.7.0.drv
+   store path: /nix/store/qjblxfki1pq56aprj1a1aqff8mgp8lhr-basalt-qwen4-up07-r0d-g1-cpu-tests-0.7.0
+   ctest -L cpu (excluding platform_cpu_test|model_layering|pdl_order): 100% tests passed out of 117 (117/117) [V]; qwen4exp_kv_batch_test Passed (it asserts nvfp4/q4_0 resident admitted, streamed refused, k8v4 refused)
+   pdl_order replacement audit: "335 PDL functions with loads before the wait, every one audited" [V] (same count as the 13.3 UP07-R0D output)
+   qsa_seg_q4_parity (PR's 160-case kernel parity) is registered with basalt_gpu_test: it was COMPILED AND LINKED but not run (needs a GPU) [V from log + patch]
+2) nix build path:.#basalt-up07-r0d-g1 --no-link --print-out-paths -L   exit 0
+   drvPath: /nix/store/kp3x22r9k9x71h1gn5rpxdzbsgyz7mid-basalt-qwen4-up07-r0d-g1-0.7.0.drv
+   store path: /nix/store/3g5lvqgz3mwcaxxz6cbvirvrcg7hqcfr-basalt-qwen4-up07-r0d-g1-0.7.0
+   bin/basalt SHA-256 (sha256sum only, not executed): 96fd4b16e9173a17bc4504a4824161cd0516fd6097c53cda811c0e80e54d4459
+   bin: basalt, basalt-bench, basalt-probe, basalt-vision
+Existing drvPaths unchanged: results/phoenix/ignition/drv-unchanged.txt
+Note: an earlier first attempt failed at CMake configure (qsa_seg_q4_parity.cpp missing) because the first patch export dropped the PR's new test file; the patch was regenerated with git add -A before the diff and rebuilt. The numbers above are from the rebuilt patch.
