@@ -30,9 +30,19 @@ import gen_server_cells as gsc  # noqa: E402
 import gen_wildfire2_d as gd  # noqa: E402
 import gen_gridlock_cells as ggc  # noqa: E402
 import o2_cells  # noqa: E402
+import runtime_context as rctx  # noqa: E402
 OUT = ROOT / "results" / "wildfire" / "wildfire2" / "plan-e-cells.json"
+OUT_V2 = ROOT / "results" / "wildfire" / "wildfire2" / "plan-e-cells-v2.json"
 RUNROOT, PORT = gcf.RUNROOT, gcf.PORT
 PLAN, PID = "WF2-E", "wf2-e-prefill-v1"
+# REVISIONS. v1 is the WILDFIRE II generator exactly as it was frozen and executed (its recipes, manifests and identities are history and are never regenerated). v2 (FOXFIRE FLIGHTCHECK) derives
+# every evidence path of a cell from ONE runtime context (runtime_context.RuntimeContext: run root, executed plan id, cell id) shared with the benchmark runner and the evidence validator:
+# the VRAM step of v1 read `<run root>/wf2-e-prefill-v1/...gpu.jsonl` (PID above) although the harness wrote `<run root>/wf2-e1a-prefill-32k-v1/...`, and passed a --home that no step used.
+REVISIONS = ("v1", "v2")
+STAGE_OF = {"32K": "E-A", "128K": "E-B"}
+def ctx_of(label: str, cell_id: str, rev: str = "v2") -> "rctx.RuntimeContext":
+    """The context of a benchmark cell: the executed plan of its stage (E-A: 32K, E-B: 128K)."""
+    return rctx.RuntimeContext(rctx.RUNROOT_VAR, rctx.stage_plan_id(STAGE_OF[label], rev), cell_id)
 CHUNKS = (256, 1024, 2048, 4096, 8192)
 LABELS = {"32K": 32768, "128K": 131072}
 CLASSES = ("novel_code", "debugging", "reasoning")                 # three distinct prompts per context: no prefix reuse inside a cell
@@ -51,18 +61,20 @@ def controls(ctx: str, chunk: int) -> dict:
     c["engine_identity"] = "UPGL 19c488ac, every instrumentation variable unset (H-01: instrumentation off is UPGL's own dispatch)"
     c["matched_arms"] = f"same pack R0, engine, nvfp4 KV, {ctx} context, --spec 0, --max-running 1, expert profile and prompts across the five chunks"
     return c
-def bench_cell(label: str, chunk: int, items: list[dict]) -> dict:
+def bench_cell(label: str, chunk: int, items: list[dict], rev: str = "v1") -> dict:
     cid = f"wf2e-{label.lower()}-c{chunk}-upgl"
+    rcx = ctx_of(label, cid, rev) if rev == "v2" else None
     ctx = LABELS[label]
     ids = [e["id"] for e in items]
     srv = gcf.server_cmd("UPGL", "${FOXFIRE_PACK}", 0, ["--kv", KV], None, ctx, 1, prefill=chunk)
+    bench_out, done_log = (rcx.bench_json, rcx.server_stdout) if rcx else (f"{RUNROOT}/{cid}/bench.json", f"{RUNROOT}/{cid}/bench.server.stdout")
     argv = ["${FOXFIRE_PY}", "tools/wildfire/spec_bench_client.py", "--base-url", f"http://127.0.0.1:{PORT}", "--workloads", WL, "--arm", "s0", "--label", label, "--items", ",".join(ids),
-            "--out", f"{RUNROOT}/{cid}/bench.json", "--done-log", f"{RUNROOT}/{cid}/bench.server.stdout", "--"] + srv
+            "--out", bench_out, "--done-log", done_log, "--"] + srv
     est, worst = gf.bounds(gf.LOAD_S + gf.STOP_S + 30 + sum(gf.request_seconds(e["n_prompt_tokens"], e["max_new"]) + e["n_prompt_tokens"] / 1000 for e in items))
-    return {"id": cid, "feat": "FOXFIRE-WILDFIRE2-E", "kind": "prefill-benchmark", "comparison": True, "engine_key": "UPGL", "mode": "serve", "plan": PLAN, "plan_id": PID,
+    return {"id": cid, "feat": "FOXFIRE-WILDFIRE2-E", "kind": "prefill-benchmark", "comparison": True, "engine_key": "UPGL", "mode": "serve", "plan": PLAN, "plan_id": rcx.plan_id if rcx else PID,
             "stage": "E-A" if label == "32K" else "E-B", "argv": argv, "env": {}, "arm": "s0", "context": label, "kv": KV, "chunk": chunk, "server_log": "${RUN}/bench.server",
             "inputs": HOST_FILES + [f"{WL}/workloads.json", gsc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")] + [f"{WL}/{i}.json" for i in ids], "est_s": est, "worst_s": worst,
-            "preflight": dict(ggc.DECLARE, evidence=[f"{RUNROOT}/{cid}/bench.json", f"{RUNROOT}/{cid}/bench.server.stdout"]),
+            "preflight": dict(ggc.DECLARE, evidence=[bench_out, done_log]),
             "evidence_class": "qualified performance", "controls": controls(label, chunk),
             "assertions": ["server healthy, SIGINT exit 0 (server_stop in bench.json)", "every request counts_valid and done_matched; actual prompt tokens within 3 % of n_prompt_tokens (else excluded)",
                            "no instrumentation variable in the environment (`env` is empty)", "usage.prompt_tokens_details.cached_tokens is 0 for every request (a cached prompt invalidates its TTFT)",
@@ -129,7 +141,7 @@ def e2_cell(chunk: int, label: str, eng: str) -> dict:
                      ctl, plan=PLAN, plan_id=PID, stage="E2", prefill_chunk=chunk, abba_label=label, abba_order=[a for a, _ in gcg.ABBA], toolchain="13.3" if eng == "UP" else "13.5",
                      ab_compare_stdout=f"greedy_{label}.stdout", only_if_selected_chunk=chunk)
     return c
-def select_cell(summaries: list[str]) -> dict:
+def select_cell(summaries: list[str], rev: str = "v1") -> dict:
     argv = ["${FOXFIRE_PY}", "tools/wildfire/prefill_select.py", "select", "--summaries", *summaries, "--json", f"{RUNROOT}/wf2e-select/select.json"]
     c = gcf.cpu_cell("wf2e-select", "FOXFIRE-WILDFIRE2-E", PLAN, argv,
                      ["exit 0 only when one chunk is selected: the smallest eligible chunk within 10 % of the best TTFT that lowers TTFT by at least 25 % against c256 in EVERY context, with at least "
@@ -137,46 +149,73 @@ def select_cell(summaries: list[str]) -> dict:
                      ["tools/wildfire/prefill_select.py"], [f"{RUNROOT}/wf2e-select/select.json"])
     c["engine_key"], c["plan_id"], c["stage"] = "UPGL", PID, "E-S"
     return c
-def summarize_cell(label: str, chunk: int) -> dict:
+def summarize_cell(label: str, chunk: int, rev: str = "v1") -> dict:
     cid = f"wf2e-{label.lower()}-c{chunk}-sum"
-    d = f"{RUNROOT}/wf2e-{label.lower()}-c{chunk}-upgl"
-    argv = ["${FOXFIRE_PY}", "tools/wildfire/prefill_select.py", "summarize", "--bench", f"{d}/bench.json", "--chunk", str(chunk), "--context", label,
-            "--json", f"{RUNROOT}/{cid}/summary.json"]
+    bench_id = f"wf2e-{label.lower()}-c{chunk}-upgl"
+    if rev == "v2":
+        ctx = ctx_of(label, bench_id, rev)
+        bench_json, summary_json = ctx.bench_json, ctx.cell_file(cid, "summary.json")
+    else:
+        bench_json, summary_json = f"{RUNROOT}/{bench_id}/bench.json", f"{RUNROOT}/{cid}/summary.json"
+    argv = ["${FOXFIRE_PY}", "tools/wildfire/prefill_select.py", "summarize", "--bench", bench_json, "--chunk", str(chunk), "--context", label,
+            "--json", summary_json]
     c = gcf.cpu_cell(cid, "FOXFIRE-WILDFIRE2-E", PLAN, argv, ["exit 0; summary.json holds the median server TTFT and prefill tok/s of the cell's requests and its clean-stop flag"],
-                     ["tools/wildfire/prefill_select.py"], [f"{RUNROOT}/{cid}/summary.json"])
-    c["engine_key"], c["plan_id"], c["stage"] = "UPGL", PID, "E-S"
+                     ["tools/wildfire/prefill_select.py"], [summary_json])
+    c["engine_key"], c["plan_id"], c["stage"] = "UPGL", (rctx.stage_plan_id(STAGE_OF[label], rev) if rev == "v2" else PID), "E-S"
     c["note"] = "min free VRAM, quality_ok and the P99 gap are joined from vram.json, the wf2e-q report and the wf2e-lat report by the operator's analysis step; an unjoined gate is `unmeasured` and never passes"
     return c
-def vram_cell(srv: dict) -> dict:
+def vram_cell(srv: dict, rev: str = "v1") -> dict:
     cid = srv["id"]
-    argv = ["${FOXFIRE_PY}", "tools/wildfire/vram_measure.py", "check", "--gpu-jsonl", f"{RUNROOT}/{PID}/{cid}.stdout.gpu.jsonl", "--home", f"{RUNROOT}/{cid}/home", "--json", f"{RUNROOT}/{cid}-vram/vram.json"]
+    if rev == "v2":
+        ctx = ctx_of(srv["context"], cid, rev)
+        # no hand-built path: the validator receives (run root, executed plan id, cell id) and derives the GPU samples, the engine log named by the cell's server and the HOME itself
+        argv = ["${FOXFIRE_PY}", "tools/wildfire/vram_measure.py", "check", "--run-root", ctx.runroot, "--plan-id", ctx.plan_id, "--cell-id", ctx.cell_id, "--json", ctx.vram_json]
+        out = ctx.vram_json
+    else:
+        argv = ["${FOXFIRE_PY}", "tools/wildfire/vram_measure.py", "check", "--gpu-jsonl", f"{RUNROOT}/{PID}/{cid}.stdout.gpu.jsonl", "--home", f"{RUNROOT}/{cid}/home", "--json", f"{RUNROOT}/{cid}-vram/vram.json"]
+        out = f"{RUNROOT}/{cid}-vram/vram.json"
     c = gcf.cpu_cell(f"{cid}-vram", "FOXFIRE-WILDFIRE2-E", PLAN, argv, ["exit 0 only when the step was sampled (>= 20 samples) and the minimum free VRAM is at least the 1,024 MiB safety reserve; "
                                                                       "vram.json holds peak and minimum free: scratch allocation and peak VRAM of this chunk"],
-                     ["tools/wildfire/vram_measure.py"], [f"{RUNROOT}/{cid}-vram/vram.json"])
-    c["engine_key"], c["plan_id"], c["stage"] = "UPGL", PID, srv["stage"]
+                     ["tools/wildfire/vram_measure.py"] + (["tools/wildfire/runtime_context.py"] if rev == "v2" else []), [out])
+    c["engine_key"], c["plan_id"], c["stage"] = "UPGL", (ctx.plan_id if rev == "v2" else PID), srv["stage"]
     return c
 def items_for(idx: dict, label: str) -> list[dict]:
     got = {e["cls"]: e for e in idx.values() if e["label"] == label and e["k"] == 0 and e["scheduled"] and e["cls"] in CLASSES}
     return [got[c] for c in CLASSES]
-def stages() -> dict[str, list[dict]]:
+def _plan_ids(cells: list[dict], rev: str) -> list[dict]:
+    """v2: every cell's plan_id label is the id of the plan that executes it (the label agrees with the paths the runtime context derives)."""
+    if rev == "v1":
+        return cells
+    stage_of = {"E-A": "E-A", "E-B": "E-B", "E-C": "E-C", "E2": "E2"}
+    for c in cells:
+        st = c.get("stage")
+        if st in stage_of:
+            c["plan_id"] = rctx.stage_plan_id(st, rev)
+        elif st == "E-S" and c["id"] != "wf2e-select":
+            c["plan_id"] = rctx.stage_plan_id("E-A" if "-32k-" in c["id"] else "E-B", rev)
+        elif c["id"] == "wf2e-select":
+            c["plan_id"] = "wf2-e-prefill-v2 (offline join of E-A and E-B)"
+    return cells
+def stages(rev: str = "v1") -> dict[str, list[dict]]:
     idx = json.loads((ROOT / WL / "workloads.json").read_text())["items"]
     a, b, c, e2 = [], [], [], []
     for label, out in (("32K", a), ("128K", b)):
         items = items_for(idx, label)
         for ch in CHUNKS:
-            cell = bench_cell(label, ch, items)
-            out += [cell, vram_cell(cell), summarize_cell(label, ch)]
+            cell = bench_cell(label, ch, items, rev)
+            out += [cell, vram_cell(cell, rev), summarize_cell(label, ch, rev)]
     for ch in CHUNKS:
         a += [quality_cell(ch), latency_cell(ch)]
         c.append(dispatch_cell(ch))
     for stem in TOKEN_PROMPTS:
         c += [token_cell(stem, ch) for ch in CHUNKS]
     c += [token_cell_128k(ch) for ch in CHUNKS]
-    sel = select_cell([f"{RUNROOT}/wf2e-{lb.lower()}-c{ch}-sum/summary.json" for lb in LABELS for ch in CHUNKS])
+    sel = select_cell([(ctx_of(lb, f"wf2e-{lb.lower()}-c{ch}-upgl", rev).cell_file(f"wf2e-{lb.lower()}-c{ch}-sum", "summary.json") if rev == "v2" else f"{RUNROOT}/wf2e-{lb.lower()}-c{ch}-sum/summary.json")
+                       for lb in LABELS for ch in CHUNKS], rev)
     for ch in E2_CHUNKS:
         for lab, eng in gcg.ABBA:
             e2.append(e2_cell(ch, lab, eng))
-    return {"E-A": a, "E-B": b, "E-C": c, "E-S": [sel], "E2": e2}
+    return {k: _plan_ids(v, rev) for k, v in {"E-A": a, "E-B": b, "E-C": c, "E-S": [sel], "E2": e2}.items()}
 def validate(cs: list[dict]) -> list[str]:
     errs = [e for c in cs for e in o2_cells.validate_cell(c, set(gcf.IDENT["engines"])) if "mode 'cpu'" not in e]
     ids = [c["id"] for c in cs]
@@ -202,14 +241,15 @@ def validate(cs: list[dict]) -> list[str]:
         if len(base) != 1:
             errs.append(f"{lab}: server argv differs by more than the chunk")
     return errs
-def doc() -> dict:
-    st = stages()
+def doc(rev: str = "v1") -> dict:
+    st = stages(rev)
     cells = [c for cs in st.values() for c in cs]
     meta = {}
     for k, cs in st.items():
         est = sum(c["est_s"] for c in cs)
         meta[k] = {"cells": [c["id"] for c in cs], "est_s": est, "budget_s": gd.budget_s(est), "optional": k in ("E-B", "E2")}
-    return {"schema": 1, "plan": PLAN, "plan_id": PID, "campaign": "FOXFIRE WILDFIRE II section 7",
+    return {"schema": 1, "plan": PLAN, "plan_id": PID if rev == "v1" else "wf2-e-prefill-v2", **({} if rev == "v1" else {"revision": rev, "runtime_context": "tools/wildfire/runtime_context.py"}),
+            "campaign": "FOXFIRE WILDFIRE II section 7",
             "run": "never run by this tool; frozen by campaign.py after preflight and authorized separately. No GPU use on this host.",
             "audit": "docs/WILDFIRE2_PREFILL_AUDIT.md", "engines": {"E1": "UPGL 19c488ac (the Campaign H engine)", "E2": "UP 91d60ed1 versus UP135 e631ccfc (existing builds, no new build)"},
             "new_build_required": False, "candidates": {"E1": "chunk size only (flag change), 1024, 2048, 4096, 8192 against the c256 control", "E2": "toolchain only at the E1-selected chunk",
@@ -222,17 +262,20 @@ def doc() -> dict:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--revision", choices=REVISIONS, default="v1", help="v1 (default) reproduces the frozen WILDFIRE II plan data; v2 derives every evidence path from the runtime context")
     a = ap.parse_args(argv)
-    d = doc()
+    d = doc(a.revision)
     if d["validation_errors"]:
         for e in d["validation_errors"]:
             print("gen_wildfire2_e:", e)
         return 1
     text = json.dumps(d, indent=1, sort_keys=True) + "\n"
     if a.check:
-        return 0 if OUT.exists() and OUT.read_text() == text else 1
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(text)
+        out = OUT if a.revision == "v1" else OUT_V2
+        return 0 if out.exists() and out.read_text() == text else 1
+    out = OUT if a.revision == "v1" else OUT_V2
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text)
     for k, s in d["stages"].items():
         print(f"stage {k}: {len(s['cells'])} cells, est {s['est_s']} s, budget {s['budget_s']} s")
     return 0

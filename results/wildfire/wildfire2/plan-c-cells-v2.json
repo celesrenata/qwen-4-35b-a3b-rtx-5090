@@ -1,0 +1,564 @@
+{
+ "budget_s": 1200,
+ "campaign": "FOXFIRE WILDFIRE II section 5",
+ "cells": [
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2-prov/prov.json",
+    "--cell",
+    "wf2c-ids-on-upw2",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPW2}/bin/basalt",
+    "--expected-sha256",
+    "910e21da34e47a53aff17fce8e937176b95bbb1cb430596bbae41c147fd7955b",
+    "--prompt-tokens",
+    "84"
+   ],
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (19c488ac...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 20,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "id": "wf2c-ids-on-upw2-prov",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2-prov/prov.json"
+   ],
+   "plan": "WF2-C",
+   "workload": {},
+   "worst_s": 60
+  },
+  {
+   "acceptance": [
+    "the engine logs `dflash2: weights requested=bf16 loaded=bf16` and the dispatch line (dflash2_repr_check.py serve-check)",
+    "at least 3 natural dflash2 windows whose proposals the verifier consumed; no prompt-lookup window; no forced or corrupted proposal",
+    "the proposal log holds `v:2` window lines and `pass_begin`/`pass_end` lines; every request closes exactly in `dflash2_reconcile.py requests` (the step wf2c-requests)"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2",
+    "--tasks",
+    "co-fizz,co-merge,co-wordfreq",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/wf2c-ids-on-upw2.draft.log"
+   ],
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "no --spec-oracle, --spec-corrupt, --no-capture or --no-pool in argv (preflight rule)",
+    "3 coding tasks, greedy, sequential: co-fizz, co-merge, co-wordfreq",
+    "BASALT_QWEN4_SCHED_* unset (no scheduler-event instrumentation); the only instrumentation variables are the proposal log, the reasons log and, in the ids-on arm, BASALT_QWEN4_PROPOSAL_IDS"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "R0D BF16, prompt lookup off, no forced or corrupted proposal",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {
+    "BASALT_QWEN4_DFLASH2_REASONS": "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/reasons.jsonl",
+    "BASALT_QWEN4_PROPOSAL_IDS": "1",
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/proposals.jsonl",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
+   "est_s": 130,
+   "evidence_class": "runtime dispatch",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "gate": "proposal-accounting",
+   "id": "wf2c-ids-on-upw2",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "tools/wildfire/dflash2_repr_check.py",
+    "results/wildfire/gridlock/workloads/dflash2-natural.json"
+   ],
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/home",
+   "kind": "loader-verification",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/home/.cache"
+   ],
+   "mode": "serve",
+   "plan": "WF2-C",
+   "preflight": {
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/home/.cache/basalt",
+     "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/proposals.jsonl",
+     "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/reasons.jsonl"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)",
+    "output_tokens": "usage.completion_tokens"
+   },
+   "server_log": "${RUN}/server",
+   "workload": {
+    "dflash2_weights": "bf16",
+    "drafter": "dflash2",
+    "expert_cache": null,
+    "forced_proposals": false,
+    "kv": "fp16",
+    "max_context": 8192,
+    "max_running": 1,
+    "natural_windows_required": 3,
+    "prompt_lookup": false,
+    "spec": 8,
+    "task": "co-fizz",
+    "tasks": [
+     "co-fizz",
+     "co-merge",
+     "co-wordfreq"
+    ]
+   },
+   "worst_s": 260
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "serve-check",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/home",
+    "--want",
+    "bf16",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2-repr/repr.json"
+   ],
+   "assertions": [
+    "`dflash2_repr_check.py serve-check --want bf16` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=bf16 loaded=bf16 big=bf16 small=bf16` and `dispatch big=bf16 small=bf16`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "id": "wf2c-ids-on-upw2-repr",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2-repr/repr.json"
+   ],
+   "plan": "WF2-C",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "provenance-begin",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2-prov/prov.json",
+    "--cell",
+    "wf2c-ids-off-upw2",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/home",
+    "--engine-bin",
+    "${FOXFIRE_ENGINE_ROOT_UPW2}/bin/basalt",
+    "--expected-sha256",
+    "910e21da34e47a53aff17fce8e937176b95bbb1cb430596bbae41c147fd7955b",
+    "--prompt-tokens",
+    "84"
+   ],
+   "assertions": [
+    "prov.json records the engine binary's SHA-256 (19c488ac...) and exits 0 only when it equals the frozen identity",
+    "the start stamp is taken before the server cell starts, on the clock the engine log uses"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 20,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "id": "wf2c-ids-off-upw2-prov",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2-prov/prov.json"
+   ],
+   "plan": "WF2-C",
+   "workload": {},
+   "worst_s": 60
+  },
+  {
+   "acceptance": [
+    "the engine logs `dflash2: weights requested=bf16 loaded=bf16` and the dispatch line (dflash2_repr_check.py serve-check)",
+    "at least 3 natural dflash2 windows whose proposals the verifier consumed; no prompt-lookup window; no forced or corrupted proposal",
+    "the proposal log is UPGL's v1 log (no `v` field, no pass lines): the reference of the drafter-equality comparison (the step wf2c-compare)"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/task_eval.py",
+    "run",
+    "--base-url",
+    "http://127.0.0.1:18190",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2",
+    "--tasks",
+    "co-fizz,co-merge,co-wordfreq",
+    "--",
+    "${FOXFIRE_ENGINE_BIN_UPW2}",
+    "serve",
+    "${FOXFIRE_PACK_DFLASH2}",
+    "--python",
+    "${FOXFIRE_SERVE_PY}/bin/python3",
+    "--port",
+    "18190",
+    "--max-context",
+    "8192",
+    "--spec",
+    "8",
+    "--prefill",
+    "256",
+    "--max-running",
+    "1",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--expert-profile",
+    "${FOXFIRE_REPO_ROOT}/results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "--kv",
+    "fp16",
+    "--drafter",
+    "dflash2",
+    "--suffix-draft",
+    "0",
+    "--dflash2-weights",
+    "bf16",
+    "--draft-log",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/wf2c-ids-off-upw2.draft.log"
+   ],
+   "assertions": [
+    "server healthy, SIGINT exit 0",
+    "no --spec-oracle, --spec-corrupt, --no-capture or --no-pool in argv (preflight rule)",
+    "3 coding tasks, greedy, sequential: co-fizz, co-merge, co-wordfreq",
+    "BASALT_QWEN4_SCHED_* unset (no scheduler-event instrumentation); the only instrumentation variables are the proposal log, the reasons log and, in the ids-on arm, BASALT_QWEN4_PROPOSAL_IDS"
+   ],
+   "comparison": true,
+   "controls": {
+    "cache_residency": "the same pack file on every arm, page cache warm after the first server start (a cold first cell is a known bias)",
+    "comparison_note": "R0D BF16, prompt lookup off, no forced or corrupted proposal",
+    "conversation_restore": "requests are independent; cached_tokens is recorded and a cached prompt invalidates that request's TTFT",
+    "expert_placement": "all 10240 expert slots resident in the GPU cache (--expert-profile results/firstlight/expert-profile-qwen4exp-40x256.prof, --vram-reserve-mib 1024) on both engines; assert 'on the CPU 0' in the prefill log line and 'device-planned MoE tail is off: every expert is resident'",
+    "prefill_chunking": "--prefill 256 on every arm of a comparison"
+   },
+   "engine_key": "UPW2",
+   "env": {
+    "BASALT_QWEN4_DFLASH2_REASONS": "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/reasons.jsonl",
+    "BASALT_QWEN4_PROPOSAL_LOG": "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/proposals.jsonl",
+    "HOME": "${RUN}/home",
+    "XDG_CACHE_HOME": "${RUN}/home/.cache"
+   },
+   "est_s": 130,
+   "evidence_class": "runtime dispatch",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "gate": "proposal-accounting",
+   "id": "wf2c-ids-off-upw2",
+   "inputs": [
+    "tools/wildfire/task_eval.py",
+    "results/firstlight/expert-profile-qwen4exp-40x256.prof",
+    "tools/wildfire/dflash2_repr_check.py",
+    "results/wildfire/gridlock/workloads/dflash2-natural.json"
+   ],
+   "isolated_home": "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/home",
+   "kind": "loader-verification",
+   "mkdirs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/home/.cache"
+   ],
+   "mode": "serve",
+   "plan": "WF2-C",
+   "preflight": {
+    "eos": "stop_or_length",
+    "evidence": [
+     "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/report.json",
+     "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/home/.cache/basalt",
+     "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/proposals.jsonl",
+     "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/reasons.jsonl"
+    ],
+    "log_location": "engine_log under the isolated HOME (named by the server's `[server] engine log:` stdout line)",
+    "output_tokens": "usage.completion_tokens"
+   },
+   "server_log": "${RUN}/server",
+   "workload": {
+    "dflash2_weights": "bf16",
+    "drafter": "dflash2",
+    "expert_cache": null,
+    "forced_proposals": false,
+    "kv": "fp16",
+    "max_context": 8192,
+    "max_running": 1,
+    "natural_windows_required": 3,
+    "prompt_lookup": false,
+    "spec": 8,
+    "task": "co-fizz",
+    "tasks": [
+     "co-fizz",
+     "co-merge",
+     "co-wordfreq"
+    ]
+   },
+   "worst_s": 260
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_repr_check.py",
+    "serve-check",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/server.stdout",
+    "--home",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/home",
+    "--want",
+    "bf16",
+    "--provenance",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2-prov/prov.json",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/proposals.jsonl",
+    "--min-windows",
+    "3",
+    "--seal",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2-repr/repr.json"
+   ],
+   "assertions": [
+    "`dflash2_repr_check.py serve-check --want bf16` exits 0: the engine log named on the server's own stdout is under the cell's isolated HOME, holds exactly one load line, lies inside the provenance window and names `requested=bf16 loaded=bf16 big=bf16 small=bf16` and `dispatch big=bf16 small=bf16`",
+    "at least 3 natural dflash2 windows in proposals.jsonl whose proposals the verifier consumed (target_rows and accepted+1 committed): initialisation or a first dispatch is not a pass"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "id": "wf2c-ids-off-upw2-repr",
+   "inputs": [
+    "tools/wildfire/dflash2_repr_check.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2-repr/repr.json"
+   ],
+   "plan": "WF2-C",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_reconcile.py",
+    "requests",
+    "--proposals",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/proposals.jsonl",
+    "--report",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/report.json",
+    "--stdout",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/server.stdout",
+    "--reasons",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/reasons.jsonl",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2c-requests/requests.json"
+   ],
+   "assertions": [
+    "exit 0 only when every request closes exactly: delivered (client usage, equal to the server's done line) = sum of the picks the windows sent + the tokens the server injected between passes; every pass has pass_begin, one entry window first and pass_end; the pick cut at a pass end is derived again by the next pass; window ids are contiguous (no skipped record) and unique (no overlap)",
+    "the reasons log has one window_decision per window except the entry windows (a pass start is not a drafter decision); direct-decode fallback windows are counted, never merged into acceptance",
+    "mode is `v2`: a log without identities never passes (the legacy reading is a derivation)"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "id": "wf2c-requests",
+   "inputs": [
+    "tools/wildfire/dflash2_reconcile.py",
+    "tools/wildfire/spec_counters.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-requests/requests.json"
+   ],
+   "plan": "WF2-C",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/dflash2_reconcile.py",
+    "compare",
+    "--off",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2/proposals.jsonl",
+    "--on",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2/proposals.jsonl",
+    "--json",
+    "${FOXFIRE_RUN_ROOT}/wf2c-compare/compare.json"
+   ],
+   "assertions": [
+    "exit 0 only when the two arms wrote the same number of windows and every window's pos, T, source, anchor, proposals, target rows, accepted count and committed tokens are equal token for token, and the off arm carries no identity field (the instrumentation is what differs)"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "id": "wf2c-compare",
+   "inputs": [
+    "tools/wildfire/dflash2_reconcile.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-compare/compare.json"
+   ],
+   "plan": "WF2-C",
+   "workload": {},
+   "worst_s": 30
+  },
+  {
+   "acceptance": [
+    "exit 0; a nonzero exit invalidates the cell it checks"
+   ],
+   "argv": [
+    "${FOXFIRE_PY}",
+    "tools/wildfire/wildfire2_gates.py",
+    "write-c-verdict",
+    "--requests",
+    "${FOXFIRE_RUN_ROOT}/wf2c-requests/requests.json",
+    "--compare",
+    "${FOXFIRE_RUN_ROOT}/wf2c-compare/compare.json",
+    "--repr",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-on-upw2-repr/repr.json",
+    "${FOXFIRE_RUN_ROOT}/wf2c-ids-off-upw2-repr/repr.json",
+    "--plan",
+    "wf2-c-proposal-reconcile-v2",
+    "--out",
+    "${FOXFIRE_RUN_ROOT}/wf2c-verdict/verdict.json"
+   ],
+   "assertions": [
+    "exit 0 once the verdict file is written; its `verdict` is `proceed` only when requests closed in v2 mode, the drafter is identical with identities off and on and both loader checks passed; any other outcome is written as `stop` with the reasons, never as a pass",
+    "the verdict names plan wf2-c-proposal-reconcile-v2 and the sha256 of its three evidence files"
+   ],
+   "engine_key": "UPW2",
+   "est_s": 10,
+   "evidence_class": "engine-log claim",
+   "feat": "FOXFIRE-WILDFIRE2-C",
+   "id": "wf2c-verdict",
+   "inputs": [
+    "tools/wildfire/wildfire2_gates.py"
+   ],
+   "kind": "cpu-check",
+   "mode": "cpu",
+   "outputs": [
+    "${FOXFIRE_RUN_ROOT}/wf2c-verdict/verdict.json"
+   ],
+   "plan": "WF2-C",
+   "workload": {},
+   "worst_s": 30
+  }
+ ],
+ "engine": {
+  "base_engine": "UPGL 19c488ac (unchanged)",
+  "bin_sha256": "910e21da34e47a53aff17fce8e937176b95bbb1cb430596bbae41c147fd7955b",
+  "key": "UPW2",
+  "series": "patches/basalt/series.upstream-wildfire2",
+  "store_path": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2"
+ },
+ "est_s": 350,
+ "gate": {
+  "closes": "H-02 proposal accounting (H-03 stays arithmetic PROCEED within its documented scope; DFlash2 performance stays unqualified)",
+  "otherwise": "any failure is a finding about the instrumentation or the engine, not a reason to rebuild R0D; Plans D1 and D2 stay unexecuted",
+  "proceed_iff": [
+   "wf2c-ids-on-upw2-repr and wf2c-ids-off-upw2-repr exit 0 (natural windows, BF16 loaded and dispatched)",
+   "wf2c-requests exit 0 (every request closes exactly, v2 mode)",
+   "wf2c-compare exit 0 (the drafter is token-for-token identical with the identities off and on)"
+  ]
+ },
+ "pack": "R0D 7782d445 (not rebuilt: no evidence of a weight-pack defect)",
+ "plan": "WF2-C",
+ "plan_id": "wf2-c-proposal-reconcile-v2",
+ "rerun": "the smallest GPU rerun: the same two server cells and the same three tasks as v1; only wf2c-requests (reconciler v3, logical pass = prefill sub-pass + decode sub-pass) and the final wf2c-verdict step differ; no engine rebuild, no added cell; R0D unchanged",
+ "revision": "v2",
+ "run": "never run by this tool; frozen by campaign.py after preflight, authorized separately. No GPU use on this host.",
+ "schema": 1,
+ "validation_errors": []
+}

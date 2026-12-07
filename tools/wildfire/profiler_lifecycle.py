@@ -91,15 +91,21 @@ def pid_alive(pid: int | None) -> bool:
     except OSError:
         return True
     return bool(st) and not st.startswith("Z")
-class ProfiledServerProc:
-    """ServerProc for a server launched under a profiler wrapper. start() waits for /health, finds the server process below the wrapper and samples its liveness;
-    stop() is the explicit clean shutdown: SIGINT to the SERVER (not the wrapper), wait for it, then wait for the wrapper to finalize and export the trace.
-    Records `lifecycle` (monotonic seconds relative to launch) for evaluate()."""
+import proc_scope  # noqa: E402
+
+
+class ProfiledServerProc(proc_scope.OwnedServer):
+    """A server launched under a profiler wrapper, in an OWNED process group (tools/wildfire/proc_scope.py). FOXFIRE FLIGHTCHECK: in WILDFIRE II B1 the process found by its executable
+    name below the wrapper was the engine CHILD; SIGINT ended only the child, the server supervisor restarted it and kept the port. Now the server is the process that LISTENS on the port and
+    belongs to the owned group (and carries this cell's FOXFIRE_CELL_ID); find_server() is no longer used to choose a signal target.
+    start() waits for /health, verifies that identity and samples the supervisor's liveness. stop(): SIGINT to the supervisor, bounded wait; the wrapper finalizes and exports within the export
+    grace; scoped escalation (SIGTERM, then SIGKILL, of the owned group only). Records `lifecycle` (monotonic seconds relative to launch) for evaluate(), with three independent facts:
+    capture_termination (did the server outlive the capture), normal_shutdown (did the supervisor exit on the SIGINT, unescalated) and cleanup (group empty, port free, GPU released)."""
     def __init__(self, cmd: list[str], base_url: str, log_prefix: str, server_argv0: str, *, delay_s: float, duration_s: float, ready_timeout: float = 900.0,
-                 grace: float = 60.0, export_grace: float = EXPORT_GRACE_S, outputs: list[str] | None = None, poll_s: float = 0.25):
-        self.cmd, self.base_url, self.log_prefix, self.server_argv0 = cmd, base_url, log_prefix, server_argv0
-        self.delay_s, self.duration_s, self.ready_timeout, self.grace, self.export_grace, self.outputs, self.poll_s = delay_s, duration_s, ready_timeout, grace, export_grace, outputs or [], poll_s
-        self.proc, self.server_pid, self.t0 = None, None, None
+                 grace: float = 60.0, export_grace: float = EXPORT_GRACE_S, outputs: list[str] | None = None, poll_s: float = 0.25, **kw):
+        super().__init__(cmd, base_url, log_prefix, ready_timeout, grace, export_grace=export_grace, engine=server_argv0, **kw)
+        self.server_argv0, self.delay_s, self.duration_s, self.outputs, self.sample_s = server_argv0, delay_s, duration_s, outputs or [], poll_s
+        self.t0 = None
         self.alive: list[tuple[float, bool]] = []
         self.lifecycle: dict = {}
         self._stop_evt = threading.Event()
@@ -107,24 +113,22 @@ class ProfiledServerProc:
     def now(self) -> float:
         return time.monotonic() - self.t0
     def start(self) -> bool:
-        from client import Client
-        os.makedirs(os.path.dirname(os.path.abspath(self.log_prefix)), exist_ok=True)
         self.t0 = time.monotonic()
-        self.proc = subprocess.Popen(self.cmd, stdout=open(self.log_prefix + ".stdout", "ab"), stderr=open(self.log_prefix + ".stderr", "ab"))
-        ok = Client(self.base_url).wait_healthy(self.ready_timeout, lambda: self.proc.poll() is None)
-        self.lifecycle.update(launch_t=0.0, ready_t=self.now() if ok else None, delay_s=self.delay_s, duration_s=self.duration_s, wrapper_pid=self.proc.pid)
+        ok = super().start()
+        self.lifecycle.update(launch_t=0.0, ready_t=self.now() if ok else None, delay_s=self.delay_s, duration_s=self.duration_s, wrapper_pid=self.proc.pid if self.proc else None,
+                              owned_group=self.pgid, cell_id=self.cell_id, identity=self.provenance)
+        if self.refused:
+            self.lifecycle["identity_refused"] = self.refused
         if ok:
-            self.server_pid = find_server(self.proc.pid, self.server_argv0)
             self.lifecycle["server_pid"] = self.server_pid
-            if self.server_pid is None:
-                self.lifecycle["server_not_found"] = True
+            self.lifecycle["server_found_by"] = "listener of the port inside the owned process group (not the executable name)"
             self._th = threading.Thread(target=self._sample, daemon=True)
             self._th.start()
         return ok
     def _sample(self) -> None:
         while not self._stop_evt.is_set():
             self.alive.append((round(self.now(), 3), pid_alive(self.server_pid)))
-            self._stop_evt.wait(self.poll_s)
+            self._stop_evt.wait(self.sample_s)
     def stop(self) -> dict:
         """Explicit clean shutdown. Returns the server_stop record (agent_load's report field) with the lifecycle fields added."""
         if self.proc is None:
@@ -132,27 +136,23 @@ class ProfiledServerProc:
         t_sig = self.now()
         was_alive = pid_alive(self.server_pid)
         self.alive.append((round(t_sig, 3), was_alive))
-        if was_alive:
-            os.kill(self.server_pid, signal.SIGINT)
-        t_exit, killed = None, False
-        deadline = time.monotonic() + self.grace
-        while was_alive and time.monotonic() < deadline and pid_alive(self.server_pid):
-            time.sleep(0.05)
-        if was_alive and pid_alive(self.server_pid):
-            os.kill(self.server_pid, signal.SIGKILL)
-            killed = True
-        t_exit = self.now()
         self._stop_evt.set()
         if self._th:
             self._th.join(timeout=2)
-        try:
-            rc = self.proc.wait(timeout=self.export_grace)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
-            rc, killed = self.proc.wait(), True
-        self.lifecycle.update(stop_signal_t=t_sig, server_alive_at_stop=was_alive, server_exit_t=t_exit, wrapper_exit_t=self.now(), wrapper_returncode=rc, killed_after_grace=killed,
-                              alive_samples=self.alive, outputs={p: (os.path.getsize(p) if os.path.isfile(p) else None) for p in self.outputs})
-        return {"returncode": rc, "killed_after_grace": killed, "exit_latency_s": round(t_exit - t_sig, 2), "explicit_stop": True, "server_alive_at_stop": was_alive}
+        rec = super().stop()
+        ev = {e["what"]: e["t"] for e in rec.get("events", [])}
+        t_exit = t_sig + ev.get("supervisor_exited", rec["exit_latency_s"])
+        killed = rec["escalation"] != "none"
+        died = [t for t, a in self.alive if not a]
+        self.lifecycle.update(stop_signal_t=t_sig, server_alive_at_stop=was_alive, server_exit_t=t_exit, wrapper_exit_t=self.now(), wrapper_returncode=rec["returncode"], killed_after_grace=killed,
+                              alive_samples=self.alive, outputs={p: (os.path.getsize(p) if os.path.isfile(p) else None) for p in self.outputs},
+                              capture_termination={"server_outlived_capture": bool(was_alive), "capture_end_t": (self.delay_s or 0) + (self.duration_s or 0),
+                                                   "first_dead_sample_t": died[0] if died else None},
+                              normal_shutdown={"supervisor_exited_on_sigint": "supervisor_exited" in ev and "sigterm_group" not in ev, "exit_latency_s": round(t_exit - t_sig, 3),
+                                               "escalation": rec["escalation"], "wrapper_returncode": rec["returncode"]},
+                              cleanup=rec["cleanup"], stop_events=rec["events"])
+        return {"returncode": rec["returncode"], "killed_after_grace": killed, "exit_latency_s": round(t_exit - t_sig, 2), "explicit_stop": True, "server_alive_at_stop": was_alive,
+                "escalation": rec["escalation"], "cleanup": rec["cleanup"], "owned_group": rec["owned_group"], "clean": rec["clean"]}
 # ------------------------------------------------------------------------------------------------------------------ evaluation
 def coverage(window: tuple[float, float], intervals: list[tuple[float, float]], need: int) -> float:
     """Fraction of `window` during which at least `need` of the intervals are active at once."""

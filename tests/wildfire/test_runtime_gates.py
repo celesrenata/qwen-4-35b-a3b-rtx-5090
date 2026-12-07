@@ -1,5 +1,6 @@
 """Runtime evidence gates (Campaign G PART 4), GRIDLOCK per-concurrency analysis (PART 5) and the Inkling documents (PART 6). CPU only, synthetic artifacts.
 A gate is pass / fail / inconclusive from the contract's own artifact: command success, evidence_complete and present files are never a pass."""
+import copy
 import hashlib
 import json
 import pathlib
@@ -123,16 +124,90 @@ def test_ctx_gate():
     assert rg.gate_ctx_allocation(bench((120000, 600)), 131072, "CUDA_ERROR_OUT_OF_MEMORY")["result"] == "fail"
     assert rg.gate_ctx_allocation(None, 131072)["result"] == "inconclusive"
 # ---------------------------------------------------------------- nsys-overhead
-def burst_report(rate, pattern="decode", level=6, done="pass"):
-    return {"done_gate": {"result": done}, "bursts": [{"pattern": pattern, "level": level, "server_decode_tok_s_per_request": [rate] * 6}]}
+CLEAN = {"clean": True, "killed_after_grace": False, "escalation": "none", "cleanup": {"supervisor_exited": True, "group_empty": True, "port_free": True, "gpu_released": True}}
+EXPORTED = {"states_reached": ["startup_warmup", "capture_start", "active_decode", "capture_stop", "requests_complete", "clean_shutdown", "export"], "reasons": {"overhead": "no control"}}
+def burst_report(rate, pattern="decode", level=6, done="pass", repeats=3, cell="cellA", traced=False, **over):
+    """A cell report of the corrected harness: exact cohort attribution, complete requests, verified identity, clean stop (and, traced, an exported trace)."""
+    rep = {"pattern": pattern, "levels": [level], "repeats": repeats, "done_gate": {"result": done}, "done_lines": repeats * level, "unmatched_done_lines": 0,
+           "bursts": [{"pattern": pattern, "level": level, "burst": i, "requests": level, "done_matched": level, "attribution": "exact", "attribution_reasons": [],
+                       "accounting_version": 3, "server_decode_tok_s_per_request": [rate] * level} for i in range(repeats)],
+           "server_stop": copy.deepcopy(CLEAN), "server_identity": {"cell_id": f"{cell}:abc123", "identity_verified": True, "identity_issues": []}}
+    if traced:
+        rep["profiler_lifecycle"] = copy.deepcopy(EXPORTED)
+    rep.update(over)
+    return rep
+def pair(traced_rate, ref_rate, pattern="decode", level=6, **kw):
+    return burst_report(traced_rate, pattern, level, cell="traced", traced=True, **kw), burst_report(ref_rate, pattern, level, cell="ref")
 def test_nsys_overhead_limit_is_ten_percent_of_the_untraced_reference():
     ref = burst_report(100.0)
-    assert rg.gate_nsys_overhead(burst_report(91.0), ref, "decode", 6)["result"] == "pass"          # +9.9 % inter-token time
-    g = rg.gate_nsys_overhead(burst_report(90.0), ref, "decode", 6)
+    assert rg.gate_nsys_overhead(burst_report(91.0, traced=True, cell="t"), ref, "decode", 6)["result"] == "pass"          # +9.9 % inter-token time
+    g = rg.gate_nsys_overhead(burst_report(90.0, traced=True, cell="t"), ref, "decode", 6)
     assert g["result"] == "fail" and g["overhead"] > 0.10                                         # +11.1 %
-    assert rg.gate_nsys_overhead(burst_report(100.0), None, "decode", 6)["result"] == "inconclusive"
-    assert rg.gate_nsys_overhead(burst_report(100.0), ref, "arrival", 6)["result"] == "inconclusive"  # no matching pattern: never a different cell
-    assert rg.gate_nsys_overhead(burst_report(100.0), burst_report(100.0, done="fail"), "decode", 6)["result"] == "inconclusive"
+    assert rg.gate_nsys_overhead(burst_report(100.0, traced=True, cell="t"), None, "decode", 6)["result"] == "inconclusive"
+    assert rg.gate_nsys_overhead(burst_report(100.0, traced=True, cell="t"), ref, "arrival", 6)["result"] == "inconclusive"  # no matching pattern: never a different cell
+    assert rg.gate_nsys_overhead(burst_report(100.0, traced=True, cell="t"), burst_report(100.0, done="fail"), "decode", 6)["result"] == "inconclusive"
+def test_nsys_gate_accepts_the_patterns_b1_runs_and_recomputes_the_recorded_b1_figure():
+    for pat in ("decode", "conc", "arrival"):
+        t, r = pair(95.0, 100.0, pat, 2)
+        g = rg.gate_nsys_overhead(t, r, pat, 2)
+        assert g["result"] == "pass" and g["pattern"] == pat
+    t, r = pair(295.9, 307.6, "conc", 1, repeats=12)                       # WILDFIRE II B1 recorded medians: the graph cell and its control
+    g = rg.gate_nsys_overhead(t, r, "conc", 1)
+    assert g["result"] == "pass" and g["overhead"] == pytest.approx(0.0395, abs=0.0005) and g["limit"] == 0.10
+    assert rg.NSYS_LIMIT == 0.10
+    assert rg.main(["nsys", "--traced", "x", "--reference", "y", "--pattern", "conc", "--level", "1"]) in (0, 1, 3)       # the CLI knows conc
+    assert rg.main(["nsys", "--traced", "x", "--reference", "y", "--pattern", "bogus", "--level", "1"]) == 2
+def test_nsys_gate_refuses_a_cell_whose_evidence_cannot_qualify():
+    """Each negative: inconclusive (never pass, never a silent fail), with the measured figure kept only as `diagnostic_overhead`."""
+    def refused(mut_t=None, mut_r=None, **kw):
+        t, r = pair(95.0, 100.0, "conc", 2, **kw)
+        for rep, mut in ((t, mut_t), (r, mut_r)):
+            if mut:
+                mut(rep)
+        g = rg.gate_nsys_overhead(t, r, "conc", 2)
+        assert g["result"] == "inconclusive" and "diagnostic_overhead" in g, g
+        return g
+    refused(lambda t: t["bursts"][0].update(attribution="ambiguous", attribution_reasons=["tie across overlapping cohorts"]))      # ambiguous attribution
+    refused(mut_r=lambda r: r["bursts"][1].update(attribution="incomplete"))
+    refused(lambda t: [b.pop("attribution") for b in t["bursts"]])                                                              # a pre-correction report
+    refused(lambda t: t["bursts"][0].update(accounting_version=2))
+    refused(lambda t: t["bursts"][0].update(requests=1, done_matched=1))                                                       # short cohort
+    refused(mut_r=lambda r: r["bursts"][0].update(done_matched=1))
+    refused(lambda t: t.update(repeats=4))                                                                                      # a planned burst never ran
+    refused(lambda t: t.update(done_lines=t["done_lines"] + 2))                                                                # requests this cell did not send reached its server
+    refused(mut_r=lambda r: r.update(unmatched_done_lines=1))
+    refused(lambda t: t.pop("server_identity"))                                                                                # no provenance
+    refused(mut_r=lambda r: r["server_identity"].update(identity_verified=False, identity_issues=["port held by a stale server"]))
+    refused(lambda t: t["server_identity"].update(cell_id="ref:abc123"))                                                       # evidence of another process
+    refused(lambda t: t.pop("server_stop"))
+    refused(lambda t: t["server_stop"].update(clean=False, escalation="sigkill", killed_after_grace=True))                    # not a clean shutdown
+    refused(mut_r=lambda r: r["server_stop"]["cleanup"].update(group_empty=False))
+    refused(lambda t: t["server_stop"]["cleanup"].update(gpu_released=False))
+    refused(lambda t: t.pop("profiler_lifecycle"))                                                                              # no trace evidence
+    refused(lambda t: t["profiler_lifecycle"].update(states_reached=EXPORTED["states_reached"][:-1], reasons={"export": "missing or empty: x.sqlite"}))   # trace export failed
+    refused(lambda t: t["profiler_lifecycle"].update(states_reached=EXPORTED["states_reached"][:5], reasons={"clean_shutdown": "killed after the grace"}))
+def test_a_stale_server_cell_never_qualifies_even_when_the_overhead_is_inside_the_limit():
+    t, r = pair(99.0, 100.0, "conc", 1, repeats=3)
+    t["done_lines"] = 5                                                                 # two done lines of another cell's requests: they reached this server
+    g = rg.gate_nsys_overhead(t, r, "conc", 1)
+    assert g["result"] == "inconclusive" and g["diagnostic_overhead"] < 0.02 and any("stale server" in w for w in g["reasons"])
+def test_nsys_cli_recomputes_the_cohort_from_the_cells_own_requests(tmp_path):
+    from test_burst_attribution import burst_cell, parse  # noqa: F401
+    def cell(name, rate):
+        d = tmp_path / name
+        d.mkdir()
+        recs, lines = burst_cell([rate, rate, rate], sessions=2, pattern="conc")
+        (d / "requests.json").write_text(json.dumps(recs))
+        (d / "server.stdout").write_text("".join(lines))
+        rep = burst_report(rate, "conc", 2, cell=name, traced=(name == "traced"))
+        (d / "report.json").write_text(json.dumps(rep))
+        return d
+    t, r = cell("traced", 95.0), cell("ref", 100.0)
+    assert rg.main(["nsys", "--traced", str(t / "report.json"), "--reference", str(r / "report.json"), "--pattern", "conc", "--level", "2"]) == 0
+    rep = json.loads((t / "report.json").read_text())
+    rep["bursts"][0]["server_decode_tok_s_per_request"] = [200.0, 200.0]                  # the report claims rates its own requests and done lines do not show
+    (t / "report.json").write_text(json.dumps(rep))
+    assert rg.main(["nsys", "--traced", str(t / "report.json"), "--reference", str(r / "report.json"), "--pattern", "conc", "--level", "2"]) == 3
 # ---------------------------------------------------------------- plan evaluation and the controller
 def spec_of(eid):
     import yaml
