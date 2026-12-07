@@ -40,7 +40,7 @@ The 14,598 and 3,400 to 3,800 figures describe different experiments (KV format,
 
 | gate | work | pass |
 |---|---|---|
-| S0-1 | add the `requested=stored` rule to `tools/wildfire/dflash2_repr_check.py` for patch 0020 (open from FEAT-001) | R0D's loaded-representation check passes on a U7 log fixture |
+| S0-1 | add the `requested=stored` rule to `tools/wildfire/dflash2_repr_check.py` for patch 0020 (open from FEAT-001) | R0D's loaded-representation check passes on a U7 log fixture. **Done (FEAT-002):** `tests/wildfire/test_dflash2_repr_stored.py`, `docs/phoenix/IGNITION_DFLASH2_GATE.md`; the fixture is the patch's golden text [H until the first window]. |
 | S0-2 | add a `-cpu-tests` flake output for the 13.5 build, run `ctest -L cpu` and the `pdl_order` audit on it | 117 of 117 plus the PDL audit, as for `basalt-up07-r0d-cpu-tests` |
 | S0-3 | build PR candidates compile-only (G1, G2, G3) as new flake outputs; `nix eval` of the six existing drvPaths unchanged | exit 0, store paths and SHA-256 recorded; cpu-tests pass |
 | S0-4 | freeze one plan per window with `executor.freeze` and hash it; draft the host authorization request | plan hashes recorded; no authorization implied |
