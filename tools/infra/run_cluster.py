@@ -25,13 +25,14 @@ subprocess.run([a.local_py, str(HERE / "shard.py"), "--ids", str(ids), "--shards
 t0 = time.time(); jobs = []
 for k, h in enumerate(hosts):
     subprocess.run(["scp", "-q", f"{plan}.{k}", a.durations, f"{h}:ff-meas/"], check=True)
-    remote = (f"cd {a.stage} && PY=~/ff-pyenv/bin/python ~/ff-pyenv/bin/python tools/infra/run_shards.py {a.name}-{h} {a.workers} "
+    remote = (f"cd {a.stage} && ~/ff-pyenv/bin/python tools/infra/measure.py ~/ff-meas/{a.name}-{h}.meas.json -- env PY=~/ff-pyenv/bin/python ~/ff-pyenv/bin/python tools/infra/run_shards.py {a.name}-{h} {a.workers} "
               f"--durations ~/ff-meas/{pathlib.Path(a.durations).name} --ids-file ~/ff-meas/{pathlib.Path(str(plan)).name}.{k} --skip-res" + ("" if k == 0 else " --no-mutators"))
     jobs.append((h, time.time(), subprocess.Popen(["ssh", h, remote], stdout=subprocess.PIPE, text=True)))
 loc = subprocess.Popen([a.local_py, "-m", "pytest", "-q", "-p", "no:cacheprovider", *res], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
 results = {}
 for h, ts, p in jobs:
-    o = p.communicate()[0]; results[h] = {"wall_s": round(time.time() - ts, 1), "rc": p.returncode, "summary": json.loads(o.strip().splitlines()[-1]) if o.strip() else None}
+    o = p.communicate()[0]; ls = o.strip().splitlines()
+    results[h] = {"wall_s": round(time.time() - ts, 1), "rc": p.returncode, "summary": json.loads(ls[-2]) if len(ls) > 1 else None, "host_usage": json.loads(ls[-1]) if ls else None}
 lo = loc.communicate()[0]
 total = round(time.time() - t0, 1)
 print(json.dumps({"name": a.name, "hosts": hosts, "workers_per_host": a.workers, "total_s": total, "local_res_tests": lo.strip().splitlines()[-1], "nodes": results}))
