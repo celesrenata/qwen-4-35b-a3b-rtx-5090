@@ -3,14 +3,19 @@ lifecycle tests fail. main fixed this by editing plan_runner.py; on PHOENIX that
 appends the real ps directory to Sandbox.path and its env PATH at run time instead."""
 import os, shutil, sys
 def pytest_collection_finish(session):
-    pr = sys.modules.get("plan_runner")
     ps = shutil.which("ps")
-    if pr is None or not ps or os.path.dirname(ps) in ("/usr/bin", "/bin") or getattr(pr.Sandbox, "_ff_ps_patched", False):
+    if not ps or os.path.dirname(ps) in ("/usr/bin", "/bin"):
         return
-    orig, extra = pr.Sandbox.__init__, ":" + os.path.dirname(ps)
-    def init(self, *a, **k):
-        orig(self, *a, **k)
-        self.path += extra
-        self.env["PATH"] = self.path
-    pr.Sandbox.__init__ = init
-    pr.Sandbox._ff_ps_patched = True
+    extra = ":" + os.path.dirname(ps)
+    for name, pr in list(sys.modules.items()):   # the module is imported as `plan_runner` and as `flightcheck.plan_runner` (two classes)
+        sb = getattr(pr, "Sandbox", None) if name == "plan_runner" or name.endswith(".plan_runner") else None
+        if sb is None or getattr(sb, "_ff_ps_patched", False):
+            continue
+        def patch(orig):
+            def init(self, *a, **k):
+                orig(self, *a, **k)
+                self.path += extra
+                self.env["PATH"] = self.path
+            return init
+        sb.__init__ = patch(sb.__init__)
+        sb._ff_ps_patched = True
