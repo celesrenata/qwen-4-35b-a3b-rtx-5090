@@ -27,6 +27,7 @@ def sha256_file(p) -> str:
         for b in iter(lambda: f.read(1 << 20), b""):
             h.update(b)
     return h.hexdigest()
+DUMP_FLAGS = ("--dump-routing", "--dump-residual", "--dump-mixed", "--dump-final-r")   # engine stage dumps (docs/configuration/diagnostics.md), each takes a file
 def apply_ops(argv: list[str], ops: str) -> list[str]:
     """`set:--flag=value` replaces the value of --flag (or appends the pair); `del:--flag` removes the flag and its value. Operations are joined by `;`."""
     out = list(argv)
@@ -42,6 +43,9 @@ def apply_ops(argv: list[str], ops: str) -> list[str]:
             if rest in out:
                 i = out.index(rest)
                 del out[i:i + 2]
+        elif kind == "add":                       # a value-less switch (BREAKOUT: --diag-fixed-experts)
+            if rest not in out:
+                out.append(rest)
         else:
             raise SystemExit(f"unknown variant operation {op!r}")
     return out
@@ -73,6 +77,9 @@ def generate(a, engine: list[str]) -> int:
                 argv = with_value(argv, "--tokens-file", str(ids_file))
                 if "--diag-logits" in argv:
                     argv = with_value(argv, "--diag-logits", str(out / f"{stem}.logits.bin"))
+                for dump in DUMP_FLAGS:           # BREAKOUT: stage dumps get one file per run, like the logits file
+                    if dump in argv:
+                        argv = with_value(argv, dump, str(out / f"{stem}.{dump[2:]}.bin"))
                 t0 = time.time()
                 with open(out / f"{stem}.stdout", "wb") as so, open(out / f"{stem}.stderr", "wb") as se:
                     p = subprocess.Popen(argv, stdout=so, stderr=subprocess.PIPE)
@@ -84,7 +91,8 @@ def generate(a, engine: list[str]) -> int:
                 runs.append({"ids": f.name, "ids_source_sha256": sha256_file(f), "ids_used": ids_file.name, "ids_used_sha256": sha256_file(ids_file), "n_ids": n_ids, "variant": name, "run": k,
                              "stem": stem, "argv": argv, "returncode": rc, "wall_s": round(time.time() - t0, 3), "stdout": f"{stem}.stdout", "stderr": f"{stem}.stderr",
                              "stdout_sha256": sha256_file(out / f"{stem}.stdout"), "stderr_sha256": sha256_file(out / f"{stem}.stderr"),
-                             "logits": f"{stem}.logits.bin" if "--diag-logits" in argv else None})
+                             "logits": f"{stem}.logits.bin" if "--diag-logits" in argv else None,
+                             "dumps": {d[2:]: f"{stem}.{d[2:]}.bin" for d in DUMP_FLAGS if d in argv}})
                 print(json.dumps({"cell": a.cell_id, "run": stem, "returncode": rc}, sort_keys=True))
                 if rc != 0 and rc_first == 0:
                     rc_first = rc

@@ -6,7 +6,7 @@ so the diagnostic's parser, cross-chunk comparison and verdict run on real files
 import re
 import sys
 def main(argv):
-    out = argv[argv.index("--ppl-out") + 1]
+    out = argv[argv.index("--ppl-out") + 1] if "--ppl-out" in argv else None
     chunk = int(argv[argv.index("--prefill") + 1]) if "--prefill" in argv else 256
     print("READY", flush=True)
     for line in sys.stdin:
@@ -15,9 +15,18 @@ def main(argv):
             return 0
         if not line.startswith("GEN"):
             continue
+        ids = [int(x) for x in line.split()[-1].split(",")]
+        if "score=" not in line:                       # BREAKOUT BO-04-cut: a free-running GEN: T lines, the DONE line, and the `cut=` line unless `--no-cut` is among the engine arguments
+            import os
+            n_new = int(line.split()[1])
+            if "--no-cut" not in argv:
+                print(f"basalt serve: prompt cut={len(ids)}", file=sys.stderr, flush=True)
+            for j in range(n_new):
+                print(f"T {1000 + j}", flush=True)
+            print(f"DONE {n_new} {len(ids)} 0 0 length", flush=True)
+            continue
         n = int(re.search(r"score=(\d+)", line).group(1))
         k = int(re.search(r"score_top=(\d+)", line).group(1))
-        ids = [int(x) for x in line.split()[-1].split(",")]
         with open(out, "w") as fh:
             for pos in range(n, len(ids) - 1):
                 tgt = ids[pos + 1]

@@ -101,6 +101,29 @@ class Client:
             c.close()
         rep.elapsed_s = round(time.time() - t0, 3)
         return rep
+    def chat(self, messages: list[dict], max_tokens: int, effort: str = "none", seed: int = 1) -> Reply:
+        """/v1/chat/completions (non-streaming), temperature 0, fixed reasoning_effort: the path whose encoder puts the effort instruction in its own system turn (PR 1327)."""
+        t0 = time.time()
+        rep = Reply(status=0)
+        c = self._conn()
+        try:
+            body = {"messages": messages, "max_tokens": max_tokens, "temperature": 0, "seed": seed, "stream": False, "reasoning_effort": effort}
+            c.request("POST", "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+            r = c.getresponse()
+            rep.status = r.status
+            if r.status != 200:
+                rep.error = r.read()[:300].decode(errors="replace")
+            else:
+                d = json.loads(r.read())
+                ch = d["choices"][0]
+                rep.text = (ch.get("message") or {}).get("content") or ""
+                self._fill(rep, ch, d.get("usage"))
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as e:
+            rep.error = repr(e)[:300]
+        finally:
+            c.close()
+        rep.elapsed_s = round(time.time() - t0, 3)
+        return rep
     def cancel(self, prompt: str, max_tokens: int, after_chunks: int, seed: int = 1) -> dict:
         """Send a streaming request and drop the connection after `after_chunks` data chunks (0: before any is read, i.e. during prefill)."""
         got, c = 0, self._conn()
