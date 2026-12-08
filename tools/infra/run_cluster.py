@@ -36,3 +36,4 @@ for h, ts, p in jobs:
 lo = loc.communicate()[0]
 total = round(time.time() - t0, 1)
 print(json.dumps({"name": a.name, "hosts": hosts, "workers_per_host": a.workers, "total_s": total, "local_res_tests": lo.strip().splitlines()[-1], "nodes": results}))
+sys.exit(1 if any(r["rc"] for r in results.values()) or loc.returncode not in (0, 5) else 0)   # a failed shard, node or local test fails the run

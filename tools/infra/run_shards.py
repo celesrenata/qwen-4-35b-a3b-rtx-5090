@@ -53,3 +53,4 @@ if mut_proc:
     rc2 = mut_proc[1].wait(); p2 = round(time.time() - mut_proc[0], 1)
     subprocess.run(["rm", "-rf", str(cp_dir)])
 print(json.dumps({"name": a.name, "shards": a.n, "phase1_s": p1, "phase2_s": p2, "total_s": round(time.time() - t0, 1), "shard_s": [done[k] for k in range(a.n)], "rc": [p.returncode for _, _, p in procs] + [rc2], "plan": json.load(open(f"{plan}.plan.json"))}))
+sys.exit(1 if any(r not in (0, 5) for _, _, q in procs for r in [q.returncode]) or rc2 not in (0, 5) else 0)   # pytest 5 = nothing collected; any other nonzero fails the node

@@ -88,7 +88,7 @@ def stage(ref, hosts):
         ssh(hosts[0], f"echo {sha} > ff-stage/.ff-ref"); src = hosts[0]; has[src] = True; how.append(f"mac->{src}")
     for h in hosts:
         if not has[h]:
-            ssh(src, f"rsync -a --delete -e 'ssh -o BatchMode=yes' --exclude=.ff-ref ff-stage/ {h}:ff-stage/ && ssh {h} 'echo {sha} > ff-stage/.ff-ref'", capture_output=True)
+            ssh(src, f"rsync -a --delete -e 'ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new' --exclude=.ff-ref ff-stage/ {h}:ff-stage/ && ssh -o StrictHostKeyChecking=accept-new {h} 'echo {sha} > ff-stage/.ff-ref'")
             how.append(f"{src}->{h}")
     return sha, round(time.time() - t0, 1), how or ["already staged"]
 
