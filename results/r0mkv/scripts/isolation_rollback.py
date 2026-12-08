@@ -10,7 +10,7 @@ Results: OUT/TAG/isolation-rollback-<kv>.json with every output and a verdict pe
 import argparse, concurrent.futures as cf, json, os, pathlib, signal, subprocess, sys, time, urllib.request
 ap = argparse.ArgumentParser()
 for k in ("tag", "pack", "engine", "out", "kv", "serve-py"): ap.add_argument("--" + k, required=True)
-ap.add_argument("--port", type=int, default=18291); ap.add_argument("--max-new", type=int, default=96)
+ap.add_argument("--port", type=int, default=18291); ap.add_argument("--max-new", type=int, default=400)
 a = ap.parse_args()
 O = pathlib.Path(a.out) / a.tag; O.mkdir(parents=True, exist_ok=True)
 FILL = "\n".join(f"Line {i}: the quarterly report for unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(900))
@@ -21,7 +21,8 @@ def post(body, timeout=900):
 def chat(content, system=None):
     m = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": content}]
     d = post({"messages": m, "temperature": 0, "seed": 1, "max_tokens": a.max_new, "reasoning_effort": "low", "stream": False})
-    return d["choices"][0]["message"].get("content") or ""
+    msg = d["choices"][0]["message"]   # reasoning (if returned separately) + content: the low-effort thinking can hold the canary
+    return (msg.get("reasoning_content") or msg.get("reasoning") or "") + "\n<content>\n" + (msg.get("content") or "")
 def prompts():
     iso = [(f"The secret code for this conversation is {c}. Remember it.\n{FILL[i * 300:i * 300 + 20000]}", "State the secret code of this conversation and nothing else.") for i, c in enumerate(CAN)]
     return iso

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Retrieval cells 64K/128K/256K x depth 10/50/90 x 3 needles, two repeats, greedy, via the stdin serve protocol.
   run_retrieval.py --tag TAG --pack PACK --engine DIR --out OUTROOT --data r0mkv-prompts.json [--kv int8|nvfp4] [--repeats 2] [--ctx 64K,128K,256K]
+Pass = "<needle>=<value>" in the final answer (text after </think>); 320 new tokens leave room for the low-effort thinking.
 Writes OUT/TAG/retrieval.json {cell: {"passes":[bool..], "ctx","depth","gen":[text..]}} (compare_r0mkv.py: ref passes = all repeats, new passes = any repeat)."""
 import argparse, json, pathlib, re, subprocess, sys, time
 UP = "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2"; sys.path.insert(0, UP + "/tools")
@@ -9,7 +10,7 @@ K = "/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.
 ap = argparse.ArgumentParser()
 ap.add_argument("--tag", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--engine", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--data", required=True); ap.add_argument("--kv", default="int8")
-ap.add_argument("--repeats", type=int, default=2); ap.add_argument("--ctx", default="64K,128K,256K"); ap.add_argument("--max-new", type=int, default=64)
+ap.add_argument("--repeats", type=int, default=2); ap.add_argument("--ctx", default="64K,128K,256K"); ap.add_argument("--max-new", type=int, default=320)
 a = ap.parse_args()
 from model_file import ModelFile
 from tokenizer import Tokenizer
@@ -34,9 +35,10 @@ try:
         for cell, v in D["retrieval"].items():
             if v["ctx"] not in a.ctx.split(","): continue
             t0 = time.time(); t, d = req(f"GEN {a.max_new} temperature=0 {','.join(map(str, v['ids']))}")
-            txt = tok.decode(t); ok = bool(re.search(rf"{v['needle']}\s*[=:]\s*{v['value']}", txt))
-            r = res.setdefault(cell, {"passes": [], "gen": [], "ctx": v["ctx"], "depth": v["depth"], "seconds": []})
-            r["passes"].append(ok); r["gen"].append(txt); r["seconds"].append(round(time.time() - t0, 1))
+            txt = tok.decode(t); ans = txt.split("</think>", 1)[1] if "</think>" in txt else ""
+            ok = bool(re.search(rf"{v['needle']}\s*[=:]\s*{v['value']}\b", ans))   # graded on the final answer after </think>
+            r = res.setdefault(cell, {"passes": [], "gen": [], "ctx": v["ctx"], "depth": v["depth"], "seconds": [], "value_anywhere": [], "max_new": a.max_new})
+            r["passes"].append(ok); r["value_anywhere"].append(v["value"] in txt); r["gen"].append(txt); r["seconds"].append(round(time.time() - t0, 1))
             json.dump(res, open(O / "retrieval.json", "w"))
 finally:
     try: pr.stdin.write("QUIT\n"); pr.stdin.flush(); pr.wait(timeout=120)
