@@ -37,7 +37,7 @@ VALIDATOR = ROOT / "tools" / "phoenix" / "convergence_validate.py"
 SCORE_CELLS = ("CV-S109-dx-c8192-a", "CV-S109-dx-c8192-b")
 _STAGE1_SANDBOX = c.stage1_sandbox
 _STAGE1_SUBSTITUTE = c.substitute
-WINDOWS = (1, 2, 3, 4)
+WINDOWS = (1, 2, 3, 4, 5)
 SECTIONS = ("tokenizer/merges.txt", "tokenizer/token_type.json", "tokenizer/tokenizer.json", "tokenizer/vocab.json", "dense", "dense.index", "experts", "experts.layout", "gguf", "mtp/dense", "mtp/dense.index",
             "mtp/experts", "hc8", "meta")
 def hc8_blob(target: bytes, mtp: bytes) -> bytes:
@@ -193,19 +193,21 @@ def main(argv=None) -> int:
                      and all(v in ("recorded", "pass") for v in r["verdicts"].values()) and not any(v == "pass" for k, v in r["verdicts"].items() if k.startswith("CV-") and k != "CV-GL-mem128")
                      and all(q == "UNQUALIFIED" for q in r["qualification"].values()) for r in rows)
         # ---- evidence read back from the stub's files (the new validators ran on real parsers; the stub never wrote a verdict)
-        g1, g2, g3, g4 = (vdoc(roots[1], "CV-GL-ba-16k"), vdoc(roots[2], "CV-GL-spec-ba-64k-hi"), vdoc(roots[3], "CV-MTP-new"), vdoc(roots[4], "CV-HW-pool-fp8"))
+        g1, g3, g4 = vdoc(roots[2], "CV-GL-ba-16k"), vdoc(roots[1], "CV-MTP-new"), vdoc(roots[5], "CV-HW-pool-fp8")
         reading = {"CV-GL-ba-16k_levels": sorted(g1["measured"]["levels"]), "CV-GL-ba-16k_aggregate_6": g1["measured"]["levels"]["6"]["aggregate_decode_tok_s"], "CV-GL-ba-16k_occupied": g1["measured"]["levels"]["6"]["occupied_prompt_tokens"],
-                   "CV-GL-ba-16k_active_bursts_6": g1["measured"]["levels"]["6"]["bursts_with_common_interval"], "mem128": vdoc(roots[2], "CV-GL-mem128")["verdict"],
-                   "128k_ran": [k for k in ("CV-GL-128k-ba",) if rows[1]["verdicts"].get(k) == "recorded"],
-                   "nsys_packed": vdoc(roots[2], "CV-GL-nsys-ba-n2")["measured"].get("packed_kernel_reading"), "check_controls": vdoc(roots[2], "CV-GL-chk-nvfp4-n2")["measured"].get("controls"),
-                   "check_reading": vdoc(roots[2], "CV-GL-chk-nvfp4-n2")["measured"].get("controls_reading"), "e2e_cases": len(vdoc(roots[3], "CV-S109-e2e-L20")["measured"]["cases"]),
-                   "routing": [vdoc(roots[3], "CV-S109-routing")["measured"].get("runs", [{}])[0].get("variant")], "mtp_arms": sorted(g3["measured"]["arms"]), "mtp_new_metrics": {k: g3["measured"]["arms"]["s2"].get(k) for k in ("windows", "natural_acceptance", "committed_per_window", "drafter_ms_mean", "committed_tokens_per_window_ms")},
-                   "hc8": vdoc(roots[3], "CV-MTP-hc8")["measured"].get("claim_drafter_only"), "pool_slots": [p["max_running"] for p in g4["measured"]["points"]],
-                   "gputests": {k: vdoc(roots[4], k)["measured"]["result"] for k in ("CV-HW-conversation-snapshot-test", "CV-HW-qsa-scores-parity")},
-                   "mw_arms": sorted(vdoc(roots[4], "CV-MW-accept")["measured"]["arms"]), "mw_text_identical": vdoc(roots[4], "CV-MW-accept")["measured"].get("text_identical_to_base")}
-        reading_ok = (reading["CV-GL-ba-16k_levels"] == ["1", "2", "4", "6"] and reading["CV-GL-ba-16k_aggregate_6"] and reading["CV-GL-ba-16k_active_bursts_6"][0] >= 1 and reading["mem128"] == "pass" and len(reading["128k_ran"]) == 1
-                      and reading["check_controls"] and reading["e2e_cases"] == 8 and reading["mtp_arms"] == ["s2", "s4", "s8"] and (reading["mtp_new_metrics"]["windows"] or 0) > 0 and reading["hc8"] is True
-                      and reading["pool_slots"] == [1, 2, 4, 6] and all(v == "PASSED" for v in reading["gputests"].values()) and reading["mw_arms"] == ["mw0", "mw2048", "mw4096", "mw8192"])
+                   "CV-GL-ba-16k_active_bursts_6": g1["measured"]["levels"]["6"]["bursts_with_common_interval"], "mem128": vdoc(roots[3], "CV-GL-mem128")["verdict"], "mem256": vdoc(roots[5], "CV-HW-mem256")["verdict"],
+                   "128k_ran": [k for k in ("CV-GL-128k-ba",) if rows[2]["verdicts"].get(k) == "recorded"], "256k_ran": [k for k in ("CV-HW-ret-fp32-256k", "CV-HW-ret-fp8-256k") if rows[4]["verdicts"].get(k) == "recorded"],
+                   "nsys_packed": vdoc(roots[3], "CV-GL-nsys-ba-n2")["measured"].get("packed_kernel_reading"), "check_summary": vdoc(roots[3], "CV-GL-chk-bk-nvfp4-n2")["measured"].get("summary"),
+                   "check_reading": vdoc(roots[3], "CV-GL-chk-bf-nvfp4-n2")["measured"].get("check_reading"), "e2e_cases": len(vdoc(roots[4], "CV-S109-e2e-L20")["measured"]["cases"]),
+                   "mtp_arms": sorted(g3["measured"]["arms"]), "mtp_new_metrics": {k: g3["measured"]["arms"]["s2"].get(k) for k in ("windows", "natural_acceptance", "committed_per_window", "drafter_ms_mean", "committed_tokens_per_window_ms")},
+                   "hc8": vdoc(roots[1], "CV-MTP-hc8")["measured"].get("claim_drafter_only"), "pool_slots": [p["max_running"] for p in g4["measured"]["points"]],
+                   "retrieval": {k: vdoc(roots[5], k)["measured"]["retrieved_count"] for k in ("CV-HW-ret-fp32-64k", "CV-HW-ret-fp8-64k", "CV-HW-ret-fp32-128k", "CV-HW-ret-fp8-128k")},
+                   "gputests": {k: vdoc(roots[5], k)["measured"]["result"] for k in ("CV-HW-conversation-snapshot-test", "CV-HW-qsa-scores-parity")},
+                   "mw_arms": sorted(vdoc(roots[5], "CV-MW-accept")["measured"]["arms"]), "mw_text_identical": vdoc(roots[5], "CV-MW-accept")["measured"].get("text_identical_to_base")}
+        reading_ok = (reading["CV-GL-ba-16k_levels"] == ["1", "2", "4", "6"] and reading["CV-GL-ba-16k_aggregate_6"] and reading["CV-GL-ba-16k_active_bursts_6"][0] >= 1 and reading["mem128"] == "pass" and reading["mem256"] == "pass"
+                      and len(reading["128k_ran"]) == 1 and len(reading["256k_ran"]) == 2 and reading["check_summary"] and reading["e2e_cases"] == 8 and reading["mtp_arms"] == ["s2", "s4", "s8"]
+                      and (reading["mtp_new_metrics"]["windows"] or 0) > 0 and reading["hc8"] is True and reading["pool_slots"] == [1, 2, 4, 6] and all(v == "PASSED" for v in reading["gputests"].values())
+                      and reading["mw_arms"] == ["mw0", "mw2048", "mw4096", "mw8192"] and set(reading["retrieval"]) and all(isinstance(v, int) for v in reading["retrieval"].values()))
         pos_ok = bool(pos_ok and reading_ok)
         pkg.sb.cleanup()
         # ---- negative 1: the 64K 6-session cell hangs: killed by its guard, the memory gate reads not_promising, the 128K cells are dependency_failed, every other step runs
@@ -213,24 +215,24 @@ def main(argv=None) -> int:
             inner(spec, "CV-GL-spec-ba-64k-hi", [sys.executable, "-c", "import time; time.sleep(600)"])
             cmd = next(x for x in spec["commands"] if x["id"] == "CV-GL-spec-ba-64k-hi")
             cmd["argv"][cmd["argv"].index("--timeout", cmd["argv"].index("guard")) + 1] = "3"
-        pkg = Package(T / "n1", windows=(2,), mutate={2: [hang]})
-        r = pkg.run_window(2)
+        pkg = Package(T / "n1", windows=(3,), mutate={3: [hang]})
+        r = pkg.run_window(3)
         v = verdicts(r)
         negs.append(neg("CV-GL-spec-ba-64k-hi hangs", "its guard kills it (fail), CV-GL-mem128 reads not_promising, the 128K cell is dependency_failed, every other launching cell is recorded",
                         {"hi": v.get("CV-GL-spec-ba-64k-hi"), "mem": v.get("CV-GL-mem128"), "128k": [v.get("CV-GL-128k-ba")], "steps_run": len(r["commands"])},
                         v.get("CV-GL-spec-ba-64k-hi") == "fail" and v.get("CV-GL-mem128") == "not_promising" and v.get("CV-GL-128k-ba") == "dependency_failed"
-                        and len(r["commands"]) == len(pkg.specs[2]["commands"]) and all(v.get(x) == "recorded" for x in ("CV-GL-spec-ba-16k", "CV-GL-nsys-ba-n2", "CV-GL-chk-nvfp4-n2"))))
+                        and len(r["commands"]) == len(pkg.specs[3]["commands"]) and all(v.get(x) == "recorded" for x in ("CV-GL-spec-ba-16k", "CV-GL-nsys-ba-n2", "CV-GL-chk-bk-nvfp4-n2"))))
         pkg.sb.cleanup()
         # ---- negatives 2 and 3: declared evidence deleted after the run; a wrong engine hash
-        pkg = Package(T / "n2", windows=(1,))
-        r = pkg.run_window(1)
+        pkg = Package(T / "n2", windows=(2,))
+        r = pkg.run_window(2)
         rr = r["run_root"]
         (rr / "CV-GL-ba-16k" / "outputs.json").unlink()
-        gate_cli(pkg, 1, "G1", ["CV-GL-ba-16k"])
+        gate_cli(pkg, 2, "G1", ["CV-GL-ba-16k"])
         d = vdoc(rr, "CV-GL-ba-16k")
         negs.append(neg("outputs.json of CV-GL-ba-16k deleted after the run", "the validator FAILS the cell (missing evidence is never a recorded measurement)", {"verdict": d["verdict"], "problems": d["problems"][:2]},
                         d["verdict"] == "fail" and any("outputs.json" in p for p in d["problems"])))
-        gate_cli(pkg, 1, "G1", ["CV-GL-u7-16k"], wrong_sha="0" * 64)
+        gate_cli(pkg, 2, "G1", ["CV-GL-u7-16k"], wrong_sha="0" * 64)
         d2 = vdoc(rr, "CV-GL-u7-16k")
         negs.append(neg("CV-GL-u7-16k gated with a wrong engine sha256", "the validator FAILS the cell on the engine identity", {"verdict": d2["verdict"], "problems": d2["problems"][:1]},
                         d2["verdict"] == "fail" and any("sha256" in p for p in d2["problems"])))
@@ -238,8 +240,8 @@ def main(argv=None) -> int:
         # ---- negative 4: configured is not occupied: the client is asked for a 4K context while the cell declares 16K
         def small(spec):
             set_flag(spec, "CV-GL-u7-16k", "--target-context", "4096")
-        pkg = Package(T / "n3", windows=(1,), mutate={1: [small]})
-        r = pkg.run_window(1)
+        pkg = Package(T / "n3", windows=(2,), mutate={2: [small]})
+        r = pkg.run_window(2)
         d3 = vdoc(r, "CV-GL-u7-16k")
         negs.append(neg("the 16K cell runs prompts of a 4K target", "the validator FAILS the cell: the context is configured, not occupied", {"verdict": d3["verdict"], "problems": [p for p in d3["problems"] if "occupied" in p][:1]},
                         d3["verdict"] == "fail" and any("configured, not occupied" in p for p in d3["problems"])))
@@ -247,29 +249,29 @@ def main(argv=None) -> int:
         # ---- negative 5: one slot configured, six sessions asked: the active-session assertion fails
         def one_slot(spec):
             set_flag(spec, "CV-GL-ba-16k", "--max-running", "1")
-        pkg = Package(T / "n4", windows=(1,), mutate={1: [one_slot]})
-        r = pkg.run_window(1)
+        pkg = Package(T / "n4", windows=(2,), mutate={2: [one_slot]})
+        r = pkg.run_window(2)
         d4 = vdoc(r, "CV-GL-ba-16k")
         negs.append(neg("CV-GL-ba-16k with --max-running 1", "the validator FAILS the cell: the requested simultaneous session count is not demonstrated", {"verdict": d4["verdict"], "problems": [p for p in d4["problems"] if "same time" in p][:2]},
                         d4["verdict"] == "fail" and any("at the same time" in p for p in d4["problems"])))
         pkg.sb.cleanup()
         # ---- negative 6: the engine prints no controls line (an engine without patch 0052): the batch-check cell fails, never a bare DIFFERS reading
-        pkg = Package(T / "n5", windows=(2,), per_engine={"BAC": {"cv_no_controls": True}})
-        r = pkg.run_window(2)
-        d5 = vdoc(r, "CV-GL-chk-nvfp4-n2")
-        negs.append(neg("the batch check prints no controls line", "the validator FAILS the cell (the DIFFERS lines alone cannot be read)", {"verdict": d5["verdict"], "problems": [p for p in d5["problems"] if "controls" in p][:1]},
-                        d5["verdict"] == "fail" and any("controls" in p for p in d5["problems"])))
+        pkg = Package(T / "n5", windows=(3,), per_engine={"BK": {"cv_no_summary": True}})
+        r = pkg.run_window(3)
+        d5 = vdoc(r, "CV-GL-chk-bk-nvfp4-n2")
+        negs.append(neg("the batch check prints no upstream summary", "the validator FAILS the cell (an engine without the control pass cannot be read as a discriminating check)", {"verdict": d5["verdict"], "problems": [p for p in d5["problems"] if "summary" in p][:1]},
+                        d5["verdict"] == "fail" and any("summary" in p for p in d5["problems"])))
         pkg.sb.cleanup()
         # ---- negative 7: a stub candidate pack that differs in a TARGET hc8 entry: recorded, with the reading that the drafter-only claim is not established; and a batch check whose batch repeats differ
-        pkg = Package(T / "n6", windows=(2, 3), mtp_pack_kw={"hc8_target": b"X" * 64}, per_engine={"BAC": {"cv_controls": {"batch_repeat": 3}}})
-        r2, r3 = pkg.run_window(2), pkg.run_window(3)
-        d6 = vdoc(r3, "CV-MTP-hc8")
-        d7 = vdoc(r2, "CV-GL-chk-nvfp4-n2")
+        pkg = Package(T / "n6", windows=(1, 3), mtp_pack_kw={"hc8_target": b"X" * 64}, per_engine={"BK": {"cv_check": {"unstable": 3, "differ": 5}}})
+        r1, r3 = pkg.run_window(1), pkg.run_window(3)
+        d6 = vdoc(r1, "CV-MTP-hc8")
+        d7 = vdoc(r3, "CV-GL-chk-bk-nvfp4-n2")
         negs.append(neg("the candidate pack differs in a target hc8 entry", "CV-MTP-hc8 is recorded with claim_drafter_only false and names the target entry", {"verdict": d6["verdict"], "claim": d6["measured"].get("claim_drafter_only"), "reading": d6["measured"].get("reading", "")[:80],
                         "target_entries": d6["measured"]["hc8"].get("target_entries_that_differ")},
                         d6["verdict"] == "recorded" and d6["measured"].get("claim_drafter_only") is False and bool(d6["measured"]["hc8"].get("target_entries_that_differ"))))
-        negs.append(neg("the batch repeats are not bitwise equal", "the check is read as non-discriminating", {"verdict": d7["verdict"], "reading": d7["measured"].get("controls_reading", "")[:90]},
-                        d7["verdict"] == "recorded" and "cannot discriminate" in d7["measured"].get("controls_reading", "")))
+        negs.append(neg("a window is not repeatable alone", "the check is read as non-discriminating", {"verdict": d7["verdict"], "reading": d7["measured"].get("check_reading", "")[:90]},
+                        d7["verdict"] == "recorded" and "cannot discriminate" in d7["measured"].get("check_reading", "")))
         pkg.sb.cleanup()
     neg_ok = all(x["ok"] for x in negs)
     adm_ok = all(x["admitted"] and x["slack_s"] >= 0 for x in adm)

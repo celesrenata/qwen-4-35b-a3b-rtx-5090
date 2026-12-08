@@ -72,12 +72,13 @@ def window_cells(n: int) -> tuple[list[dict], list[tuple[str, str]]]:
         for i in ids:
             out.append(cells[i]); items.append(("cell", i))
         out.append(cc.gate_cell(layer, pid, ids)); items.append(("gate", layer)); targets += ids
-        if n == 2 and layer == "H1":                        # after gate-H1 (it writes the 64K 6-session cell's verdict): the 128K cells of layer H4 read this step's verdict
-            out.append(cc.mem_gate_cell(pid)); items.append(("cell", "CV-GL-mem128")); targets.append("CV-GL-mem128")
+        mg = cc.MEMGATES.get(n, {}).get(layer)
+        if mg:                                              # after this layer's gate (it writes the cell's verdict): the conditional cells of a later layer read this step's verdict
+            out.append(cc.mem_gate_cell(pid, *mg)); items.append(("cell", mg[0])); targets.append(mg[0])
     out.append(bc.final_cell(pid, targets)); items.append(("gate", "final"))
     return out, items
 def defn_of(n: int, allc: list[dict]) -> dict:
-    launching = [c["id"] for c in allc if c["id"].startswith("CV-") and c["id"] != "CV-GL-mem128"]
+    launching = [c["id"] for c in allc if c["id"].startswith("CV-") and not c["id"].endswith(("-mem128", "-mem256"))]
     return dict(gate=f"B{n}", id=plan_id(n), cells=[c["id"] for c in allc], mandatory=True, depends_on=[], h_gate="H-04", est_basis="cells",
                 analog="step timeouts are hypotheses (no CONVERGENCE measurement exists; BREAKOUT's measured load and burst times informed them); admission uses the full timeouts",
                 desc=f"FOXFIRE CONVERGENCE window {n} ({cc.NAMES[n]}): {', '.join(launching)}. Diagnostic and unqualified; every launching step runs under the failure-tolerant guard, gate steps record verdicts.",
@@ -140,7 +141,7 @@ def build() -> tuple[dict[pathlib.Path, str], dict]:
         rec.update(order=n, window=n, gate=f"B{n}", feat="FOXFIRE-CONVERGENCE")
         win.update(index=n, gates=[f"B{n}"])
         assert win["cap_s"] - rec["admission_total_s"] - g1.RESERVE_S >= g1.START_MARGIN_MIN_S and win["cap_s"] <= g1.MAX_WINDOW_S, f"window {n}: admission/cap rule"
-        launching = [i for k, i in items if k == "cell" and i.startswith("CV-") and i != "CV-GL-mem128"]
+        launching = [i for k, i in items if k == "cell" and i.startswith("CV-") and not i.endswith(("-mem128", "-mem256"))]
         m["convergence"] = {"window": n, "launching_cells": launching, "gate_steps": [f"gate-{v}" for k, v in items if k == "gate"], "first_step": f"pre-w{n}"}
         manifests.append(m)
         plans[rec["experiment_id"]] = {"window": n, "run_root": rec["run_root"], "spec_path": rec["spec_path"], "spec_sha256": rec["spec_sha256"], "plan_sha256_precomputed": rec["plan_sha256_precomputed"],

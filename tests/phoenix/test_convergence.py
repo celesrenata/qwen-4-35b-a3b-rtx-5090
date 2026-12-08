@@ -50,8 +50,8 @@ def test_windows_respect_the_cap_and_each_has_its_own_gate_final():
 def test_128k_cells_depend_on_the_memory_gate_and_nothing_else_is_conditional():
     cells = cc.cells()
     cond = {i for i, c in cells.items() if c["workload"]["depends_on"]}
-    assert cond == {"CV-GL-128k-ba"}
-    assert all(cells[i]["workload"]["depends_on"] == ["CV-GL-mem128"] for i in cond)
+    assert cond == {"CV-GL-128k-ba", "CV-HW-ret-fp32-256k", "CV-HW-ret-fp8-256k"}
+    assert cells["CV-GL-128k-ba"]["workload"]["depends_on"] == ["CV-GL-mem128"] and cells["CV-HW-ret-fp8-256k"]["workload"]["depends_on"] == ["CV-HW-mem256"]
 
 
 def test_occupied_cells_ask_for_the_context_they_declare():
@@ -94,9 +94,29 @@ def test_output_consistency_flags_a_session_whose_text_depends_on_concurrency():
     assert c["0"]["distinct_texts"] == 1 and c["1"]["distinct_texts"] == 2
 
 
-def test_controls_line_is_parsed():
-    m = cv.CTL.findall("controls (windows 24): solo repeated differs 0, batch repeated differs 2, batch with reversed segment order differs 1, solo vs batch picks differ 3, solo vs batch max |dlogit| 1.5e-03")
-    assert m == [("24", "0", "2", "1", "3", "1.5e-03")]
+def test_upstream_check_summary_is_parsed():
+    m = cv.SUMMARY.findall("batch check: 210 windows compared, 41 differ, 0 not repeatable alone, 41 differ in the control pass: FAILED\n")
+    assert m == [("210", "41", "0", "41", "FAILED")]
+
+
+def test_retrieval_cells_are_matched_pairs_on_one_binary_and_256k_is_conditional():
+    cells = cc.cells()
+    for ctx in ("64k", "128k", "256k"):
+        a, b = cells[f"CV-HW-ret-fp32-{ctx}"], cells[f"CV-HW-ret-fp8-{ctx}"]
+        assert a["engine_key"] == b["engine_key"] == "HW"
+        fa, fb = list(a["workload"]["flags"]), list(b["workload"]["flags"])
+        assert "--indexer-fp8" in fb and fa == [f for f in fb if f != "--indexer-fp8"]
+        assert a["breakout"]["depths"] == [10, 50, 90] and "retrieval_probe.py" in " ".join(a["argv"])
+
+
+def test_retrieval_probe_places_one_needle_at_the_requested_depth():
+    import retrieval_probe as rp
+    for d in (10, 50, 90):
+        msgs, code, n = rp.build(65536, d, 1, 512)
+        text = msgs[0]["content"]
+        assert text.count(code) == 1 and text.count("vault passcode") == 2        # the needle and the question
+        frac = text.index(code) / len(text)
+        assert abs(frac - d / 100) < 0.05, (d, frac)
 
 
 def _pack(tmp, name, **kw):
@@ -125,14 +145,14 @@ def test_memgate_passes_only_with_six_sessions_and_free_memory(tmp_path):
     gates.mkdir()
     def verdict(free, done, ok=True):
         (gates / "CV-GL-spec-ba-64k-hi.verdict.json").write_text(json.dumps({"verdict": "recorded" if ok else "fail", "problems": [] if ok else ["x"], "measured": {"vram": {"min_free_mib": free}, "levels": {"4": {"completed": 8, "expected": 8}, "6": {"completed": done, "expected": 12}}}}))
-        cv.main(["memgate", "--run-root", str(tmp_path), "--plan-id", "p", "--cell", "CV-GL-spec-ba-64k-hi", "--min-free-mib", "2048", "--sessions", "6"])
+        cv.main(["memgate", "--run-root", str(tmp_path), "--plan-id", "p", "--gate-id", "CV-GL-mem128", "--cell", "CV-GL-spec-ba-64k-hi", "--min-free-mib", "2048", "--sessions", "6"])
         return json.loads((gates / "CV-GL-mem128.verdict.json").read_text())["verdict"]
     assert verdict(3000, 12) == "pass"
     assert verdict(1500, 12) == "not_promising"
     assert verdict(3000, 10) == "not_promising"
     assert verdict(3000, 12, ok=False) == "not_promising"
     (gates / "CV-GL-spec-ba-64k-hi.verdict.json").unlink()
-    cv.main(["memgate", "--run-root", str(tmp_path), "--plan-id", "p", "--cell", "CV-GL-spec-ba-64k-hi", "--min-free-mib", "2048", "--sessions", "6"])
+    cv.main(["memgate", "--run-root", str(tmp_path), "--plan-id", "p", "--gate-id", "CV-GL-mem128", "--cell", "CV-GL-spec-ba-64k-hi", "--min-free-mib", "2048", "--sessions", "6"])
     assert json.loads((gates / "CV-GL-mem128.verdict.json").read_text())["verdict"] == "not_promising"
 
 

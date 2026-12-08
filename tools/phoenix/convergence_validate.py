@@ -9,7 +9,7 @@ declared outputs, the generate / score / regress / parity checks) plus the kinds
   breakout-e2e     the expert reference harness's JSON (schema, arms, dumps); the float64 comparison is a CPU step after the window.
   breakout-gputest, breakout-hc8   exit codes and output of a GPU test program / of the pack comparison.
   convergence_validate.py gate|guard|precondition|summary|...      breakout_validate.py's
-  convergence_validate.py memgate --run-root R --plan-id P --cell C --min-free-mib N --sessions S      writes gates/CV-GL-mem128.verdict.json (`pass` or `not_promising`)
+  convergence_validate.py memgate --run-root R --plan-id P --gate-id G --cell C --min-free-mib N --sessions S      writes gates/G.verdict.json (`pass` or `not_promising`)
   convergence_validate.py outputs-compare --run-root R --a CELL --b CELL      per (level, burst, agent) whether the generated texts of two cells are identical (U7 against BATCH-A)
 A recorded measurement is never a pass or a qualification; a failed test, a numerical difference or a configuration that does not fit is a MEASUREMENT of its cell. Missing or malformed evidence fails."""
 from __future__ import annotations
@@ -36,7 +36,9 @@ OCCUPIED_MIN = 0.85
 PACKED_RE = re.compile(r"(seg|batch|window)", re.I)
 def _cells() -> dict:
     d = dict(cc.cells())
-    d["CV-GL-mem128"] = {"id": "CV-GL-mem128", "kind": "breakout-memgate", "workload": {"layer": "H1"}, "outputs": []}
+    for n, gates in cc.MEMGATES.items():
+        for layer, (gid, *_rest) in gates.items():
+            d[gid] = {"id": gid, "kind": "breakout-memgate", "workload": {"layer": layer}, "outputs": []}
     return d
 bv.CELLS = _cells()
 def med(xs):
@@ -257,11 +259,26 @@ def check_e2e(c: sv.Ctx, cell: dict, measured: dict, problems: list[str]) -> Non
     if miss:
         problems.append(f"output dumps missing: {miss[:3]}")
     measured["reading"] = "latency and arm availability only: the float64 comparison of every arm's dumped output (convergence_e2e_report.py) runs after the window on the Gremlins"
-CHECKS = {"breakout-occ": check_occ, "breakout-pool": check_pool, "breakout-spec": check_spec, "breakout-gputest": check_gputest, "breakout-hc8": check_hc8, "breakout-e2e": check_e2e}
+def check_retrieval(c: sv.Ctx, cell: dict, measured: dict, problems: list[str]) -> None:
+    bo = cell["breakout"]
+    d = read_json(c, "retrieval.json")
+    rows = d.get("rows") or []
+    measured.update(indexer=bo["indexer"], target_context=bo["target_context"], configured_context=bo["ctx"], depths=[r["depth_percent"] for r in rows],
+                    retrieved={str(r["depth_percent"]): r["retrieved"] for r in rows}, prompt_tokens={str(r["depth_percent"]): r["prompt_tokens"] for r in rows},
+                    completion_tokens={str(r["depth_percent"]): r["completion_tokens"] for r in rows}, ttft_s={str(r["depth_percent"]): r["ttft_s"] for r in rows},
+                    answers={str(r["depth_percent"]): r["text_head"][:80] for r in rows}, retrieved_count=sum(1 for r in rows if r["retrieved"]))
+    done = [r for r in rows if r["ok"]]
+    measured["levels"] = {"1": {"completed": len(done), "expected": 3}}
+    if len(rows) != 3 or len(done) != 3:
+        problems.append(f"{len(done)} of 3 depths completed a request (a prompt that does not fit or a failed request is incomplete evidence)")
+    if done and min(r["prompt_tokens"] for r in done) < 0.85 * (bo["target_context"] - 512):
+        problems.append("a prompt holds fewer than 85 % of the requested tokens: the context is configured, not occupied")
+    measured["reading"] = "retrieval is a measurement: a missed needle is a recorded result, never a harness failure; the FP32 and FP8 cells of one context and one engine binary are the matched pair"
+CHECKS = {"breakout-retrieval": check_retrieval, "breakout-occ": check_occ, "breakout-pool": check_pool, "breakout-spec": check_spec, "breakout-gputest": check_gputest, "breakout-hc8": check_hc8, "breakout-e2e": check_e2e}
 bv.CHECKS.update(CHECKS)
-# the parity check reads the controls line of the BAC engine in addition to the bitwise lines
+# the parity check of BK / BF engines: the upstream summary line (batch check: N windows compared, M differ, U not repeatable alone, C differ in the control pass: FAILED|PASSED)
 _PARITY = bv.CHECKS["breakout-parity"]
-CTL = re.compile(r"controls \(windows (\d+)\): solo repeated differs (\d+), batch repeated differs (\d+), batch with reversed segment order differs (\d+), solo vs batch picks differ (\d+), solo vs batch max \|dlogit\| ([\d.eE+-]+)")
+SUMMARY = re.compile(r"batch check: (\d+) windows compared, (\d+) differ, (\d+) not repeatable alone, (\d+) differ in the control pass: (FAILED|PASSED)")
 def check_parity(c: sv.Ctx, cell: dict, measured: dict, problems: list[str]) -> None:
     _PARITY(c, cell, measured, problems)
     doc = bv.read_runs(c, [])
@@ -269,30 +286,27 @@ def check_parity(c: sv.Ctx, cell: dict, measured: dict, problems: list[str]) -> 
         return
     r = doc["runs"][0]
     text = sv.read_text(c.hashed(c.path(r["stdout"]))) + "\n" + sv.read_text(c.hashed(c.path(r["stderr"])))
-    ms = CTL.findall(text)
-    differs = sum(1 for ln in text.splitlines() if "DIFFERS" in ln)
-    measured["bitwise_difference_lines"] = differs
+    ms = SUMMARY.findall(text)
     if not ms:
-        measured["controls"] = None
-        problems.append("the engine printed no `controls` line: the discriminating controls of patch 0052 did not run (BATCH-A-CHECK engine required)")
+        measured["summary"] = None
+        problems.append("the engine printed no upstream batch-check summary (`... not repeatable alone, ... differ in the control pass`): the cell needs a BK or BF engine")
         return
-    n, s_rep, b_rep, b_ord, picks, mx = ms[-1]
-    ctl = {"windows": int(n), "solo_repeat_differs": int(s_rep), "batch_repeat_differs": int(b_rep), "batch_reversed_order_differs": int(b_ord), "picks_differ": int(picks), "max_abs_dlogit": float(mx)}
-    measured["controls"] = ctl
-    if ctl["solo_repeat_differs"] or ctl["batch_repeat_differs"]:
-        reading = "a path does not repeat itself bitwise: the bitwise solo-versus-batch comparison cannot discriminate (nondeterminism or state carried between windows)"
-    elif differs and not ctl["picks_differ"] and ctl["batch_reversed_order_differs"] == 0:
-        reading = "both paths repeat bitwise, the batch does not depend on its segment order, picks agree: the solo and the batch path differ in arithmetic only (different kernels), not in what they choose"
-    elif ctl["batch_reversed_order_differs"]:
-        reading = "the batch result depends on the order of its segments: a batch-invariance defect candidate (the bitwise check discriminates this one)"
-    elif ctl["picks_differ"]:
-        reading = "solo and batch windows choose different tokens: a correctness difference to investigate"
+    n, d, u, ctl, verdict = ms[-1]
+    s_ = {"windows": int(n), "differ": int(d), "not_repeatable_alone": int(u), "differ_in_control_pass": int(ctl), "engine_verdict": verdict}
+    measured["summary"] = s_
+    if s_["not_repeatable_alone"]:
+        reading = "a window is not repeatable alone: the comparison with the batch cannot discriminate (state carried or nondeterminism), whatever `differ` says"
+    elif s_["differ_in_control_pass"]:
+        reading = "windows differ in the control pass only: a late commit or other state landing between runs (the PR #1838 lifecycle); compare the same cell on BK and BF"
+    elif s_["differ"]:
+        reading = "windows repeat alone and in the control pass but the batch differs from the solo window: a real batch-kernel difference of this path"
     else:
-        reading = "no bitwise difference and every control clean"
-    measured["controls_reading"] = reading
+        reading = "every window identical alone, in company and in the control pass"
+    measured["check_reading"] = reading
 bv.CHECKS["breakout-parity"] = check_parity
 # ---------------------------------------------------------------------------------------------------------------------------- commands
 def memgate(a) -> int:
+    gid = a.gate_id
     probs: list[str] = []
     basis: dict = {}
     try:
@@ -310,10 +324,10 @@ def memgate(a) -> int:
     except (OSError, ValueError, Evidence) as e:
         probs.append(f"{a.cell} has no readable verdict: {type(e).__name__}: {e}")
     verdict = "pass" if not probs else "not_promising"
-    out = {"schema": bv.SCHEMA, "cell": "CV-GL-mem128", "plan_id": a.plan_id, "run_root": str(a.run_root), "kind": "record", "verdict": verdict, "threshold": None, "problems": [] if verdict == "pass" else probs,
-           "measured": basis, "reading": "the 128K cells run only on `pass`: the 64K 6-session cell left the memory"}
+    out = {"schema": bv.SCHEMA, "cell": gid, "plan_id": a.plan_id, "run_root": str(a.run_root), "kind": "record", "verdict": verdict, "threshold": None, "problems": [] if verdict == "pass" else probs,
+           "measured": basis, "reading": f"the cells that require {gid} run only on `pass`: the named cell left the memory"}
     sv.write_verdict(a.run_root, out)
-    print(json.dumps({"cell": "CV-GL-mem128", "verdict": verdict, "basis": basis}, sort_keys=True))
+    print(json.dumps({"cell": gid, "verdict": verdict, "basis": basis}, sort_keys=True))
     return 0
 def outputs_compare(a) -> int:
     rows = {}
@@ -337,6 +351,7 @@ def main(argv=None) -> int:
         m = sub.add_parser("memgate")
         for f in ("run-root", "plan-id", "cell"):
             m.add_argument("--" + f, required=True)
+        m.add_argument("--gate-id", default="CV-GL-mem128")
         m.add_argument("--min-free-mib", type=int, required=True)
         m.add_argument("--sessions", type=int, required=True)
         o = sub.add_parser("outputs-compare")

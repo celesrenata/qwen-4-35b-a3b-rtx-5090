@@ -197,9 +197,16 @@ engineUp07R0dCpuTests = mk {
           cp "$f" $out/bin/qwen4exp_expert_e2e_bench
         '';
       });
-      # CONVERGENCE UP07-BATCH-A-CHECK (compile-only): series.up07-batch-a plus patch 0052 (controls of the --diag-batch-check path only). A distinct engine identity from BATCH-A.
-      upBatchACheckSeries = seriesPatches ./patches/basalt/series.up07-batch-a-check;
-      engineUp07BatchACheck = mk { src = upstreamSrc07; patches = upBatchACheckSeries; pname = "basalt-qwen4-up07-batch-a-check"; version = "0.7.0"; jobs = fastJobs; };
+      # CONVERGENCE UP07-BCK / UP07-BCF (compile-only test engines, mkCandidate = CUDA 13.5 120-real): series.up07-batch-a plus the upstream --diag-batch-check work. BCK = 0052 (upstream main 55a02423: fresh-start comparison),
+      # 0053 (PR #1838 control pass), 0054 (its CPU test); BCF = BCK + 0055 (PR #1838 2ffca39c: settle the pending commit before a prompt read zeroes the slot). Neither is a serving candidate: BATCH-A itself is not rebuilt.
+      upBckSeries = seriesPatches ./patches/basalt/series.up07-bck;
+      upBcfSeries = seriesPatches ./patches/basalt/series.up07-bcf;
+      engineUp07Bck = mkCandidate { src = upstreamSrc07; patches = upBckSeries; pname = "basalt-qwen4-up07-bck"; version = "0.7.0"; };
+      engineUp07Bcf = mkCandidate { src = upstreamSrc07; patches = upBcfSeries; pname = "basalt-qwen4-up07-bcf"; version = "0.7.0"; };
+      engineUp07BcfCpuTests = mkCandidate {
+        src = upstreamSrc07; patches = upBcfSeries; withTests = true; pname = "basalt-qwen4-up07-bcf-cpu-tests"; version = "0.7.0";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -257,7 +264,9 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-hawkeye2-cpu-tests = engineUp07Hawkeye2CpuTests;
         basalt-up07-hawkeye2-gpu-tests = engineUp07Hawkeye2GpuTests;
         basalt-up07-e2e = engineUp07E2e;
-        basalt-up07-batch-a-check = engineUp07BatchACheck;
+        basalt-up07-bck = engineUp07Bck;
+        basalt-up07-bcf = engineUp07Bcf;
+        basalt-up07-bcf-cpu-tests = engineUp07BcfCpuTests;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
           pname = "fp4-microbench"; version = "1";

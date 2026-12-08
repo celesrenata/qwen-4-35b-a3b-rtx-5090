@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """CPU stand-ins for the CONVERGENCE certification (never used on the host, never evidence). Wraps stub_breakout.py (itself a wrapper of the FLIGHTCHECK stub engine, both unchanged):
-  --diag-batch-check          prints the engine's per-round lines (DIFFERS, as BREAKOUT's real engine did) and the `controls` line of patch 0052, from stub-config `cv_controls`
+  --diag-batch-check          prints the upstream summary line (windows compared, differ, not repeatable alone, differ in the control pass), from stub-config `cv_check`
   --mtp-window, --expert-cache  accepted (value flags); `--dump-routing` with `--expert-cache 0` writes a non-empty file, otherwise an empty one (the real engine's behaviour, engine_local.cpp drive_pool)
 and two programs the sandbox engine trees carry next to bin/basalt:
   qwen4exp_expert_e2e_bench   writes a schema-valid foxfire.expert_e2e.v1 result (arms 1 to 3, every case of the routing file) and small dump files
@@ -13,7 +13,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import stub_breakout  # noqa: E402
-CONTROLS = {"windows": 8, "solo_repeat": 0, "batch_repeat": 0, "batch_order": 0, "picks": 0, "max_abs": 0.000123}
+CHECK = {"windows": 24, "differ": 0, "unstable": 0, "control": 0}
 def cfg_of(engine: str) -> dict:
     return json.loads((pathlib.Path(engine).parent.parent / "stub-config.json").read_text())
 def bench(argv):
@@ -55,15 +55,11 @@ def main(argv):
     cfg = cfg_of(argv[0])
     if "--diag-batch-check" in argv:
         n = argv[argv.index("--max-running") + 1] if "--max-running" in argv else "2"
-        for r in range(3):
-            print(f"round {r}, session x rows: 0x1(DIFFERS) 1x2(DIFFERS): DIFFERS")
-        c = dict(CONTROLS, **cfg.get("cv_controls", {}))
-        if not cfg.get("cv_no_controls"):
-          print(f"controls (windows {c['windows']}): solo repeated differs {c['solo_repeat']}, batch repeated differs {c['batch_repeat']}, batch with reversed segment order differs {c['batch_order']}, "
-                f"solo vs batch picks differ {c['picks']}, solo vs batch max |dlogit| {c['max_abs']:.6f}")
-        print(f"batch check: 24 windows compared, 24 differ: FAILED ({n} sessions, STUB)")
+        c = dict(CHECK, **cfg.get("cv_check", {}))
+        if not cfg.get("cv_no_summary"):
+            print(f"batch check: {c['windows']} windows compared, {c['differ']} differ, {c['unstable']} not repeatable alone, {c['control']} differ in the control pass: {'FAILED' if c['differ'] or c['unstable'] or c['control'] else 'PASSED'} ({n} sessions, STUB)")
         sys.stdout.flush()
-        return 1
+        return 1 if (c["differ"] or c["unstable"] or c["control"]) else 0
     rest = list(argv)
     routing = None
     if "--expert-cache" in rest:                       # value flag the stub engine does not know
