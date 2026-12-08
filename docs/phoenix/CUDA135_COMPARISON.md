@@ -17,7 +17,7 @@ Caveat: the window stopped at gate-E (see Run status), so the memory line is "no
 
 - Cap 2,900 s, actual 330 s. Inkling was stopped and restored, **VERIFIED** (13/13 checks).
 - 17 experiment cells ran, all exit 0. gate-E hit its frozen 10 s timeout (rc -9) parsing the nsys sqlite traces, the same defect as BREAKOUT W1 gate-B. The controller stopped, so CX-MEM-33/35, gate-D, CX-compare and gate-final did not run.
-- **Open generator defect:** gate-E was killed by the same frozen 10 s gate-timeout defect that stopped BREAKOUT W1's gate-B. The fix exists on branch `phoenix-w2-hawkeye2` (02148d3) but never reached `phoenix`. Until it is merged, generators on `phoenix` still emit the 10 s timeout. The memory comparison stays NOT EVALUATED, and the decision rests on the other rule lines.
+- **Generator defect (fixed for new plans):** gate-E was killed by the same frozen 10 s gate-timeout defect that stopped BREAKOUT W1's gate-B. `tools/phoenix/gate_timeouts.py` now holds the canonical policy (180 s for a gate that follows nsys evidence, 45 s otherwise, 30 s for gate-final; the values of CONVERGENCE's `breakout_cells.GATE_NSYS_S, GATE_S, SMALL_S` from `phoenix-w2-hawkeye2`), and `tests/phoenix/test_gate_timeouts.py` fails on any non-historical frozen plan with an under-sized gate. The 10 s plans already frozen and executed stay as they are (`HISTORICAL_FROZEN`).
 - gate-E and CX-compare were re-run offline on esnixi (CPU only, scratch copy, same validator, about 16 s). Results are in `results/phoenix/cuda135-comparison/offline/`. The run root is unchanged.
 
 ## Measurements (13.3 → 13.5)
@@ -79,5 +79,5 @@ esnixi runs NVIDIA open kernel module 620.85.02. Its libcuda reports `cuDriverGe
 
 ## Open items
 
-- gate-E's frozen 10 s timeout must be raised in any future plan that parses nsys sqlite (also affects BREAKOUT W1 gate-B).
+- gate-E's frozen 10 s timeout is historical; any future plan that parses nsys sqlite gets 180 s from `gate_timeouts.py` (also BREAKOUT W1 gate-B).
 - Optional: a short second window for the 128K memory cells. Not needed for the default switch unless 13.5 shows a 128K regression in a later candidate's normal memory cell.
