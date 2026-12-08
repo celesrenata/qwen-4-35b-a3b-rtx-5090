@@ -61,7 +61,7 @@ def _chunk_wrap(c: dict) -> dict:
     bc._requires(c, ["CX-chunk"])                          # the guard skips the cell when CX-chunk did not record a verdict
     c["workload"]["chunk_source"] = "CX-chunk (BREAKOUT BO-PF-32K result at window time)"
     return c
-def dx_cell(cid: str, layer: str, *, engine: str, ppl_t: int, purpose: str, decisive: str, worst: int = 180) -> dict:
+def dx_cell(cid: str, layer: str, *, engine: str, ppl_t: int, purpose: str, decisive: str, worst: int = 90) -> dict:
     """bc.dx_cell for an engine key: teacher-forced scores of the S1-09 forced stream, chunk 1024, no drafting (the supported --serve scorer), width ppl_t."""
     fl = F0 + ["--spec", "0", "--prefill", "1024", "--kv", "fp16", "--max-new", "64"]
     tsv = f"{sc.cell_dir(cid)}/score.tsv"
@@ -97,28 +97,28 @@ def build() -> dict[str, dict]:
     # ---- B. native decode and MTP speculation, ABBA, variants in one cell (engine load per run dominates the cost): dec = no drafting, mtp = --spec 2 as production
     DEC = F0 + NODRAFT + ["--prefill", "1024", "--kv", "nvfp4"]
     for key, rep in ABBA:
-        add(_cell_engine(bc.gen_cell(f"CX-DM-{TAG[key]}-{rep}", "B", engine=key, ids=coding8k, flags=DEC, max_new=256, runs=2, variants=["mtp:set:--mtp-max-t=4;set:--spec=2"], worst=360,
+        add(_cell_engine(bc.gen_cell(f"CX-DM-{TAG[key]}-{rep}", "B", engine=key, ids=coding8k, flags=DEC, max_new=256, runs=2, variants=["mtp:set:--mtp-max-t=4;set:--spec=2"], worst=150,
                                      purpose=f"native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, {'CUDA 13.3' if key == 'U7' else 'CUDA 13.5'}, ABBA position {rep}",
                                      decisive="decode tok/s and generated ids of 13.5 against 13.3, with and without speculation"), key))
     # ---- C. large-chunk prefill at the chunk BREAKOUT measured best, cold unique 32K prompt, ABBA
     PF = F0 + NODRAFT + ["--prefill", CHUNK_DEFAULT, "--kv", "nvfp4"]
     for key, rep in ABBA:
-        add(_chunk_wrap(_cell_engine(bc.gen_cell(f"CX-PF-{TAG[key]}-{rep}", "C", engine=key, ids=PF32K, flags=PF, max_new=16, runs=2, worst=240,
+        add(_chunk_wrap(_cell_engine(bc.gen_cell(f"CX-PF-{TAG[key]}-{rep}", "C", engine=key, ids=PF32K, flags=PF, max_new=16, runs=2, worst=120,
                                                  purpose=f"cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, {'CUDA 13.3' if key == 'U7' else 'CUDA 13.5'}, ABBA position {rep}",
                                                  decisive="prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk"), key)))
     # ---- D. memory: allocation reports at three allocated contexts (fixed allocations and per-position slopes), min free VRAM from the whole-cell sampler
     MS = F0 + ["--spec", "2", "--prefill", "1024", "--kv", "nvfp4"]
     for key in ("U7", "C5"):
         add(_cell_engine(bc.gen_cell(f"CX-MEM-{TAG[key]}", "D", engine=key, ids=gs, flags=MS, max_new=2, max_context=8192,
-                                     variants=[f"x{int(x) // 1024}k:set:--max-context={x}" for x in ("32768", "131072")], worst=300,
+                                     variants=[f"x{int(x) // 1024}k:set:--max-context={x}" for x in ("32768", "131072")], worst=120,
                                      purpose=f"allocation report at 8K/32K/128K allocated context, NVFP4, MTP loaded, {'CUDA 13.3' if key == 'U7' else 'CUDA 13.5'}",
                                      decisive="do the fixed allocations (weights residency, workspaces, KV bytes per position) and the minimum free VRAM differ between toolchains?"), key))
     # ---- E. node-level traces of the PDL-affected kernel families: MTP decode (graph nodes: gr_down_staged*, hc_fused, dm_*) and the large-chunk prefill
     for key in ("U7", "C5"):
-        add(_cell_engine(bc.gen_cell(f"CX-NSYS-DEC-{TAG[key]}", "E", engine=key, ids=coding8k, flags=MS, max_new=128, nsys_out="trace", worst=240,
+        add(_cell_engine(bc.gen_cell(f"CX-NSYS-DEC-{TAG[key]}", "E", engine=key, ids=coding8k, flags=MS, max_new=128, nsys_out="trace", worst=90,
                                      purpose=f"node-level Nsight Systems trace of 8K MTP decode (128 new tokens), {'CUDA 13.3' if key == 'U7' else 'CUDA 13.5'}",
                                      decisive="summed kernel time per family (gr_down_staged*, hc_fused, dm_gu, dm_peer, native_down_sub8, q80p_rows) and the kernel inventory, 13.5 against 13.3"), key))
-        add(_chunk_wrap(_cell_engine(bc.gen_cell(f"CX-NSYS-PF-{TAG[key]}", "E", engine=key, ids=PF32K, flags=PF, max_new=1, nsys_out="trace", worst=240,
+        add(_chunk_wrap(_cell_engine(bc.gen_cell(f"CX-NSYS-PF-{TAG[key]}", "E", engine=key, ids=PF32K, flags=PF, max_new=1, nsys_out="trace", worst=120,
                                                  purpose=f"node-level trace of the 32K prefill at the BREAKOUT chunk, {'CUDA 13.3' if key == 'U7' else 'CUDA 13.5'}",
                                                  decisive="which prefill kernel families run and where the toolchains differ in time"), key)))
     return c
