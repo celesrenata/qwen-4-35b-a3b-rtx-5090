@@ -136,3 +136,20 @@ Sum of the first two (FP8 indexer, DFlash 2 in place of MTP) is 1,665.9 MiB, aga
 Revised slope derivation, reproduced by `tools/phoenix/memory_slopes.py` (tested in `tests/phoenix/test_gen_stage1_plan.py`): per-position bytes main 7,310 + draft 705 = 8,015 [M]; 8,004 at the baseline after page tables [C]. Required bytes for D positions over S sessions: `fixed[U] + (S - 1) x 66,198,272 + D x 8,004 + batch windows 360 MiB [E] + granule bound 120 MiB [E]`. The fixed part, pool granularity and the batch-window allocation are unknowns to measure, not assumptions. At six x 256K (D = 1,572,864) the required total is 12,801.7 MiB against 10,046 MiB free: **deficit 2.34 to 2.69 GiB** (2,391.6 to 2,755.7 MiB across the two methods) [C, E]. An FP8 pooled indexer saves 950 B per position, 1,425.0 MiB at that demand, which alone does not close it. After the window, replace each [U] with its measured value and rerun the script.
 
 Sibling documents: `GRIDLOCK_SOURCE_ANALYSIS.md` (why NVFP4 takes turns at the baseline), `NVFP4_BATCHING_PR_COMPARISON.md`, `DFLASH2_UPSTREAM_ANALYSIS.md`, `PHOENIX_QUALIFICATION_PLAN.md`, and the pre-existing `../KV_ALLOCATION_MODEL.md`, `../KV_SIX_AGENT_POOL.md`, `../VRAM_BUDGET.md`, `../HAWKEYE_ALLOCATION.md`.
+
+## 9. Stage 1 measured inputs (RTX 5090, esnixi, engine `8ca94396`)
+Source: `STAGE1_RESULTS.md`, Memory section, cells M-01 to M-11 and the engine logs of the same runs. Sections 1 to 8 above are left as written (the pre-Stage-1 prediction). `tools/phoenix/memory_slopes.py --measured` recomputes with the rows below; `STAGE1_MEASURED` holds the numbers.
+| input | model (sections 1 to 8) | measured | tag | note |
+|---|---|---|---|---|
+| Fixed state per extra session | 66,198,272 B | 66,186,752 B | [M] | engine `load: kv slot` lines, slots 1 to 63; 11,520 B lower |
+| Main K/V slope, `--kv fp16` | not modelled (NVFP4 only) | 22,020 B/position, fixed 73,591,296 B | [M] | exact two-point fit, 1,024 and 32,768 cells; equals 10 x 2,048 + 1,280 + 256 + 4, so the page-table byte is absent at the baseline |
+| MTP draft K/V slope, `--kv fp16` | not modelled | 2,176 B/position, fixed 3,488 B | [M] | exact at 1,024, 8,192 and 32,768 cells; the fixed part is 64 B below the model's 3,552 |
+| MTP draft K/V, `--kv nvfp4` | 705 B/position + 3,552 B (pin), 704 at the baseline | 5,770,720 B at 8,192 cells | [M] | equals the model's fixed 3,552 + 8,192 x 704 exactly; one point only, the fixed part is assumed |
+| Main K/V slope, `--kv nvfp4` | 7,300 B/position at the baseline [C] | not measured | [U] | M-06 ran with `--kv fp16`, so the NVFP4 two-point allocation was not taken |
+| Free VRAM at zero context | 10,046 MiB | 11,066 MiB whole-device minimum free (S1-01, MTP, 10,240 experts resident, 1,024 cells); 10,042 MiB after the 1,024 MiB reserve | [M] | the 10,042 assumes the model's 10,046 is net of the reserve; baseline used 996 MiB |
+| Verify window | 96 MiB | 97.8 to 98.1 MiB (window up to 4 tokens); 148.2 MiB (16 tokens); 1,155.1 MiB (256 tokens, 64-slot serve) | [M] | engine `verify: window` lines |
+| Prompt-chunk buffers in serve | batch rows 336 MiB, slot windows 24 MiB | 0.34 GiB "of its own, lends no cache slot" | [M] | engine rounds to 0.01 GiB; slot windows not separated |
+| DFlash2 BF16 weights | 753.7 MiB | 790,757,456 B (754.1 MiB) device, section 790,326,352 B | [M] | engine `dflash2: weights` line |
+| Pool granularity, drafter range count | [U] | not measured | [U] | M-07 repeated the 32K allocation, it did not take a second position |
+
+Effect (`compute_measured`): free after reserve 10,042 MiB (4 MiB below the model), pool after the row D fixed terms 1,211,338 positions (516 fewer than 1,211,854), six x 256K deficit 2,759.6 MiB (model 2,755.7). The conclusion of section 5 is unchanged: six full 256K contexts do not fit. The engine's own elastic-KV estimate with the whole expert cache displaced (`serve: elastic KV: about N cells fit`) is 524,288 cells for 64 x 8,192 and 1,006,080 cells for 64 x 32,768 (fp16 KV, MTP). It is an engine estimate, not an allocation test, and it counts expert-cache slots as reclaimable.

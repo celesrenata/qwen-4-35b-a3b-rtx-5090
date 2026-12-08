@@ -60,11 +60,46 @@ def compute() -> dict:
     }
 
 
+# PHOENIX Stage 1 measurements on the RTX 5090 (esnixi), engine 8ca94396 (UP07-R0D 0.7.0). Evidence: docs/phoenix/STAGE1_RESULTS.md.
+# Only values that map directly onto a model input are listed. Nothing here replaces the [M] inputs above, which `compute()` keeps
+# so the pre-Stage-1 arithmetic stays reproducible; `compute_measured()` recomputes the rows that a Stage 1 number can change.
+STAGE1_MEASURED = {
+    "extra_session_fixed_bytes": 66_186_752,     # engine `load: kv slot` lines, slots 1..63, 64-slot serve, every pack and KV type run
+    "main_fixed_bytes_fp16": 73_591_296,         # M-01/M-06 kv_alloc main_bytes at 1,024 and 32,768 cells (fp16), exact two-point fit
+    "main_slope_bytes_fp16": 22_020,             # same fit: 10 x 2,048 + 1,280 indexer + 256 rope + 4 scores, no page-table byte
+    "draft_fixed_bytes_fp16": 3_488,             # fp16 fit; 64 B below the model's 3,552 (the NVFP4 point below fits 3,552 exactly)
+    "draft_slope_bytes_fp16": 2_176,             # fp16 fit (1,024, 8,192 and 32,768 cells all exact)
+    "draft_bytes_nvfp4_at_8192": 5_770_720,      # P-02 `load: kv draft`; with the model's fixed 3,552 B this is exactly 704 B/position (model baseline 704)
+    "min_free_mib_zero_context": 11_066,         # S1-01 whole-device minimum free, MTP loaded, 10,240 experts resident, 1,024 ctx
+    "reserve_mib": 1_024,
+}
+def compute_measured() -> dict:
+    m = STAGE1_MEASURED
+    free_mib = m["min_free_mib_zero_context"] - m["reserve_mib"]   # 10,042; assumes the model's 10,046 MiB is net of the reserve
+    free_b = free_mib * MIB
+    slope_baseline = MAIN_SLOPE + DRAFT_SLOPE - PAGE_TABLE_REMOVED
+    fixed5 = 5 * m["extra_session_fixed_bytes"]
+    batch = BATCH_WINDOWS_MIB * MIB
+    granule = GRANULE_BOUND_MIB * MIB
+    required = DEMAND * slope_baseline + fixed5 + batch + granule
+    return {
+        "free_after_reserve_mib": free_mib,
+        "free_delta_vs_model_mib": free_mib - FREE_MIB,
+        "extra_session_fixed_delta_bytes": m["extra_session_fixed_bytes"] - EXTRA_SESSION_FIXED,
+        "pool_positions_single_session": free_b // slope_baseline,
+        "pool_positions_after_row_D_fixed_terms": int((free_b - fixed5 - batch - granule) // slope_baseline),
+        "cumulative_required_mib_row_D": round(required / MIB, 1),
+        "deficit_mib_row_D": round((required - free_b) / MIB, 1),
+        "kv_fp16_per_position_bytes": {"main": m["main_slope_bytes_fp16"], "draft": m["draft_slope_bytes_fp16"]},
+        "still_unmeasured": ["NVFP4 main slope (two-point NVFP4 allocation not run: M-06 ran with --kv fp16)", "pool granularity", "batch-window rows and slot windows in MiB",
+                             "128K and 256K contexts (S1-17-128K and S1-17-256K did not run)"],
+    }
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--measured", action="store_true", help="recompute with the Stage 1 measured inputs")
     a = ap.parse_args(argv)
-    r = compute()
+    r = compute_measured() if a.measured else compute()
     print(json.dumps(r, indent=1, sort_keys=True) if a.json else json.dumps(r, sort_keys=True))
     return 0
 
