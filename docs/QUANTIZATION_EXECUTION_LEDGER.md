@@ -9704,3 +9704,191 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-07T14:48:44Z"
 }
 ```
+
+## Entry 2026-12-08T04:45:19Z (run)
+
+```json
+{
+  "command": "FOXFIRE BREAKOUT W1 (gpu:foxfire-breakout-w1-v1) executed on esnixi; local CPU record of pulled evidence (host ledger is the authorization authority and was not touched)",
+  "duration_s": 426.8,
+  "inputs": {
+    "authorization_id": "2f1a11a99b244ccaa489c19c7d1bba53",
+    "authorization_text": "execute-directive.md (sha256 58ad58be05aef710f356b00db93a90cd3891f469f695996503698416b4778d89)",
+    "campaign_result_sha256": "92f34db6bd868aeb225ab2bcf856763bed1d0c6d6342e00b7ff66b1b565897f0",
+    "engine_u7_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+    "manifest_sha256": "cec5ae1e7c39b83fe9abde3b30c53e32aa46f56a103efbda9200d1ae700e3773",
+    "plan_sha256": "f01b059ea22d6432fe53f4ebb4a32ee941fdc6f28b827a279bbcfad45aeac87c"
+  },
+  "kind": "run",
+  "outcome": "failed",
+  "outputs": {
+    "actual_outage_s": 436,
+    "ceiling_s": 5800,
+    "plan_status": "failed at gate-B (frozen 10 s timeout, needs 42.5 s); all experiment cells rc 0; BO-PF-128K not run in W1",
+    "qualification": "UNQUALIFIED",
+    "restoration_verdict": "VERIFIED (13 of 13)",
+    "results_doc": {
+      "path": "docs/phoenix/BREAKOUT_RESULTS.md",
+      "sha256": "25b9c5908f3df27b6642e02eb53de761f0282014d2b32b2b67dd2a8ca959f590"
+    }
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "424cb72",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T04:45:19Z"
+}
+```
+
+## Entry 2026-12-08T04:45:19Z (run)
+
+```json
+{
+  "command": "UP07-HAWKEYE2 engine build (CPU) from series.up07-hawkeye2; CPU tests 117/117; esnixi import",
+  "duration_s": 0.0,
+  "inputs": {
+    "finding": "0040 already carries the four follow-up commits; 0041 adds docs only",
+    "patch_0040_sha256": "02107a85d3d9394ca3731df5eadbeb5823ef3161c55bac6c75119eb5c3cd3ffa",
+    "pr_1739_head": "7a3cd03d5f808405e2a478617f3e6c776e3898dc"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "bin_basalt_sha256": "dda21214b154f6be8a1aaaddd9536341ba06d29f0cdfba7760be5bef06b546ae",
+    "drv": "/nix/store/8z24k3qy3n03kn5k3q4dgaxabc3j33i2-basalt-qwen4-up07-hawkeye2-0.7.0.drv",
+    "gc_roots": "gremlin-1:/home/celes/gcroots-hawkeye2/",
+    "gpu_labelled_tests_run": false,
+    "narhash": "sha256-YkauWz5DafNEZMv+vH8crx85zahz9oae8R7iJlq454w=",
+    "out": "/nix/store/f684c4asqqcb8cfsmi0j92xniqwz81i6-basalt-qwen4-up07-hawkeye2-0.7.0",
+    "results_doc": {
+      "path": "docs/phoenix/BREAKOUT_RESULTS.md",
+      "sha256": "25b9c5908f3df27b6642e02eb53de761f0282014d2b32b2b67dd2a8ca959f590"
+    }
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "424cb72",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T04:45:19Z"
+}
+```
+
+## Entry 2026-12-08T04:45:19Z (run)
+
+```json
+{
+  "command": "FOXFIRE BREAKOUT W2 (foxfire-breakout-w2-v1, HAWKEYE2) executed on esnixi; local CPU record of pulled evidence (host ledger not touched)",
+  "duration_s": 443.36,
+  "inputs": {
+    "authorization_id": "29e9fff98f8a4cf3bcff4e21dd7f7338",
+    "authorization_text": "execute-directive.md (sha256 58ad58be05aef710f356b00db93a90cd3891f469f695996503698416b4778d89)",
+    "campaign_result_sha256": "ae0d8b9373e9f7ccfe13c775cec2ad9c6f2b63fcd97dc91c9c03480af12e7b93",
+    "engine_ba_sha256": "12e78e2b2dca11b6836c6b6623108d2f4259708b1db0f7953180666f3b15650b",
+    "engine_hw_sha256": "dda21214b154f6be8a1aaaddd9536341ba06d29f0cdfba7760be5bef06b546ae",
+    "manifest_sha256": "7e8b3bc71a7b73fbf8ccab6890bb72e5e8131776d4a959be523cc803e7d9422d",
+    "plan_sha256": "23680a659ac8c19a370618fac51915cee2940c2f738c9986808c4ad5922ca797",
+    "summary_sha256": "298979d62cbd16c6ed3598e31a714d7c02f27dbc897b8c162c3403552a10b993",
+    "tree_archive_sha256": "1160b6caa91b9926965b3e00e89e95a7f58966a872a81b3eae31da4abfb0a64f"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "actual_outage_s": 452,
+    "ceiling_s": 6000,
+    "combined_ceiling_s": 11800,
+    "combined_outage_s": 888,
+    "failed_cells": [
+      "BO-GL-parity-ba-n2",
+      "BO-GL-parity-u7-fp16-n2"
+    ],
+    "plan_status": "failed only at gate-final (exit 1 on cell fail)",
+    "qualification": "UNQUALIFIED",
+    "restoration_verdict": "VERIFIED (13 of 13)",
+    "results_doc": {
+      "path": "docs/phoenix/BREAKOUT_RESULTS.md",
+      "sha256": "25b9c5908f3df27b6642e02eb53de761f0282014d2b32b2b67dd2a8ca959f590"
+    }
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "424cb72",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T04:45:19Z"
+}
+```
+
+## Entry 2026-12-08T04:45:19Z (run)
+
+```json
+{
+  "command": "MTP1207 section replacement tool and candidate pack (CPU only, no engine load)",
+  "duration_s": 0.0,
+  "inputs": {
+    "base_pack_r0_sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa",
+    "changed_tensors": 31,
+    "tool": "tools/mtp1207/section_replace.py"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "ab_measured": false,
+    "bytes": 44442524060,
+    "loaded_in_engine": false,
+    "new_pack": "work/packs/r0-mtp1207/qwen4-radixark-nvfp4-text.r0-mtp1207.basalt",
+    "new_pack_sha256": "fa593c1366296a09ea2da6ed4e88204ce690db321bc402bf13c95dd6327ed34f",
+    "r0_unchanged": true,
+    "results_doc": {
+      "path": "docs/phoenix/BREAKOUT_RESULTS.md",
+      "sha256": "25b9c5908f3df27b6642e02eb53de761f0282014d2b32b2b67dd2a8ca959f590"
+    }
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "424cb72",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T04:45:19Z"
+}
+```
+
+## Entry 2026-12-08T04:45:19Z (run)
+
+```json
+{
+  "command": "BREAKOUT_RESULTS.md written (directive section 9) from W1, W2, HAWKEYE2 and MTP1207 evidence; CPU only, local analysis on the Mac, no GPU action",
+  "duration_s": 0.0,
+  "inputs": {
+    "hawkeye2_record_sha256": "944496b5e7ad712d1f0b74d0e1cdcd712b8688b85c8ed996327485ac7b3b6db7",
+    "local_vs_host_verdict_hashes": "W1 11 of 11 and W2 18 of 18 identical",
+    "mtp1207_status_sha256": "0b94ccb67a9c14f1762e75c9771a116aac0d61f759c13ab421975bd984f46825",
+    "w1_result_sha256": "0377865fc44ee10b8e9933be0fadb561ce2d4462963b084e11e2706bef79ee3c"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "corrections": [
+      "pooled probe ran in generate mode where --max-running is off",
+      "HAWKEYE2 is not a behavioural fix",
+      "GRIDLOCK context is configured not occupied"
+    ],
+    "results_doc": {
+      "path": "docs/phoenix/BREAKOUT_RESULTS.md",
+      "sha256": "25b9c5908f3df27b6642e02eb53de761f0282014d2b32b2b67dd2a8ca959f590"
+    }
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "424cb72",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T04:45:19Z"
+}
+```
