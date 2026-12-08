@@ -3,6 +3,7 @@ The suite runs the A3, C, E-A and D1-A graphs in full and the B1 graph in the pa
 because its burst trains and capture windows are the plan's real durations; it is certified by `python tests/wildfire/flightcheck/certify.py` and recorded in results/wildfire/wildfire2/flightcheck/certification.json, whose binding
 to the frozen identities is tested here). A plan whose recorded certification is missing, failed or for another spec is not freezable."""
 import json
+import os
 import pathlib
 import sys
 
@@ -97,17 +98,48 @@ def test_d1a_whole_graph_runs_only_after_a_real_c_proceed(sb_for):
 
 
 B1_PART = ["wf2b-b1-off-s0-l1-upgl", "wf2b-b1-graph-s0-l2-upgl", "wf2b-b1-node-s0-l2-upgl", "wf2b-b1-enum-s0-l2-upgl"]
-
-
-def test_b1_lifecycle_part_of_the_graph_finishes_and_each_cell_owns_its_server(sb_for):
-    rec = ce.positive(sb_for("B1"), "B1", B1_PART)
+# Where the 138 s went (profile, one gremlin or the Mac): per profiled cell 52 to 54 s = 1.5 s server start + 10 synchronized bursts x (3.1 s synthetic decode at the stub's tok_s
+# + 2.1 s fixed gap in agent_load.run_bursts) + 0.6 s clean stop; the nsys stub's 32 s delay + 10 s capture run in parallel with the bursts, so they set the minimum length of the cell, not extra time.
+# Every one of those seconds is a synthetic wait (a stub time.sleep per token, the harness gap, the shim's capture timer), none is a poll that waits for a state.
+# The default test therefore runs the same real processes (controller, harness, owned process group, supervisor/child engine stub, nsys shim, lifecycle state machine and its independent check)
+# on a compressed synthetic clock: the stub decodes B1_FAST_SPEEDUP times faster, the burst train is B1_FAST_REPEATS bursts and the capture window is placed over the same decode
+# fraction (delay/duration scaled in the plan argv of the run only; the frozen plan, its sha and the recorded certification are not touched). All lifecycle assertions are unchanged
+# and the profiler_lifecycle gates (warm request before capture start, duty >= 0.30, coverage >= 0.80 at the nominal level, server alive past capture end) are still evaluated on the evidence.
+# The plan's real durations (10 bursts, 32 s delay, 10 s capture) stay covered by the opt-in run: FOXFIRE_B1_REAL_TIME=1 (marked slow), and by certify.py (the full 22-step graph).
+B1_FAST_SPEEDUP = 3.1
+B1_FAST_REPEATS = "4"
+B1_FAST_CAPTURE = {"--capture-delay": 4.0, "--capture-duration": 5.0, "--delay": 4, "--duration": 5}
+@pytest.fixture
+def b1_fast_clock(monkeypatch):
+    real = ce.pr._subst                                                  # certify.py imports plan_runner under its own module name: patch the copy it calls
+    def subst(sb, spec, steps):
+        spec = real(sb, spec, steps)
+        for c in spec["commands"]:
+            a = c["argv"]
+            for i, t in enumerate(a):
+                if t == "--repeats" and "--burst" in a:
+                    a[i + 1] = B1_FAST_REPEATS
+                elif t in ("--capture-delay", "--capture-duration"):
+                    a[i + 1] = str(B1_FAST_CAPTURE[t])
+                elif isinstance(t, str) and t.startswith(("--delay=", "--duration=")):
+                    a[i] = f"{t.split('=')[0]}={B1_FAST_CAPTURE[t.split('=')[0]]}"
+        return spec
+    monkeypatch.setattr(ce.pr, "_subst", subst)
+def _b1_lifecycle(sb_for, **extra):
+    rec = ce.positive(sb_for("B1", **extra), "B1", B1_PART)
     assert rec["all_steps_zero"] and rec["status"] == "evidence_complete" and rec["release"]["ok"] and rec["processes_left"] == []
     a = ce.b1_analysis(rec["_rr"], B1_PART[:3])
     assert a["ok"] and a["distinct_cell_identities"] == 3
     en = json.loads(rec["_rr"].path("wf2b-b1-enum-s0-l2-upgl", "families.json").read_text())
     assert en["node_level"] is True and en["kernels_total"] > 0
-
-
+    return rec
+def test_b1_lifecycle_part_of_the_graph_finishes_and_each_cell_owns_its_server(sb_for, b1_fast_clock):
+    rec = _b1_lifecycle(sb_for, tok_s=ce.STUB["B1"]["tok_s"] * B1_FAST_SPEEDUP)
+    assert rec["_rr"].plan["release"]["ok"] is True
+@pytest.mark.slow
+@pytest.mark.skipif(not os.environ.get("FOXFIRE_B1_REAL_TIME"), reason="opt-in: the plan's real 10-burst, 32 s delay, 10 s capture timing (about 140 s); set FOXFIRE_B1_REAL_TIME=1")
+def test_b1_lifecycle_part_of_the_graph_in_the_plans_real_time(sb_for):
+    _b1_lifecycle(sb_for)
 @pytest.mark.parametrize("gate,step,key", [("A3", "wf2a-g-up-nvfp48k-l1_2", "UP"), ("B1", "wf2b-b1-off-s0-l1-upgl", "UPGL")])
 def test_a_stale_server_of_another_identity_is_refused_and_receives_no_request(tmp_path, gate, step, key):
     n = ce.stale_server_negative(tmp_path, gate, step, key)
