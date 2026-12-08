@@ -9,6 +9,9 @@ NAME=$1; CAP=${2:-2400}; shift 2
 S=/var/lib/foxfire/r0mkv; mkdir -p $S/$NAME; L=$S/$NAME/session.log; R=$S/restore_r0mkv.sh
 log(){ echo "$1 $(date -Is)" | tee -a $L; }
 ident(){ systemctl show inkling2-rtx -p ExecStart --value 2>/dev/null | grep -oE 'argv\[\]=[^;]*' | head -1 | sha256sum | cut -c1-16; }
+# keep >=10 minutes between GPU sessions (PHOTON shares the lock): wait until Inkling has been active for 600 s
+since=$(date -d "$(systemctl show inkling2-rtx -p ActiveEnterTimestamp --value)" +%s 2>/dev/null || echo 0)
+wait=$(( since + 600 - $(date +%s) )); [ $wait -gt 0 ] && { echo "waiting ${wait}s for the 10 minute gap" | tee -a $L; sleep $wait; }
 [ "$(ident)" = d1d79869788401f4 ] || { log "ABORT before stop: ExecStart identity $(ident)"; exit 2; }
 [ "$(systemctl is-active inkling2-rtx)" = active ] || { log "ABORT: inkling2-rtx not active"; exit 2; }
 nvidia-smi --query-gpu=power.limit --format=csv,noheader,nounits | cut -d. -f1 > $S/orig-pl
