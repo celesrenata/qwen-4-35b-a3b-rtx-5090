@@ -1,0 +1,47 @@
+FOXFIRE HAWKEYE3 patch 0043 (local, not upstream): BASALT_QSA_FP8_BUDGET_MULT=1|2 selects the --indexer-fp8 decode/verify selection budget at run time.
+Unset or 2: #1739 9443fc74 behavior (doubled). 1: the pack budget (what 0040/HAWKEYE2 ran). Any other value aborts at first use. No effect without --indexer-fp8.
+Applies after 0042. Same environment variable must be set for the server process; BASALT_QSA_WATCH_BLOCK logs `width` per row (2051 vs 4099 cells) to confirm the arm.
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 5b8bff9..e536fa8 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -146,6 +146,21 @@ bool qsa_kv_k8v5() { return g_kv_k8v5; }
+ namespace { bool g_idx_fp8 = false; }   // the indexer's pooled keys as plain E4M3 codes (--indexer-fp8)
+ void qsa_set_indexer_fp8(bool enabled) { g_idx_fp8 = enabled; }
+ bool qsa_indexer_fp8() { return g_idx_fp8; }
++namespace {
++// HAWKEYE3 (local, not upstream): BASALT_QSA_FP8_BUDGET_MULT=1|2 picks the --indexer-fp8 decode/verify budget at run time, so
++// the original-budget arm and the doubled-budget arm run on one binary.  Unset or 2: #1739's doubling (the default, upstream
++// behavior).  1: the pack's own budget.  Read once; any other value stops the process rather than run an unlabeled arm.
++int qsa_fp8_budget_mult() {
++    static const int mult = [] {
++        const char* e = std::getenv("BASALT_QSA_FP8_BUDGET_MULT");
++        if (e == nullptr || *e == '\0' || (e[0] == '2' && e[1] == '\0')) return 2;
++        if (e[0] == '1' && e[1] == '\0') return 1;
++        std::fprintf(stderr, "BASALT_QSA_FP8_BUDGET_MULT must be 1 or 2, got '%s'\n", e);
++        std::abort();
++    }();
++    return mult;
++}
++}  // namespace
+ int64_t qsa_idx_top_k_budget(int64_t pack_top_k) {
+     // E4M3's rounding is a scale-free few percent of noise on every pooled value, and a block score moves
+     // with it - exactly where deep-context selections are marginal: 512 blocks of budget against ~130k
+@@ -157,7 +172,7 @@ int64_t qsa_idx_top_k_budget(int64_t pack_top_k) {
+     // stage_token) take this; the prompt path keeps the pack's own budget - its fast partitioned select
+     // takes exactly 2,048 cells (qsa_topk_part.cu) and a wider budget would silently fall back to the
+     // generic top-k (the 262144 prefill measured -28% on that fallback).
+-    return qsa_indexer_fp8() ? 2 * pack_top_k : pack_top_k;
++    return qsa_indexer_fp8() ? qsa_fp8_budget_mult() * pack_top_k : pack_top_k;
+ }
+ uint64_t gdn_buffers_bytes(const ModelGeometry& g) {    const int64_t C = g.ssm_conv_channels;    const int64_t V = g.ssm_value_dim;    const uint64_t parts[] = {        q8k_bytes(g.n_embd),
+ // x_q8k
+@@ -535,7 +550,7 @@ void qsa_set_kv_resident(int64_t cells) { g_kv_resident = cells > 0 ? cells : 0;
+ int64_t qsa_kv_resident_min() {
+     // one verify window's selections must fit at once (8 queries x the selection width in whole blocks, with
+     // room to spare): the width follows the budget, and --indexer-fp8 doubles the budget
+-    return qsa_indexer_fp8() ? 40960 : 20480;
++    return qsa_indexer_fp8() ? 20480 * qsa_fp8_budget_mult() : 20480;
+ }
+ uint64_t qsa_kv_host_bytes() { return g_kv_host_bytes; }
+ 
