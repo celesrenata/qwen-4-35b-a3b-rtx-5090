@@ -30,7 +30,7 @@ All figures are wall-clock, measured, unless a cell says estimated or blocked. S
 | any engine on stabulous | n/a | blocked | not measured: the Mac cannot build x86-64 CUDA derivations and has no builder entry (see section 7) |
 | any engine on esnixi | n/a | blocked | esnixi is off limits while BREAKOUT runs |
 
-CUDA 13.5 builds the same source 31 % faster than 13.3 (400 s versus 580 s, same node). `120-real` versus `120`: no measurable difference on gremlin-4. Gremlin-1 was used only for the recorded builds and one offloaded build, after `exec/hawkeye2/` held the HAWKEYE2 record, export and checksums; nothing was run on it before that.
+CUDA 13.5 builds the same source 31 % faster than 13.3 (400 s versus 580 s, same node). `120-real` versus `120`: no measurable difference on gremlin-4. One read-only `uptime; ps` sample was taken on gremlin-1 before the HAWKEYE2 record existed (no build, test or store operation; a slip). All builds and tests on gremlin-1 came after `exec/hawkeye2/` held the HAWKEYE2 record, export and checksums.
 
 ### 2.2 Test runtime by node count (full suite, 1,997 collected tests)
 
@@ -263,5 +263,5 @@ Rules: build with CUDA 13.5 (`mkCandidate`); copy a candidate with `nix copy --f
 * Single runs. Build times differ between nodes by up to 1.8x because of k3s tenants (gremlin-2 and gremlin-3 carry load; gremlin-4 is the quietest).
 * Test durations for sharding come from one serial Mac run; shard predictions stayed within a few seconds of measured shard times.
 * numpy 2.5.4 and python 3.13.18 on the gremlins versus numpy 2.5.3 in the Mac `.venv`; no behavior difference except the NixOS path issue.
-* gremlin-1 is measured only for the recorded builds, the four-node test row and one offloaded build, and only after the HAWKEYE2 evidence existed. Anything on esnixi is estimated or blocked.
+* gremlin-1 is measured only for the recorded builds, the four-node test row and one offloaded build, and only after the HAWKEYE2 evidence existed, apart from one read-only `uptime; ps` sample taken before it (no build, test or store operation). Anything on esnixi is estimated or blocked.
 * The time-to-GPU-ready figures are estimates built from measured parts plus recorded freeze times.
