@@ -30,6 +30,7 @@ def test_bootstrap_ci_and_verdicts():
     assert abs(ci[0] - 0.01) < 1e-12 and ci[1] <= ci[0] + 1e-12 and ci[0] <= ci[2] + 1e-12
     assert S.verdict_upper(ci, 0.04) == "PASS" and S.verdict_upper(ci, 0.005) == "FAIL"
     assert S.verdict_upper((0.02, 0.01, 0.05), 0.04) == "PROVISIONAL"
+    assert S.verdict_upper((0.05, 0.01, 0.07), 0.04) == "FAIL" and S.verdict_upper((0.05, 0.045, 0.07), 0.04) == "FAIL"
     assert S.cluster_bootstrap(cl, "kld", n_boot=200, seed=3) == S.cluster_bootstrap(cl, "kld", n_boot=200, seed=3)
 
 def test_extremes_and_mass():

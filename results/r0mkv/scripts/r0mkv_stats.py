@@ -25,8 +25,14 @@ def position_metrics(ra, rb):
     kld = sum((pa[k] / za) * math.log((pa[k] / za) / (pb[k] / zb)) for k in ks if pa[k] > 0 and pb[k] > 0)
     srt = sorted(al.values(), reverse=True)
     margin = srt[0] - srt[1] if len(srt) > 1 else float("inf")
-    return dict(kld=kld, dnll=nb - na, mass=min(za, zb), margin=margin,
-                flip=max(al, key=al.get) != max(bl, key=bl.get))
+    ta, tb = max(al, key=al.get), max(bl, key=bl.get)
+    return dict(kld=kld, dnll=nb - na, mass=min(za, zb), margin=margin, flip=ta != tb,
+                ref_top1=ta, new_top1=tb, tok=ra[0], nll_ref=na, nll_new=nb)
+
+def truncate_top(row, k=256):
+    tok, nll, top = row
+    keep = sorted(top, key=top.get, reverse=True)[:k]
+    return (tok, nll, {i: top[i] for i in keep})
 
 def paired_rows(a, b):
     return [(p, position_metrics(a[p], b[p])) for p in sorted(set(a) & set(b))]
@@ -53,10 +59,11 @@ def cluster_bootstrap(clusters, stat_key, n_boot=10000, seed=1234, alpha=0.05):
     return mean, lo, hi
 
 def verdict_upper(ci, threshold):
-    """Metric must be <= threshold. PASS if CI upper <= thr, FAIL if CI lower > thr, else PROVISIONAL."""
-    _, lo, hi = ci
+    """Metric must be <= threshold (gate section 3). PASS: whole CI passes. FAIL: point estimate fails
+    or whole CI fails. PROVISIONAL: point passes but the CI contains the threshold."""
+    mean, lo, hi = ci
     if hi <= threshold: return "PASS"
-    if lo > threshold: return "FAIL"
+    if mean > threshold or lo > threshold: return "FAIL"
     return "PROVISIONAL"
 
 def margin_buckets(rows, edges=(0.25, 0.5, 1.0, 2.0)):
