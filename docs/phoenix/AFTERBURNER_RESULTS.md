@@ -4,10 +4,10 @@ Date of measurements: 2026-12-08. Hardware: one RTX 5090 on esnixi, power limit 
 
 ## Summary
 
-- Reproduction: upstream Basalt at the published commit reaches 29,833 tok/s (32K, warm, engine rate) on our 5090. That is 95.7% of the published 31,173. At 16K the best figure is 32,131 cold (98.2% of 32,715) and 30,598 warm (93.5%).
-- Cause of the gap: the pack, not the engine. On the same FOXFIRE engine, R0 to a modern pack gives 1.54x at 32K (19,151 to 29,411 tok/s). On the same modern pack, FOXFIRE is within 1 to 2% of upstream.
-- Critical path: 83% of the 615 ms per 32K request between the slow and fast configuration is dense GEMMs (fp16 cuBLAS/cutlass in R0 versus `dense_i8` and fp8 kernels in the modern pack).
-- Result: FOXFIRE with the community RadixArk-derived pack (R0M-KV, experts byte-identical to R0) reaches 99.6 to 100.2% of matched upstream prefill (INT8 KV) at 16K, 32K and 64K, with small measured fidelity changes (below). Milestone 3 (at least 90% of matched upstream with acceptable fidelity on the checks run) is met for INT8 KV. It is not met for NVFP4 KV (about 70% of upstream INT8).
+- Reproduction (section 2, warm mean of 3 repetitions, engine rate): upstream Basalt at the published commit reaches 29,687 tok/s at 32K (95.2% of the published 31,173) and 30,459 at 16K (93.1% of 32,715). The cold 16K request reaches 32,131 (98.2%), but the published figure is a warm one, so that comparison is not like for like. 64K: 28,727 (99.8% of issue #1400's 28,785).
+- Cause of the gap: mostly the pack. On the same FOXFIRE engine, R0 to a modern pack gives 1.54x at 32K (19,151 to 29,411 tok/s). On modern packs FOXFIRE is within 1 to 2% of upstream. Config C (Upstream + R0) could not run, so the engine's share on R0 is not measured directly; the 97% / 3% split rests on modern-pack engine differences and on equal non-dense kernel times in TA and TD.
+- Critical path: 83% of the 615 ms per 32K request between the slow and fast configuration is dense GEMM time. R0 uses fp16 cuBLAS/cutlass. The modern pack uses `dense_i8` plus fp8 kernels (`hc_fp8`, head). The traces cannot split these, so the saving is a combined effect.
+- Result: FOXFIRE with the community RadixArk-derived pack (R0M-KV, experts byte-identical to R0) reaches 99.6 to 100.2% of matched upstream prefill (INT8 KV) at 16K, 32K and 64K. Fidelity changes were measured (section 6) but no acceptance threshold was set beforehand, so the fidelity verdict is provisional. The speed part of Milestone 3 is met for INT8 KV. It is not met for NVFP4 KV (about 70% of upstream INT8).
 - Next implementation step: see the section "Next implementation step".
 - Limits: all prefill numbers are `basalt-bench` synthetic prompts at matched settings, not the concurrent-agent workload. No claim is made for that workload.
 
@@ -36,8 +36,10 @@ Date of measurements: 2026-12-08. Hardware: one RTX 5090 on esnixi, power limit 
 | Item | Value |
 |---|---|
 | Store path | `srg316fy…-basalt-qwen4-up07-r0d-cuda135-0.7.0` (CUDA 13.5) |
-| `bin/basalt` sha256 | prefix `efc2e9a2…` (full hash is not recorded in the source notes) |
-| Source commit | not recorded in the source notes. Identity is the store path and binary hash prefix only. |
+| Full store path | `/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0` (drv `zq6361fp8rb5jgpi16pf6zk39qgy12pd`) |
+| `bin/basalt` sha256 | `efc2e9a2461cf67a6178f825f1c892fdff8bdb7b665aa52c706eda27851bccd0` (261,244,224 B; recorded in `.agents/tasks/foxfire-cuda135/cpu-prep.md` and `results/phoenix/cuda135-comparison/host/cx-authorize.sh`). The binary run in the windows was identified by store path and the sha prefix `efc2e9a2` only; the full hash was not re-hashed in this task. |
+| Source | UP07-R0D: upstream `jesdga95/basalt` `a8c99e072946458da9744423202cb2d3795cefa9` plus `patches/basalt/series.up07-r0d` (0004, 0020, 0021, 0022, 0023), version 0.7.0, CUDA 13.5.37. The bench JSON reports commit `unknown` because the build has no git metadata. |
+| Note | Earlier PHOENIX docs list a different CUDA 13.5 binary hash for the same store path (`845175a0…`, `B6_ENGINE_REBUILD_RECORD.md`). `cpu-prep.md` records that the store path was rebuilt and the build is not bit-reproducible, so `efc2e9a2…` is the hash of the present build. |
 
 ### Packs (all files read-only on esnixi)
 
@@ -50,7 +52,7 @@ Date of measurements: 2026-12-08. Hardware: one RTX 5090 on esnixi, power limit 
 
 K also ships `qwen4exp-40x256.prof` (sha256 `8fdf6b5f9abef3617e4fc77afd8b074a2aeb451b497605a1fe9a769e584bb8c8`) and `config.json` (`d62f66c57590e5ca49d2e70a6bd05e3c4cc9ee276cbe3b96f07e0f70f65af60c`).
 
-The pack revision upstream used for the published 31,173 tok/s is not stated by upstream. Issue #1400 measured its 28.7K tok/s with a pack at revision `6c7102b3` (sha256 `bf3508be…2531fb`, abbreviated in the source notes); that file was not downloaded. U above is the current HF main.
+The pack revision upstream used for the published 31,173 tok/s is not stated by upstream. Issue #1400 measured its 28.7K tok/s with a pack at revision `6c7102b3` (sha256 `bf3508be…2531fb`); only these abbreviated forms were recorded, and that file was not downloaded or compared with U. U above is the current HF main, so a pack revision difference is a possible, untested cause of the remaining gap to the published figures.
 
 ### Pack contents and expert identity
 
@@ -108,7 +110,7 @@ Chunk 16,384, engine tok/s (wall tok/s).
 C is still incompatible.
 
 - NVFP4 / INT8 ratio at 32K warm: A 0.80, B 0.71, D 0.72, E 0.72, F 0.72.
-- The NVFP4 cost on D, in time per prompt: +230 ms at 16K, +441 ms at 32K (1,117 to 1,558 ms), +858 ms at 64K (2,308 to 3,166 ms). It grows faster than linearly with depth and does not depend on the pack.
+- The NVFP4 cost on D, in time per prompt: +230 ms at 16K, +441 ms at 32K (1,117 to 1,558 ms), +858 ms at 64K (2,308 to 3,166 ms). That is 13.8, 13.2 and 12.9 µs per prompt token, so roughly linear in depth. It does not depend on the pack.
 - Pack ordering holds: R0 to U is 1.36x at 32K warm. Engine effect on the same modern pack is 1 to 2% (B/D 98.2%, E/F 98.7%).
 - Best NVFP4 cell (D, 32K warm, 21,388) is 68.6% of the published 31,173. Best INT8 cell is 95.7%.
 
@@ -139,13 +141,13 @@ The trace gap (+615 ms) matches the untraced A to D gap (+623 ms) within 1%.
 
 | Item | Finding |
 |---|---|
-| `dense_i8` fast path | The whole gap in one item. TD runs `prefill::i8::gemm_kernel` (510 launches, 238.3 ms) plus `fp8_a8_tma_mma_kernel` (240 launches, 44.8 ms) and `thin_kernel` (20.0 ms). TA runs 3,408 launches of cuBLAS `nvjet_sm120_*` (365.1 ms), cutlass fp16 `s16816gemm_f16_128x256` (313.9 ms) and `thin_kernel` (142.3 ms), 821 ms in total, against 303 ms. Saving about 518 ms. |
+| `dense_i8` fast path (combined with `hc_fp8` and head kernels) | Dense GEMM time is the bulk of the gap, but it is not attributable to `dense_i8` alone. TD runs `prefill::i8::gemm_kernel` (510 launches, 238.3 ms) plus `fp8_a8_tma_mma_kernel` (240 launches, 44.8 ms) and `thin_kernel` (20.0 ms). TA runs 3,408 launches of cuBLAS `nvjet_sm120_*` (365.1 ms), cutlass fp16 `s16816gemm_f16_128x256` (313.9 ms) and `thin_kernel` (142.3 ms), 821 ms in total, against 303 ms. Combined saving about 518 ms (the `fp8_a8` kernels are the `hc_fp8`/head path and are inside the TD figure). A `dense_i8`-only variant was not built. |
 | `hc_fp8` | TD has 240 `fp8_a8` launches (44.8 ms). R0 has no `hc_fp8`, so its equivalent is inside the nvjet/cutlass totals and cannot be separated by kernel name. `hc_read` kernels differ by 7.4 ms. The engine also refuses to boot without the section. |
 | `head_i8` | Not separable by name. The only head candidate is a 6-launch bf16 cutlass GEMM at 6.6 to 6.8 ms in both traces, so at most about 7 ms, not part of the gap. |
 | IQ4_NL versus Q8_0 PLE | Not isolated. PLE lookups are 12.2 ms (R0, Q8_0) versus 9.5 ms (U), an upper bound of 2.7 ms. The format of U in the trace was not read. |
 | Legacy dense dequantization | `dequant_kernel<14>` ran 750 times per request for 13.8 ms (0.76% of TA wall). Its cost is the fp16 GEMMs it feeds. |
 | Pinned cuBLAS and slicing | TA runs 3.5x as many dense launches (3,414 vs 1,014). 1,596 are `nvjet` kernels with small tiles (64x104, 112x128, 64x40), which fits sliced or pinned-algorithm calls. Per-launch cost is the GEMM itself (TA idle 0.6%). Slicing and pinning cannot be separated from "fp16 instead of int8" with these traces. |
-| Native FP4 prefill dispatch | Active in all traces (engine log: `prompt experts on the fused flat NVFP4 kernels (GPU-grouped)`). The fp4 `tma::kernel` times are the same (123.5 + 65.7 ms vs 122.1 + 61.6 ms). The +45 ms in routed experts is the up/mix stage: `gr_up_mix_kernel<ushort>` 115.2 ms (R0) vs `gr_up_mix_q_kernel` 86.2 ms (int8 activations). |
+| Native FP4 prefill dispatch | Active in all traces (engine log: `prompt experts on the fused flat NVFP4 kernels (GPU-grouped)`). The fp4 `tma::kernel` times are the same (123.5 + 65.7 ms vs 122.1 + 61.6 ms). The +45 ms in routed experts is explained only in part: the up/mix stage (`gr_up_mix_kernel<ushort>` 115.2 ms in R0 vs `gr_up_mix_q_kernel` 86.2 ms) accounts for 29.0 ms and the fp4 `tma::kernel` difference for about 5.5 ms. About 10 ms is unaccounted for. The int8-activation up/mix kernel is a different kernel in the two traces; nothing in the traces ties it to `dense_i8`. |
 | Expert loan and restore | None inside the timed request (all experts resident). The 1,808-slot (2.98 GiB) borrow happens at setup. |
 | Scratch buffers | `narrow_bf16_kernel` runs 2,880 times (51 ms) in TA and not in TD (TD uses i8 `quantize_kernel`, 7 ms). |
 | Launch gaps and host sync | Not the cause. TA launches 12,668 kernels against 6,155 and idles less (0.6% vs 3.4%). Memcpy in the window is 13 to 15 ms (about 274 MB H2D). |
@@ -192,24 +194,26 @@ R0M-KV per-stream KLD: prose 0.044 / 0.043 / 0.034, code 0.024 / 0.017 / 0.027.
 | Tool calls (6 prompts, 3 tools) | 6/6 | 6/6 | 5/6 |
 | Coding (6 functions executed against asserts) | 6/6 | 6/6 | 6/6 |
 
+No acceptance threshold for fidelity was defined before these runs, and none is claimed here. The numbers are reported as provisional.
+
 Reading: R0 is deterministic, so the differences are real. R0M-KV raises mean NLL by 0.0028 nats (0.17%) and changes the top-1 token at 8% of positions, mostly near ties. A tail exists (max single-position dNLL 3.37), and 3 of 14 greedy generations differ from R0 on longer runs. The task checks show no degradation, but the sample is small (6 streams, 14 task prompts). The result is an aggregate over `dense_i8`, `head_i8`, `hc_fp8`, IQ4_NL PLE and tokenizer changes, with no per-representation attribution.
 
-Not done: the TENSORFIRE harness was not used. It attributes activation and arithmetic error in the routed-expert FP4 path, and R0M-KV's experts are identical to R0, so there is no expert-side change to attribute. Attributing the dense_i8, hc_fp8 and PLE contributions requires variants built with the converter. The fidelity sample uses repo text rather than the recovered corpus or the BREAKOUT/Stage 1 cells. The draft/MTP, vision and dflash2 sections of R0M-KV were not exercised.
+Not done: the TENSORFIRE harness was not run. An earlier rationale (identical expert bytes mean nothing to attribute) was wrong. In the modern path int8 activations enter expert up/mix (`gr_up_mix_q_kernel`), so identical expert bytes do not give identical expert numerics. The harness is the right tool to separate that activation-representation error from dense and hc changes, and it remains to be run. Attributing the dense_i8, hc_fp8 and PLE contributions requires variants built with the converter. The fidelity sample uses repo text rather than the recovered corpus or the BREAKOUT/Stage 1 cells. The draft/MTP, vision and dflash2 sections of R0M-KV were not exercised.
 
 ## 7. Milestones
 
 | Milestone | Status |
 |---|---|
 | 1. Reproduce upstream on our hardware | Reached at 93 to 98% of the published figures (D: 32K warm 29,833 vs 31,173; 16K cold 32,131 vs 32,715). Not matched exactly; cause not investigated. |
-| 2. Identify why FOXFIRE is slower | Done. The R0 pack (no `dense_i8`, `hc_fp8`, int8 activations into expert up/mix) accounts for 97% of the gap. Engine share is 1 to 3% (measured on modern packs only). |
-| 3. At least 90% of matched upstream prefill with acceptable fidelity | Met on INT8 KV with R0M-KV: 99.6 to 100.2% of D at 16K, 32K and 64K, with the fidelity numbers in section 6. Not met on NVFP4 KV (about 70% of upstream INT8). |
+| 2. Identify why FOXFIRE is slower | Largely done. The R0 pack accounts for about 97% of the A to D gap by time per prompt, mainly through dense GEMM time (combined `dense_i8`, `hc_fp8` and head effect). The engine share on R0 is not measured (C incompatible); 1 to 3% is the engine difference on modern packs. |
+| 3. At least 90% of matched upstream prefill with acceptable fidelity | Speed met on INT8 KV with R0M-KV: 99.6 to 100.2% of D at 16K, 32K and 64K. Fidelity is provisional: KLD 0.0315, 8.0% top-1 disagreement, max dNLL 3.37, 11 of 14 identical generations, small sample, no preset threshold. Not met on NVFP4 KV (about 70% of upstream INT8). |
 | Ultimate: exceed upstream with NVFP4 KV on the concurrent-agent workload | Not reached. Not measured on that workload. |
 
 ## Next implementation step
 
-1. Adopt a modern RadixArk-derived pack with experts byte-identical to R0 as the FOXFIRE prefill pack. R0M-KV already does this and reaches 99.6 to 100.2% of matched upstream on INT8 KV. No new converter work is needed to get the speed. If a pack with different dense representations is wanted, use the existing converter's splice and one-copy passes and add `dense_i8` first (about 518 ms, 85% of the gap), then `hc_fp8` (the engine requires it to boot), with int8-activation expert up/mix coming along. Do not spend effort on PLE format, GDN, HC kernels or launch gaps.
-2. Before adopting it as the default, extend the fidelity gate: per-representation variants (`dense_i8` only, plus `hc_fp8`, and so on) to attribute the 0.0315 KLD, a larger corpus, and the BREAKOUT/Stage 1 cells. Keep R0 and R0D immutable as references.
-3. After that, the only remaining kernel target of size is the NVFP4 KV prefill attention, `q4_moe::prompt_attn_kernel<5>` (+455 ms per 32K request, about 24 ms per launch against about 9 ms for INT8), which also grows faster than linearly with depth. This is the item that matters for the concurrent-agent NVFP4 KV objective.
+1. Adopt a modern RadixArk-derived pack with experts byte-identical to R0 as the FOXFIRE prefill pack. R0M-KV already does this and reaches 99.6 to 100.2% of matched upstream on INT8 KV. No new converter work is needed to get the speed. If a pack with different dense representations is wanted, use the existing converter's splice and one-copy passes and add `dense_i8` first (the combined dense_i8 + fp8 saving is about 518 ms, 84% of the gap; the `dense_i8`-only share is unmeasured), then `hc_fp8` (the engine requires it to boot). Whether the int8-activation expert up/mix path comes with these is an assumption; the traces do not show it. Do not spend effort on PLE format, GDN, HC kernels or launch gaps.
+2. Before adopting it as the default, set a fidelity threshold in advance, run the TENSORFIRE harness on the int8-activation expert path, and extend the gate: per-representation variants (`dense_i8` only, plus `hc_fp8`, and so on) to attribute the 0.0315 KLD, a larger corpus, and the BREAKOUT/Stage 1 cells. Keep R0 and R0D immutable as references.
+3. After that, the only remaining kernel target of size is the NVFP4 KV prefill attention, `q4_moe::prompt_attn_kernel<5>` (+454 ms per 32K request, about 24 ms per launch against about 9 ms for INT8). The NVFP4 cost is roughly linear in depth (about 13 µs per prompt token). This is the item that matters for the concurrent-agent NVFP4 KV objective.
 
 ## Safety and restoration record
 
