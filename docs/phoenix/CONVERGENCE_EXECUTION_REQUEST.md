@@ -81,7 +81,7 @@ The official Basalt pack reports conversation 460 to 529, structured 636 to 1,05
 - Output equality U7 versus BATCH-A uses the same prompts per agent index at every level; texts are compared with `convergence_validate.py outputs-compare`.
 
 ## Evidence of preparation
-Stub certification (every cell of the five plans run through the real controller with stand-in engines): positive False, admission True, targeted negatives caught False (8 cases); `results/phoenix/convergence/certification.json` (synthetic numbers: orchestration and validation only). CPU tests: `tests/phoenix/test_convergence.py`, `tests/wildfire/test_gridlock_accounting.py`. Builds, hashes and commands: the commit message and `CONVERGENCE_PREP_FINDINGS.md`.
+Stub certification (every cell of the five plans run through the real controller with stand-in engines): positive True, admission True, targeted negatives caught True (8 cases); `results/phoenix/convergence/certification.json` (synthetic numbers: orchestration and validation only). CPU tests: `tests/phoenix/test_convergence.py`, `tests/wildfire/test_gridlock_accounting.py`. Builds, hashes and commands: the commit message and `CONVERGENCE_PREP_FINDINGS.md`.
 
-## Not requested
-Another broad CPU qualification, promotion, Inkling replacement, a HAWKEYE rebuild, the integrated candidate (built after these measurements).
+## Not in this request
+W4 v2 (stage-boundary dumps for the TENSORFIRE S1-09 lead, CONVERGENCE_PREP_FINDINGS.md section 10) is the next freeze. Also not requested: another broad CPU qualification, promotion, Inkling replacement, a HAWKEYE rebuild, the integrated candidate (built after these measurements).
