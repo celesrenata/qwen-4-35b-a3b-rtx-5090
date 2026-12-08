@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """FOXFIRE BREAKOUT: the compact GPU campaign as data (CPU only; starts nothing). Cells are built exactly like stage1_cells.py's: the same guard (stage1_validate.py guard, failure-tolerant
-ordering), the same drivers (stage1_drive.py generate / serve-regress, spec_bench_client, agent_load), the same gate/pre steps and the same certified generator path (gen_breakout.py ->
+ordering), the same drivers (breakout_drive.py, the stage1_drive.py copy with `add:` and per-run dumps; server_regress_breakout.py; agent_load), the same gate/pre steps and the same certified generator path (gen_breakout.py ->
 gen_stage1_reforge). No new framework: one cell table, one validator kind (`record`, breakout_validate.py), three engines.
 Everything here is DIAGNOSTIC and UNQUALIFIED: no verdict is a qualification pass. Original Stage 1 verdicts (S1-06 fail, S1-09 fail, S1-11 fail) are retained and the corrected
 cells are appended under their own ids (BO-*).
@@ -20,7 +20,8 @@ import preflight  # noqa: E402
 OUT = "results/phoenix/breakout"
 ENGINES_FILE = ROOT / OUT / "engines.json"
 ENGINES = json.loads(ENGINES_FILE.read_text())          # key -> bin_sha256, store_path, closure_manifest, drv, label
-PY, RUN, DRIVER, PROFILE = sc.PY, sc.RUN, sc.DRIVER, sc.PROFILE
+PY, RUN, PROFILE = sc.PY, sc.RUN, sc.PROFILE
+DRIVER = "tools/phoenix/breakout_drive.py"      # stage1_drive.py is a bound input of the Stage 1 plans and stays unchanged
 PACK_VAR = sc.PACK_VAR
 F0 = ["--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--eos-ids", "248046,248044"]
 IDS_DIR = f"{OUT}/ids"
@@ -87,7 +88,7 @@ def _ctx(files: list[str], max_new: int, slack: int = 0) -> int:
     return -(-need // 1024) * 1024
 def gen_cell(cid: str, layer: str, *, engine: str = "U7", pack: str = "R0", ids: str, flags: list[str], max_new: int, variants: list[str] = (), runs: int = 1, worst: int, purpose: str,
              decisive: str, dumps: list[str] = (), nsys_out: str | None = None, extra_outputs: list[str] = (), max_context: int | None = None) -> dict:
-    """A generate-mode cell: stage1_drive.py generate over an ids file or directory, variants as `name:ops`, engine flags explicit (no hidden --prefill)."""
+    """A generate-mode cell: breakout_drive.py generate over an ids file or directory, variants as `name:ops`, engine flags explicit (no hidden --prefill)."""
     files, ids_opt = ids_info(ids)
     fl = list(flags) + ["--max-new", str(max_new)]
     for d in dumps:
@@ -125,8 +126,8 @@ def regress_cell(cid: str, layer: str, *, engine: str, pack: str, flags: list[st
                  settle: bool = False) -> dict:
     run = sc.cell_dir(cid)
     client = [PY, DRIVER, "serve-regress", "--cell-id", cid, "--out", run, "--scenarios", scenarios, "--base-url", f"http://127.0.0.1:{PORT}"]
-    ins = [DRIVER] + [f"tools/wildfire/{n}" for n in ("server_regress.py", "server_regress/runner.py", "server_regress/scenarios.py", "server_regress/client.py", "server_regress/compare.py",
-                                                     "server_regress/workload.py", "spec_counters.py")]
+    ins = [DRIVER] + [f"tools/wildfire/{n}" for n in ("server_regress_breakout.py", "server_regress/runner_breakout.py", "server_regress/breakout.py", "server_regress/scenarios.py", "server_regress/client.py",
+                                                     "server_regress/compare.py", "server_regress/workload.py", "spec_counters.py")]
     outs = [f"{run}/runs.json", f"{run}/ref/reference.json", f"{run}/run/run.json"] + [f"{run}/run/{s}.json" for s in scenarios.split(",")]
     c = _cell(cid, layer, kind="regress", engine=engine, mode="serve", argv=client + ["--"] + server_argv(engine, pack, flags, ctx, extra_server), outputs=outs,
               inputs=ins + [PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")], worst=worst, purpose=purpose, decisive=decisive, pack=pack, flags=flags, evidence_class="measured numerical correctness",

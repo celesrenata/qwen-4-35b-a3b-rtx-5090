@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """FOXFIRE BREAKOUT CPU stub certification (no GPU, no production access, temporary ledger only), exactly the Stage 1 method (tests/phoenix/stage1_certify.py): the two frozen BREAKOUT plans
 run through the REAL certified machinery (campaign.Controller.run with admission, authorization lookup, memory monitor, release check, evidence classification; baseline_harness; the plans' own
-guard, gate and summary steps; breakout_validate.py; the real client tools: spec_bench_client, agent_load, server_regress, gridlock_accounting, dispatch_families). Substituted: the engine
+guard, gate and summary steps; breakout_validate.py; the real client tools: agent_load, server_regress_breakout, gridlock_accounting, dispatch_families). Substituted: the engine
 binaries (U7, BA, HW: stub_engine.py behind tests/phoenix/stub_breakout.py), the packs, nvidia-smi, nsys (the FLIGHTCHECK shim, which writes a node-level kernel table), the `--serve` scorer
-(stub_score_serve.py), ports, run roots, the production stop and the ledger. The stub never writes a verdict or a validator input.
+(stub_score_cut_serve.py), ports, run roots, the production stop and the ledger. The stub never writes a verdict or a validator input.
 NOT vacuous: a positive run counts a cell only when it ran (return code 0 and its FOXFIRE_MEASURE line) AND its verdict is `recorded` (never `pass`, never missing); the targeted negatives prove
 that the changed parts can fail: a hung cell is killed and only its dependent skipped, declared evidence deleted after the run makes the validator FAIL the cell, a wrong engine hash fails it,
 a non-promising 2-session result skips the conditional 4/6-session cells (and a promising one runs them), and the prompt-plumbing cell reports `cut=` missing as blocked evidence.
@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT / "tools" / "phoenix"))
 import breakout_cells as bc  # noqa: E402
 OUT = ROOT / "results" / "phoenix" / "breakout" / "certification.json"
 c.FROZEN = ROOT / "results" / "phoenix" / "breakout" / "frozen" / "breakout-frozen-plans.json"
-SHIM_SCORE = HERE / "stub_score_serve.py"
+SHIM_SCORE = HERE / "stub_score_cut_serve.py"
 STUB = HERE / "stub_breakout.py"
 VALIDATOR = ROOT / "tools" / "phoenix" / "breakout_validate.py"
 NO_CUT = {"on": False}      # negative case: the stand-in engine reports no `cut=` line
@@ -240,7 +240,7 @@ def main(argv=None) -> int:
            "positive": [{k: v for k, v in r.items() if k != "rec"} for r in rows], "positive_ok": bool(pos_ok), "promise_verdict": g2["verdict"], "gridlock_rates_synthetic": kept, "readings_from_stub_evidence": reading,
            "admission_at_start": adm, "admission_ok": adm_ok, "negatives": negs, "negatives_all_caught": neg_ok, "substitutions": c.pr.SUBSTITUTIONS + c.PHOENIX_SUBSTITUTIONS + [
                {"id": "engines-BA-HW", "real": "UP07-BATCH-A 12e78e2b and UP07-HAWKEYE d6c2bf3f", "stub": "stub_breakout.py behind a wrapper per engine key (dump files, switches, batch check line)"},
-               {"id": "score-and-cut-engine", "real": "U7 basalt --serve stdin protocol", "stub": "tests/phoenix/stub_score_serve.py (score rows and a free-running GEN)"},
+               {"id": "score-and-cut-engine", "real": "U7 basalt --serve stdin protocol", "stub": "tests/phoenix/stub_score_cut_serve.py (score rows and a free-running GEN)"},
                {"id": "collapse", "real": "the measured U7 NVFP4 2-session behaviour", "stub": "stub-config collapse {nvfp4, 16384, 0.3} on U7 only: a SYNTHETIC fixture so the promise rule is exercised in both directions"}],
            "wall_s": round(time.time() - t0, 1), "all_ok": bool(pos_ok and adm_ok and neg_ok),
            "note": "CPU stub certification of orchestration and of the validation path; every number in it is synthetic. Not a model qualification and not evidence about the engines."}

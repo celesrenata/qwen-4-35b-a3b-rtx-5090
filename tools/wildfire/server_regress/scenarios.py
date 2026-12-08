@@ -6,7 +6,6 @@ PR 1337 controls: output comparison is only meaningful at the same expert placem
 restore. Those are properties of the server command line, so the cells declare them (o2_cells `controls`) and the runner records the
 server argv with the result; the reference must come from the same command line except for the variable under test."""
 from __future__ import annotations
-import json
 import re
 import threading
 import time
@@ -102,26 +101,6 @@ class Ctx:
                 self.seen[key] = rec
         return rec
 
-    def chat_req(self, name, system, user, history=(), max_tokens=None) -> dict:
-        """One chat request (system + earlier (user, assistant) turns + user), fixed reasoning_effort none; recorded like `req`."""
-        mt = max_tokens or self.max_tokens
-        msgs = [{"role": "system", "content": system}]
-        for u, a in history:
-            msgs += [{"role": "user", "content": u}, {"role": "assistant", "content": a}]
-        msgs.append({"role": "user", "content": user})
-        key_text = json.dumps(msgs, sort_keys=True)
-        key = request_key(key_text, mt)
-        if self.solo and key in self.seen:
-            rec = dict(self.seen[key], name=name)
-            self.records.append(rec)
-            return rec
-        rep = self.client.chat(msgs, mt)
-        rec = record(name, key_text, mt, rep.as_dict(), {"api": "chat", "reasoning_effort": "none"})
-        with self._lock:
-            self.records.append(rec)
-            if self.solo:
-                self.seen[key] = rec
-        return rec
     def par(self, items, declared=None) -> list[dict]:
         """items: [(name, prompt, max_tokens)]. All requests start together (barrier) unless solo, where they run one after another."""
         if self.solo:
@@ -260,44 +239,11 @@ def ghostwire_mixed_residency(ctx):
     ctx.check("cpu-expert-rows-present", any(rows), f"'on the CPU N' values in the engine log: {rows[:8]}")
 
 
-PARK_IDLE_S = 20.0          # the engine parks an idle conversation after kParkAfterBusy = 15 s (issue 1402)
-SHARED_HEAD_MIN = 1024      # PR 1327: a prompt that shares at least this many tokens with a slot's idle conversation goes to that slot
-def prefix_reuse(ctx, n):
-    """BREAKOUT S1-11 retest (PR 1327, issue 1402). One identical system prefix of about n tokens (n >= 1024, the shared-head threshold), different short user questions,
-    fixed reasoning_effort none, chat API. Four separate quantities, each its own assertion or note: API reporting (usage.prompt_tokens_details.cached_tokens present),
-    same-conversation continuation, cross-conversation shared-prefix reuse, parked restoration (idle > 15 s then a continuation: RECORDED, not asserted: issue 1402 shows a
-    prompt shorter than the parked conversation is vetoed by design). Output differences from the cold reference are informational (PR 1327: a prompt resumed from a checkpoint
-    is not bitwise a one-part read)."""
-    ctx.notes["mismatches_informational"] = "PR 1327 quality check: a prompt resumed from a checkpoint is not bitwise the same as a one-part read"
-    sysmsg, q = ctx.long_text(n), ctx.p["short"]
-    a1 = ctx.chat_req(f"a-turn1-{n}", sysmsg, q[0])
-    a2 = ctx.chat_req(f"a-turn2-continuation-{n}", sysmsg, q[2], history=[(q[0], a1["text"])])
-    b = ctx.chat_req(f"b-new-chat-same-prefix-{n}", sysmsg, q[1])
-    c = ctx.chat_req(f"c-new-chat-same-prefix-{n}", sysmsg, q[3])
-    if not ctx.solo:
-        time.sleep(PARK_IDLE_S)
-    a3 = ctx.chat_req(f"a-turn3-after-idle-{n}", sysmsg, q[4], history=[(q[0], a1["text"]), (q[2], a2["text"])])
-    if ctx.solo:
-        return
-    allr = (a1, a2, b, c, a3)
-    ctx.check(f"api-cached-tokens-reported-{n}", all(r["cached_tokens"] is not None for r in allr), f"cached_tokens: {[r['cached_tokens'] for r in allr]}")
-    ctx.check(f"prefix-is-long-enough-{n}", (b["prompt_tokens"] or 0) >= SHARED_HEAD_MIN, f"prompt_tokens {b['prompt_tokens']} (the 1,024-token shared-head threshold of PR 1327)")
-    ctx.check(f"same-conversation-continuation-{n}", (a2["cached_tokens"] or 0) >= SHARED_HEAD_MIN, f"continuation cached {a2['cached_tokens']} of {a2['prompt_tokens']}")
-    ctx.check(f"cross-conversation-shared-prefix-{n}", all((r["cached_tokens"] or 0) >= SHARED_HEAD_MIN for r in (b, c)),
-              f"new chats cached {b['cached_tokens']} and {c['cached_tokens']} of {b['prompt_tokens']} (shared head about {n} tokens)")
-    ctx.notes[f"parked_restoration_{n}"] = {"idle_s": PARK_IDLE_S, "cached_tokens": a3["cached_tokens"], "prompt_tokens": a3["prompt_tokens"], "previous_conversation_prompt_tokens": a2["prompt_tokens"],
-                                            "reading": "recorded, not asserted (issue 1402: a parked conversation is adopted only when it is a strict prefix of the new prompt; the engine parks idle slots after 15 s)"}
-def prefix_reuse_4k(ctx):
-    prefix_reuse(ctx, 4096)
-def prefix_reuse_8k(ctx):
-    prefix_reuse(ctx, 8192)
 SCENARIOS = {
     "seq-long-then-short": (seq_long_then_short, "long context then short, same slot, each compared to a fresh-server run"),
     "seq-short-then-long": (seq_short_then_long, "short then long, differing lengths, same slot"),
     "spec-rejection": (spec_rejection, "speculative rejection (natural, or forced by --spec-corrupt on the server): output equals non-speculative greedy"),
     "eos": (eos, "EOS inside a speculative window and a --max-new cut"),
-    "prefix-reuse-4k": (prefix_reuse_4k, "S1-11 retest: identical 4K system prefix, different questions; continuation, cross-conversation, parked restoration, API cached_tokens kept apart"),
-    "prefix-reuse-8k": (prefix_reuse_8k, "S1-11 retest: identical 8K system prefix, different questions; same four quantities"),
     "cache-reuse": (cache_reuse, "shared system prompt in a new chat, then a continuation turn; cached token count read from the server"),
     "cancel-slot-reuse": (cancel_slot_reuse, "cancel mid-prefill and mid-decode by disconnect, then reuse the slot"),
     "long-retrieval": (long_retrieval, "needle at 8K and 32K after another session ran"),

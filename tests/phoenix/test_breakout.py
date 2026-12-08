@@ -12,9 +12,10 @@ for d in ("tools/phoenix", "tools/wildfire"):
     sys.path.insert(0, str(ROOT / d))
 import breakout_cells as bc  # noqa: E402
 import breakout_validate as bv  # noqa: E402
-import stage1_drive as drive  # noqa: E402
-import spec_bench_client as sbc  # noqa: E402
-from server_regress import scenarios as scn  # noqa: E402
+import breakout_drive as drive  # noqa: E402
+import spec_bench_client_v2 as sbc  # noqa: E402
+from server_regress import breakout as scn  # noqa: E402
+from server_regress import scenarios as base_scn  # noqa: E402
 from server_regress.client import Reply  # noqa: E402
 
 
@@ -31,7 +32,7 @@ def test_generate_gives_every_run_its_own_dump_files(tmp_path):
     ids = tmp_path / "ids.txt"
     ids.write_text("1,2\n")
     out = tmp_path / "out"
-    r = subprocess.run([sys.executable, str(ROOT / "tools/phoenix/stage1_drive.py"), "generate", "--cell-id", "T", "--out", str(out), "--ids-file", str(ids), "--runs", "2",
+    r = subprocess.run([sys.executable, str(ROOT / "tools/phoenix/breakout_drive.py"), "generate", "--cell-id", "T", "--out", str(out), "--ids-file", str(ids), "--runs", "2",
                         "--variant", "c2:set:--prefill=2", "--", sys.executable, str(eng), "--tokens-file", "x", "--prefill", "1", "--dump-routing", "/nonexistent/x.bin"], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     doc = json.loads((out / "runs.json").read_text())
@@ -69,7 +70,7 @@ class FakeClient:
 
 
 def run_prefix(n, client):
-    ctx = scn.Ctx(client, settle_s=0)
+    ctx = base_scn.Ctx(client, settle_s=0)
     scn.PARK_IDLE_S, saved = 0.0, scn.PARK_IDLE_S
     try:
         scn.prefix_reuse(ctx, n)
@@ -95,11 +96,13 @@ def test_prefix_reuse_cross_conversation_failure_is_its_own_assertion_and_missin
 
 
 def test_solo_reference_run_asserts_nothing_and_skips_the_idle_wait():
-    ctx = scn.Ctx(FakeClient(4096, 4096), solo=True, settle_s=0)
+    ctx = base_scn.Ctx(FakeClient(4096, 4096), solo=True, settle_s=0)
     scn.prefix_reuse(ctx, 4096)
     assert ctx.assertions == [] and len(ctx.records) == 5
 
 
+def test_breakout_scenarios_do_not_change_the_base_table():
+    assert set(scn.SCENARIOS) - set(base_scn.SCENARIOS) == {"prefix-reuse-4k", "prefix-reuse-8k"} and not {"prefix-reuse-4k", "prefix-reuse-8k"} & set(base_scn.SCENARIOS)
 def test_cell_table_has_no_hardcoded_chunk_and_every_cell_names_its_question():
     cells = bc.build()
     sweep = cells["BO-PF-32K"]

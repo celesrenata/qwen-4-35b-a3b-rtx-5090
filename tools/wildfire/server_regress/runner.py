@@ -56,9 +56,6 @@ def run_one(name, a, client, solo, restart, prompts, reference, server_argv, see
                              "note": "invalid_workload cells are excluded from performance numbers"}})
     if not solo:
         cmp_ = compare.compare_all(ctx.records, reference)
-        if ctx.notes.get("mismatches_informational"):       # prefix-reuse scenarios: kept in the result, not a failure (PR 1327)
-            res["informational_mismatches"] = cmp_["mismatches"]
-            cmp_ = dict(cmp_, mismatches=[])
         failed = [x for x in ctx.assertions if not x["ok"]]
         res.update({"compared": cmp_["compared"], "mismatches": cmp_["mismatches"], "failed_assertions": failed})
         res["status"] = "fail" if (cmp_["mismatches"] or failed) else (wl.INVALID if bad else "pass")
