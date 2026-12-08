@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import pathlib
+import shutil
 import socket
 import stat
 import subprocess
@@ -113,7 +114,7 @@ class Sandbox:
         _exe(self.bin / "nsys", f"#!{py}\nimport sys; sys.path.insert(0, {str(shims)!r}); import nsys; sys.exit(nsys.main(sys.argv[1:]))\n")
         for name in ("systemctl", "sudo", "qwen4-window.sh"):
             _exe(self.bin / name, f"#!{py}\nimport sys; sys.path.insert(0, {str(shims)!r}); import prod_guard; sys.exit(prod_guard.main({name!r}, sys.argv[1:], {str(self.calls)!r}))\n")
-        self.path = f"{self.bin}:/usr/bin:/bin"
+        self.path = f"{self.bin}:/usr/bin:/bin" + (f":{os.path.dirname(_ps)}" if (_ps := shutil.which("ps")) and os.path.dirname(_ps) not in ("/usr/bin", "/bin") else "")  # NixOS has no ps under /usr/bin or /bin
         self.env: dict[str, str] = {"PATH": self.path, "HOME": str(t / "home"), "FOXFIRE_RUN_ROOT": str(self.run_root), "FOXFIRE_REPO_ROOT": str(self.root), "FOXFIRE_PY": py,
                                     "FL_NVIDIA_SMI": str(self.bin / "nvidia-smi")}
         self.engines: dict[str, pathlib.Path] = {}
