@@ -1,0 +1,537 @@
+{
+ "cell": "CX-NSYS-PF-33",
+ "decisive_question": "which prefill kernel families run and where the toolchains differ in time",
+ "engine_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+ "evidence_sha256": {
+  "CX-NSYS-PF-33/coding_32K.base.r1.stderr": "460730130a8760e3fef10ae777b0080a3e608ccc81af2d2e1591536663bbe947",
+  "CX-NSYS-PF-33/coding_32K.base.r1.stdout": "116e654cc10cb2fcc15697cc06f9aa239a9865c4a0e947cdd763da3b177f5484",
+  "CX-NSYS-PF-33/runs.json": "80e503ccb5cd34a661e7acd44ab83f67eda82c50f8fb2d6aeb556684857283c9",
+  "CX-NSYS-PF-33/trace.nsys-rep": "6d5974ede6769205d9683036be9bce04b02e236e9db2a7af825d59e3955f4501",
+  "CX-NSYS-PF-33/trace.sqlite": "9d3fc0978ee3bad1bd282c804ea89da2d889447e68bb9a8e3d5f95c0c63c157d",
+  "foxfire-cuda135-w1-v1/CX-NSYS-PF-33.stdout.gpu.jsonl": "b449f43e8d04de9023d365de7ca9fe2500c614e2243ab8683a02b800be181cc4"
+ },
+ "kind": "record",
+ "layer": "E",
+ "measured": {
+  "engine": {
+   "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+   "expected": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+   "key": "U7"
+  },
+  "guard": {
+   "cell": "CX-NSYS-PF-33",
+   "command": [
+    "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+    "tools/phoenix/cuda135_drive.py",
+    "generate",
+    "--chunk-file",
+    "/var/lib/foxfire/runs/cuda135-w1-r1/CX-chunk/chunk.json",
+    "--chunk-default",
+    "4096",
+    "--cell-id",
+    "CX-NSYS-PF-33",
+    "--out",
+    "/var/lib/foxfire/runs/cuda135-w1-r1/CX-NSYS-PF-33",
+    "--ids-file",
+    "results/phoenix/breakout/ids/pf32k/coding_32K.txt",
+    "--runs",
+    "1",
+    "--",
+    "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+    "profile",
+    "--trace=cuda,nvtx,osrt",
+    "--cuda-graph-trace=node",
+    "--sample=none",
+    "--cpuctxsw=none",
+    "--duration=150",
+    "--force-overwrite=true",
+    "--export=sqlite",
+    "-o",
+    "/var/lib/foxfire/runs/cuda135-w1-r1/CX-NSYS-PF-33/trace",
+    "--",
+    "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0/bin/basalt",
+    "--model",
+    "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+    "--tokens-file",
+    "results/phoenix/breakout/ids/pf32k/coding_32K.txt",
+    "--greedy",
+    "--gpu",
+    "0",
+    "--vram-reserve-mib",
+    "1024",
+    "--eos-ids",
+    "248046,248044",
+    "--spec",
+    "2",
+    "--mtp-max-t",
+    "1",
+    "--prefill",
+    "4096",
+    "--kv",
+    "nvfp4",
+    "--max-new",
+    "1",
+    "--max-context",
+    "32768"
+   ],
+   "returncode": 0,
+   "timed_out": false,
+   "wall_s": 17.14
+  },
+  "kernel_families": {
+   "families": {
+    "dense/tensor_core_projection": {
+     "area": "dense",
+     "family": "tensor_core_projection",
+     "graph_launched": 40,
+     "kernels": {
+      "basalt::kernels::::dense_tc_one_kernel": 30,
+      "basalt::kernels::::dense_tc_tile_kernel": 10
+     },
+     "launches": 40
+    },
+    "expert/support": {
+     "area": "expert",
+     "family": "support",
+     "graph_launched": 50,
+     "kernels": {
+      "basalt::kernels::::native_quantize_q8_1_kernel": 50
+     },
+     "launches": 50
+    },
+    "gdn_mid_layer/multi_launch_path": {
+     "area": "gdn_mid_layer",
+     "family": "multi_launch_path",
+     "graph_launched": 1,
+     "kernels": {
+      "basalt::kernels::::gdn_commit_finish_kernel": 1,
+      "basalt::kernels::::gdn_conv_hist_kernel": 120,
+      "basalt::kernels::::gdn_gates_kernel": 120,
+      "basalt::kernels::::gdn_out_norm_token_kernel": 120
+     },
+     "launches": 361
+    },
+    "hyper_connection/fused_read": {
+     "area": "hyper_connection",
+     "family": "fused_read",
+     "graph_launched": 81,
+     "kernels": {
+      "basalt::kernels::::hc_fused_kernel": 81,
+      "basalt::prefill::prefill_a3b::::hc_read_kernel": 320
+     },
+     "launches": 401
+    },
+    "output_head/exact_mmvq": {
+     "area": "output_head",
+     "family": "exact_mmvq",
+     "graph_launched": 0,
+     "kernels": {
+      "basalt::kernels::::q80p_pack_kernel": 1
+     },
+     "launches": 1
+    },
+    "output_head/screened": {
+     "area": "output_head",
+     "family": "screened",
+     "graph_launched": 2,
+     "kernels": {
+      "basalt::kernels::::q80p_rows_kernel": 1,
+      "basalt::kernels::::q80p_screen_kernel": 1
+     },
+     "launches": 2
+    }
+   },
+   "kernels_mapped": 855,
+   "kernels_total": 16775,
+   "node_level": true,
+   "note": "launch counts of the profiled interval; a family absent here is absent from the interval, not proven absent from the path",
+   "unmapped": {
+    "basalt::kernels::::bf16_f32_mmvf_kernel": 62,
+    "basalt::kernels::::block_scores_bf16_kernel": 1050,
+    "basalt::kernels::::block_scores_tail_kernel": 1050,
+    "basalt::kernels::::dequant_kernel": 1000,
+    "basalt::kernels::::finish_kernel": 630,
+    "basalt::kernels::::fwht256_kernel": 194,
+    "basalt::kernels::::gdn_chunk_kernel": 120,
+    "basalt::kernels::::gdn_prepare_kernel": 120,
+    "basalt::kernels::::hc8_dequant_bf16_kernel": 664,
+    "basalt::kernels::::kv_append_q4_batch_kernel": 104,
+    "basalt::kernels::::partition_kernel": 1050,
+    "basalt::kernels::q4_a3b::::gr_up_multi_kernel": 48,
+    "basalt::kernels::q4_flash::::append_blocks": 40,
+    "basalt::kernels::q4_flash::::append_tail": 40,
+    "basalt::kernels::q4_moe::::prompt_attn_kernel": 40,
+    "basalt::prefill::::bf16_to_f16_kernel": 120,
+    "basalt::prefill::::narrow_bf16_kernel": 2400,
+    "basalt::prefill::::swiglu_pair_f16_kernel": 160,
+    "basalt::prefill::::thin_kernel": 652,
+    "basalt::prefill::fp4::::plan_blocks_kernel": 160,
+    "basalt::prefill::fp4::::quantize_bf16_kernel": 320,
+    "basalt::prefill::fp4::::quantize_kernel": 160,
+    "basalt::prefill::fp4::::tma::kernel": 640,
+    "basalt::prefill::fused::::count_kernel": 160,
+    "basalt::prefill::fused::::place_kernel": 160,
+    "basalt::prefill::fused::::scan_kernel": 160,
+    "basalt::prefill::prefill_a3b::::gate_attn_kernel": 40,
+    "basalt::prefill::prefill_a3b::::gr_silu_kernel": 332,
+    "basalt::prefill::prefill_a3b::::gr_up_mix_kernel": 332,
+    "basalt::prefill::prefill_a3b::::norm_rope_kernel": 120,
+    "basalt::prefill::prefill_a3b::::r_narrow_kernel": 108,
+    "basalt::prefill::prefill_a3b::::r_widen_kernel": 216,
+    "basalt::prefill::prefill_a3b::::route_kernel": 160,
+    "cutlass::Kernel2": 1008,
+    "mul_mat_q": 48,
+    "nvjet_sm120_hss_mma_112x128x64_3_112x16x64_tmaAB_alignCD4_bz_TNNN": 480,
+    "nvjet_sm120_hss_mma_64x104x64_4_16x104x64_tmaAB_alignCD4_bz_TNNN": 640,
+    "nvjet_sm120_hss_mma_64x40x128_3_16x40x128_tmaAB_alignCD4_bz_TNNN": 400,
+    "nvjet_sm120_tss_mma_64x40x128_3_16x40x128_tmaAB_alignCD4_bz_TNNN": 40,
+    "quantize_mmq_q8_1": 48
+   },
+   "unmapped_names": 88
+  },
+  "native_fp4_prefill_kernels_seen": [],
+  "pairs": [],
+  "prefill_tok_s_by_variant": {
+   "base": {
+    "max": 11571.6,
+    "median": 11571.6,
+    "min": 11571.6,
+    "n": 1
+   }
+  },
+  "runs": [
+   {
+    "decode_ms": 45.8,
+    "decode_tok_s": 21.85,
+    "decode_tokens": 1,
+    "dumps": {},
+    "effective_chunk_reported": [
+     "32249"
+    ],
+    "effective_flags": {
+     "--kv": "nvfp4",
+     "--max-context": "32768",
+     "--max-new": "1",
+     "--prefill": "8192",
+     "--spec": "2"
+    },
+    "expert_loan_lines": [
+     "basalt generate: expert cache auto: 27.21 GiB free, 1024 MiB reserved (+1 MiB for the draft head, +0 MiB for what loads after) -> 10240 slots",
+     "basalt generate: expert cache 10240 slots, 16.88 GiB of VRAM; policy is",
+     "basalt generate: R4 hit path ON - resident experts are computed on the GPU",
+     "basalt generate: token graph hit path: 10240 resident experts, decided on the device",
+     "basalt generate: auto flags: resident 1.9 GB, pool-affinity auto, pool-workers 11",
+     "basalt: FileExpertSource: mapped pinned cache complement ready: resident 1.86 GiB, pinned 1.86 GiB in 2 s; page-locked and mapped",
+     "basalt generate: resident RAM mode: 1.86 GiB of experts in RAM (page-locked), 10240 in the GPU cache; adaptive swaps exchange them with the GPU cache (no file reads)",
+     "basalt generate: prompt path borrows 1129 cache slots (1.86 GiB)",
+     "basalt generate: 1129 lent slots refilled in 72.6 ms",
+     "basalt generate: prefill 32249 tokens in 4 chunks, 2714.3 ms (11881.0 tok/s); experts streamed 4516 (4516 by DMA, host 37.1 ms), resident 36444, on the CPU 0 (share 0.00); PLE 321.7 ms",
+     "basalt verify: warning: the device-planned MoE tail is off: every expert is resident",
+     "basalt verify: window up to 2 tokens, 89.5 MiB of device buffers (100% VRAM resident: zero-doorbell graph)"
+    ],
+    "ids": "coding_32K.txt",
+    "kv_alloc": {
+     "draft_bytes": 23072224,
+     "draft_cells": 32768,
+     "expert_cache_bytes": 18124761989,
+     "expert_cache_slots": 10240,
+     "main_bytes": 312798208,
+     "main_cells": 32768,
+     "mtp_weights_mib": 289,
+     "verify_bytes": 93847552,
+     "verify_window_tokens": 2
+    },
+    "n_ids": 32250,
+    "output_ids_head": [
+     760
+    ],
+    "output_ids_n": 1,
+    "prefill_kernel_path_logged": [
+     "prefill MMQ"
+    ],
+    "prefill_ms": 2786.9,
+    "prefill_tok_s": 11571.6,
+    "prefill_tokens": 32249,
+    "prompt_tokens": 32250,
+    "residency_lines": [
+     "VRAM resident",
+     "device-planned",
+     "zero-doorbell"
+    ],
+    "returncode": 0,
+    "run": 1,
+    "stem": "coding_32K.base.r1",
+    "variant": "base",
+    "wall_s": 17.067
+   }
+  ],
+  "runtime_breakdown": {
+   "decode": {
+    "categories": [
+     {
+      "category": "expert streaming (HtoD DMA)",
+      "cumulative_ms": 72.540033,
+      "elapsed_ms": 72.540033,
+      "elapsed_share_of_busy": 0.9342874730151202
+     },
+     {
+      "category": "other",
+      "cumulative_ms": 3.783103,
+      "elapsed_ms": 2.2170980000000005,
+      "elapsed_share_of_busy": 0.02855536180755359
+     },
+     {
+      "category": "hyper-connections [outside graphs]",
+      "cumulative_ms": 1.287402,
+      "elapsed_ms": 1.287402,
+      "elapsed_share_of_busy": 0.016581238132806084
+     },
+     {
+      "category": "device-to-host copies",
+      "cumulative_ms": 0.493704,
+      "elapsed_ms": 0.493704,
+      "elapsed_share_of_busy": 0.006358715918663242
+     },
+     {
+      "category": "norms and residual",
+      "cumulative_ms": 0.435747,
+      "elapsed_ms": 0.419043,
+      "elapsed_share_of_busy": 0.005397111213813137
+     },
+     {
+      "category": "attention projections (inferred)",
+      "cumulative_ms": 0.623172,
+      "elapsed_ms": 0.32743933333333325,
+      "elapsed_share_of_busy": 0.004217291537567339
+     },
+     {
+      "category": "sparse attention",
+      "cumulative_ms": 0.209698,
+      "elapsed_ms": 0.10610766666666666,
+      "elapsed_share_of_busy": 0.0013666255673957398
+     },
+     {
+      "category": "memset",
+      "cumulative_ms": 0.084864,
+      "elapsed_ms": 0.084864,
+      "elapsed_share_of_busy": 0.0010930153851729726
+     },
+     {
+      "category": "top-K selection",
+      "cumulative_ms": 0.074752,
+      "elapsed_ms": 0.03325333333333333,
+      "elapsed_share_of_busy": 0.00042829002806394446
+     },
+     {
+      "category": "indexer projections (inferred)",
+      "cumulative_ms": 0.085472,
+      "elapsed_ms": 0.028997333333333333,
+      "elapsed_share_of_busy": 0.0003734743997728414
+     },
+     {
+      "category": "indexer scoring",
+      "cumulative_ms": 0.044064,
+      "elapsed_ms": 0.027010666666666665,
+      "elapsed_share_of_busy": 0.000347886904110641
+     },
+     {
+      "category": "PLE transfers and lookup",
+      "cumulative_ms": 0.025696,
+      "elapsed_ms": 0.025696,
+      "elapsed_share_of_busy": 0.00033095450765229905
+     },
+     {
+      "category": "other [outside graphs]",
+      "cumulative_ms": 0.022432,
+      "elapsed_ms": 0.022432,
+      "elapsed_share_of_busy": 0.0002889154543764155
+     },
+     {
+      "category": "attention prep (q split, RoPE, KV append, gate)",
+      "cumulative_ms": 0.041216,
+      "elapsed_ms": 0.013450666666666666,
+      "elapsed_share_of_busy": 0.000173239366604213
+     },
+     {
+      "category": "PLE projections (inferred)",
+      "cumulative_ms": 0.00752,
+      "elapsed_ms": 0.005664,
+      "elapsed_share_of_busy": 7.295012186109207e-05
+     },
+     {
+      "category": "sampling",
+      "cumulative_ms": 0.003552,
+      "elapsed_ms": 0.003552,
+      "elapsed_share_of_busy": 4.574838150610859e-05
+     },
+     {
+      "category": "expert routing and combine",
+      "cumulative_ms": 0.002528,
+      "elapsed_ms": 0.002528,
+      "elapsed_share_of_busy": 3.2559658909752956e-05
+     },
+     {
+      "category": "router and shared expert (inferred)",
+      "cumulative_ms": 0.005792,
+      "elapsed_ms": 0.0023440000000000006,
+      "elapsed_share_of_busy": 3.018981031822031e-05
+     },
+     {
+      "category": "state commit and rollback",
+      "cumulative_ms": 0.000832,
+      "elapsed_ms": 0.000832,
+      "elapsed_share_of_busy": 1.0715837109538949e-05
+     },
+     {
+      "category": "hyper-connections",
+      "cumulative_ms": 0.00064,
+      "elapsed_ms": 0.00064,
+      "elapsed_share_of_busy": 8.242951622722268e-06
+     }
+    ]
+   },
+   "prefill": {
+    "categories": [
+     {
+      "category": "other",
+      "cumulative_ms": 1119.377608,
+      "elapsed_ms": 1064.9253996666666,
+      "elapsed_share_of_busy": 0.5103113105878597
+     },
+     {
+      "category": "GDN projections (inferred)",
+      "cumulative_ms": 378.894155,
+      "elapsed_ms": 355.61005566666677,
+      "elapsed_share_of_busy": 0.17040802447033487
+     },
+     {
+      "category": "router and shared expert (inferred)",
+      "cumulative_ms": 211.25516,
+      "elapsed_ms": 175.56992316666668,
+      "elapsed_share_of_busy": 0.08413295205376436
+     },
+     {
+      "category": "expert streaming (HtoD DMA)",
+      "cumulative_ms": 301.989215,
+      "elapsed_ms": 161.706025,
+      "elapsed_share_of_busy": 0.07748938430197365
+     },
+     {
+      "category": "attention projections (inferred)",
+      "cumulative_ms": 93.898336,
+      "elapsed_ms": 92.8415125,
+      "elapsed_share_of_busy": 0.044489570758349854
+     },
+     {
+      "category": "GDN recurrence",
+      "cumulative_ms": 85.253184,
+      "elapsed_ms": 83.2060645,
+      "elapsed_share_of_busy": 0.039872272590308906
+     },
+     {
+      "category": "hyper-connections",
+      "cumulative_ms": 92.029844,
+      "elapsed_ms": 75.9509245,
+      "elapsed_share_of_busy": 0.036395615912707555
+     },
+     {
+      "category": "indexer scoring",
+      "cumulative_ms": 25.100695,
+      "elapsed_ms": 25.100695,
+      "elapsed_share_of_busy": 0.012028230865866801
+     },
+     {
+      "category": "dense weight dequant per chunk (Q6_K->FP16)",
+      "cumulative_ms": 15.752594,
+      "elapsed_ms": 13.891082166666665,
+      "elapsed_share_of_busy": 0.006656594300571831
+     },
+     {
+      "category": "attention prep (q split, RoPE, KV append, gate)",
+      "cumulative_ms": 8.675106,
+      "elapsed_ms": 8.675106,
+      "elapsed_share_of_busy": 0.0041571031301669645
+     },
+     {
+      "category": "expert execution (native NVFP4)",
+      "cumulative_ms": 8.98211,
+      "elapsed_ms": 7.773395,
+      "elapsed_share_of_busy": 0.003725004015688596
+     },
+     {
+      "category": "expert execution (MMQ, INT8)",
+      "cumulative_ms": 6.132719,
+      "elapsed_ms": 6.132719,
+      "elapsed_share_of_busy": 0.002938793526134945
+     },
+     {
+      "category": "PLE transfers and lookup",
+      "cumulative_ms": 7.127127,
+      "elapsed_ms": 4.9992545,
+      "elapsed_share_of_busy": 0.0023956383392262047
+     },
+     {
+      "category": "PLE projections (inferred)",
+      "cumulative_ms": 6.637775,
+      "elapsed_ms": 4.181843333333333,
+      "elapsed_share_of_busy": 0.0020039356303966603
+     },
+     {
+      "category": "dense (unattributed)",
+      "cumulative_ms": 1.739597,
+      "elapsed_ms": 1.735245,
+      "elapsed_share_of_busy": 0.0008315278707956507
+     },
+     {
+      "category": "norms and residual",
+      "cumulative_ms": 1.457995,
+      "elapsed_ms": 1.457995,
+      "elapsed_share_of_busy": 0.0006986699157644625
+     },
+     {
+      "category": "expert routing and combine",
+      "cumulative_ms": 1.380493,
+      "elapsed_ms": 1.360781,
+      "elapsed_share_of_busy": 0.0006520850528594961
+     },
+     {
+      "category": "device-to-device copies",
+      "cumulative_ms": 1.215528,
+      "elapsed_ms": 1.215528,
+      "elapsed_share_of_busy": 0.0005824799436001807
+     },
+     {
+      "category": "sparse attention",
+      "cumulative_ms": 0.292226,
+      "elapsed_ms": 0.292226,
+      "elapsed_share_of_busy": 0.00014003444099889632
+     },
+     {
+      "category": "memset",
+      "cumulative_ms": 0.201441,
+      "elapsed_ms": 0.189425,
+      "elapsed_share_of_busy": 9.077229263041596e-05
+     }
+    ]
+   }
+  },
+  "vram": {
+   "baseline_used_mib": 996.0,
+   "min_free_mib": 10230.0,
+   "peak_used_mib": 22377.0,
+   "samples": 32,
+   "scope": "whole cell (every run of the cell, one sample file)"
+  }
+ },
+ "plan_id": "foxfire-cuda135-w1-v1",
+ "problems": [],
+ "purpose": "node-level trace of the 32K prefill at the BREAKOUT chunk, CUDA 13.3",
+ "qualification": {
+  "reason": "FOXFIRE BREAKOUT is a diagnostic campaign: a recorded measurement is not a qualification pass",
+  "status": "UNQUALIFIED"
+ },
+ "run_root": "/tmp/cx-offline",
+ "schema": "phoenix-stage1-verdict-v1",
+ "threshold": null,
+ "verdict": "recorded"
+}
