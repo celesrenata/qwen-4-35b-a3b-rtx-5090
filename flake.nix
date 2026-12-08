@@ -208,6 +208,17 @@ engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = integratedSeries; withTests = true; pname = "basalt-qwen4-integrated-cpu-tests"; version = "0.7.0";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # FOXFIRE POSTINT (compile-only, never run on a GPU here): independent optional patch sets, each ONE patch set over series.integrated, never stacked with each other.
+      # patches/postint/<PI>/*.patch; CUDA 13.5 via mkCandidate. New outputs only. The -cpu-tests outputs run only the targeted CPU tests named in piTests (ctest -L cpu -R).
+      piEngine = pname: patchSet: mkCandidate { src = upstreamSrc07; patches = integratedSeries ++ patchSet; inherit pname; version = "0.7.0"; };
+      piTests = pname: patchSet: regex: (mkCandidate {
+        src = upstreamSrc07; patches = integratedSeries ++ patchSet; withTests = true; inherit pname; version = "0.7.0";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ];
+      }).overrideAttrs (old: { checkPhase = "runHook preCheck\nctest -L cpu -R '^(${regex})$' --no-tests=error --output-on-failure -j1\nrunHook postCheck\n"; });
+      piUnity = [ ./patches/postint/PI-UNITY/0070-qwen4exp-prefill-hc-up-mix-unity-scale-mxf8f6f4-issue1963.patch ];
+      piDf2Solo = [ ./patches/postint/PI-DF2/solo-1850/0071-qwen4exp-dflash2-solo-draft-graph-pr1850-1ec35ea0.patch ];
+      piDf2Batched = [ ./patches/postint/PI-DF2/batched-1843/0072-qwen4exp-dflash2-batched-draft-graph-pr1843-3702009d.patch ];
+      piI8Head = [ ./patches/postint/PI-I8HEAD/0073-qwen4exp-mtp-i8-head-screen-pr1961-736b1f97.patch ];
       # CONVERGENCE: the HAWKEYE2 source, test programs only. The cpu-tests output above installs only `qwen4exp_*` and platform_cpu_test, so conversation_snapshot_test and qsa_scores_parity (GPU-labelled, the pooled-ownership
       # and scoring-parity tests of patch 0040) were compiled but not kept. Same source and patches as HAWKEYE2: this is a test-binary derivation, not an engine candidate (its bin/basalt is not used). Never run by the build.
       engineUp07Hawkeye2GpuTests = (mk { src = upstreamSrc07; patches = upHawkeye2Series; withTests = true; pname = "basalt-qwen4-up07-hawkeye2-gpu-tests"; version = "0.7.0"; jobs = fastJobs; }).overrideAttrs (old: {
@@ -311,6 +322,14 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-hawkeye3-cpu-tests = engineUp07Hawkeye3CpuTests;
         basalt-integrated = engineIntegrated;
         basalt-integrated-cpu-tests = engineIntegratedCpuTests;
+        basalt-pi-unity = piEngine "basalt-qwen4-pi-unity" piUnity;
+        basalt-pi-df2-solo = piEngine "basalt-qwen4-pi-df2-solo" piDf2Solo;
+        basalt-pi-df2-batched = piEngine "basalt-qwen4-pi-df2-batched" piDf2Batched;
+        basalt-pi-i8head = piEngine "basalt-qwen4-pi-i8head" piI8Head;
+        basalt-pi-unity-cpu-tests = piTests "basalt-qwen4-pi-unity-cpu-tests" piUnity "qwen4exp_dense_i8_test";
+        basalt-pi-df2-solo-cpu-tests = piTests "basalt-qwen4-pi-df2-solo-cpu-tests" piDf2Solo "qwen4exp_dflash2_checks_test|qwen4exp_dflash2_report_test";
+        basalt-pi-df2-batched-cpu-tests = piTests "basalt-qwen4-pi-df2-batched-cpu-tests" piDf2Batched "qwen4exp_dflash2_checks_test|qwen4exp_dflash2_report_test";
+        basalt-pi-i8head-cpu-tests = piTests "basalt-qwen4-pi-i8head-cpu-tests" piI8Head "mtp_plan_bytes_test|qwen4exp_dense_i8_test";
         basalt-up07-e2e = engineUp07E2e;
         basalt-up07-bck = engineUp07Bck;
         basalt-up07-bcf = engineUp07Bcf;
