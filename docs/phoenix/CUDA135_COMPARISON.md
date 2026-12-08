@@ -17,6 +17,7 @@ Caveat: the window stopped at gate-E (see Run status), so the memory line is "no
 
 - Cap 2,900 s, actual 330 s. Inkling was stopped and restored, **VERIFIED** (13/13 checks).
 - 17 experiment cells ran, all exit 0. gate-E hit its frozen 10 s timeout (rc -9) parsing the nsys sqlite traces, the same defect as BREAKOUT W1 gate-B. The controller stopped, so CX-MEM-33/35, gate-D, CX-compare and gate-final did not run.
+- **Open generator defect:** gate-E was killed by the same frozen 10 s gate-timeout defect that stopped BREAKOUT W1's gate-B. The fix exists on branch `phoenix-w2-hawkeye2` (02148d3) but never reached `phoenix`. Until it is merged, generators on `phoenix` still emit the 10 s timeout. The memory comparison stays NOT EVALUATED, and the decision rests on the other rule lines.
 - gate-E and CX-compare were re-run offline on esnixi (CPU only, scratch copy, same validator, about 16 s). Results are in `results/phoenix/cuda135-comparison/offline/`. The run root is unchanged.
 
 ## Measurements (13.3 → 13.5)
