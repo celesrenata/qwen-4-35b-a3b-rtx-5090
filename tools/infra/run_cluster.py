@@ -33,7 +33,7 @@ linked = []
 common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
 main = pathlib.Path(common).parent if common else repo
 if main.resolve() != repo.resolve():
-    for rel in ("work/packs", "work/models"):
+    for rel in ("work/packs", "work/models", "third_party/basalt"):
         if not (repo / rel).exists() and (main / rel).exists():
             (repo / rel).parent.mkdir(parents=True, exist_ok=True); (repo / rel).symlink_to(main / rel); linked.append(repo / rel)
 loc = subprocess.Popen([a.local_py, "-m", "pytest", "-q", "-p", "no:cacheprovider", *res], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
