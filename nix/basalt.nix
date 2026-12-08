@@ -2,6 +2,7 @@
 # Modelled on inkling-2-mini-rtx-5090/nix/basalt.nix. The build runs in the nix sandbox, which has no /dev/nvidia*:
 # it touches no GPU. `withTests` builds the parity programs (shipped, never run by the build).
 { lib, stdenv, cmake, ninja, cuda, src, patches ? [ ], withTests ? false, pname ? "basalt-qwen4", jobs ? 8, version ? "0.6.2"
+, cudaArchitectures ? "120"
 , extraNativeBuildInputs ? [ ], ctestExclude ? "platform_cpu_test|model_layering", pdlOrderCuobjdump ? null }:
 stdenv.mkDerivation {
   inherit pname src patches;
@@ -12,7 +13,7 @@ stdenv.mkDerivation {
   cmakeFlags = [
     "-GNinja"
     "-DBASALT_MODELS=qwen4exp" # required by cmake/models.cmake (no default); leaves the other models out
-    "-DCMAKE_CUDA_ARCHITECTURES=120"
+    "-DCMAKE_CUDA_ARCHITECTURES=${cudaArchitectures}" # default "120": every existing derivation keeps its identity. FOXFIRE CUDA 13.5: "120-real" (cmake/target_arch.cmake accepts it) drops the embedded compute_120 PTX; new candidates only
     "-DCMAKE_BUILD_TYPE=Release"
     "-DBUILD_TESTING=${if withTests then "ON" else "OFF"}"
   ];
