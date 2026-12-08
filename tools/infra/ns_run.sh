@@ -6,6 +6,5 @@
 # usage: ns_run.sh CMD ARGS...   (Linux only; needs unprivileged user namespaces, on by default on the gremlins)
 U=$(id -u); G=$(id -g)
 exec unshare --user --map-root-user --pid --fork --kill-child --mount-proc --net -- \
-  bash -c 'ip link set lo up || exit 125; U=$0; G=$1; shift 2
-           trap "" INT   # pid 1 itself ignores SIGINT; the command below keeps the default
+  bash -c 'ip link set lo up || exit 125; U=$0; G=$1; shift
            unshare --user --map-user="$U" --map-group="$G" -- "$@"; exit $?' "$U" "$G" "$@"
