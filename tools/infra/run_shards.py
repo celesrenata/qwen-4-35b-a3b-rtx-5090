@@ -15,11 +15,11 @@ ap.add_argument("--no-mutators", action="store_true", help="skip phase 2 (anothe
 a = ap.parse_args()
 PY = os.environ.get("PY", sys.executable); OUT = pathlib.Path(os.environ.get("OUT", os.path.expanduser("~/ff-meas"))); OUT.mkdir(parents=True, exist_ok=True)
 repo = HERE.parent.parent; os.chdir(repo)
-env = dict(os.environ, PATH=f"{pathlib.Path(PY).parent}:{os.path.expanduser('~/ff-procps/bin')}:{os.environ['PATH']}")
+env = dict(os.environ, PYTHONPATH=str(HERE) + os.pathsep + os.environ.get("PYTHONPATH", ""), PATH=f"{pathlib.Path(PY).parent}:{os.path.expanduser('~/ff-procps/bin')}:{os.environ['PATH']}")
 lines = lambda f: [l.strip() for l in open(f) if l.strip() and not l.startswith("#")]
 mut = lines(HERE / "mutators.txt"); res = lines(HERE / "needs-resources.txt") if a.skip_res else []
 wrap = [] if a.no_ns else [str(HERE / "ns_run.sh")]
-base = wrap + [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+base = wrap + [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "shard_plugin"]
 def deselect(): return [x for r in res for x in ("--deselect", r)]
 if a.ids_file:
     ids_file = a.ids_file
@@ -40,7 +40,7 @@ if mut and not a.no_mutators:
     subprocess.run(["rm", "-rf", str(cp_dir)], check=True); subprocess.run(["cp", "-a", str(repo), str(cp_dir)], check=True)
     mut_proc = (time.time(), subprocess.Popen(base + [f"--junitxml={OUT}/{a.name}.p2.xml"] + deselect() + mut, cwd=cp_dir, env=dict(env, PYTHONDONTWRITEBYTECODE="1"), stdout=open(f"{OUT}/{a.name}.p2.log", "w"), stderr=subprocess.STDOUT))
 for k in range(a.n):
-    procs.append((k, time.time(), subprocess.Popen(base + [f"--junitxml={OUT}/{a.name}.s{k}.xml", f"@{plan}.{k}"], env=env, stdout=open(f"{OUT}/{a.name}.s{k}.log", "w"), stderr=subprocess.STDOUT)))
+    procs.append((k, time.time(), subprocess.Popen(base + [f"--junitxml={OUT}/{a.name}.s{k}.xml", f"--shard-file={plan}.{k}"] + sorted({l.split("::")[0] for l in open(f"{plan}.{k}") if "::" in l}), env=env, stdout=open(f"{OUT}/{a.name}.s{k}.log", "w"), stderr=subprocess.STDOUT)))
 done = {}
 while len(done) < a.n:
     for k, ts, p in procs:
