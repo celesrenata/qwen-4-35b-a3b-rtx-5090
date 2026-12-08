@@ -35,6 +35,12 @@ def _spawn(self):
         self.child.stdin = _Locked(self.child.stdin)
 stub_breakout.stub_engine.Supervisor.spawn_child = _spawn
 stub_breakout.stub_engine.QuietServer.request_queue_size = 64     # socketserver's default listen backlog is 5: six simultaneous sessions can be reset by the stand-in's kernel queue (the real server is not this one)
+_orig_emit = stub_breakout.stub_engine.Child.emit
+def _emit(self, **ev):
+    if ev.get("ev") == "error":                        # the stand-in's own request errors go to its stderr, so a certification failure names its cause
+        print(f"[stub child] request {ev.get('id')} error: {ev.get('error')}", file=sys.stderr, flush=True)
+    return _orig_emit(self, **ev)
+stub_breakout.stub_engine.Child.emit = _emit
 CHECK = {"windows": 24, "differ": 0, "unstable": 0, "control": 0}
 def cfg_of(engine: str) -> dict:
     return json.loads((pathlib.Path(engine).parent.parent / "stub-config.json").read_text())
