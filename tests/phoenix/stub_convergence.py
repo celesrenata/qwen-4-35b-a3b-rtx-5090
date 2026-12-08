@@ -34,6 +34,7 @@ def _spawn(self):
     if self.child is not None and not isinstance(self.child.stdin, _Locked):
         self.child.stdin = _Locked(self.child.stdin)
 stub_breakout.stub_engine.Supervisor.spawn_child = _spawn
+stub_breakout.stub_engine.QuietServer.request_queue_size = 64     # socketserver's default listen backlog is 5: six simultaneous sessions can be reset by the stand-in's kernel queue (the real server is not this one)
 CHECK = {"windows": 24, "differ": 0, "unstable": 0, "control": 0}
 def cfg_of(engine: str) -> dict:
     return json.loads((pathlib.Path(engine).parent.parent / "stub-config.json").read_text())

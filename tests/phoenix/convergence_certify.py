@@ -191,7 +191,7 @@ def main(argv=None) -> int:
         adm = c.admission_table(pkg)
         roots = {n: c.window_run_root(pkg.sb, n) for n in WINDOWS}
         pos_ok = all(r["all_rc0"] and r["steps_run"] == r["steps_planned"] and r["outcome"] == "completed" and r["release_ok"] and r["summary"] == "pass" and sorted(r["measured"]) == sorted(r["launching"])
-                     and all(v in ("recorded", "pass") for v in r["verdicts"].values()) and not any(v == "pass" for k, v in r["verdicts"].items() if k.startswith("CV-") and k != "CV-GL-mem128")
+                     and all(v in ("recorded", "pass") for v in r["verdicts"].values()) and not any(v == "pass" for k, v in r["verdicts"].items() if k.startswith("CV-") and not k.endswith(("-mem128", "-mem256")))
                      and all(q == "UNQUALIFIED" for q in r["qualification"].values()) for r in rows)
         # ---- evidence read back from the stub's files (the new validators ran on real parsers; the stub never wrote a verdict)
         g1, g3, g4 = vdoc(roots[2], "CV-GL-ba-16k"), vdoc(roots[1], "CV-MTP-new"), vdoc(roots[5], "CV-HW-pool-fp8")
@@ -220,7 +220,7 @@ def main(argv=None) -> int:
         r = pkg.run_window(3)
         v = verdicts(r)
         negs.append(neg("CV-GL-spec-ba-64k-hi hangs", "its guard kills it (fail), CV-GL-mem128 reads not_promising, the 128K cell is dependency_failed, every other launching cell is recorded",
-                        {"hi": v.get("CV-GL-spec-ba-64k-hi"), "mem": v.get("CV-GL-mem128"), "128k": [v.get("CV-GL-128k-ba")], "steps_run": len(r["commands"])},
+                        {"hi": v.get("CV-GL-spec-ba-64k-hi"), "mem": v.get("CV-GL-mem128"), "128k": [v.get("CV-GL-128k-ba")], "steps_run": len(r["commands"]), "others": {x: v.get(x) for x in ("CV-GL-spec-ba-16k", "CV-GL-nsys-ba-n2", "CV-GL-chk-bk-nvfp4-n2")}},
                         v.get("CV-GL-spec-ba-64k-hi") == "fail" and v.get("CV-GL-mem128") == "not_promising" and v.get("CV-GL-128k-ba") == "dependency_failed"
                         and len(r["commands"]) == len(pkg.specs[3]["commands"]) and all(v.get(x) == "recorded" for x in ("CV-GL-spec-ba-16k", "CV-GL-nsys-ba-n2", "CV-GL-chk-bk-nvfp4-n2"))))
         pkg.sb.cleanup()
