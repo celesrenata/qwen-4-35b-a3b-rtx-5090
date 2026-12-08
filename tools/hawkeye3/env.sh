@@ -10,3 +10,4 @@ export P=/root/hawkeye3/tools/wildfire/neutral_needle_probe.py O=/root/hawkeye3/
 # server command (CTX placeholder is replaced by the probe: target + 2048); arm B/C append --indexer-fp8
 export SRV_A="$ENG/bin/basalt serve $PACK --python $PY --port 18190 --max-context {CTX} --max-running 1 --spec 0 --kv nvfp4 --greedy --gpu 0"
 export SRV_B="$SRV_A --indexer-fp8"
+export SRV_A6="${SRV_A//--max-running 1/--max-running 6}" SRV_B6="${SRV_B//--max-running 1/--max-running 6}"

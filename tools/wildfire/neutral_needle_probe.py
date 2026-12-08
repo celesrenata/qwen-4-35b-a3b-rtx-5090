@@ -150,7 +150,9 @@ def summarize_watch(recs: list[dict], expect_width: int | None = None) -> dict:
     dec = [r for r in recs if r["phase"] == "decode"]
     widths = sorted({r["width"] for r in recs})
     s = {"prefill": part(pre), "decode": part(dec), "all": part(recs), "widths": widths, "windows": len({r["window"] for r in dec})}
-    s["width_matches_arm"] = None if expect_width is None or not widths else widths == [expect_width]
+    dw = sorted({r["width"] for r in dec})                  # the prefill rows keep the original budget (2051) in every arm; the arm's width applies to decode/verify rows
+    s["decode_widths"] = dw
+    s["width_matches_arm"] = None if expect_width is None or not dw else dw == [expect_width]
     return s
 
 
@@ -348,7 +350,7 @@ def run_level(base_url: str, ctx: int, n: int, max_new: int) -> dict:
         t.start()
     for t in ts:
         t.join()
-    return {"level": n, "common": common_window(res), "sessions": [{k: r[k] for k in ("prompt_tokens", "completion_tokens", "ttft_s", "elapsed_s", "decode_tok_s", "ok", "error")} for r in res]}
+    return {"level": n, "common": common_window(res), "sessions": [{**{k: r.get(k) for k in ("prompt_tokens", "completion_tokens", "ttft_s", "elapsed_s", "decode_tok_s", "error")}, "ok": bool(r.get("counts_valid"))} for r in res]}
 
 
 def cmd_throughput(a) -> int:
@@ -406,7 +408,7 @@ def cmd_kld_prep(a) -> int:
         d = out / "kld" / c["id"]
         d.mkdir(parents=True, exist_ok=True)
         (d / "ids.txt").write_text(" ".join(pi + qi) + "\n")
-        (d / "gen.txt").write_text(f"GEN 1 temperature=0 score={len(pi)} score_top=256 ppl_t=1\n")
+        (d / "gen.txt").write_text(f"GEN 1 temperature=0 score={max(1, len(pi) - a.score_tail)} score_top=256 ppl_t=1\n")
         n += 1
     print(json.dumps({"prepared": n}))
     return 0 if n else 1
@@ -492,7 +494,7 @@ def main(argv=None) -> int:
     r.set_defaults(f=cmd_run)
     t = sp.add_parser("throughput"); common(t, False); t.add_argument("--arm", choices=sorted(ARMS), required=True); t.add_argument("--target-context", type=int, required=True)
     t.add_argument("--base-url", required=True); t.add_argument("--agents", type=int, default=6); t.add_argument("--max-new", type=int, default=512); t.set_defaults(f=cmd_throughput)
-    k = sp.add_parser("kld-prep"); common(k, False); k.add_argument("--ids-dir", required=True); k.set_defaults(f=cmd_kld_prep)
+    k = sp.add_parser("kld-prep"); common(k, False); k.add_argument("--ids-dir", required=True); k.add_argument("--score-tail", type=int, default=0, help="also score this many positions before the answer (the question text)"); k.set_defaults(f=cmd_kld_prep)
     ks = sp.add_parser("kld-score"); common(ks, False); ks.add_argument("--arms", default="A,B,C"); ks.set_defaults(f=cmd_kld_score)
     pl = sp.add_parser("parse-log"); pl.add_argument("files", nargs="+"); pl.add_argument("--block", type=int); pl.add_argument("--expect-width", type=int); pl.set_defaults(f=cmd_parse_log)
     rp = sp.add_parser("report"); common(rp, False); rp.set_defaults(f=cmd_report)

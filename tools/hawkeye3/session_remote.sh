@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# HAWKEYE3 GPU session (adapted from tools/photon/session_remote.sh: own deadman unit name, 10-minute gap, per-command time budget, cleanup of this engine only).
+# HAWKEYE3 GPU session (adapted from tools/photon/session_remote.sh: own deadman unit name, per-command time budget, cleanup of this engine only).
 # Runs ON esnixi (root). Usage: session_remote.sh NAME CAP_SEC CMDFILE OUTDIR
 # Takes the exclusive GPU lock (flock /run/foxfire-gpu.lock, held by this process for the whole session, released at exit), then:
 # arm deadman -> stop inkling2-rtx -> commands -> restore (also on EXIT/INT/TERM) -> cancel deadman -> verify identity and /v1/models.
@@ -37,7 +37,6 @@ trap restore EXIT; trap 'log "signal"; exit 143' INT TERM HUP
 if [ "${DRY_RUN:-0}" != 1 ]; then
   exec 9>"$LOCKFILE" || { log "cannot open $LOCKFILE"; restored=1; exit 13; }
   flock 9; log "holding $LOCKFILE for the session"   # blocks while R0M-KV qualification (or anything else) holds it
-  since=$(date -d "$("$SYSTEMCTL" show "$UNIT" -p ActiveEnterTimestamp --value)" +%s 2>/dev/null || echo 0); gap=$(( since + 600 - $(date +%s) )); [ $gap -gt 0 ] && { log "waiting ${gap}s for the 10 minute gap"; sleep $gap; }
   PL0=$("$NVSMI" --query-gpu=power.limit --format=csv,noheader,nounits | head -1)
   [ "$(exec_id)" = "$WANT_ID" ] || { log "identity before run is not $WANT_ID"; restored=1; exit 11; }
 else log "DRY: would take flock $LOCKFILE for the whole session"; fi
