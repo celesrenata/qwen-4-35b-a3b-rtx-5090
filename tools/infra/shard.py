@@ -18,6 +18,8 @@ ap.add_argument("--shards", type=int, required=True)
 ap.add_argument("--out", required=True)
 ap.add_argument("--weights")
 ap.add_argument("--repo", default=".")
+ap.add_argument("--no-exclusive", action="store_true", help="shards run in private pid/net namespaces, so fixed-port modules need no pinning")
+ap.add_argument("--drop", help="file of test ids/module paths to leave out (comments with #)")
 a = ap.parse_args()
 
 dur = collections.defaultdict(float)
@@ -27,13 +29,14 @@ for j in a.junit:
         # classname is dotted module path (+ optional Class); key on the module stem and the test name
         m = next((p for p in reversed(stem) if p.startswith("test_")), stem[-1])
         dur[(m, tc.get("name"))] = max(dur[(m, tc.get("name"))], float(tc.get("time")))
-ids = [l.strip() for l in open(a.ids) if "::" in l]
+drop = [l.strip() for l in open(a.drop) if l.strip() and not l.startswith("#")] if a.drop else []
+ids = [l.strip() for l in open(a.ids) if "::" in l and not any(l.strip() == x or l.startswith(x + "::") for x in drop)]
 def key(i):
     f, _, rest = i.partition("::")
     return pathlib.Path(f).stem, rest.split("::")[-1]
 med = statistics.median(dur.values()) if dur else 0.01
 d = {i: dur.get(key(i), med) for i in ids}
-excl = set(subprocess.check_output([sys.executable, str(pathlib.Path(__file__).parent / "list_exclusive.py"), a.repo], text=True).split())
+excl = set() if a.no_exclusive else set(subprocess.check_output([sys.executable, str(pathlib.Path(__file__).parent / "list_exclusive.py"), a.repo], text=True).split())
 units = collections.defaultdict(list)
 for i in ids:
     f = i.partition("::")[0]
