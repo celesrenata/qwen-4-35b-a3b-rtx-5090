@@ -2,7 +2,7 @@
 """FOXFIRE BREAKOUT CPU stub certification (no GPU, no production access, temporary ledger only), exactly the Stage 1 method (tests/phoenix/stage1_certify.py): the two frozen BREAKOUT plans
 run through the REAL certified machinery (campaign.Controller.run with admission, authorization lookup, memory monitor, release check, evidence classification; baseline_harness; the plans' own
 guard, gate and summary steps; breakout_validate.py; the real client tools: agent_load, server_regress_breakout, gridlock_accounting, dispatch_families). Substituted: the engine
-binaries (U7, BA, HW: stub_engine.py behind tests/phoenix/stub_breakout.py), the packs, nvidia-smi, nsys (the FLIGHTCHECK shim, which writes a node-level kernel table), the `--serve` scorer
+binaries (U7, BA, HW = HAWKEYE2: stub_engine.py behind tests/phoenix/stub_breakout.py), the packs, nvidia-smi, nsys (the FLIGHTCHECK shim, which writes a node-level kernel table), the `--serve` scorer
 (stub_score_cut_serve.py), ports, run roots, the production stop and the ledger. The stub never writes a verdict or a validator input.
 NOT vacuous: a positive run counts a cell only when it ran (return code 0 and its FOXFIRE_MEASURE line) AND its verdict is `recorded` (never `pass`, never missing); the targeted negatives prove
 that the changed parts can fail: a hung cell is killed and only its dependent skipped, declared evidence deleted after the run makes the validator FAIL the cell, a wrong engine hash fails it,
@@ -59,7 +59,11 @@ def substitute(sb, spec: dict, n: int, engine_sha: str, shas: dict) -> dict:
             a = a.replace(real[k], shas[k])
         return re.sub(re.escape(c.HOST_RUN) + r"/breakout-w(\d)-r\d+", lambda m: str(c.window_run_root(sb, int(m.group(1)))), a)
     for cmd in spec["commands"]:
-        cmd["argv"] = [fix(a) for a in cmd["argv"]]
+        prev = [None] + cmd["argv"][:-1]
+        cmd["argv"] = [a if p_ == "--prior-run-root" or (cmd["id"] == "import-BO-PF-32K" and p_ == "--engine-sha256") else fix(a) for a, p_ in zip(cmd["argv"], prev)]
+        if cmd["id"] == "import-BO-PF-32K":
+            cmd["argv"][cmd["argv"].index("--engine-sha256") + 1] = real["U7"]
+        # the imported W1 verdict names W1's real host run root and the real U7 bin sha256 (the pinned source is W1's own file): neither is rewritten
         for k, v in list(cmd.items()):
             if isinstance(v, str):
                 cmd[k] = fix(v)
@@ -150,23 +154,26 @@ def main(argv=None) -> int:
             rows[-1]["qualification"] = {k: vdoc(res, k).get("qualification", {}).get("status") for k in rows[-1]["launching"] if k != "BO-GL-promise" and k in rows[-1]["verdicts"]}
         adm = c.admission_table(pkg)
         win2 = c.window_run_root(pkg.sb, 2)
-        g2 = vdoc(win2, "BO-GL-promise")
+        imp = vdoc(win2, "BO-PF-32K")             # W1's recorded verdict, imported with provenance by the CPU step of W2 (the guard of BO-PF-128K reads it)
         kept = {k: vdoc(win2, k)["measured"].get("aggregate_server_decode_tok_s") for k in ("BO-GL-u7-nvfp4-n1", "BO-GL-u7-nvfp4-n2", "BO-GL-ba-nvfp4-n2", "BO-GL-u7-int8-n2")}
         pos_ok = all(r["all_rc0"] and r["steps_run"] == r["steps_planned"] and r["outcome"] == "completed" and r["release_ok"] and r["summary"] == "pass" and sorted(r["measured"]) == sorted(r["launching"])
                      and all(v in ("recorded", "pass") for v in r["verdicts"].values()) and not any(v == "pass" for k, v in r["verdicts"].items() if k.startswith("BO-") and k != "BO-GL-promise")
-                     and all(q == "UNQUALIFIED" for q in r["qualification"].values()) for r in rows) and g2["verdict"] == "pass" and all(v is not None for v in kept.values())
+                     and all(q == "UNQUALIFIED" for q in r["qualification"].values()) for r in rows) and imp["verdict"] == "recorded" and imp["imported_from"]["run_root"] == bc.PRIOR_RUN_ROOT \
+            and all(v is not None for v in kept.values())
         # ---- evidence read back from the stub's files (not asserted by the stub): the S1-09 stage logic and the prefill table ran on real parsers
         w1 = c.window_run_root(pkg.sb, 1)
         ab = vdoc(w1, "BO-09-ab")["measured"]
         pf = vdoc(w1, "BO-PF-32K")["measured"]
         ms = vdoc(pkg.sb.tmp / "runs" / "w2", "BO-MS-u7")["measured"]
         reading = {"BO-09-ab": ab.get("s1_09_reading"), "BO-PF-32K_variants": sorted(pf.get("prefill_tok_s_by_variant", {})), "BO-MS-u7_points": len(ms.get("allocation_points", [])),
+                   "BO-MS-hw_points": len(vdoc(win2, "BO-MS-hw")["measured"].get("allocation_points", [])), "BO-MS-hw-fp32_points": len(vdoc(win2, "BO-MS-hw-fp32")["measured"].get("allocation_points", [])),
+                   "BO-MS-hw-pool_points": len(vdoc(win2, "BO-MS-hw-pool")["measured"].get("pool_points", [])), "BO-MS-hw-pool_per_slot": sorted(vdoc(win2, "BO-MS-hw-pool")["measured"].get("per_slot_overhead_bytes", {})),
                    "BO-09-nsys-c256_kernels": vdoc(w1, "BO-09-nsys-c256")["measured"].get("kernel_families", {}).get("kernels_total"),
                    "BO-11-prefix": {k: v for k, v in vdoc(win2, "BO-11-prefix")["measured"].items() if k.startswith("prefix-reuse")} and {k: vdoc(win2, "BO-11-prefix")["measured"][k]["status"] for k in ("prefix-reuse-4k", "prefix-reuse-8k")},
                    "BO-04-cut": vdoc(win2, "BO-04-cut")["measured"].get("reading"), "BO-GL-parity-ba-n2": vdoc(win2, "BO-GL-parity-ba-n2")["measured"].get("classification")}
         ab_r = reading["BO-09-ab"] or {}
         reading_ok = (ab_r.get("chunk1024_vs_256_earliest_divergent_stage") == "dump-residual" and ab_r.get("fixed_experts_pair_earliest_stage") == "none (all dumps and ids identical)"
-                      and ab_r.get("repeat_pairs_identical") and all(ab_r["repeat_pairs_identical"]) and len(reading["BO-PF-32K_variants"]) == 6 and reading["BO-MS-u7_points"] >= 4
+                      and ab_r.get("repeat_pairs_identical") and all(ab_r["repeat_pairs_identical"]) and len(reading["BO-PF-32K_variants"]) == 6 and reading["BO-MS-u7_points"] >= 4 and reading["BO-MS-hw_points"] >= 4 and reading["BO-MS-hw-fp32_points"] >= 4 and reading["BO-MS-hw-pool_points"] == 5 and reading["BO-MS-hw-pool_per_slot"] == ["fp32", "fp8"]
                       and (reading["BO-09-nsys-c256_kernels"] or 0) > 0 and reading["BO-11-prefix"] == {"prefix-reuse-4k": "pass", "prefix-reuse-8k": "pass"})
         pos_ok = bool(pos_ok and reading_ok)
         pkg.sb.cleanup()
@@ -204,14 +211,17 @@ def main(argv=None) -> int:
         negs.append(neg("the nsys export of BO-PF-nsys-c256 replaced by a non-sqlite file", "the validator FAILS the cell (an unreadable trace is not kernel evidence)", {"verdict": d4["verdict"], "problems": d4["problems"][:1]},
                         d4["verdict"] == "fail" and any("nsys export" in p for p in d4["problems"])))
         pkg.sb.cleanup()
-        # ---- negative 4: no promising 2-session result (BATCH-A collapses too): the conditional 4/6-session cells are dependency_failed, nothing else is affected
-        pkg = Package(T / "n3", windows=(2,), per_engine={"U7": {"collapse": collapse}, "BA": {"collapse": {"kv": "nvfp4", "ctx": 16384, "factor": 0.1}}})
+        # ---- negative 4: the imported W1 verdict does not match its pinned sha256 (a wrong or altered source): BO-PF-32K is `fail`, BO-PF-128K is dependency_failed (never run), the rest of the plan ran
+        def bad_import(spec):
+            cmd = next(x for x in spec["commands"] if x["id"] == "import-BO-PF-32K")
+            cmd["argv"][cmd["argv"].index("--source-sha256") + 1] = "0" * 64
+        pkg = Package(T / "n3", windows=(2,), mutate={2: [bad_import]}, per_engine={"U7": {"collapse": collapse}})
         r = pkg.run_window(2)
         v = verdicts(r)
-        negs.append(neg("BATCH-A 2-session rate not promising", "BO-GL-promise is not_promising; BO-GL-ba-nvfp4-n4 and -n6 are dependency_failed (never run); the rest of the plan ran",
-                        {"promise": v.get("BO-GL-promise"), "n4": v.get("BO-GL-ba-nvfp4-n4"), "n6": v.get("BO-GL-ba-nvfp4-n6"), "steps_run": len(r["commands"]), "planned": len(pkg.specs[2]["commands"]),
-                         "promise_reasons": vdoc(r, "BO-GL-promise")["reasons"][:1]},
-                        v.get("BO-GL-promise") == "not_promising" and v.get("BO-GL-ba-nvfp4-n4") == "dependency_failed" and v.get("BO-GL-ba-nvfp4-n6") == "dependency_failed" and len(r["commands"]) == len(pkg.specs[2]["commands"])))
+        negs.append(neg("the imported W1 BO-PF-32K verdict fails its sha256 pin", "import-prior writes a fail verdict; BO-PF-128K is dependency_failed (never run); every other cell of W2 ran and was recorded",
+                        {"BO-PF-32K": v.get("BO-PF-32K"), "BO-PF-128K": v.get("BO-PF-128K"), "steps_run": len(r["commands"]), "planned": len(pkg.specs[2]["commands"]), "problems": vdoc(r, "BO-PF-32K")["problems"][:1]},
+                        v.get("BO-PF-32K") == "fail" and v.get("BO-PF-128K") == "dependency_failed" and len(r["commands"]) == len(pkg.specs[2]["commands"])
+                        and all(v.get(x) == "recorded" for x in ("BO-MS-hw", "BO-MS-hw-fp32", "BO-MS-hw-pool", "BO-11-prefix"))))
         pkg.sb.cleanup()
         # ---- negative 5: the engine prints no cut= (missing instrumentation): BO-04-cut records it as blocked evidence, not a failure of the numerical cells
         NO_CUT["on"] = True
@@ -237,9 +247,9 @@ def main(argv=None) -> int:
     for r in rows:
         print(json.dumps({k: r[k] for k in ("window", "status", "outcome", "release_ok", "steps_run", "steps_planned", "all_rc0", "summary")}))
     doc = {"schema": "foxfire-breakout-certification-v1", "manifest": str(c.FROZEN.relative_to(ROOT)), "manifest_sha256": c.pr.sha256_file(c.FROZEN), "static_contracts": static,
-           "positive": [{k: v for k, v in r.items() if k != "rec"} for r in rows], "positive_ok": bool(pos_ok), "promise_verdict": g2["verdict"], "gridlock_rates_synthetic": kept, "readings_from_stub_evidence": reading,
+           "positive": [{k: v for k, v in r.items() if k != "rec"} for r in rows], "positive_ok": bool(pos_ok), "imported_prior_verdict": {"cell": imp["cell"], "verdict": imp["verdict"], "imported_from": imp["imported_from"]}, "gridlock_rates_synthetic": kept, "readings_from_stub_evidence": reading,
            "admission_at_start": adm, "admission_ok": adm_ok, "negatives": negs, "negatives_all_caught": neg_ok, "substitutions": c.pr.SUBSTITUTIONS + c.PHOENIX_SUBSTITUTIONS + [
-               {"id": "engines-BA-HW", "real": "UP07-BATCH-A 12e78e2b and UP07-HAWKEYE d6c2bf3f", "stub": "stub_breakout.py behind a wrapper per engine key (dump files, switches, batch check line)"},
+               {"id": "engines-BA-HW", "real": "UP07-BATCH-A 12e78e2b and UP07-HAWKEYE2 dda21214", "stub": "stub_breakout.py behind a wrapper per engine key (dump files, switches, batch check line)"},
                {"id": "score-and-cut-engine", "real": "U7 basalt --serve stdin protocol", "stub": "tests/phoenix/stub_score_cut_serve.py (score rows and a free-running GEN)"},
                {"id": "collapse", "real": "the measured U7 NVFP4 2-session behaviour", "stub": "stub-config collapse {nvfp4, 16384, 0.3} on U7 only: a SYNTHETIC fixture so the promise rule is exercised in both directions"}],
            "wall_s": round(time.time() - t0, 1), "all_ok": bool(pos_ok and adm_ok and neg_ok),

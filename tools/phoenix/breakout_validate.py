@@ -4,12 +4,15 @@ guard, summary and precondition unchanged and its parsers (divergence.parse_stdo
   breakout_validate.py gate --record-only --run-root R --plan-id P --layer L --cells A,B --engine KEY=ROOT=SHA256 ...
   breakout_validate.py promise --run-root R --plan-id P --ratio X       writes gates/BO-GL-promise.verdict.json (`pass` or `not_promising`)
   breakout_validate.py capacity --run-root R --plan-id P [--sessions 6]  six-agent context from the measured slopes of BO-MS-u7 / BO-MS-hw (CPU, after the window)
+  breakout_validate.py import-prior --run-root R --plan-id P --cell C --source F --source-sha256 H --prior-run-root R0 --prior-plan-id P0 --engine-sha256 E
+                                       copies a verdict recorded by an earlier, executed plan into this run root with provenance (W2 uses W1's BO-PF-32K)
   breakout_validate.py guard|summary|precondition ...                   stage1_validate.py's
 Verdicts: `recorded` (evidence complete: the measurement is the result, never a pass or a qualification), `fail` (evidence missing, malformed, from another cell or engine, or the engine
 exited non-zero where the cell requires a clean exit), `dependency_failed`. A numerical difference between two arms is a MEASUREMENT of the cell, not a fail: the original verdicts of S1-06,
 S1-09 and S1-11 stay in force and S1-09 keeps its SUSPECT classification until the measured stage evidence justifies another."""
 from __future__ import annotations
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -45,6 +48,7 @@ def cells() -> dict:
 PREFILL_PATH_RE = re.compile(r"prefill (MMQ|native[^,;\n]*|FP4[^,;\n]*|dp4a[^,;\n]*|dense_tc[^,;\n]*|cublas[^,;\n]*)", re.I)
 LOAN_RE = re.compile(r"(loan|lent|borrow|expert cache|resident|would take experts out of VRAM|shrink|slots take turns|kv pool|pool:)", re.I)
 RESIDENCY_RE = re.compile(r"(VRAM resident|zero-doorbell|device-planned|experts? (?:resident|in VRAM))", re.I)
+ALLOC_RE = re.compile(r"(basalt load:|indexer|stride|kv pool|pool:|\bidx\b|fp8)", re.I)         # engine log lines that carry the allocation facts the fixed regexes of kv_measure do not (raw, for the record)
 CUT_RE = re.compile(r"\bcut=(\d+)")
 STAGES = ("dump-routing", "dump-residual", "dump-mixed", "output_ids")
 def run_path(run_root: str, p: str) -> str:
@@ -127,6 +131,10 @@ def run_record(c: sv.Ctx, r: dict, problems: list[str]) -> dict:
     rec["residency_lines"] = sorted({m.group(0) for m in RESIDENCY_RE.finditer(err)})[:6]
     rec["expert_loan_lines"] = [ln.strip()[:200] for ln in err.splitlines() if LOAN_RE.search(ln)][:12]
     rec["kv_alloc"] = kv_measure.parse_alloc_log(err)
+    rec["alloc_lines"] = [ln.strip()[:220] for ln in err.splitlines() if ALLOC_RE.search(ln)][:30]
+    if "--max-running" in argv:
+        rec["effective_flags"]["--max-running"] = argv[argv.index("--max-running") + 1]
+    rec["indexer"] = "fp8" if "--indexer-fp8" in argv else "fp32"
     rec["dumps"] = {}
     for k, name_ in (r.get("dumps") or {}).items():
         try:
@@ -223,12 +231,36 @@ def check_generate(c: sv.Ctx, cell: dict, measured: dict, problems: list[str]) -
         if ctx and r["kv_alloc"].get("main_bytes") is not None:
             ctx_of[(r["variant"], int(ctx))] = kv_measure.make_run(r["effective_flags"].get("--kv", "?"), int(ctx), "", None) | {k: v for k, v in r["kv_alloc"].items() if v is not None}
     if len({k[1] for k in ctx_of}) >= 2:
-        runs_ = [dict(v, fmt="nvfp4" + ("+fp8idx" if cell.get("engine_key") == "HW" else "+fp32idx"), capacity=k[1]) for k, v in ctx_of.items() if "mw8k" not in k[0]]
+        runs_ = [dict(v, fmt="nvfp4" + ("+fp8idx" if (cell.get("breakout") or {}).get("indexer", "fp8" if cell.get("engine_key") == "HW" else "fp32") == "fp8" else "+fp32idx"), capacity=k[1]) for k, v in ctx_of.items() if "mw8k" not in k[0]]
         measured["allocation_fit"] = kv_measure.fit_runs(runs_)
         measured["allocation_points"] = [{"variant": k[0], "max_context": k[1], "main_bytes": v.get("main_bytes"), "draft_bytes": v.get("draft_bytes"), "expert_cache_slots": v.get("expert_cache_slots")}
                                          for k, v in sorted(ctx_of.items(), key=lambda kv: (kv[0][1], kv[0][0]))]
+    if bo.get("pool_probe"):
+        pool_record(recs, measured)
     if bo["nsys"]:
         nsys_record(c, cell, measured, problems)
+def pool_record(recs: list[dict], measured: dict) -> None:
+    """Actual multi-session pooled allocation probe (generate mode, `--max-running` N at one allocated context): per run the allocation the engine reported, and per indexer mode the
+    per-slot overhead = (bytes at N slots - bytes at 1 slot) / (N - 1), for the main KV, the drafter KV, the verify window and the expert cache separately. A run whose log lacks the
+    allocation line stays None: nothing is inferred. This is an allocation measurement: sessions are not decoded concurrently, so it is not demonstrated simultaneous context occupancy."""
+    pts = []
+    for r in recs:
+        a = r["kv_alloc"]
+        pts.append({"variant": r["variant"], "indexer": r["indexer"], "max_running": int(r["effective_flags"].get("--max-running", 0) or 0) or None, "max_context": r["effective_flags"].get("--max-context"),
+                    "main_bytes": a.get("main_bytes"), "draft_bytes": a.get("draft_bytes"), "verify_bytes": a.get("verify_bytes"), "expert_cache_slots": a.get("expert_cache_slots"),
+                    "expert_cache_bytes": a.get("expert_cache_bytes"), "alloc_lines": r.get("alloc_lines")})
+    measured["pool_points"] = pts
+    per_slot = {}
+    for mode in sorted({p["indexer"] for p in pts}):
+        one = next((p for p in pts if p["indexer"] == mode and p["max_running"] == 1), None)
+        row = {}
+        for p in pts:
+            if p["indexer"] != mode or not p["max_running"] or p["max_running"] <= 1 or one is None:
+                continue
+            row[f"slots{p['max_running']}"] = {k: (None if p[k] is None or one[k] is None else (p[k] - one[k]) / (p["max_running"] - 1)) for k in ("main_bytes", "draft_bytes", "verify_bytes", "expert_cache_bytes")}
+        per_slot[mode] = row or "no run with more than one slot, or the 1-slot run is missing"
+    measured["per_slot_overhead_bytes"] = per_slot
+    measured["reading"] = "allocation only: sessions were not decoded concurrently; projected capacity is not demonstrated simultaneous context occupancy"
 # ---------------------------------------------------------------------------------------------------------------------------- score cells (S1-06 corrected, S1-09 forced stream)
 SCORE_REF = {"BO-09-dx-c1024-b": "BO-09-dx-c1024-a", "BO-09-dx-c256-b": "BO-09-dx-c256-a", "BO-09-dx-c256-a": "BO-09-dx-c1024-a", "BO-06-w3": "BO-09-dx-c1024-a"}
 def score_rows(run_root: str, plan_id: str, cell: str) -> tuple[dict, sv.Ctx]:
@@ -418,7 +450,7 @@ def capacity(run_root: str, plan_id: str, sessions: int = 6) -> dict:
     free = (m["min_free_mib_zero_context"] - m["reserve_mib"]) * ms.MIB
     fixed = (sessions - 1) * m["extra_session_fixed_bytes"] + ms.BATCH_WINDOWS_MIB * ms.MIB + ms.GRANULE_BOUND_MIB * ms.MIB
     out = {"free_after_reserve_bytes": free, "fixed_terms_bytes": fixed, "sessions": sessions, "terms": "free = S1-01 whole-device minimum free 11,066 MiB - 1,024 MiB reserve (experts resident, 1,024 context); fixed = (sessions - 1) x 66,186,752 B + 360 MiB batch windows (upper bound) + 120 MiB granule (upper bound)", "by_indexer": {}}
-    for cid, name in (("BO-MS-u7", "fp32_indexer"), ("BO-MS-hw", "fp8_indexer")):
+    for cid, name in (("BO-MS-u7", "fp32_indexer_u7"), ("BO-MS-hw-fp32", "fp32_indexer_hawkeye2"), ("BO-MS-hw", "fp8_indexer_hawkeye2")):
         try:
             d = sv.read_json(pathlib.Path(run_root) / "gates" / f"{cid}.verdict.json")
             fit = (d["measured"].get("allocation_fit") or {})
@@ -433,7 +465,42 @@ def capacity(run_root: str, plan_id: str, sessions: int = 6) -> dict:
         pool = int((free - fixed) // slope)
         out["by_indexer"][name] = {"status": "computed", "main_bytes_per_position": main, "draft_bytes_per_position": draft, "total_bytes_per_position": slope, "pool_positions": pool,
                                    "per_agent_context_positions": pool // sessions, "fit_status": comp["main_bytes"]["status"]}
+    out["basis"] = ("PROJECTED from single-session allocation slopes (one process per context), not demonstrated simultaneous occupancy. The pooled-allocation probe BO-MS-hw-pool reports measured per-slot "
+                    "overhead; six agents are not derived from the single-session slope alone, and six fully occupied 256K sessions are never forced")
+    try:
+        d = sv.read_json(pathlib.Path(run_root) / "gates" / "BO-MS-hw-pool.verdict.json")
+        out["pool_probe"] = {"per_slot_overhead_bytes": d["measured"].get("per_slot_overhead_bytes"), "verdict": d.get("verdict")}
+    except (Evidence, KeyError, TypeError) as e:
+        out["pool_probe"] = {"status": "unavailable", "reason": f"{type(e).__name__}: {e}"}
     return out
+def import_prior(a) -> int:
+    """Copy one verdict of an earlier, executed plan into this run root so a dependent cell's guard (which reads `gates/<cell>.verdict.json` of its own run root) can see it. Nothing is
+    invented: the source file's sha256, cell, plan id, run root, engine, verdict and empty problem list are all checked first, the verdict is carried unchanged, and the new document names
+    where it came from (`imported_from`, with the original run root, plan id and file sha256). Any mismatch writes a `fail` verdict, so the dependent cell is skipped."""
+    why: list[str] = []
+    doc: dict = {}
+    try:
+        raw = pathlib.Path(a.source).read_bytes()
+        got = hashlib.sha256(raw).hexdigest()
+        if got != a.source_sha256:
+            why.append(f"source sha256 {got} differs from the pinned {a.source_sha256}")
+        doc = json.loads(raw)
+    except (OSError, ValueError) as e:
+        why.append(f"source unreadable: {type(e).__name__}: {e}")
+    if doc:
+        for k, want in (("cell", a.cell), ("plan_id", a.prior_plan_id), ("run_root", a.prior_run_root), ("engine_sha256", a.engine_sha256)):
+            if doc.get(k) != want:
+                why.append(f"source {k} is {doc.get(k)!r}, expected {want!r}")
+        if doc.get("verdict") not in sv.OK_VERDICTS or doc.get("problems"):
+            why.append(f"source verdict {doc.get('verdict')!r} with problems {doc.get('problems')}")
+    out = dict(doc) if doc else {"schema": SCHEMA, "cell": a.cell, "kind": "record", "threshold": None}
+    orig = {"run_root": doc.get("run_root"), "plan_id": doc.get("plan_id"), "verdict": doc.get("verdict"), "source_file": str(a.source), "source_sha256": a.source_sha256}
+    out.update(cell=a.cell, plan_id=a.plan_id, run_root=str(a.run_root), imported_from=orig)
+    if why:
+        out.update(verdict="fail", problems=why)
+    sv.write_verdict(a.run_root, out)
+    print(json.dumps({"cell": a.cell, "verdict": out.get("verdict"), "imported_from": orig["run_root"], "problems": why[:3]}, sort_keys=True))
+    return 0
 def promise(a) -> int:
     probs: list[str] = []
     rate, basis = {}, {}
@@ -459,7 +526,7 @@ def promise(a) -> int:
     return 0
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    if not argv or argv[0] not in ("gate", "promise", "capacity"):
+    if not argv or argv[0] not in ("gate", "promise", "capacity", "import-prior"):
         return sv.main(argv)
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -474,6 +541,9 @@ def main(argv=None) -> int:
     cp_.add_argument("--run-root", required=True)
     cp_.add_argument("--plan-id", required=True)
     cp_.add_argument("--sessions", type=int, default=6)
+    ip = sub.add_parser("import-prior")
+    for f in ("run-root", "plan-id", "cell", "source", "source-sha256", "prior-run-root", "prior-plan-id", "engine-sha256"):
+        ip.add_argument("--" + f, required=True)
     p = sub.add_parser("promise")
     p.add_argument("--run-root", required=True)
     p.add_argument("--plan-id", required=True)
@@ -481,6 +551,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "promise":
         return promise(a)
+    if a.cmd == "import-prior":
+        return import_prior(a)
     if a.cmd == "capacity":
         print(json.dumps(capacity(a.run_root, a.plan_id, a.sessions), indent=1, sort_keys=True))
         return 0

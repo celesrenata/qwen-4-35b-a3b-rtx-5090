@@ -4,8 +4,9 @@ ordering), the same drivers (breakout_drive.py, the stage1_drive.py copy with `a
 gen_stage1_reforge). No new framework: one cell table, one validator kind (`record`, breakout_validate.py), three engines.
 Everything here is DIAGNOSTIC and UNQUALIFIED: no verdict is a qualification pass. Original Stage 1 verdicts (S1-06 fail, S1-09 fail, S1-11 fail) are retained and the corrected
 cells are appended under their own ids (BO-*).
-Engines: U7 = UP07-R0D (8ca94396, baseline, never changed); BA = UP07-BATCH-A rebuilt from its renamed drv (new bin hash, see ENGINES); HW = UP07-HAWKEYE (d6c2bf3f).
-Windows: W1 (U7: S1-09 isolation with S1-06 corrected scoring, then the prefill sweep) and W2 (memory slopes on U7 and HW, S1-11 corrected, prompt plumbing, GRIDLOCK on U7 and BA)."""
+Engines: U7 = UP07-R0D (8ca94396, baseline, never changed); BA = UP07-BATCH-A rebuilt from its renamed drv (new bin hash, see ENGINES); HW = UP07-HAWKEYE2 (dda21214; replaces UP07-HAWKEYE d6c2bf3f, which already carried the four #1739 follow-up commits).
+Windows: W1 (U7: S1-09 isolation with S1-06 corrected scoring, then the prefill sweep; executed, its plan is regenerated only because its bound validator changed) and W2 (memory slopes on U7 and
+HW2 with FP32 and FP8 indexer arms and a pooled-allocation probe, S1-11 corrected, prompt plumbing, GRIDLOCK on U7 and BA, and the 128K prefill that W1's gate-B timeout prevented)."""
 from __future__ import annotations
 import json
 import pathlib
@@ -204,7 +205,7 @@ def build() -> dict[str, dict]:
                  purpose="repeat of the promising chunks (4096 and 8192, FLIGHTCHECK E-A) with the 256 control, two runs each on both prompts",
                  decisive="are the chunk-4096/8192 rates reproducible within run-to-run noise and numerically stable (ids equal across repeats)?"))
     add(_requires(gen_cell("BO-PF-128K", "B2", ids=f"{sc.WILDFIRE_IDS}/coding_128K.txt", flags=PF[:PF.index("--prefill") + 1] + ["4096"] + PF[PF.index("--prefill") + 2:], max_new=8,
-                           variants=[f"c{x}:set:--prefill={x}" for x in ("1024", "8192", "16384")], worst=600,
+                           variants=[f"c{x}:set:--prefill={x}" for x in ("1024", "8192", "16384")], worst=360,
                            purpose="128K cold prefill at chunks 1024/4096/8192/16384 where memory and the 32K result permit (min free VRAM recorded)",
                            decisive="does 128K fit in 32 GiB with NVFP4 KV and resident experts, and does the best 32K chunk scale?"), ["BO-PF-32K"]))
     # ---- C. memory slopes (two or more allocated contexts, NVFP4, FP32 vs FP8 indexer) and the #1798 draft KV
@@ -218,6 +219,16 @@ def build() -> dict[str, dict]:
     add(gen_cell("BO-MS-hw", "C", engine="HW", ids=gs, flags=MS + ["--indexer-fp8"], max_new=2, max_context=8192, variants=[f"x{int(x) // 1024}k:set:--max-context={x}" for x in ctxs], worst=300,
                  purpose="NVFP4 + FP8 indexer (--indexer-fp8, UP07-HAWKEYE) allocation at 8K/32K/64K/128K allocated context",
                  decisive="how many bytes per position does the FP8 indexer save at NVFP4, measured, and what six-agent context does the card hold?"))
+    add(gen_cell("BO-MS-hw-fp32", "C", engine="HW", ids=gs, flags=MS, max_new=2, max_context=8192, variants=[f"x{int(x) // 1024}k:set:--max-context={x}" for x in ctxs], worst=300,
+                 purpose="NVFP4 + FP32 indexer (no --indexer-fp8) allocation on the SAME HAWKEYE2 binary as BO-MS-hw, at 8K/32K/64K/128K allocated context",
+                 decisive="how much of the indexer saving is the FP8 representation and how much is the newer engine (compare BO-MS-hw-fp32 with BO-MS-u7 and with BO-MS-hw)?"))
+    add(gen_cell("BO-MS-hw-pool", "C", engine="HW", ids=gs, flags=MS + ["--max-running", "1"], max_new=2, max_context=16384, worst=150,
+                 variants=["mr2:set:--max-running=2", "mr4:set:--max-running=4", "fp8-mr1:add:--indexer-fp8", "fp8-mr4:add:--indexer-fp8;set:--max-running=4"],
+                 purpose="actual multi-session pooled allocation probe on HAWKEYE2: 1, 2 and 4 slots at 16K allocated context, FP32 indexer (base arms) and FP8 indexer (1 and 4 slots; `add:` because `del:` would also remove the next token of a switch) (allocation only, sessions are not decoded concurrently)",
+                 decisive="what does the engine allocate per extra slot (main KV, drafter KV, verify window, expert cache) and how does the FP8 indexer change the pooled allocation?"))
+    c["BO-MS-hw"]["breakout"]["indexer"] = "fp8"
+    c["BO-MS-hw-fp32"]["breakout"]["indexer"] = "fp32"
+    c["BO-MS-hw-pool"]["breakout"]["pool_probe"] = True
     # ---- D. corrected retests of S1-11 and prompt plumbing (original failed verdicts retained)
     s11 = F0 + ["--spec", "2", "--kv", "fp16", "--max-running", "2", "--prompt-cache", "6", "--prompt-cache-root", "2048"]
     add(regress_cell("BO-11-prefix", "D", engine="U7", pack="R0", flags=s11, scenarios="prefix-reuse-4k,prefix-reuse-8k", ctx=16384, worst=600,
@@ -244,27 +255,46 @@ def build() -> dict[str, dict]:
                                     decisive=f"does the BATCH-A aggregate rate keep scaling at {n} sessions?"), ["BO-GL-promise"]))
     return c
 BV = "tools/phoenix/breakout_validate.py"
-def _bv_cpu(cid: str, argv: list[str], outputs: list[str], what: str) -> dict:
+# CPU gate timeouts. W1's gate-B (10 s, the Stage 1 constant) was killed: it parses the 206 MB nsys export of BO-PF-nsys-c256 and needs about 42 s on esnixi (17 s locally). Layers that carry nsys
+# evidence get 180 s (4.3x the measured 42 s); the other layers only read JSON and engine logs, kilobytes to a few MB (45 s, at least 9x their expected 5 s); decision, summary and import steps read a handful of small files.
+GATE_NSYS_S, GATE_S, SMALL_S = 180, 45, 30
+NSYS_LAYERS = ("A", "B")
+PRIOR_SRC = "results/phoenix/breakout/prior/w1-BO-PF-32K.verdict.json"
+PRIOR_SHA256 = "cf953ad55e7082986c265a1f217fb651fd6121e6320da132202e233d2e58c919"
+PRIOR_RUN_ROOT = "/var/lib/foxfire/runs/breakout-w1-r1"
+PRIOR_PLAN_ID = "foxfire-breakout-w1-v1"
+def _bv_cpu(cid: str, argv: list[str], outputs: list[str], what: str, worst: int = GATE_S) -> dict:
     c = sc._cpu(cid, argv, [BV], outputs, [what], "exit 0; evidence of the named verdict exists")
     c["feat"] = "FOXFIRE-BREAKOUT"
+    c["worst_s"] = worst
     return c
 def promise_cell(plan_id: str) -> dict:
     """CPU step after the 2-session cells: writes gates/BO-GL-promise.verdict.json (`pass` when BATCH-A's 2-session aggregate rate is promising, else `not_promising`, which the guards of the
     4- and 6-session cells read as a failed dependency and skip)."""
     argv = [PY, BV, "promise", "--run-root", RUN, "--plan-id", plan_id, "--ratio", str(PROMISE_RATIO)]
     return _bv_cpu("BO-GL-promise", argv, [f"{RUN}/gates/BO-GL-promise.verdict.json"],
-                   f"promising when BO-GL-ba-nvfp4-n2 reaches {PROMISE_RATIO:.0%} of the packed INT8 ceiling BO-GL-u7-int8-n2 and exceeds the unpatched BO-GL-u7-nvfp4-n2 (aggregate server decode rate)")
+                   f"promising when BO-GL-ba-nvfp4-n2 reaches {PROMISE_RATIO:.0%} of the packed INT8 ceiling BO-GL-u7-int8-n2 and exceeds the unpatched BO-GL-u7-nvfp4-n2 (aggregate server decode rate)", SMALL_S)
+def import_cell(plan_id: str) -> dict:
+    """CPU step of W2 (right after pre-w2): W1 recorded BO-PF-32K and was then stopped by its gate-B timeout, so BO-PF-128K's dependency is satisfied by W1's recorded verdict, copied with provenance."""
+    argv = [PY, BV, "import-prior", "--run-root", RUN, "--plan-id", plan_id, "--cell", "BO-PF-32K", "--source", PRIOR_SRC, "--source-sha256", PRIOR_SHA256, "--prior-run-root", PRIOR_RUN_ROOT,
+            "--prior-plan-id", PRIOR_PLAN_ID, "--engine-sha256", ENGINES["U7"]["bin_sha256"]]
+    c = _bv_cpu("import-BO-PF-32K", argv, [f"{RUN}/gates/BO-PF-32K.verdict.json"], f"copies W1's recorded BO-PF-32K verdict ({PRIOR_RUN_ROOT}, file sha256 {PRIOR_SHA256[:8]}) into this run root with an imported_from record; "
+                "a source that differs in any identity writes a fail verdict and BO-PF-128K is skipped", SMALL_S)
+    c["inputs"] = sorted(set(c["inputs"] + [PRIOR_SRC]))
+    return c
 def gate_cell(layer: str, plan_id: str, targets: list[str]) -> dict:
     argv = [PY, BV, "gate", "--record-only", "--run-root", RUN, "--plan-id", plan_id, "--layer", layer, "--cells", ",".join(targets)]
     used = sorted({build()[t]["engine_key"] for t in targets})
     for k in used:                                          # engine identity of every cell of the layer: the validator hashes bin/basalt under the root
         argv += ["--engine", f"{k}={root_of(k)}={ENGINES[k]['bin_sha256']}"]
-    c = _bv_cpu(f"gate-{layer}", argv, [f"{RUN}/gates/{t}.verdict.json" for t in targets], f"records one verdict per target ({', '.join(targets)}); exit 0 whatever the verdicts")
+    c = _bv_cpu(f"gate-{layer}", argv, [f"{RUN}/gates/{t}.verdict.json" for t in targets], f"records one verdict per target ({', '.join(targets)}); exit 0 whatever the verdicts",
+                GATE_NSYS_S if layer in NSYS_LAYERS else GATE_S)
     return c
 def final_cell(plan_id: str, targets: list[str]) -> dict:
     argv = [PY, sc.VALIDATOR, "summary", "--run-root", RUN, "--plan-id", plan_id, "--cells", ",".join(targets)]
     c = sc._cpu("gate-final", argv, ["tools/wildfire/runtime_context.py"], [f"{RUN}/gates/summary.json"], [f"reads the verdicts of {', '.join(targets)}; exit 1 if any is fail or missing"], "exit 0 when no verdict is fail")
     c["feat"] = "FOXFIRE-BREAKOUT"
+    c["worst_s"] = SMALL_S
     return c
 def window_layers() -> dict[str, list[str]]:
     """Layer -> cell ids, in decisiveness order within each window."""
@@ -274,7 +304,9 @@ def window_layers() -> dict[str, list[str]]:
         out.setdefault(cell["workload"]["layer"], []).append(cid)
     return out
 # BO-PF-128K sits in its own layer B2: the guard of a dependent reads the verdict its dependency gets from the gate of the EARLIER layer
-WINDOWS = {1: ["A", "B", "B2"], 2: ["C", "D", "E", "F"]}
+# W2 no longer carries layer F (the conditional BATCH-A 4- and 6-session cells, 2 x 480 s plus their gate) nor the promise step that only gated it: with the HAWKEYE2 additions (FP32 arm, pooled probe,
+# BO-PF-128K with its import and gate, larger gate timeouts) the plan would exceed the unchanged 6,000 s cap. The owner's directive orders them dropped first. The cells stay defined above.
+WINDOWS = {1: ["A", "B", "B2"], 2: ["C", "D", "E", "B2"]}
 # observation of the conditional rule (CPU step written in W2): promising when BO-GL-ba-nvfp4-n2 reaches at least PROMISE_RATIO of BO-GL-u7-int8-n2 (the packed ceiling) and
 # exceeds BO-GL-u7-nvfp4-n2 (the unpatched baseline); numbers are the aggregate server decode rate of breakout_validate.gridlock_rate
 PROMISE_RATIO = 0.6

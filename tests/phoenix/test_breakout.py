@@ -165,15 +165,57 @@ def test_capacity_uses_only_measured_slopes_and_the_stage1_card_constants(tmp_pa
         (g / f"{cid}.verdict.json").write_text(json.dumps({"measured": {"allocation_fit": fit}}))
     verdict("BO-MS-u7", 5000.0, 700.0)
     verdict("BO-MS-hw", 4000.0, 700.0)
+    verdict("BO-MS-hw-fp32", 5000.0, 700.0)
     cap = bv.capacity(str(tmp_path), "P")
-    u, h = cap["by_indexer"]["fp32_indexer"], cap["by_indexer"]["fp8_indexer"]
+    u, h = cap["by_indexer"]["fp32_indexer_u7"], cap["by_indexer"]["fp8_indexer_hawkeye2"]
+    assert cap["by_indexer"]["fp32_indexer_hawkeye2"]["pool_positions"] == u["pool_positions"] and "PROJECTED" in cap["basis"] and cap["pool_probe"]["status"] == "unavailable"
     free, fixed = cap["free_after_reserve_bytes"], cap["fixed_terms_bytes"]
     assert free == (11066 - 1024) * 2**20 and u["pool_positions"] == int((free - fixed) // 5700) and h["pool_positions"] == int((free - fixed) // 4700)
     assert h["per_agent_context_positions"] > u["per_agent_context_positions"] and u["per_agent_context_positions"] == u["pool_positions"] // 6
     (g / "BO-MS-hw.verdict.json").unlink()
-    assert bv.capacity(str(tmp_path), "P")["by_indexer"]["fp8_indexer"]["status"] == "unavailable"
+    assert bv.capacity(str(tmp_path), "P")["by_indexer"]["fp8_indexer_hawkeye2"]["status"] == "unavailable"
 
 
+def test_hawkeye2_cells_compare_indexers_on_one_binary_and_probe_the_pool():
+    cells = bc.build()
+    hw, f32, pool = cells["BO-MS-hw"], cells["BO-MS-hw-fp32"], cells["BO-MS-hw-pool"]
+    assert hw["engine_key"] == f32["engine_key"] == pool["engine_key"] == "HW" and bc.ENGINES["HW"]["bin_sha256"].startswith("dda21214")
+    assert "--indexer-fp8" in hw["argv"] and "--indexer-fp8" not in f32["argv"] and "--indexer-fp8" not in cells["BO-MS-u7"]["argv"]
+    assert hw["breakout"]["variants"] == f32["breakout"]["variants"] == ["base", "x32k", "x64k", "x128k"] and f32["breakout"]["indexer"] == "fp32"
+    assert pool["breakout"]["pool_probe"] and "--max-running" in pool["argv"] and "--indexer-fp8" not in pool["argv"] and any("add:--indexer-fp8" in w for w in pool["wrapper"]) and not any("del:" in w for w in pool["wrapper"])
+    assert bc.WINDOWS[2] == ["C", "D", "E", "B2"] and "BO-PF-128K" in [i for i, c in cells.items() if c["workload"]["layer"] == "B2"]
+def test_every_gate_step_outlasts_the_measured_gate_b_and_w2_keeps_its_cap():
+    assert bc.GATE_NSYS_S >= 4 * 42 and bc.GATE_S >= 30 and bc.SMALL_S >= 30       # W1's gate-B needed 42.5 s on esnixi and was killed at the frozen 10 s
+    for layer in ("A", "B", "B2", "C", "D", "E"):
+        want = bc.GATE_NSYS_S if layer in bc.NSYS_LAYERS else bc.GATE_S
+        assert bc.gate_cell(layer, "foxfire-breakout-w2-v1", [i for i, c in bc.build().items() if c["workload"]["layer"] == layer])["worst_s"] == want
+    assert bc.final_cell("P", ["BO-PF-32K"])["worst_s"] == bc.SMALL_S and bc.import_cell("P")["worst_s"] == bc.SMALL_S
+    ident = json.loads((ROOT / "results/phoenix/breakout/identities.json").read_text())
+    p2 = ident["plans"]["foxfire-breakout-w2-v1"]
+    assert p2["cap_s"] == 6000 and p2["cap_s"] - p2["admission_total_s"] - p2["restoration_reserve_s"] >= 30
+    assert "BO-GL-ba-nvfp4-n4" not in p2["launching_cells"] and {"BO-MS-hw-fp32", "BO-MS-hw-pool", "BO-PF-128K"} <= set(p2["launching_cells"])
+def test_import_prior_copies_a_recorded_verdict_with_provenance_and_refuses_any_mismatch(tmp_path):
+    src = ROOT / bc.PRIOR_SRC
+    base = ["import-prior", "--run-root", str(tmp_path / "w2"), "--plan-id", "foxfire-breakout-w2-v1", "--cell", "BO-PF-32K", "--source", str(src), "--source-sha256", bc.PRIOR_SHA256,
+            "--prior-run-root", bc.PRIOR_RUN_ROOT, "--prior-plan-id", bc.PRIOR_PLAN_ID, "--engine-sha256", bc.ENGINES["U7"]["bin_sha256"]]
+    assert bv.main(base) == 0
+    d = json.loads((tmp_path / "w2" / "gates" / "BO-PF-32K.verdict.json").read_text())
+    assert d["verdict"] == "recorded" and d["run_root"] == str(tmp_path / "w2") and d["plan_id"] == "foxfire-breakout-w2-v1" and not d["problems"]
+    assert d["imported_from"]["run_root"] == bc.PRIOR_RUN_ROOT and d["imported_from"]["source_sha256"] == bc.PRIOR_SHA256
+    bad = base[:]
+    bad[bad.index("--source-sha256") + 1] = "0" * 64
+    bad[bad.index("--run-root") + 1] = str(tmp_path / "w2bad")
+    assert bv.main(bad) == 0
+    d2 = json.loads((tmp_path / "w2bad" / "gates" / "BO-PF-32K.verdict.json").read_text())
+    assert d2["verdict"] == "fail" and any("sha256" in p for p in d2["problems"])
+def test_pool_record_reports_per_slot_overhead_per_indexer_and_never_infers():
+    def rec(v, idx, mr, main, draft=1000):
+        return {"variant": v, "indexer": idx, "effective_flags": {"--max-running": str(mr), "--max-context": "16384"}, "kv_alloc": {"main_bytes": main, "draft_bytes": draft, "verify_bytes": None, "expert_cache_slots": 10, "expert_cache_bytes": 5}, "alloc_lines": []}
+    m = {}
+    bv.pool_record([rec("base", "fp8", 1, 1000), rec("mr2", "fp8", 2, 1600), rec("mr4", "fp8", 4, 2800), rec("fp32-mr4", "fp32", 4, 9000)], m)
+    assert m["per_slot_overhead_bytes"]["fp8"] == {"slots2": {"main_bytes": 600.0, "draft_bytes": 0.0, "verify_bytes": None, "expert_cache_bytes": 0.0},
+                                                    "slots4": {"main_bytes": 600.0, "draft_bytes": 0.0, "verify_bytes": None, "expert_cache_bytes": 0.0}}
+    assert isinstance(m["per_slot_overhead_bytes"]["fp32"], str) and "not decoded concurrently" in m["reading"]
 def test_generated_outputs_are_current():
     r = subprocess.run([sys.executable, str(ROOT / "tools/phoenix/gen_breakout.py"), "--check"], capture_output=True, text=True, cwd=str(ROOT))
     assert r.returncode == 0, r.stdout + r.stderr

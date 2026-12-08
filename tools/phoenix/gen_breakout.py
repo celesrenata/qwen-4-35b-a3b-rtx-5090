@@ -2,7 +2,7 @@
 """FOXFIRE BREAKOUT: the compact GPU campaign as campaign.py specs with immutable identities, built through the certified generator path exactly as gen_stage1_reforge.py builds Stage 1
 (gen_wildfire2_campaign.make_group: spec builder, cli_conformance preflight gate, admission arithmetic, cap_for, manifest assembly). CPU only; records no authorization, runs nothing.
   gen_breakout.py [--check]
-Three engines are registered for the duration of a build: U7 (UP07-R0D, the unchanged baseline), BA (UP07-BATCH-A) and HW (UP07-HAWKEYE); identities come from
+Three engines are registered for the duration of a build: U7 (UP07-R0D, the unchanged baseline), BA (UP07-BATCH-A) and HW (UP07-HAWKEYE2, which replaces UP07-HAWKEYE); identities come from
 results/phoenix/breakout/engines.json. Windows are the fixed slices of breakout_cells.WINDOWS, each ending in its own gate-final. Nothing is hand-written: estimate_s,
 admission_total_s, cap_s, required_evidence and memory come from the certified code. Host freezing is a separate, later step: host_frozen is false everywhere.
 Writes recipes/foxfire/phoenix/foxfire-breakout-w<N>-v1.yaml, results/phoenix/breakout/frozen/breakout-frozen-plans.json and results/phoenix/breakout/identities.json."""
@@ -64,12 +64,14 @@ def window_cells(n: int) -> tuple[list[dict], list[tuple[str, str]]]:
     pid = plan_id(n)
     out = [sc.pre_cell(n, pid, [], [], [])]
     items: list[tuple[str, str]] = [("cell", f"pre-w{n}")]
+    if n == 2:                                              # W1 recorded BO-PF-32K; BO-PF-128K's guard reads that verdict, imported with provenance (W1's gate-B timeout stopped W1 before BO-PF-128K)
+        out.append(bc.import_cell(pid)); items.append(("cell", "import-BO-PF-32K"))
     targets: list[str] = []
     for layer in bc.WINDOWS[n]:
         ids = [i for i, c in cells.items() if c["workload"]["layer"] == layer]
         for i in ids:
             out.append(cells[i]); items.append(("cell", i))
-        if layer == "E":                                    # the conditional 4/6-session rule reads E's raw evidence; its verdict gates layer F
+        if layer == "E" and "F" in bc.WINDOWS[n]:           # the conditional 4/6-session rule reads E's raw evidence; its verdict gates layer F
             out.append(bc.promise_cell(pid)); items.append(("cell", "BO-GL-promise")); targets.append("BO-GL-promise")
         gate_t = ids
         out.append(bc.gate_cell(layer, pid, gate_t)); items.append(("gate", layer)); targets += ids
@@ -80,7 +82,7 @@ def defn_of(n: int, allc: list[dict]) -> dict:
     return dict(gate=f"B{n}", id=plan_id(n), cells=[c["id"] for c in allc], mandatory=True, depends_on=[], h_gate="H-04", est_basis="cells",
                 analog="step timeouts are hypotheses (no BREAKOUT measurement exists); admission uses the full timeouts",
                 desc=f"FOXFIRE BREAKOUT window {n}: {', '.join(launching)}. Diagnostic and unqualified; every launching step runs under the failure-tolerant guard, gate steps record verdicts.",
-                control="the unchanged UP07-R0D baseline (U7) and the arms named in each cell; BATCH-A (BA) and HAWKEYE (HW) as separately identified engines",
+                control="the unchanged UP07-R0D baseline (U7) and the arms named in each cell; BATCH-A (BA) and HAWKEYE2 (HW) as separately identified engines",
                 stop=gwc.STOP_COMMON, acceptance=["every gate step exits 0; gate-final exits 1 only if a verdict is fail (missing or malformed evidence), never for a measurement"])
 @contextlib.contextmanager
 def patched(n: int, src: dict, defn: dict):
