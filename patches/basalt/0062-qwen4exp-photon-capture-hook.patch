@@ -1,6 +1,6 @@
 --- a/src/models/qwen4exp/prefill/qsa.cpp	2026-12-08 06:35:06
-+++ b/src/models/qwen4exp/prefill/qsa.cpp	2026-12-08 06:35:06
-@@ -249,6 +249,46 @@
++++ b/src/models/qwen4exp/prefill/qsa.cpp	2026-12-08 06:59:02
+@@ -249,6 +249,51 @@
      basalt::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table)
                                                   : core::qsa_attn_pools(st);
      pools.kv_fp4 = st.kv_fp4;
@@ -8,12 +8,17 @@
 +    // for tests/models/qwen4exp/kernels/photon_attn_bench.cpp --capture. File: int64 head[8] = {magic 0x50484f544f4e3031,
 +    // qsa_index, p0, T, cap, n_head, n_pages, row_bytes}, then q (float [T][n_head][256], as the kernel receives it:
 +    // rotated), ids (int32 [T][cap]), page_table (int32 [n_pages]), K bytes then V bytes of virtual pages 0..n_pages-1
-+    // (row_bytes * n_kv_head * page_size each). BASALT_PHOTON_DUMP_LAYER / _P0 pick the layer and the chunk start.
++    // (row_bytes * n_kv_head * page_size each). BASALT_PHOTON_DUMP_LAYER / _P0 (comma lists) pick the layers and the chunk starts.
 +    if (const char* pd = std::getenv("BASALT_PHOTON_DUMP")) {
++        auto in_list = [](const char* list, long long v) {   // unset: any; else a comma list such as "3,9"
++            if (!list) return true;
++            const std::string l = std::string(",") + list + ",", k = "," + std::to_string(v) + ",";
++            return l.find(k) != std::string::npos;
++        };
 +        const char* wl = std::getenv("BASALT_PHOTON_DUMP_LAYER");
 +        const char* wp = std::getenv("BASALT_PHOTON_DUMP_P0");
 +        if (pools.kv_fp4 && pools.k_q4 && pools.v_q4 && pools.page_table && !m.qsa_bf16 &&
-+            (!wl || std::atoll(wl) == (long long) qsa_index) && (!wp || std::atoll(wp) == (long long) p0)) {
++            in_list(wl, (long long) qsa_index) && in_list(wp, (long long) p0)) {
 +            cudaStreamSynchronize((cudaStream_t) m.cs);
 +            const int64_t nh = s.n_head, nkv = s.n_head_kv, ps = s.page_size, rb = 144;
 +            const int64_t n_pages = (p0 + (int64_t) T + ps - 1) / ps, pbytes = rb * nkv * ps;
