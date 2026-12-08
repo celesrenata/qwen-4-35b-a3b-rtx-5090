@@ -35,7 +35,7 @@ def key(i):
     f, _, rest = i.partition("::")
     return pathlib.Path(f).stem, rest.split("::")[-1]
 med = statistics.median(dur.values()) if dur else 0.01
-d = {i: dur.get(key(i), med) for i in ids}
+d = {i: dur.get(key(i), med) + 0.03 for i in ids}  # +0.03 s per-test overhead so near-zero tests spread over shards
 excl = set() if a.no_exclusive else set(subprocess.check_output([sys.executable, str(pathlib.Path(__file__).parent / "list_exclusive.py"), a.repo], text=True).split())
 units = collections.defaultdict(list)
 for i in ids:
