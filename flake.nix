@@ -47,6 +47,11 @@
       # OVERDRIVE phase 2 FEAT-005: UP (same upstreamSrc, same series.upstream) with the CUDA 13.5 package set; the only change is the toolchain
       # (nvcc, cuBLAS, CCCL, cudart, nvrtc together). One parameterization of `mk`, no second branch. The control 13.5 engine B was built the same way.
       cuda135 = pkgs.cudaPackages_13_5;
+      # FOXFIRE toolchain decision (docs/phoenix/CUDA135_COMPARISON.md): every NEW candidate is built with `mkCandidate`: CUDA 13.5 and
+      # "120-real" (sm_120 SASS, sm_120a where upstream's target_arch.cmake asks, no embedded PTX). Do not add a CUDA 13.3 twin of a new
+      # candidate; 13.3 is only for investigating a demonstrated compiler-specific regression (pass `cuda = cuda;` explicitly then).
+      # Existing outputs keep `mk` and their derivation identities; the 13.3 outputs (U7 etc.) are immutable rollback references.
+      mkCandidate = args: mk ({ cuda = cuda135; stdenv = cuda135.backendStdenv; cudaArchitectures = "120-real"; jobs = fastJobs; } // args);
       engineUpstream135 = mk { cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream; pname = "basalt-qwen4-upstream-assimilation-cuda135"; };
       # OVERDRIVE phase 2 FEAT-001: UP + patch 0011 (opt-in BASALT_QWEN4_DIAG_DISABLE=hc,mid, unset: dispatches as UP) for the token-20 localization cells
       engineUpstreamDiag = mk { src = upstreamSrc; patches = seriesPatches ./patches/basalt/series.upstream-diag; pname = "basalt-qwen4-upstream-diag"; };

@@ -1,4 +1,4 @@
-# Basalt (jesdga95/basalt, MIT) built for the qwen4exp model only (Qwen4-35B-A3B runs on the Flash-Next engine), sm_120.
+# Basalt (jesdga95/basalt, MIT) built for the qwen4exp model only (Qwen4-35B-A3B runs on the Flash-Next engine), sm_120. New FOXFIRE candidates: CUDA 13.5 + "120-real" through flake.nix mkCandidate (docs/phoenix/CUDA135_COMPARISON.md).
 # Modelled on inkling-2-mini-rtx-5090/nix/basalt.nix. The build runs in the nix sandbox, which has no /dev/nvidia*:
 # it touches no GPU. `withTests` builds the parity programs (shipped, never run by the build).
 { lib, stdenv, cmake, ninja, cuda, src, patches ? [ ], withTests ? false, pname ? "basalt-qwen4", jobs ? 8, version ? "0.6.2"
