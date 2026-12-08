@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Renders docs/phoenix/CONVERGENCE_EXECUTION_REQUEST.md from the frozen manifest, the identities, the cells and the host-freeze record (CPU only; nothing is typed by hand that a file states).
+  gen_convergence_request.py [--check]"""
+from __future__ import annotations
+import json
+import pathlib
+import sys
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(HERE))
+import convergence_cells as cc  # noqa: E402
+OUT = ROOT / "docs" / "phoenix" / "CONVERGENCE_EXECUTION_REQUEST.md"
+C = ROOT / "results" / "phoenix" / "convergence"
+def main(argv=None) -> int:
+    ident = json.loads((C / "identities.json").read_text())
+    host = json.loads((C / "host" / "host-staging.json").read_text()) if (C / "host" / "host-staging.json").exists() else {}
+    cert = json.loads((C / "certification.json").read_text()) if (C / "certification.json").exists() else {}
+    cells = cc.cells()
+    hostplans = host.get("plans", {})
+    L = ["# FOXFIRE CONVERGENCE: GPU execution request",
+         "**Status: NOT AUTHORIZED.** Nothing here is an authorization; none is recorded or consumed. CPU preparation only: no GPU ran, Inkling was not stopped, nothing was promoted or pushed. Directive: `.agents/tasks/foxfire-convergence2/directive.md`. Findings behind the cells: `CONVERGENCE_PREP_FINDINGS.md`. Integrated candidate (section 6, plan only): `CONVERGENCE_INTEGRATED_BUILD_PLAN.md`.",
+         "All results will be **diagnostic and UNQUALIFIED**. BREAKOUT's verdicts are accepted with their limits; S1-09 stays SUSPECT until evidence justifies another. Each window is independently authorizable, runs under the failure-tolerant guard, and restores Inkling through the existing window machinery (reserve 210 s).", "",
+         "## Decision requested", "Authorize any of the four windows below, each for its own host plan hash. Suggested order: W1, W3, W4, W2 (W2's memory gate reads its own 64K cell, not another window). Total if all run: caps {} s, expected about 40 % of that from BREAKOUT's measured cell times (a GL cell took 28 s at 16K) — the caps are the controller's worst-case admission, not predictions.".format(ident["totals"]["absolute_outage_ceiling_s"]), "",
+         "## Windows", "| Window | What | Plan id | Host plan sha256 | Spec sha256 | Steps | Estimate / admission / cap |", "|---|---|---|---|---|---:|---|"]
+    for n, (pid, p) in enumerate(ident["plans"].items(), 1):
+        hp = hostplans.get(pid) or {}
+        L.append(f"| W{n} | {cc.NAMES[n]} | `{pid}` | `{(hp.get('plan_sha256') or 'NOT YET FROZEN')}` | `{p['spec_sha256'][:16]}` | {p['steps']} | {p['estimate_s']} / {p['admission_total_s']:.0f} / **{p['cap_s']}** s |")
+    L += ["", f"Host manifest (isolated staging, double freeze byte-identical: {host.get('freeze', {}).get('byte_identical')}): `{host.get('freeze', {}).get('manifest_sha256', 'NOT YET FROZEN')}`; staging `{host.get('staging', '-')}`; code archive `{host.get('code_commit', '-')}`. Precomputed (not authorizable) plan hashes: " + ", ".join(f"W{n} `{p['plan_sha256_precomputed'][:12]}`" for n, p in enumerate(ident["plans"].values(), 1)) + ".", "",
+          "## Engines and packs (all built by nix on gremlin-1/4, GC-rooted under /home/celes/gcroots-convergence2; compile-only)",
+          "| Key | Build | bin/basalt sha256 | Store path |", "|---|---|---|---|"]
+    for k, e in ident["engines"].items():
+        L.append(f"| {k} | {e['label'][:130]} | `{e['bin_sha256'][:16]}` | `{e['store_path'].split('/')[-1][:60]}` |")
+    L += ["", f"Packs: R0 (unchanged, `FOXFIRE_PACK`); MTP1207 candidate `{cc.MTP1207_PACK['sha256'][:16]}`, {cc.MTP1207_PACK['bytes']:,} B at `{cc.MTP1207_PACK['host_path']}` (never overwrites R0 or R0D). R0D is not used.", ""]
+    for n in cc.WINDOWS:
+        p = list(ident["plans"].values())[n - 1]
+        L += [f"## W{n}: {cc.NAMES[n]}", f"Cap {p['cap_s']} s. Cells (decisive question, engine, worst case):", ""]
+        for cid in p["launching_cells"]:
+            c = cells[cid]
+            dep = f" **needs** {', '.join(c['workload']['depends_on'])}" if c["workload"]["depends_on"] else ""
+            L.append(f"- `{cid}` [{c['engine_key']}{'/' + c['workload']['pack'] if c['workload'].get('pack') not in (None, 'R0') else ''}, {c['worst_s']} s]{dep}: {c['workload']['decisive_question']}")
+        L.append("")
+    L += ["## Dependencies and honest limits",
+          "- W2's `CV-GL-mem128` (CPU step) reads `CV-GL-spec-ba-64k-hi`'s verdict from the same run: 128K cells run only when six 64K sessions left at least 2,048 MiB free; otherwise they are recorded `dependency_failed`.",
+          "- W3 needs the MTP1207 pack staged on esnixi (`CV-MTP-hc8` fails and `CV-MTP-new` fails to start if it is absent; the other W3 cells are independent).",
+          "- The float64 comparison of W3's expert harness runs after the window on the Gremlins (`convergence_e2e_report.py`); the window records the engine outputs and activations.",
+          "- Per-layer residual or KV dumps would need an engine patch and are not requested; S1-09 evidence is final-state vectors at the failing prompt, forced-stream scores, the expert-level reference and routing through the CPU pool.",
+          "- `CV-HW-*` GPU tests come from a new test-only build of the HAWKEYE2 source (the cpu-tests output never installed them); HAWKEYE2's engine is unchanged and not rebuilt.",
+          "- XH, BAC and GT are CUDA 13.3 builds on purpose: they diagnose or test the existing 13.3 engines (U7, BATCH-A, HAWKEYE2) on the same compiled kernels. MW (the #1798 repair, the only new candidate) is CUDA 13.5 `120-real`. A 13.3 build of MW exists from before the toolchain decision and is not used.",
+          "- Output equality U7 versus BATCH-A uses the same prompts per agent index at every level; texts are compared with `convergence_validate.py outputs-compare`.", "",
+          "## Evidence of preparation", f"Stub certification: positive {cert.get('positive_ok')}, admission {cert.get('admission_ok')}, negatives caught {cert.get('negatives_all_caught')} ({len(cert.get('negatives', []))} cases), `results/phoenix/convergence/certification.json` (synthetic numbers; orchestration and validation only). Host preflight: only `no unconsumed authorization` fails. Details and commands: the commit message.", "",
+          "## Not requested", "Another broad CPU qualification, promotion, Inkling replacement, a HAWKEYE rebuild, the integrated candidate (built after these measurements)."]
+    text = "\n".join(L) + "\n"
+    if "--check" in (argv if argv is not None else sys.argv[1:]):
+        return 0 if OUT.exists() and OUT.read_text() == text else 1
+    OUT.write_text(text)
+    print(f"{OUT.relative_to(ROOT)}: {len(text)} chars")
+    return 0
+if __name__ == "__main__":
+    sys.exit(main())
