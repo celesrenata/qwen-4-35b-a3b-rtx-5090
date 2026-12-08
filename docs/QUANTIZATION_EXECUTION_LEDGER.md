@@ -9892,3 +9892,342 @@ Claims must be labelled verified, computed, measured or unverified (16.3).
   "timestamp": "2026-12-08T04:45:19Z"
 }
 ```
+
+## Entry 2026-12-08T16:20:37Z (run)
+
+```json
+{
+  "command": "offline analysis of executed CONVERGENCE window W1 on the Mac (CPU only, 16 workers, SQLite index copies; no GPU action, no esnixi write, host ledger untouched)",
+  "duration_s": 0.0,
+  "inputs": {
+    "analysis_sha256": "a9eb1e97697b118bea4be5fab706946e70f85bb413f0cafea23e0ed9c9bdc692",
+    "auth_id": "aa7781264c1d421490e34a82a658ab8d",
+    "evidence_dir": ".agents/tasks/foxfire-convergence2/exec/w1",
+    "outage_s": 325,
+    "plan": "foxfire-convergence-w1-v1",
+    "plan_sha256": "1fcb1a673a1933a1e471b69778e800dcc122e4104c9f0d8b99c40cef6fd0d4b0",
+    "power_limit_w": 575,
+    "restoration": "VERIFIED 13/13"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "mtp1207_acceptance": [
+      0.786,
+      0.831,
+      0.775
+    ],
+    "mtp1207_committed_per_window": [
+      1.98,
+      2.97,
+      3.66
+    ],
+    "mtp1207_committed_per_window_ms": [
+      0.428,
+      0.502,
+      0.512
+    ],
+    "old_acceptance": [
+      0.835,
+      0.727,
+      0.719
+    ],
+    "old_committed_per_window": [
+      2.01,
+      2.39,
+      2.4
+    ],
+    "old_committed_per_window_ms": [
+      0.443,
+      0.431,
+      0.429
+    ],
+    "question": "MTP1207 against old MTP, spec 2/4/8",
+    "results_doc": {
+      "path": "docs/phoenix/CONVERGENCE_RESULTS.md",
+      "sha256": "94d8fbf8350a1ef43c9d8eb18f18dbe5de02d03f2345ee01b53a8f90e09d129f"
+    },
+    "target_side_drafter_only": true,
+    "texts_identical_old_new": "12 of 12",
+    "winner": "MTP1207 spec 8 (co-leader spec 4)"
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "c52b73f",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T16:20:37Z"
+}
+```
+
+## Entry 2026-12-08T16:20:37Z (run)
+
+```json
+{
+  "command": "offline analysis of executed CONVERGENCE window W2 on the Mac (CPU only, 16 workers, SQLite index copies; no GPU action, no esnixi write, host ledger untouched)",
+  "duration_s": 0.0,
+  "inputs": {
+    "analysis_sha256": "a9eb1e97697b118bea4be5fab706946e70f85bb413f0cafea23e0ed9c9bdc692",
+    "auth_id": "ae1f4993ff2f4065abb7d8796aa06b93",
+    "evidence_dir": ".agents/tasks/foxfire-convergence2/exec/w2",
+    "outage_s": 1207,
+    "plan": "foxfire-convergence-w2-v1",
+    "plan_sha256": "34b54178dc3be2985f1a001276c24cdd32e69644482aa85b75b3a2ea79c455d2",
+    "power_limit_w": 575,
+    "restoration": "VERIFIED 13/13"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "accounting": "common-saturation interval, recomputed offline, 34 cell-levels x 6 figures identical to host verdicts",
+    "batch_a_16k_tok_s_4_6": [
+      666.3,
+      887.1
+    ],
+    "batch_a_64k_tok_s_4_6": [
+      627.4,
+      820.1
+    ],
+    "int8_16k_tok_s_4_6": [
+      731.3,
+      899.8
+    ],
+    "int8_64k_tok_s_4_6": [
+      626.8,
+      791.0
+    ],
+    "question": "GRIDLOCK U7 vs BATCH-A vs INT8, occupied 16K/64K, 1/2/4/6 sessions",
+    "results_doc": {
+      "path": "docs/phoenix/CONVERGENCE_RESULTS.md",
+      "sha256": "94d8fbf8350a1ef43c9d8eb18f18dbe5de02d03f2345ee01b53a8f90e09d129f"
+    },
+    "text_identical_u7_vs_batch_a": "52 of 52",
+    "u7_16k_tok_s_4_6": [
+      329.9,
+      73.6
+    ],
+    "u7_64k_tok_s_4_6": [
+      304.9,
+      75.3
+    ],
+    "winner": "BATCH-A NVFP4, --max-running 6"
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "c52b73f",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T16:20:37Z"
+}
+```
+
+## Entry 2026-12-08T16:20:37Z (run)
+
+```json
+{
+  "command": "offline analysis of executed CONVERGENCE window W3 on the Mac (CPU only, 16 workers, SQLite index copies; no GPU action, no esnixi write, host ledger untouched)",
+  "duration_s": 0.0,
+  "inputs": {
+    "analysis_sha256": "a9eb1e97697b118bea4be5fab706946e70f85bb413f0cafea23e0ed9c9bdc692",
+    "auth_id": "b9c724c4ef694bf0b8f0cc71ff032dd9",
+    "controller": "failed at gate-final (cell CV-GL-chk-bf-nvfp4-n4: prompt too short for 4 sessions)",
+    "evidence_dir": ".agents/tasks/foxfire-convergence2/exec/w3",
+    "outage_s": 677,
+    "plan": "foxfire-convergence-w3-v1",
+    "plan_sha256": "db489237046f20c830f741cf428e592569192aa881362d905cf0f6b1734685a3",
+    "power_limit_w": 575,
+    "restoration": "VERIFIED 13/13"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "ba_128k_tok_s_1_2": [
+      339.4,
+      371.6
+    ],
+    "batch_check_bk_bf_n2": "0 of 192 windows differ, 0 not repeatable, 0 control-pass differences, NVFP4 and FP16 control",
+    "question": "GRIDLOCK speculation, 128K, packed-kernel trace, discriminating batch check with and without the settle fix",
+    "results_doc": {
+      "path": "docs/phoenix/CONVERGENCE_RESULTS.md",
+      "sha256": "94d8fbf8350a1ef43c9d8eb18f18dbe5de02d03f2345ee01b53a8f90e09d129f"
+    },
+    "segment_table_kernel_instantiations_found": 13,
+    "segment_table_launch_share_n6": 0.111,
+    "settle_fix_discriminated": false,
+    "spec_ba_16k_tok_s_1_2_4_6": [
+      469.7,
+      612.2,
+      768.9,
+      795.0
+    ],
+    "spec_ba_64k_tok_s_4_6": [
+      640.4,
+      784.3
+    ]
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "c52b73f",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T16:20:37Z"
+}
+```
+
+## Entry 2026-12-08T16:20:37Z (run)
+
+```json
+{
+  "command": "offline analysis of executed CONVERGENCE window W4 on the Mac (CPU only, 16 workers, SQLite index copies; no GPU action, no esnixi write, host ledger untouched)",
+  "duration_s": 0.0,
+  "inputs": {
+    "analysis_sha256": "a9eb1e97697b118bea4be5fab706946e70f85bb413f0cafea23e0ed9c9bdc692",
+    "auth_id": "0445e91e6208422c8d48d10aab3d0a42",
+    "controller": "failed at gate-final (e2e-L20, state, routing)",
+    "evidence_dir": ".agents/tasks/foxfire-convergence2/exec/w4",
+    "outage_s": 96,
+    "plan": "foxfire-convergence-w4-v1",
+    "plan_sha256": "ec8ea218d8a1d8c53ba5a805c9493032686183882e020cabcadea5a2dacafeee",
+    "power_limit_w": 575,
+    "restoration": "VERIFIED 13/13"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "dump_files": "all zeros: BREAKOUT identical-dump claim carries no information",
+    "e2e_failure_cause": "routing case M x K above the harness limit of 1024",
+    "max_flip_margin_nats": 0.53,
+    "paired_dnll_vs_c8192": {
+      "c1024": "+0.0058 +/- 0.0159",
+      "c256": "+0.0065 +/- 0.0115"
+    },
+    "question": "S1-09 numerical investigation (TENSORFIRE stage-boundary cells not in this freeze)",
+    "results_doc": {
+      "path": "docs/phoenix/CONVERGENCE_RESULTS.md",
+      "sha256": "94d8fbf8350a1ef43c9d8eb18f18dbe5de02d03f2345ee01b53a8f90e09d129f"
+    },
+    "routing_dump": "0 bytes (experts all resident)",
+    "s1_09_verdict": "SUSPECT retained",
+    "state_cell": "chunk-256 arm SIGSEGV in decode",
+    "teacher_forced_target_top1_of_64": {
+      "c1024": 62,
+      "c256": 60,
+      "c8192": 63
+    }
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "c52b73f",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T16:20:37Z"
+}
+```
+
+## Entry 2026-12-08T16:20:37Z (run)
+
+```json
+{
+  "command": "offline analysis of executed CONVERGENCE window W5 on the Mac (CPU only, 16 workers, SQLite index copies; no GPU action, no esnixi write, host ledger untouched)",
+  "duration_s": 0.0,
+  "inputs": {
+    "analysis_sha256": "a9eb1e97697b118bea4be5fab706946e70f85bb413f0cafea23e0ed9c9bdc692",
+    "auth_id": "1642c5314fe44423a86f11ac3ba96555",
+    "evidence_dir": ".agents/tasks/foxfire-convergence2/exec/w5",
+    "outage_s": 1269,
+    "plan": "foxfire-convergence-w5-v1",
+    "plan_sha256": "1535d59acdb8d2b37e0d8635e3f58bb1a820922b4ddd5b269dc2e614a46df27b",
+    "power_limit_w": 575,
+    "restoration": "VERIFIED 13/13"
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "acceptance_32k": {
+      "2k": 0.8874,
+      "4k": 0.8892,
+      "8k": 0.8878,
+      "unbounded": 0.8908
+    },
+    "conversation_snapshot_test": "PASSED 3463 checks",
+    "draft_bytes_128k": {
+      "2k": 1360352,
+      "4k": 2540000,
+      "8k": 4899296,
+      "unbounded": 92278240
+    },
+    "qsa_scores_parity": "OK",
+    "question": "HAWKEYE2 FP32 vs FP8, 64K/128K/256K retrieval, GPU tests, bounded MTP 2K/4K/8K",
+    "results_doc": {
+      "path": "docs/phoenix/CONVERGENCE_RESULTS.md",
+      "sha256": "94d8fbf8350a1ef43c9d8eb18f18dbe5de02d03f2345ee01b53a8f90e09d129f"
+    },
+    "retrieval_fp32": "9 of 9",
+    "retrieval_fp8": "6 of 9 (misses are refusals at 128K 10/50 % and 256K 10 %)",
+    "rollback_and_prefix_reuse": "pass",
+    "winner": "FP32 indexer; --mtp-window 8192"
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "c52b73f",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T16:20:37Z"
+}
+```
+
+## Entry 2026-12-08T16:20:37Z (run)
+
+```json
+{
+  "command": "CONVERGENCE_RESULTS.md written from W1 to W5 evidence (CPU only, local analysis on the Mac, no GPU action)",
+  "duration_s": 0.0,
+  "inputs": {
+    "analysis_output": "results/phoenix/convergence/convergence-analysis.json",
+    "analysis_sha256": "a9eb1e97697b118bea4be5fab706946e70f85bb413f0cafea23e0ed9c9bdc692",
+    "analysis_tool": "tools/phoenix/convergence_results_analysis.py",
+    "skipped_or_aborted_windows": [],
+    "windows": [
+      "W1",
+      "W2",
+      "W3",
+      "W4",
+      "W5"
+    ]
+  },
+  "kind": "run",
+  "outcome": "completed",
+  "outputs": {
+    "combined_candidate_built": false,
+    "corrections": [
+      "dump-residual and dump-mixed dumps are all zeros",
+      "validator listed 1 of 13 packed kernel instantiations",
+      "old DIFFERS check was not a BATCH-A defect on this path"
+    ],
+    "results_doc": {
+      "path": "docs/phoenix/CONVERGENCE_RESULTS.md",
+      "sha256": "94d8fbf8350a1ef43c9d8eb18f18dbe5de02d03f2345ee01b53a8f90e09d129f"
+    },
+    "winning_engine_configurations": [
+      "BATCH-A NVFP4 --max-running 6 (native decode at 4 to 6 sessions; --spec 2 at 1 to 2)",
+      "MTP1207 pack at --spec 8 (co-leader --spec 4)",
+      "FP32 indexer (FP8 not eligible)",
+      "--mtp-window 8192 (patch 0051)",
+      "settle-fix patches 0052 to 0055 not carried",
+      "chunk 8192 preferred diagnostic prefill, S1-09 SUSPECT"
+    ]
+  },
+  "revisions": {
+    "hawkeye2_branch_head": "b20e4d3",
+    "mtp1207_tool_head": "e1d8aa6",
+    "phoenix_head": "c52b73f",
+    "w2_branch_head": "02148d3"
+  },
+  "timestamp": "2026-12-08T16:20:37Z"
+}
+```
