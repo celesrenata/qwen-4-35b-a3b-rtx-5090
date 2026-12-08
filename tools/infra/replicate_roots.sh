@@ -6,7 +6,7 @@
 set -euo pipefail
 dest="$1"; src="$2"; days="$3"; shift 3
 here="$(cd "$(dirname "$0")" && pwd)"
-scp -q "$here/gcroots.sh" "$dest:ff-meas/gcroots.sh"
+scp -q "$here/gcroots.sh" "$here/quarantine.tsv" "$dest:ff-meas/"
 for spec in "$@"; do
   name="${spec%%=*}"; path="${spec#*=}"
   ssh "$dest" bash -s -- "$name" "$path" "$src" "$days" <<'REMOTE'
