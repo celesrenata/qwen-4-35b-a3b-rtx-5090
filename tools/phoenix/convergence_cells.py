@@ -36,7 +36,7 @@ FEAT = "FOXFIRE-CONVERGENCE"
 GL_WL = bc.GRIDLOCK_WL
 OCC_INPUTS = [OCC, "tools/wildfire/agent_load.py", "tools/wildfire/gen_spec_workloads.py", "tools/wildfire/gridlock_accounting.py", "tools/wildfire/throughput_accounting.py",
               f"{GL_WL}/workloads.json", bc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")]
-CTX = {"16k": (16384, 18432), "64k": (65536, 67584), "128k": (129024, 131072)}      # name -> (occupied target of prompt + completion, configured --max-context)
+CTX = {"16k": (16384, 20480), "64k": (65536, 69632), "128k": (129024, 133120)}      # name -> (occupied target of prompt + completion, configured --max-context: the target plus 4,096 for the engine's context reserve)
 GL_REPEATS, GL_SEED = 2, bc.GL_SEED
 # Output length per context: sessions' prompts are read one after another, so the last session starts decoding about (N-1) prefill times after the first; a burst has a COMMON interval only when the first
 # completion comes later than that. 64K prefill takes about 6 s, so six sessions need about 30 s of decode each: 2,048 tokens at the 40 to 60 tok/s a session gets in company.

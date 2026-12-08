@@ -72,6 +72,7 @@ def sandbox(tmp: pathlib.Path, per_engine: dict | None = None, mtp_pack_kw: dict
         if key != "U7":
             sb._engine(key)
     base = json.loads((sb.engines["U7"] / "stub-config.json").read_text())
+    base.update(tok_s=120.0)       # a decode slow enough that sessions started one prefill apart still decode together (the stub's default 20,000 tok/s ends a canned answer before the next session starts)
     for key in cc.ENGINES:
         d = dict(base, **((per_engine or {}).get(key) or {}))
         (sb.engines[key] / "stub-config.json").write_text(json.dumps(d))

@@ -14,6 +14,26 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import stub_breakout  # noqa: E402
 stub_breakout.stub_engine.count_tokens = lambda text: max(1, int(len(text) / 3.3))     # the real tokenizer's measured ratio on the workload prompts (3.31 to 3.36 characters a token), so occupied prompts have the size the validator demands
+class _Locked:
+    """The stub supervisor writes request lines to its child's stdin from one thread per HTTP request without a lock: a 200 KB prompt is larger than a pipe's atomic write, so concurrent long prompts can interleave
+    and a request is lost. The stand-in serialises the writes (a defect of the stand-in, not of the engine)."""
+    def __init__(self, f):
+        import threading
+        self._f, self._l = f, threading.Lock()
+    def write(self, data):
+        with self._l:
+            return self._f.write(data)
+    def flush(self):
+        with self._l:
+            return self._f.flush()
+    def __getattr__(self, name):
+        return getattr(self._f, name)
+_orig_spawn = stub_breakout.stub_engine.Supervisor.spawn_child
+def _spawn(self):
+    _orig_spawn(self)
+    if self.child is not None and not isinstance(self.child.stdin, _Locked):
+        self.child.stdin = _Locked(self.child.stdin)
+stub_breakout.stub_engine.Supervisor.spawn_child = _spawn
 CHECK = {"windows": 24, "differ": 0, "unstable": 0, "control": 0}
 def cfg_of(engine: str) -> dict:
     return json.loads((pathlib.Path(engine).parent.parent / "stub-config.json").read_text())

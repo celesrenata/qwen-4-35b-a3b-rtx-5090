@@ -61,7 +61,7 @@ def test_occupied_cells_ask_for_the_context_they_declare():
         bo = c["breakout"]
         a = c["argv"]
         assert int(a[a.index("--target-context") + 1]) == bo["target_context"] and int(a[a.index("--max-new") + 1]) == bo["max_new"]
-        assert bo["target_context"] <= bo["ctx"] and bo["ctx"] - bo["target_context"] <= 2048, cid     # configured is the occupied target plus slack, never a larger configured context
+        assert bo["target_context"] <= bo["ctx"] and bo["ctx"] - bo["target_context"] <= 4096, cid     # configured is the occupied target plus slack, never a larger configured context
         assert a[a.index("--max-context") + 1] == str(bo["ctx"])
 
 
