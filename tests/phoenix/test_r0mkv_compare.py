@@ -40,3 +40,21 @@ def test_task_and_retrieval_rates(tmp_path):
     assert r["regressions"] == ["c1"] and r["verdict"] == "FAIL"
     (tmp_path / "n.json").write_text(json.dumps(cells([False, True])))
     assert C.retrieval_rates(str(tmp_path / "r.json"), str(tmp_path / "n.json"))["regressions"] == []
+
+def test_full_vocab_binary_rows(tmp_path):
+    import numpy as np
+    V = 600
+    rng = np.random.default_rng(1)
+    def rows(noise):
+        out = b""
+        for pos in (5, 6):
+            lg = np.random.default_rng(pos).normal(size=V) * 3 + noise * np.random.default_rng(pos + 100).normal(size=V)
+            lp = (lg - np.logaddexp.reduce(lg)).astype(np.float32)
+            out += np.int64(pos).tobytes() + np.int32(3).tobytes() + lp.tobytes()
+        return out
+    a, b = tmp_path / "a", tmp_path / "b"; a.mkdir(); b.mkdir()
+    (a / "fv_prose0@5.tsv").write_bytes(rows(0.0)); (b / "fv_prose0@5.tsv").write_bytes(rows(0.5))
+    r = C.full_vocab(a, b, None, 100, 1, vocab=V)
+    assert r["prose"]["n"] == 2 and r["prose"]["kld_full"]["mean"] > 0 and not r["prose"]["meets_200_per_category"]
+    same = C.full_vocab(a, a, None, 100, 1, vocab=V)
+    assert abs(same["prose"]["kld_full"]["mean"]) < 1e-9

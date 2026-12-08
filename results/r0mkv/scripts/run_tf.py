@@ -4,7 +4,7 @@
             [--kv int8] [--max-context N] [--fv-per-cat 200 --fv-k 248320]
 --gen-cont (reference run only): greedy 512-token continuation per corpus prompt, written once to CONT.json and reused by every pack.
 Scoring requests: GEN 1 temperature=0 score=<first scored pos> score_top=256 <prompt+continuation ids>. tf streams score from 1.
-Full-vocabulary subset (fv_*.tsv): short requests scoring 8 consecutive continuation positions at seeded offsets, score_top=--fv-k.
+Full-vocabulary subset (fv_*.tsv): short requests scoring 8 consecutive continuation positions at seeded offsets, score_top=--fv-k (0 = the whole row, the engine accepts 0 or 1..256).
 --probe-fv only boots and checks that score_top=--fv-k is accepted on one tiny request."""
 import argparse, json, pathlib, random, subprocess, sys, time
 UP = "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2"
@@ -13,7 +13,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--tag", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--engine", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--data", required=True); ap.add_argument("--set", required=True, help="comma list of tf, 32K, 128K")
 ap.add_argument("--cont"); ap.add_argument("--gen-cont", action="store_true"); ap.add_argument("--kv", default="int8")
-ap.add_argument("--max-context", default="262144"); ap.add_argument("--fv-per-cat", type=int, default=200); ap.add_argument("--fv-k", type=int, default=248320)
+ap.add_argument("--max-context", default="262144"); ap.add_argument("--fv-per-cat", type=int, default=200); ap.add_argument("--fv-k", type=int, default=0)
 ap.add_argument("--fv-pos", type=int, default=8); ap.add_argument("--limit", type=int, default=0); ap.add_argument("--probe-fv", action="store_true")
 ap.add_argument("--subset", default="", help="e.g. toolcall:15,codeedit:10,needle:5 (seeded, same for every pack)"); ap.add_argument("--no-fv", action="store_true")
 a = ap.parse_args()

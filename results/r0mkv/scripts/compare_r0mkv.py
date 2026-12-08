@@ -78,22 +78,47 @@ def attach_context(rep, meta, k=12):
             if s is not None and not isinstance(s, dict): r["context_ids"] = s[max(0, r["pos"] - k):r["pos"] + 1]
             elif isinstance(s, dict) and "ids" in s: r["context_ids"] = s["ids"][max(0, r["pos"] - k):r["pos"] + 1]
 
-def full_vocab(ref_fv, new_fv, meta, n_boot, seed):
-    """KLD on full-vocabulary rows vs the top-256 estimate on the same positions (rows truncated to 256 by logprob)."""
+FV_VOCAB = 248320
+
+def read_fv_binary(path, vocab=FV_VOCAB):
+    """score_top=0 rows: int64 pos, int32 target, `vocab` float32 log-probs per record. Returns {pos: (target, float32 array)}."""
+    import numpy as np
+    raw = pathlib.Path(path).read_bytes(); rs = 12 + 4 * vocab
+    if len(raw) % rs: raise ValueError(f"{path}: {len(raw)} bytes is not a multiple of the record size {rs}")
     out = {}
-    for s in sorted(set(ref_fv) & set(new_fv)):
-        pos = sorted(set(ref_fv[s]) & set(new_fv[s]))
-        full = [S.position_metrics(ref_fv[s][p], new_fv[s][p])["kld"] for p in pos]
-        t256 = [S.position_metrics(S.truncate_top(ref_fv[s][p]), S.truncate_top(new_fv[s][p]))["kld"] for p in pos]
-        c = out.setdefault(category(s, meta), dict(full=[], t256=[], n=0, clusters_full={}, clusters_256={}))
-        c["full"] += full; c["t256"] += t256; c["n"] += len(pos)
-        c["clusters_full"][s] = full; c["clusters_256"][s] = t256
+    for r in range(len(raw) // rs):
+        rec = raw[r * rs:(r + 1) * rs]
+        out[int(np.frombuffer(rec[:8], np.int64)[0])] = (int(np.frombuffer(rec[8:12], np.int32)[0]), np.frombuffer(rec[12:], np.float32))
+    return out
+
+def fv_position(ra, rb, k=256):
+    """Full-vocabulary KLD(ref||new), the top-k shared-set estimate on the same two rows, and the full-vocab dNLL of the target."""
+    import numpy as np
+    ta, la = ra; tb, lb = rb
+    la = la.astype(np.float64); lb = lb.astype(np.float64)
+    la -= np.logaddexp.reduce(la); lb -= np.logaddexp.reduce(lb)
+    pa = np.exp(la); full = float(np.sum(pa * (la - lb)))
+    ia = set(np.argpartition(-la, k)[:k].tolist()); ib = set(np.argpartition(-lb, k)[:k].tolist()); sh = np.array(sorted(ia & ib))
+    qa, qb = np.exp(la[sh]), np.exp(lb[sh]); za, zb = qa.sum(), qb.sum(); qa /= za; qb /= zb
+    return dict(full=full, t256=float(np.sum(qa * np.log(qa / qb))), dnll=float(la[ta] - lb[ta]), flip=int(np.argmax(la)) != int(np.argmax(lb)),
+                mass=float(min(za, zb)))
+
+def full_vocab(ref_dir, new_dir, meta, n_boot, seed, vocab=FV_VOCAB):
+    """Representative subset scored with whole-row log-probs: KLD vs the top-256 shared-set estimate on the same positions, per category."""
+    ref_dir, new_dir = pathlib.Path(ref_dir), pathlib.Path(new_dir)
+    names = sorted({f.name[3:-4] for f in ref_dir.glob("fv_*.tsv")} & {f.name[3:-4] for f in new_dir.glob("fv_*.tsv")})
+    out = {}
+    for n in names:
+        ra, rb = read_fv_binary(ref_dir / f"fv_{n}.tsv", vocab), read_fv_binary(new_dir / f"fv_{n}.tsv", vocab)
+        c = out.setdefault(category(n.split("@")[0], meta), dict(full={}, t256={}, dnll={}, n=0))
+        pos = sorted(set(ra) & set(rb)); ms = [fv_position(ra[p], rb[p]) for p in pos]
+        c["full"][n] = [m["full"] for m in ms]; c["t256"][n] = [m["t256"] for m in ms]; c["dnll"][n] = [m["dnll"] for m in ms]; c["n"] += len(pos)
     res = {}
-    for c, d in out.items():
+    for c, d in sorted(out.items()):
         if not d["n"]: continue
-        f = S.cluster_bootstrap(d["clusters_full"], None, n_boot=n_boot, seed=seed)
-        t = S.cluster_bootstrap(d["clusters_256"], None, n_boot=n_boot, seed=seed)
-        res[c] = dict(n=d["n"], kld_full=dict(mean=f[0], lo=f[1], hi=f[2]), kld_top256=dict(mean=t[0], lo=t[1], hi=t[2]), gap=f[0] - t[0])
+        f = S.cluster_bootstrap(d["full"], None, n_boot=n_boot, seed=seed); t = S.cluster_bootstrap(d["t256"], None, n_boot=n_boot, seed=seed)
+        res[c] = dict(n=d["n"], n_clusters=len(d["full"]), kld_full=dict(mean=f[0], lo=f[1], hi=f[2]), kld_top256_same_positions=dict(mean=t[0], lo=t[1], hi=t[2]),
+                      gap_full_minus_top256=f[0] - t[0], meets_200_per_category=d["n"] >= 200)
     return res
 
 def paired_rates(pairs, label):
@@ -167,8 +192,7 @@ def main():
     ref, new = load_streams(a.ref), load_streams(a.new)
     rep, _ = compare_streams(ref, new, meta, a.boot, a.seed)
     attach_context(rep, meta)
-    rf, nf = load_streams(a.ref, "fv_"), load_streams(a.new, "fv_")
-    if rf and nf: rep["full_vocab"] = full_vocab(rf, nf, meta, a.boot, a.seed)
+    if list(pathlib.Path(a.ref).glob("fv_*.tsv")) and list(pathlib.Path(a.new).glob("fv_*.tsv")): rep["full_vocab"] = full_vocab(a.ref, a.new, meta, a.boot, a.seed)
     else: rep["full_vocab"] = "not run: no fv_*.tsv rows in both directories"
     if a.tasks: rep["tasks"] = task_rates(a.tasks)
     if a.retrieval: rep["retrieval"] = retrieval_rates(*a.retrieval)
