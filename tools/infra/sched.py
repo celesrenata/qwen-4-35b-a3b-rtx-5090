@@ -6,6 +6,7 @@ usage:
   sched.py reserve HOST [--hours 12] [--why TEXT] | unreserve HOST      keep a node free (for example one building for BREAKOUT)
   sched.py release ID                      drop leases (normally automatic)
   sched.py test [--ref HEAD] [--nodes 1] [--workers 8] [--durations XML]   stage once, shard over the picked nodes, release
+  sched.py quarantine                      per node: state of each path in quarantine.tsv (divergent bit-copies are never candidates); exit 1 if one is present
   sched.py build TREE ATTR [ATTR...]       one source_to_closure.sh per attr, each on its own picked node (attrs in parallel)
 A node is skipped when: it is reserved (~/.foxfire-reserved, optional "until <epoch>" line, or env FOXFIRE_RESERVED=h1,h2),
 its 1-minute load is above LOAD_FRAC (0.5) of its cores, a compiler/ninja process is running (someone else's build),
@@ -92,6 +93,25 @@ def stage(ref, hosts):
             how.append(f"{src}->{h}")
     return sha, round(time.time() - t0, 1), how or ["already staged"]
 
+QUARANTINE = HERE / "quarantine.tsv"
+def quarantine_entries():
+    return [l.split("\t") for l in QUARANTINE.read_text().splitlines() if l and not l.startswith("#")]
+def quarantined(host, path):
+    """True if `path` on `host` currently has the divergent narHash listed in quarantine.tsv (never a candidate, never replicated or rooted)."""
+    for p, bad, good, _ in quarantine_entries():
+        if p == path:
+            r = ssh(host, f"nix-store -q --hash {p} 2>/dev/null || true", check=False)
+            return r.stdout.strip() == bad
+    return False
+def cmd_quarantine(a):
+    rc = 0
+    for h in HOSTS + ["gremlin-1"]:
+        for p, bad, good, _ in quarantine_entries():
+            have = ssh(h, f"nix-store -q --hash {p} 2>/dev/null || true", check=False).stdout.strip()
+            state = "ABSENT" if not have else "DIVERGENT (quarantined)" if have == bad else "canonical" if have == good else "UNKNOWN narHash " + have
+            if state.startswith(("DIVERGENT", "UNKNOWN")): rc = 1
+            print(f"{h:10} {state:24} {p}")
+    return rc
 def cmd_status(a):
     for n in probe_all():
         if "load" not in n: print(f"{n['host']:10} {n['why']}"); continue
@@ -136,7 +156,12 @@ def cmd_build(a):
     rc = 0
     with cf.ThreadPoolExecutor(len(a.attrs)) as ex:
         for f in [ex.submit(one, at, h, l) for at, (h, l) in zip(a.attrs, picks)]:
-            r = f.result(); print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr.strip()); rc |= r.returncode
+            r = f.result()
+            try:
+                j = json.loads(r.stdout.strip().splitlines()[-1])
+                if quarantined(j["host"], j["out"]): print(f"REFUSED {j['out']} on {j['host']}: quarantined divergent narHash"); rc |= 1; continue
+            except (ValueError, KeyError, IndexError): pass
+            print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr.strip()); rc |= r.returncode
     return rc
 
 ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="c", required=True)
@@ -147,6 +172,7 @@ p = sub.add_parser("unreserve"); p.add_argument("host"); p.set_defaults(f=cmd_un
 p = sub.add_parser("release"); p.add_argument("id"); p.set_defaults(f=cmd_release)
 p = sub.add_parser("test"); p.add_argument("--ref", default="HEAD"); p.add_argument("--nodes", type=int, default=1); p.add_argument("--workers", type=int, default=8)
 p.add_argument("--durations", default=str(DURATIONS)); p.add_argument("--out", default="/tmp/ff-meas"); p.set_defaults(f=cmd_test)
+sub.add_parser("quarantine").set_defaults(f=cmd_quarantine)   # exit 1 if any node holds a divergent copy
 p = sub.add_parser("build"); p.add_argument("tree"); p.add_argument("attrs", nargs="+"); p.set_defaults(f=cmd_build)
 a = ap.parse_args()
 sys.exit(a.f(a) or 0)

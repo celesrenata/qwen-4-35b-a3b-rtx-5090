@@ -24,7 +24,7 @@ name="loop-$(date +%H%M%S)"
 t0=$(now)
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
 (cd "$tree" && git archive HEAD flake.nix flake.lock nix patches pins $(for p in tests/engine tools/wildfire/microbench tools/deploy/qwen4-window.sh; do [ -e "$p" ] && echo "$p"; done) | tar -x -C "$stage")
-ssh -n "$host" "mkdir -p ff-meas ff-loop"; scp -q "$here/gcroots.sh" "$host:ff-meas/gcroots.sh"
+ssh -n "$host" "mkdir -p ff-meas ff-loop"; scp -q "$here/gcroots.sh" "$here/quarantine.tsv" "$host:ff-meas/"
 rsync -a "$stage/" "$host:ff-loop/$name/"
 t1=$(now)
 drv=$(ssh -n "$host" "cd ff-loop/$name && nix eval --raw path:\$(pwd)#$attr.drvPath")
