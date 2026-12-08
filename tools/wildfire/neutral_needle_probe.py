@@ -192,6 +192,7 @@ class Server:
         for k in self.saved:
             os.environ.pop(k, None)
         os.environ.update(self.env)
+        self.engine_logs = {f: f.stat().st_size for f in self._engine_log_files()}      # the watch lines go to the engine log, appended across servers
         self.ok = self.srv.start()
         return self
 
@@ -202,8 +203,19 @@ class Server:
             if v is not None:
                 os.environ[k] = v
 
+    @staticmethod
+    def _engine_log_files() -> list:
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.environ.get("HOME", ""), ".cache")
+        return sorted(pathlib.Path(base).glob("basalt/*/engine.log"))
+    def engine_log_text(self) -> str:
+        t = ""
+        for f in self._engine_log_files():
+            with open(f, "rb") as fh:
+                fh.seek(getattr(self, "engine_logs", {}).get(f, 0))
+                t += fh.read().decode(errors="replace")
+        return t
     def logs(self) -> str:
-        return "".join(pathlib.Path(self.prefix + s).read_text(errors="replace") if pathlib.Path(self.prefix + s).exists() else "" for s in (".stdout", ".stderr"))
+        return self.engine_log_text() + "".join(pathlib.Path(self.prefix + s).read_text(errors="replace") if pathlib.Path(self.prefix + s).exists() else "" for s in (".stdout", ".stderr"))
 
 
 def ask(base_url: str, msgs: list[dict], max_new: int) -> dict:
