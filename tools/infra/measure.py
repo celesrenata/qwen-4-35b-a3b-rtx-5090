@@ -13,14 +13,16 @@ def main():
     t0 = time.time()
     p = subprocess.Popen(cmd)
     root = psutil.Process(p.pid)
-    samples, stop = [], threading.Event()
+    samples, stop, procs = [], threading.Event(), {root.pid: root}
     psutil.cpu_percent(None)
 
     def sample():
         while not stop.wait(0.5):
             cpu = rss = 0
             try:
-                for q in [root] + root.children(recursive=True):
+                for c in root.children(recursive=True):
+                    procs.setdefault(c.pid, c)  # keep the Process objects: cpu_percent needs the previous call on the same object
+                for q in [procs[k] for k in list(procs)]:
                     try:
                         cpu += q.cpu_percent(None); rss += q.memory_info().rss
                     except psutil.Error:
