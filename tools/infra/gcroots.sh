@@ -17,6 +17,9 @@ MAX_GB="${FOXFIRE_MAX_GB:-60}"
 DEF_DAYS="${FOXFIRE_ROOT_DAYS:-21}"
 MAN="$DIR/roots.tsv"
 mkdir -p "$DIR"; touch "$MAN"
+QUAR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/quarantine.tsv"
+# refuse to root a path whose local narHash is a quarantined (divergent) one; quarantine.tsv travels with this script
+quarantined() { [ -f "$QUAR" ] || return 1; local h; h=$(nix-store -q --hash "$1" 2>/dev/null) || return 1; grep -v '^#' "$QUAR" | awk -F'\t' -v p="$1" -v h="$h" '$1==p && $2==h {f=1} END{exit !f}'; }
 today() { date +%F; }
 plus_days() { date -d "+$1 days" +%F; }
 cmd="${1:-list}"; shift || true
@@ -27,6 +30,7 @@ case "$cmd" in
     while [ $# -gt 0 ]; do case "$1" in --days) days="$2"; shift 2;; --note) note="$2"; shift 2;; *) echo "bad arg $1" >&2; exit 2;; esac; done
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "name must match [A-Za-z0-9._-]+" >&2; exit 2; }
     nix-store --check-validity "$path"   # fails if the path is not valid in this store
+    ! quarantined "$path" || { echo "refusing: $path has a quarantined (divergent) narHash on this node, see quarantine.tsv" >&2; exit 4; }
     n=$(find "$DIR" -maxdepth 1 -type l | wc -l)
     [ "$n" -lt "$MAX_ROOTS" ] || { echo "refusing: $n roots already (MAX_ROOTS=$MAX_ROOTS); run expire/remove" >&2; exit 3; }
     used_kb=$(cut -f9 "$MAN" | awk '{s+=$1} END{print s+0}')
