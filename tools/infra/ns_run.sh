@@ -4,4 +4,4 @@
 # usage: ns_run.sh CMD ARGS...   (Linux only; needs unprivileged user namespaces, on by default on the gremlins)
 U=$(id -u); G=$(id -g)
 exec unshare --user --map-root-user --pid --fork --kill-child --mount-proc --net -- \
-  bash -c 'ip link set lo up && exec unshare --user --map-user="$0" --map-group="$1" -- "${@:3}"' "$U" "$G" "$@"
+  bash -c 'ip link set lo up && exec unshare --user --map-user="$0" --map-group="$1" -- "${@:2}"' "$U" "$G" "$@"
