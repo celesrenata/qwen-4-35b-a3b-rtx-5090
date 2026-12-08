@@ -127,6 +127,9 @@
       engineUp07R0d135 = mk { cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc07; patches = up07Series; pname = "basalt-qwen4-up07-r0d-cuda135"; version = "0.7.0"; jobs = fastJobs; };
       # FOXFIRE CUDA 13.5 consolidation (CPU prep): the same CUDA 13.5 engine with "120-real": SASS for sm_120 (and sm_120a where upstream asks) and no embedded compute_120 PTX; a new derivation, existing ones unchanged
       engineUp07R0d135Real = mk { cuda = cuda135; stdenv = cuda135.backendStdenv; src = upstreamSrc07; patches = up07Series; pname = "basalt-qwen4-up07-r0d-cuda135-real"; version = "0.7.0"; jobs = fastJobs; cudaArchitectures = "120-real"; };
+      # FOXFIRE closeout C: same source and toolchain as r0d-cuda135-real, ninja statement order only (nix/ninja-front-load.txt). Measurement attribute for the
+      # CUDA tail (.agents/tasks/foxfire-closeout/cuda-tail.md). NEW candidates may pass `frontLoad = ./nix/ninja-front-load.txt;` to mkCandidate; existing ones do not (identities unchanged).
+      engineUp07R0d135RealFront = mkCandidate { src = upstreamSrc07; patches = up07Series; pname = "basalt-qwen4-up07-r0d-cuda135-real-front"; version = "0.7.0"; frontLoad = ./nix/ninja-front-load.txt; };
       # upstream's pdl_order test cannot find python3 and cuobjdump in the sandbox (Not Run, first build failed on it); the same audit runs with python3, cuobjdump and nvdisasm (cuobjdump -sass needs nvdisasm on PATH)
 engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = up07Series; withTests = true; pname = "basalt-qwen4-up07-r0d-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
@@ -269,6 +272,7 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-r0d = engineUp07R0d;
         basalt-up07-r0d-cuda135 = engineUp07R0d135;
         basalt-up07-r0d-cuda135-real = engineUp07R0d135Real;
+        basalt-up07-r0d-cuda135-real-front = engineUp07R0d135RealFront;
         basalt-up07-r0d-cpu-tests = engineUp07R0dCpuTests;
         basalt-up07-r0d-cuda135-cpu-tests = engineUp07R0d135CpuTests;
         basalt-up07-r0d-g1 = engineUp07R0dG1;

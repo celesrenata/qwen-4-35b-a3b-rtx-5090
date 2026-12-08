@@ -3,8 +3,9 @@
 # it touches no GPU. `withTests` builds the parity programs (shipped, never run by the build).
 { lib, stdenv, cmake, ninja, cuda, src, patches ? [ ], withTests ? false, pname ? "basalt-qwen4", jobs ? 8, version ? "0.6.2"
 , cudaArchitectures ? "120"
+, frontLoad ? null # path of a list file for ninja-front-load.awk (nix/ninja-front-load.txt): start the longest CUDA TUs first. null keeps every existing derivation unchanged
 , extraNativeBuildInputs ? [ ], ctestExclude ? "platform_cpu_test|model_layering", pdlOrderCuobjdump ? null }:
-stdenv.mkDerivation {
+stdenv.mkDerivation ({
   inherit pname src patches;
   inherit version; # CMakeLists.txt project() at the pinned rev (default 0.6.2; PHOENIX UP07 passes its own through mk)
   nativeBuildInputs = [ cmake ninja cuda.cuda_nvcc ] ++ extraNativeBuildInputs;
@@ -51,4 +52,11 @@ stdenv.mkDerivation {
     license = lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
   };
-}
+} // lib.optionalAttrs (frontLoad != null) {
+  # Same build graph and commands, different order of the build statements: ninja starts equal-weight ready edges in file order, and the
+  # five dec_moe*.cu TUs (300 to 363 s each) otherwise start 35 s late and set the tail. See .agents/tasks/foxfire-closeout/cuda-tail.md.
+  postConfigure = ''
+    awk -v boost=5 -v list=${frontLoad} -f ${./ninja-front-load.awk} build.ninja > build.ninja.new
+    mv build.ninja.new build.ninja
+  '';
+})
