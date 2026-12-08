@@ -8,23 +8,46 @@ Variants (one factor at a time from R0, all other sections byte-identical to R0,
   V2 r0+hc_fp8     replace `hc8` by `hc_fp8` from R0M-KV
   V3 r0+head_i8    add `head_i8` from R0M-KV
   V4 r0+ple_iq4nl  replace `gguf` (Q8_0 PLE + embedding) by R0M-KV's `gguf` (IQ4_NL PLE)
+meta: R0's meta with the donor's description of the added representation (meta[dense_i8|hc_fp8|head_i8] from R0M-KV), without
+which the engine ignores the section (first build, 15:21 session m2: V1 booted on Q6_K dense, V2 refused). V2 keeps `hc8` next to `hc_fp8`.
+V4's gguf = R0's gguf up to the PLE tensor + R0M-KV's IQ4_NL PLE bytes, and meta.tensors / meta.conversions for that tensor from R0M-KV.
 Writes OUT/<name>.sections.json (name, offset, bytes, sha256) next to each pack."""
 import argparse, json, os, pathlib, sys, tempfile
 sys.path.insert(0, "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2/tools")
 from model_file import ModelFile, ModelWriter
 SPECS = {
-    "V1": dict(name="r0+dense_i8", add={"dense_i8": "dense_i8"}),
-    "V2": dict(name="r0+hc_fp8", replace={"hc8": "hc_fp8"}),
-    "V3": dict(name="r0+head_i8", add={"head_i8": "head_i8"}),
-    "V4": dict(name="r0+ple_iq4nl", replace={"gguf": "gguf"}),
+    "V1": dict(name="r0+dense_i8.v2", add={"dense_i8": "dense_i8"}, meta_keys=["dense_i8"]),
+    "V2": dict(name="r0+hc_fp8.v2", add={"hc_fp8": "hc_fp8"}, meta_keys=["hc_fp8"]),
+    "V3": dict(name="r0+head_i8.v2", add={"head_i8": "head_i8"}, meta_keys=["head_i8"]),
+    "V4": dict(name="r0+ple_iq4nl.v2", ple=True),
 }
+PLE = "per_layer_token_embd.weight"
+def _chunks(parts, chunk=64 << 20):
+    for path, off, size in parts:
+        with open(path, "rb") as f:
+            f.seek(off); left = size
+            while left > 0:
+                b = f.read(min(chunk, left))
+                if not b: raise IOError(f"{path}: short read")
+                left -= len(b); yield b
 def build(r0, kv, out, spec):
     base, donor = ModelFile(r0), ModelFile(kv)
+    meta, dmeta = json.loads(base.read("meta")), json.loads(donor.read("meta"))
+    for k in spec.get("meta_keys", []): meta[k] = dmeta[k]
+    gguf_parts = None
+    if spec.get("ple"):
+        t_r0, t_kv = meta["tensors"][PLE], dmeta["tensors"][PLE]
+        goff, gsz = base.section("gguf"); assert t_r0["offset"] + t_r0["bytes"] == gsz, "PLE is not the last gguf tensor"
+        koff, _ = donor.section("gguf")
+        gguf_parts = [(r0, goff, t_r0["offset"]), (kv, koff + t_kv["offset"], t_kv["bytes"])]
+        meta["tensors"][PLE] = dict(t_kv, offset=t_r0["offset"])
+        conv = [c for c in dmeta["conversions"]["tensors"] if c.get("name") == PLE]
+        meta["conversions"]["tensors"] = [c for c in meta["conversions"]["tensors"] if c.get("name") != PLE] + conv
     w = ModelWriter(out, exclusive=True)
     try:
         for name in base.names():
-            if name in spec.get("replace", {}):
-                src = spec["replace"][name]; off, size = donor.section(src); w.add_file(src, kv, off, size)
+            if name == "meta": w.add_bytes("meta", json.dumps(meta).encode())
+            elif name == "gguf" and gguf_parts: w.add_chunks("gguf", _chunks(gguf_parts))
             else:
                 off, size = base.section(name); w.add_file(name, r0, off, size)
         for new, src in spec.get("add", {}).items():
@@ -35,9 +58,8 @@ def build(r0, kv, out, spec):
     m = ModelFile(out)
     table = {n: dict(offset=m.section(n)[0], bytes=m.section(n)[1], sha256=m.sections[n][2].hex()) for n in m.names()}
     pathlib.Path(out + ".sections.json").write_text(json.dumps(table, indent=1))
-    # equality of every section that came from the base against the base table
     for n in base.names():
-        if n in spec.get("replace", {}): continue
+        if n in ("meta",) or (n == "gguf" and gguf_parts): continue
         assert m.sections[n][2] == base.sections[n][2] and m.section(n)[1] == base.section(n)[1], n
     return table
 def selftest():
@@ -46,16 +68,19 @@ def selftest():
         w = ModelWriter(str(p))
         for k, v in secs.items(): w.add_bytes(k, v)
         w.close()
-    mk(d / "r0", {"dense": b"D0" * 100, "hc8": b"H8" * 50, "gguf": b"G0" * 300, "meta": b"{}"})
-    mk(d / "kv", {"dense": b"D1", "dense_i8": b"I8" * 70, "hc_fp8": b"HF" * 40, "head_i8": b"HD" * 30, "gguf": b"G1" * 100, "meta": b"{x}"})
+    m0 = {"tensors": {"a": {"offset": 0, "bytes": 8, "type": "Q6_K"}, PLE: {"offset": 8, "bytes": 16, "type": "Q8_0"}}, "conversions": {"tensors": [{"name": PLE, "dst_type": "Q8_0"}]}}
+    m1 = {"tensors": {PLE: {"offset": 4, "bytes": 6, "type": "IQ4_NL"}}, "conversions": {"tensors": [{"name": PLE, "dst_type": "IQ4_NL"}]},
+          "dense_i8": {"x": 1}, "hc_fp8": {"y": 2}, "head_i8": {"z": 3}}
+    mk(d / "r0", {"dense": b"D0", "hc8": b"H8", "gguf": b"AAAAAAAA" + b"Q" * 16, "meta": json.dumps(m0).encode()})
+    mk(d / "kv", {"dense_i8": b"I8", "hc_fp8": b"HF", "head_i8": b"HD", "gguf": b"EEEE" + b"N" * 6, "meta": json.dumps(m1).encode()})
     for k, spec in SPECS.items():
-        t = build(str(d / "r0"), str(d / "kv"), str(d / f"{k}.basalt"), spec)
-        m = ModelFile(str(d / f"{k}.basalt"))
-        assert all(m.verify(n) for n in m.names()), k
-        for n in spec.get("add", {}): assert m.read(n) == ModelFile(str(d / "kv")).read(spec["add"][n])
-        for n, s in spec.get("replace", {}).items(): assert m.read(s) == ModelFile(str(d / "kv")).read(s) and n not in m.names() or n == s
-    assert ModelFile(str(d / "V4.basalt")).read("gguf") == b"G1" * 100 and ModelFile(str(d / "V1.basalt")).read("dense") == b"D0" * 100
-    assert "hc8" not in ModelFile(str(d / "V2.basalt")).names() and "hc_fp8" in ModelFile(str(d / "V2.basalt")).names()
+        build(str(d / "r0"), str(d / "kv"), str(d / f"{k}.basalt"), spec)
+        m = ModelFile(str(d / f"{k}.basalt")); assert all(m.verify(n) for n in m.names()), k
+    v4 = ModelFile(str(d / "V4.basalt")); mt = json.loads(v4.read("meta"))
+    assert v4.read("gguf") == b"AAAAAAAA" + b"N" * 6 and mt["tensors"][PLE] == {"offset": 8, "bytes": 6, "type": "IQ4_NL"}
+    assert mt["conversions"]["tensors"][-1]["dst_type"] == "IQ4_NL" and mt["tensors"]["a"]["type"] == "Q6_K"
+    v2 = ModelFile(str(d / "V2.basalt")); assert "hc8" in v2.names() and v2.read("hc_fp8") == b"HF" and json.loads(v2.read("meta"))["hc_fp8"] == {"y": 2}
+    assert json.loads(ModelFile(str(d / "V1.basalt")).read("meta"))["dense_i8"] == {"x": 1}
     print("selftest ok", d)
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
