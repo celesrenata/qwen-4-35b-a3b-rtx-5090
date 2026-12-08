@@ -153,6 +153,53 @@ engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = upBatchASeries; withTests = true; pname = "basalt-qwen4-up07-batch-a-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
         extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
       };
+      # FOXFIRE CONVERGENCE UP07-MTPWIN (compile-only, CUDA 13.3 until the CUDA 13.5 comparison is decided): series.up07-r0d plus patch 0050 (issue #1798, an explicit --mtp-window ring bounds the drafter KV without --kv-resident). New outputs only.
+      upMtpwinSeries = seriesPatches ./patches/basalt/series.up07-mtpwin;
+      engineUp07Mtpwin = mk { src = upstreamSrc07; patches = upMtpwinSeries; pname = "basalt-qwen4-up07-mtpwin"; version = "0.7.0"; jobs = fastJobs; };
+      engineUp07MtpwinCpuTests = mk {
+        src = upstreamSrc07; patches = upMtpwinSeries; withTests = true; pname = "basalt-qwen4-up07-mtpwin-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
+        extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
+      };
+      # ASCENSION UP07-HAWKEYE / HAWKEYE2 (compile-only), carried unchanged from branch ascension-hawkeye2 b20e4d3 (same series, same drvs: no engine is rebuilt by carrying them).
+      upHawkeyeSeries = seriesPatches ./patches/basalt/series.up07-hawkeye;
+      engineUp07Hawkeye = mk { src = upstreamSrc07; patches = upHawkeyeSeries; pname = "basalt-qwen4-up07-hawkeye"; version = "0.7.0"; jobs = fastJobs; };
+      upHawkeye2Series = seriesPatches ./patches/basalt/series.up07-hawkeye2;
+      engineUp07Hawkeye2 = mk { src = upstreamSrc07; patches = upHawkeye2Series; pname = "basalt-qwen4-up07-hawkeye2"; version = "0.7.0"; jobs = fastJobs; };
+      engineUp07Hawkeye2CpuTests = mk {
+        src = upstreamSrc07; patches = upHawkeye2Series; withTests = true; pname = "basalt-qwen4-up07-hawkeye2-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
+        extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
+      };
+      # CONVERGENCE: the HAWKEYE2 source, test programs only. The cpu-tests output above installs only `qwen4exp_*` and platform_cpu_test, so conversation_snapshot_test and qsa_scores_parity (GPU-labelled, the pooled-ownership
+      # and scoring-parity tests of patch 0040) were compiled but not kept. Same source and patches as HAWKEYE2: this is a test-binary derivation, not an engine candidate (its bin/basalt is not used). Never run by the build.
+      engineUp07Hawkeye2GpuTests = (mk { src = upstreamSrc07; patches = upHawkeye2Series; withTests = true; pname = "basalt-qwen4-up07-hawkeye2-gpu-tests"; version = "0.7.0"; jobs = fastJobs; }).overrideAttrs (old: {
+        doCheck = false;
+        installPhase = old.installPhase + ''
+          for t in conversation_snapshot_test qsa_scores_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "gpu-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
+      # CONVERGENCE UP07-MTPWIN on the DECIDED toolchain (mkCandidate: CUDA 13.5, 120-real). The 13.3 output above was built before the CUDA 13.5 comparison was decided (isolated qualification of the same source) and is not the candidate.
+      engineUp07MtpwinC135 = mkCandidate { src = upstreamSrc07; patches = upMtpwinSeries; pname = "basalt-qwen4-up07-mtpwin-c135"; version = "0.7.0"; };
+      engineUp07MtpwinC135CpuTests = mkCandidate {
+        src = upstreamSrc07; patches = upMtpwinSeries; withTests = true; pname = "basalt-qwen4-up07-mtpwin-c135-cpu-tests"; version = "0.7.0";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
+      # CONVERGENCE UP07-E2E (compile-only): series.up07-r0d plus patch 0008, the end-to-end expert benchmark (S1-09 reference harness: DP4A, INT8 MMQ and native NVFP4 expert paths against float64 on one set of blobs and activations).
+      upE2eSeries = seriesPatches ./patches/basalt/series.up07-e2e;
+      engineUp07E2e = (mk { src = upstreamSrc07; patches = upE2eSeries; withTests = true; pname = "basalt-qwen4-up07-e2e"; version = "0.7.0"; jobs = fastJobs; }).overrideAttrs (old: {
+        doCheck = false;
+        installPhase = old.installPhase + ''
+          f=$(find . -maxdepth 4 -type f -executable -name qwen4exp_expert_e2e_bench | head -n 1)
+          if [ -z "$f" ]; then echo "up07-e2e: qwen4exp_expert_e2e_bench was not built" >&2; exit 1; fi
+          cp "$f" $out/bin/qwen4exp_expert_e2e_bench
+        '';
+      });
+      # CONVERGENCE UP07-BATCH-A-CHECK (compile-only): series.up07-batch-a plus patch 0052 (controls of the --diag-batch-check path only). A distinct engine identity from BATCH-A.
+      upBatchACheckSeries = seriesPatches ./patches/basalt/series.up07-batch-a-check;
+      engineUp07BatchACheck = mk { src = upstreamSrc07; patches = upBatchACheckSeries; pname = "basalt-qwen4-up07-batch-a-check"; version = "0.7.0"; jobs = fastJobs; };
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -201,6 +248,16 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-batch-a = engineUp07BatchA;
         basalt-up07-batch-a-cuda135 = engineUp07BatchA135;
         basalt-up07-batch-a-cpu-tests = engineUp07BatchACpuTests;
+        basalt-up07-mtpwin = engineUp07Mtpwin;
+        basalt-up07-mtpwin-cpu-tests = engineUp07MtpwinCpuTests;
+        basalt-up07-mtpwin-c135 = engineUp07MtpwinC135;
+        basalt-up07-mtpwin-c135-cpu-tests = engineUp07MtpwinC135CpuTests;
+        basalt-up07-hawkeye = engineUp07Hawkeye;
+        basalt-up07-hawkeye2 = engineUp07Hawkeye2;
+        basalt-up07-hawkeye2-cpu-tests = engineUp07Hawkeye2CpuTests;
+        basalt-up07-hawkeye2-gpu-tests = engineUp07Hawkeye2GpuTests;
+        basalt-up07-e2e = engineUp07E2e;
+        basalt-up07-batch-a-check = engineUp07BatchACheck;
         # WILDFIRE wf-07 kernel-class microbenchmark (dp4a vs BF16 mma vs block-scaled E2M1 mma); built with nvcc only, no GPU; run in a window
         fp4-microbench = cuda.backendStdenv.mkDerivation {
           pname = "fp4-microbench"; version = "1";

@@ -72,6 +72,34 @@ def request_row(r: dict, ln: dict | None) -> dict:
     else:
         row["flags"].append("server_line_unmatched")
     return row
+def jain(xs: list[float]) -> float | None:
+    xs = [x for x in xs if x is not None]
+    return (sum(xs) ** 2) / (len(xs) * sum(x * x for x in xs)) if xs and sum(x * x for x in xs) > 0 else None
+def common_saturation(accs: list[dict]) -> dict:
+    """One burst, counted ONLY inside its common saturation interval (CONVERGENCE; the numerator_outside_interval correction). The interval is [latest decode start, earliest end] over the
+    burst's sessions, the span in which every session is decoding (throughput_accounting.saturation). Every figure below counts the tokens a session generated INSIDE it (uniform density over the
+    session's own decode interval, throughput_accounting.tokens_in_window) and divides by that interval's length: tokens a session generated before the interval opened or after another
+    session finished are listed in `tokens_outside_interval` and never enter a rate. The columns of analyze_cell that divide whole-request tokens by a union of intervals keep their historical
+    meaning and are NOT used for a decode rate when this block exists. Sessions without a server done line are listed as `unmatched` and make the block `incomplete` (no rate is invented)."""
+    w = ta.saturation(accs)
+    out = {"sessions": len(accs), "window": list(w) if w else None, "window_s": (w[1] - w[0]) if w else None, "per_session": [], "incomplete": False, "bases": sorted({a["basis"] for a in accs})}
+    if not w or any(a["basis"] != "server_decode_interval" for a in accs):
+        out["incomplete"] = True
+        out["reason"] = "no common interval (the sessions did not decode at the same time)" if not w else "a session has no matched server done line: its decode interval is not measured"
+        return out
+    ws = w[1] - w[0]
+    rows = []
+    for a in sorted(accs, key=lambda a: (a.get("agent", 0), a["t_submit"])):
+        inside = ta.tokens_in_window(a, w[0], w[1])
+        rows.append({"agent": a.get("agent"), "tokens_total": a["numerator"], "tokens_in_interval": inside, "tokens_outside_interval": a["numerator"] - inside,
+                     "tok_s_in_interval": inside / ws, "ttft_s": a.get("server_ttft_s"), "whole_request_tok_s": a["numerator"] / (a["t_end"] - a["t_submit"]) if a["t_end"] > a["t_submit"] else None,
+                     "server_decode_tok_s": a.get("server_decode_tok_s")})
+    out["per_session"] = rows
+    tok = sum(r["tokens_in_interval"] for r in rows)
+    out.update(tokens_in_interval=tok, tokens_outside_interval=sum(r["tokens_outside_interval"] for r in rows), aggregate_tok_s=tok / ws,
+               fairness_jain=jain([r["tok_s_in_interval"] for r in rows]), min_over_max=(min(r["tok_s_in_interval"] for r in rows) / max(r["tok_s_in_interval"] for r in rows)) if rows else None,
+               ttft_s_median=ta.median(r["ttft_s"] for r in rows if r["ttft_s"] is not None), ttft_s_max=max((r["ttft_s"] for r in rows if r["ttft_s"] is not None), default=None))
+    return out
 def analyze_cell(reqs: list[dict], server_text: str) -> dict:
     ok = [r for r in reqs if r.get("ok") and r.get("completion_tokens") is not None]
     lines = server_lines(server_text)
@@ -113,7 +141,14 @@ def analyze_cell(reqs: list[dict], server_text: str) -> dict:
             cold_bursts = {b for b, xs in bursts.items() if any("cold_init" in x["flags"] for x in xs)}
             warm = {b: xs for b, xs in bursts.items() if b not in cold_bursts}
             can = [ta.burst_account([a for a in canon if a.get("pattern") == pat and a.get("level") == lv and a.get("burst", 0) == k], lv) for k in sorted(bursts)]
-            levels[lv] = {"canonical": {"bursts": can, "aggregate_tok_s_median": ta.median(b["aggregate_tok_s"] for b in can if b["overlap_ok"]),
+            cs = [common_saturation([a for a in canon if a.get("pattern") == pat and a.get("level") == lv and a.get("burst", 0) == k]) for k in sorted(bursts)]
+            good = [c for c in cs if not c["incomplete"]]
+            levels[lv] = {"common_saturation": {"bursts": cs, "aggregate_tok_s_median": ta.median(c["aggregate_tok_s"] for c in good) if good else None,
+                                                "fairness_jain_median": ta.median(c["fairness_jain"] for c in good if c["fairness_jain"] is not None) if good else None,
+                                                "per_session_tok_s_median": ta.median(r["tok_s_in_interval"] for c in good for r in c["per_session"]) if good else None,
+                                                "tokens_outside_interval_total": sum(c["tokens_outside_interval"] for c in good),
+                                                "source": "common_saturation(): tokens generated inside [latest decode start, earliest end] only; the headline decode rate of a level"},
+                          "canonical": {"bursts": can, "aggregate_tok_s_median": ta.median(b["aggregate_tok_s"] for b in can if b["overlap_ok"]),
                                         "source": "throughput_accounting.burst_account: committed tokens inside the saturation window of the server decode intervals"},
                           "all": agg(bursts), "warmed": agg(warm), "cold_bursts": sorted(cold_bursts),
                           "cold_init_s_inferred": sum(x.get("cold_init_s_inferred", 0.0) for x in sel),

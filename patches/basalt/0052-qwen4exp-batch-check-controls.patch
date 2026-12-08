@@ -1,0 +1,86 @@
+diff --git a/include/basalt/model/batch_check.hpp b/include/basalt/model/batch_check.hpp
+index 65d12565..3657a246 100644
+--- a/include/basalt/model/batch_check.hpp
++++ b/include/basalt/model/batch_check.hpp
+@@ -15,6 +15,9 @@ struct BatchCheck {
+     int compared = 0;     ///< windows compared, row by row and their last logits
+     int differ = 0;       ///< of them, those whose bits are not the solo window's
+     std::string report;   ///< one line per batch shape tried
++    // CONVERGENCE controls of check_batch (diag only): what the bitwise solo-vs-batch comparison cannot tell apart
++    int ctl_windows = 0, ctl_solo_repeat_differ = 0, ctl_batch_repeat_differ = 0, ctl_batch_order_differ = 0, ctl_pick_differ = 0;
++    double ctl_max_abs_logit = 0.0;
+ };
+ 
+ /// Sessions ss[0..n) (n >= 2) of one batching model each read `prompt` from a different start (session i skips its first
+diff --git a/src/model/batch_check.cpp b/src/model/batch_check.cpp
+index 057d3ef9..ae05e2af 100644
+--- a/src/model/batch_check.cpp
++++ b/src/model/batch_check.cpp
+@@ -5,6 +5,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <cmath>
+ #include <cstring>
+ #include <functional>
+ #include <thread>
+@@ -94,6 +95,49 @@ Result check_batch(ModelSession* const* ss, int n, const std::vector<int32_t>& p
+                 reqs.push_back(r);
+             }
+             if (Result e = peers[0]->decode_batch(peers.data(), reqs.data(), (int) peers.size()); !e.ok()) return e;
++            // CONVERGENCE controls (diag only; they change no result of the comparison above): which of the paths repeats itself bitwise, whether the
++            // batch's bits depend on the order of its segments, and how far the solo and batch logits are apart when they are not bitwise equal.
++            std::vector<Win> solo2(rows.size()), batch2(rows.size()), batchr(rows.size());
++            for (size_t k = 0; k < rows.size(); ++k) {
++                solo2[k] = solo[k];
++                std::fill(solo2[k].picks.begin(), solo2[k].picks.end(), -1);
++                std::fill(solo2[k].logits.begin(), solo2[k].logits.end(), 0.f);
++                DecodeRequest r = solo2[k].req();
++                r.pos = (int64_t) seq[(size_t) order[k]].size() - 1;
++                if (Result e = peers[k]->decode_window(r); !e.ok()) return e;
++            }
++            std::vector<DecodeRequest> reqs2;
++            for (size_t k = 0; k < rows.size(); ++k) {
++                batch2[k] = solo[k];
++                std::fill(batch2[k].picks.begin(), batch2[k].picks.end(), -1);
++                std::fill(batch2[k].logits.begin(), batch2[k].logits.end(), 0.f);
++                DecodeRequest r = batch2[k].req();
++                r.pos = (int64_t) seq[(size_t) order[k]].size() - 1;
++                reqs2.push_back(r);
++            }
++            if (Result e = peers[0]->decode_batch(peers.data(), reqs2.data(), (int) peers.size()); !e.ok()) return e;
++            std::vector<ModelSession*> peers_r(peers.rbegin(), peers.rend());   // the same windows, segments in the opposite order
++            std::vector<DecodeRequest> reqs_r;
++            for (size_t k = rows.size(); k-- > 0;) {
++                batchr[k] = solo[k];
++                std::fill(batchr[k].picks.begin(), batchr[k].picks.end(), -1);
++                std::fill(batchr[k].logits.begin(), batchr[k].logits.end(), 0.f);
++                DecodeRequest r = batchr[k].req();
++                r.pos = (int64_t) seq[(size_t) order[k]].size() - 1;
++                reqs_r.push_back(r);
++            }
++            if (Result e = peers_r[0]->decode_batch(peers_r.data(), reqs_r.data(), (int) peers_r.size()); !e.ok()) return e;
++            for (size_t k = 0; k < rows.size(); ++k) {
++                ++out.ctl_windows;
++                if (!same(solo[k], solo2[k])) ++out.ctl_solo_repeat_differ;
++                if (!same(batch[k], batch2[k])) ++out.ctl_batch_repeat_differ;
++                if (!same(batch[k], batchr[k])) ++out.ctl_batch_order_differ;
++                if (solo[k].picks != batch[k].picks) ++out.ctl_pick_differ;
++                for (size_t i = 0; i < solo[k].logits.size(); ++i) {
++                    const double d = std::fabs((double) solo[k].logits[i] - (double) batch[k].logits[i]);
++                    if (d > out.ctl_max_abs_logit) out.ctl_max_abs_logit = d;
++                }
++            }
+             const std::vector<int> ones(peers.size(), 1);   // each keeps its first row
+             if (Result e = peers[0]->decode_kept(peers.data(), ones.data(), (int) peers.size()); !e.ok()) return e;
+             std::string line = "round " + std::to_string(round) + ", session x rows:";
+@@ -111,6 +155,9 @@ Result check_batch(ModelSession* const* ss, int n, const std::vector<int32_t>& p
+             out.report += line + (bad ? ": DIFFERS\n" : ": identical\n");
+         }
+     }
++    out.report += "controls (windows " + std::to_string(out.ctl_windows) + "): solo repeated differs " + std::to_string(out.ctl_solo_repeat_differ) + ", batch repeated differs " +
++                  std::to_string(out.ctl_batch_repeat_differ) + ", batch with reversed segment order differs " + std::to_string(out.ctl_batch_order_differ) +
++                  ", solo vs batch picks differ " + std::to_string(out.ctl_pick_differ) + ", solo vs batch max |dlogit| " + std::to_string(out.ctl_max_abs_logit) + "\n";
+     return {};
+ }
+ 
