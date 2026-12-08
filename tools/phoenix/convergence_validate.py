@@ -54,7 +54,7 @@ def read_text(c: sv.Ctx, *parts: str, optional: bool = False) -> str:
             return ""
         raise
 # ---------------------------------------------------------------------------------------------------------------------------- occupied-context bursts
-def level_record(a: dict, rows: list[dict], level: int, repeats: int, target: int, problems: list[str]) -> dict:
+def level_record(a: dict, rows: list[dict], level: int, repeats: int, target: int, problems: list[str], max_new: int = 512) -> dict:
     lv = (a["patterns"].get("conc") or {}).get(level) or {}
     cs = lv.get("common_saturation") or {"bursts": []}
     good = [b for b in cs["bursts"] if not b["incomplete"]]
@@ -76,8 +76,8 @@ def level_record(a: dict, rows: list[dict], level: int, repeats: int, target: in
         problems.append(f"level {level}: {len(ok)} of {level * repeats} requests completed (a server that does not fit or a session that failed: evidence incomplete)")
     if level >= 2 and not good and len(ok) >= level * repeats:
         problems.append(f"level {level}: no burst had all {level} sessions decoding at the same time: the active session count is not demonstrated")
-    if prompts and min(prompts) < OCCUPIED_MIN * (target - 552):
-        problems.append(f"level {level}: the smallest prompt holds {min(prompts)} tokens, below {int(OCCUPIED_MIN * 100)} % of the {target - 552} requested: the context is configured, not occupied")
+    if prompts and min(prompts) < OCCUPIED_MIN * (target - max_new - 40):
+        problems.append(f"level {level}: the smallest prompt holds {min(prompts)} tokens, below {int(OCCUPIED_MIN * 100)} % of the {target - max_new - 40} requested: the context is configured, not occupied")
     return rec
 def consistency(rows: list[dict]) -> dict:
     """The same agent index sends the same prompt at every level and burst: its generated text must not depend on how many other sessions run (greedy). Distinct hashes per agent."""
@@ -121,7 +121,7 @@ def check_occ(c: sv.Ctx, cell: dict, measured: dict, problems: list[str]) -> Non
     tgt = sv.read_json(c.hashed(c.path("target.json")))
     measured.update(target=tgt, kv=bo["kv"], configured_context=bo["ctx"], spec=bo["spec"], max_running=bo["max_running"], server_lines=a["server_lines"], matched_server_lines=a["matched"], flag_counts=a["flag_counts"],
                     note_flag="numerator_outside_interval stays set on every request (hidden reasoning tokens precede the first streamed event); the rates below do not use that numerator: they count only tokens generated inside the common saturation interval")
-    measured["levels"] = {str(L): level_record(a, [r for r in reqs if r.get("level") == L], L, bo["repeats"], bo["target_context"], problems) for L in bo["levels"]}
+    measured["levels"] = {str(L): level_record(a, [r for r in reqs if r.get("level") == L], L, bo["repeats"], bo["target_context"], problems, bo.get("max_new", 512)) for L in bo["levels"]}
     measured["output_consistency_by_agent"] = consistency(rows_out)
     measured["outputs"] = [{k: r[k] for k in ("level", "burst", "agent", "prompt_tokens", "completion_tokens", "text_sha256")} for r in rows_out]
     measured["engine_residency_lines"] = [ln.strip()[:200] for ln in (server + "\n" + err).splitlines() if bv.LOAN_RE.search(ln) or bv.RESIDENCY_RE.search(ln)][:16]
@@ -292,6 +292,7 @@ def check_parity(c: sv.Ctx, cell: dict, measured: dict, problems: list[str]) -> 
         problems.append("the engine printed no upstream batch-check summary (`... not repeatable alone, ... differ in the control pass`): the cell needs a BK or BF engine")
         return
     n, d, u, ctl, verdict = ms[-1]
+    problems[:] = [p for p in problems if not p.startswith("the cell's command exited 1")]       # the engine exits 1 when windows differ: that is the measurement this cell exists to take
     s_ = {"windows": int(n), "differ": int(d), "not_repeatable_alone": int(u), "differ_in_control_pass": int(ctl), "engine_verdict": verdict}
     measured["summary"] = s_
     if s_["not_repeatable_alone"]:

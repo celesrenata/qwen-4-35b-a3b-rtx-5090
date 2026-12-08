@@ -38,6 +38,9 @@ OCC_INPUTS = [OCC, "tools/wildfire/agent_load.py", "tools/wildfire/gen_spec_work
               f"{GL_WL}/workloads.json", bc.PROFILE.replace("${FOXFIRE_REPO_ROOT}/", "")]
 CTX = {"16k": (16384, 18432), "64k": (65536, 67584), "128k": (129024, 131072)}      # name -> (occupied target of prompt + completion, configured --max-context)
 GL_REPEATS, GL_SEED = 2, bc.GL_SEED
+# Output length per context: sessions' prompts are read one after another, so the last session starts decoding about (N-1) prefill times after the first; a burst has a COMMON interval only when the first
+# completion comes later than that. 64K prefill takes about 6 s, so six sessions need about 30 s of decode each: 2,048 tokens at the 40 to 60 tok/s a session gets in company.
+MAX_NEW = {"16k": 768, "64k": 2048, "128k": 1024}
 def _tag(c: dict, extra: dict | None = None) -> dict:
     c["feat"] = FEAT
     c["inputs"] = sorted(set(c["inputs"] + [CV, "tools/phoenix/breakout_validate.py"]))
@@ -45,10 +48,11 @@ def _tag(c: dict, extra: dict | None = None) -> dict:
     return c
 # ------------------------------------------------------------------------------------------------------------------------ occupied-context cells
 def occ_cell(cid: str, layer: str, *, engine: str, kv: str, ctx_name: str, levels: str, spec: int = 0, worst: int, purpose: str, decisive: str, max_running: int = 6, pack: str = "R0",
-             flags_extra: list[str] = (), repeats: int = GL_REPEATS, nsys: tuple[int, int] | None = None, requires: list[str] | None = None) -> dict:
+             flags_extra: list[str] = (), repeats: int = GL_REPEATS, nsys: tuple[int, int] | None = None, requires: list[str] | None = None, max_new: int | None = None) -> dict:
     """occ_load.py `conc` bursts at the given levels against ONE fresh server: every session holds a prompt of about (target - 552) tokens, so the context the engine holds is the occupied
     context (reported from the usage and the done lines, never the configured one). With `nsys` = (delay_s, duration_s) the server runs under the lifecycle-safe node-level profiler."""
     target, ctx = CTX[ctx_name]
+    max_new = max_new or MAX_NEW[ctx_name]
     run = sc.cell_dir(cid)
     flags = F0 + ["--spec", str(spec), "--kv", kv, "--max-running", str(max_running)] + list(flags_extra)
     server = bc.server_argv(engine, pack, flags, ctx)
@@ -57,13 +61,13 @@ def occ_cell(cid: str, layer: str, *, engine: str, kv: str, ctx_name: str, level
         wrapper, outs_trace = pl.nsys_wrapper(cid, RUN, nsys[0], nsys[1], "node")
         prof = ["--profiled-server-argv0", bc.bin_of(engine), "--capture-delay", str(nsys[0]), "--capture-duration", str(nsys[1]), "--trace-outputs", ",".join(outs_trace)]
         server = wrapper + server
-    client = [PY, OCC, "--target-context", str(target), "--max-new", "512", "--base-url", f"http://127.0.0.1:{bc.PORT}", "--out", run, "--burst", "conc", "--levels", levels, "--repeats", str(repeats),
+    client = [PY, OCC, "--target-context", str(target), "--max-new", str(max_new), "--base-url", f"http://127.0.0.1:{bc.PORT}", "--out", run, "--burst", "conc", "--levels", levels, "--repeats", str(repeats),
               "--seed", str(GL_SEED), "--workloads", GL_WL, *prof, "--"]
     outs = [f"{run}/requests.json", f"{run}/server.stdout", f"{run}/server.stderr", f"{run}/report.json", f"{run}/outputs.json", f"{run}/target.json"] + outs_trace
     lv = [int(x) for x in levels.split(",")]
     c = bc._cell(cid, layer, kind="occ", engine=engine, mode="serve", argv=client + server, outputs=outs, inputs=OCC_INPUTS + ([ "tools/wildfire/profiler_lifecycle.py", "tools/wildfire/profiling_plan.py"] if nsys else []),
                  worst=worst, purpose=purpose, decisive=decisive, pack=pack, flags=flags,
-                 extra={"breakout": {"kv": kv, "ctx": ctx, "target_context": target, "levels": lv, "repeats": repeats, "spec": spec, "max_running": max_running, "nsys": bool(nsys), "sessions": max(lv)}})
+                 extra={"breakout": {"kv": kv, "ctx": ctx, "target_context": target, "levels": lv, "repeats": repeats, "spec": spec, "max_running": max_running, "max_new": max_new, "nsys": bool(nsys), "sessions": max(lv)}})
     if requires:
         bc._requires(c, requires)
     return _tag(c, {"kv": kv, "max_context": ctx, "target_context": target, "levels": lv, "spec": spec})

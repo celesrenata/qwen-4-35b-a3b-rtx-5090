@@ -13,6 +13,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import stub_breakout  # noqa: E402
+stub_breakout.stub_engine.count_tokens = lambda text: max(1, int(len(text) / 3.3))     # the real tokenizer's measured ratio on the workload prompts (3.31 to 3.36 characters a token), so occupied prompts have the size the validator demands
 CHECK = {"windows": 24, "differ": 0, "unstable": 0, "control": 0}
 def cfg_of(engine: str) -> dict:
     return json.loads((pathlib.Path(engine).parent.parent / "stub-config.json").read_text())
