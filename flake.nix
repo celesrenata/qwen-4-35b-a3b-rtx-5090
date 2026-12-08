@@ -153,6 +153,13 @@ engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = upBatchASeries; withTests = true; pname = "basalt-qwen4-up07-batch-a-cpu-tests"; version = "0.7.0"; jobs = fastJobs;
         extraNativeBuildInputs = [ pkgs.python3 cuda.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda.cuda_cuobjdump;
       };
+      # FOXFIRE PHOTON-0 (compile-only until the GPU gate opens): series.up07-r0d + patch 0060 (upstream 3915e4dd + c75c73c0 + 66386471, the NVFP4 v3 warp prompt kernel), CUDA 13.5 via mkCandidate. New outputs only.
+      photonV3Series = seriesPatches ./patches/basalt/series.photon-v3;
+      enginePhotonV3 = mkCandidate { src = upstreamSrc07; patches = photonV3Series; pname = "basalt-qwen4-photon-v3"; version = "0.7.0"; };
+      enginePhotonV3CpuTests = mkCandidate {
+        src = upstreamSrc07; patches = photonV3Series; withTests = true; pname = "basalt-qwen4-photon-v3-cpu-tests"; version = "0.7.0";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       # FOXFIRE CONVERGENCE UP07-MTPWIN (compile-only, CUDA 13.3 until the CUDA 13.5 comparison is decided): series.up07-r0d plus patch 0050 (issue #1798, an explicit --mtp-window ring bounds the drafter KV without --kv-resident). New outputs only.
       upMtpwinSeries = seriesPatches ./patches/basalt/series.up07-mtpwin;
       engineUp07Mtpwin = mk { src = upstreamSrc07; patches = upMtpwinSeries; pname = "basalt-qwen4-up07-mtpwin"; version = "0.7.0"; jobs = fastJobs; };
@@ -251,6 +258,8 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-r0d-cpu-tests = engineUp07R0dCpuTests;
         basalt-up07-r0d-cuda135-cpu-tests = engineUp07R0d135CpuTests;
         basalt-up07-r0d-g1 = engineUp07R0dG1;
+        basalt-photon-v3 = enginePhotonV3;
+        basalt-photon-v3-cpu-tests = enginePhotonV3CpuTests;
         basalt-up07-r0d-g1-cpu-tests = engineUp07R0dG1CpuTests;
         basalt-up07-batch-a = engineUp07BatchA;
         basalt-up07-batch-a-cuda135 = engineUp07BatchA135;
