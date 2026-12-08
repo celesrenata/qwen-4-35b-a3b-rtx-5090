@@ -160,6 +160,20 @@ engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = photonV3Series; withTests = true; pname = "basalt-qwen4-photon-v3-cpu-tests"; version = "0.7.0";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # PHOTON microbenchmark programs (test binaries only, never run by the build; their bin/basalt is not a candidate): photon_attn_bench and
+      # qsa_prompt_attn_parity from the same engine source, once on the v2 prompt kernel (series.up07-r0d + 0061 + 0062) and once on PHOTON-0 (v3).
+      photonBench = series: name: (mkCandidate { src = upstreamSrc07; patches = seriesPatches series; withTests = true; pname = name; version = "0.7.0"; }).overrideAttrs (old: {
+        doCheck = false;
+        installPhase = old.installPhase + ''
+          for t in photon_attn_bench qsa_prompt_attn_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "photon-bench: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
+      enginePhotonBenchV2 = photonBench ./patches/basalt/series.photon-bench-v2 "basalt-qwen4-photon-bench-v2";
+      enginePhotonBenchV3 = photonBench ./patches/basalt/series.photon-bench-v3 "basalt-qwen4-photon-bench-v3";
       # FOXFIRE CONVERGENCE UP07-MTPWIN (compile-only, CUDA 13.3 until the CUDA 13.5 comparison is decided): series.up07-r0d plus patch 0050 (issue #1798, an explicit --mtp-window ring bounds the drafter KV without --kv-resident). New outputs only.
       upMtpwinSeries = seriesPatches ./patches/basalt/series.up07-mtpwin;
       engineUp07Mtpwin = mk { src = upstreamSrc07; patches = upMtpwinSeries; pname = "basalt-qwen4-up07-mtpwin"; version = "0.7.0"; jobs = fastJobs; };
@@ -260,6 +274,8 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-r0d-g1 = engineUp07R0dG1;
         basalt-photon-v3 = enginePhotonV3;
         basalt-photon-v3-cpu-tests = enginePhotonV3CpuTests;
+        basalt-photon-bench-v2 = enginePhotonBenchV2;
+        basalt-photon-bench-v3 = enginePhotonBenchV3;
         basalt-up07-r0d-g1-cpu-tests = engineUp07R0dG1CpuTests;
         basalt-up07-batch-a = engineUp07BatchA;
         basalt-up07-batch-a-cuda135 = engineUp07BatchA135;
