@@ -55,7 +55,7 @@ def test_index_copy_is_under_tmp_only_and_leaves_the_source_untouched(tmp_path):
     assert gt.index_copy(db, tmp_path / "idx") == out
     assert any("idx_" in r[0] for r in sqlite3.connect(out).execute("select name from sqlite_master where type='index'"))
     with pytest.raises(ValueError):
-        gt.index_copy(db, ROOT / "results" / "not-allowed")
+        gt.index_copy(db, pathlib.Path("/usr/not-allowed"))  # outside every tmp root; ROOT/results is allowed when the checkout itself lives under /tmp
     assert not any("idx_" in r[0] for r in sqlite3.connect(db).execute("select name from sqlite_master where type='index'"))
 @pytest.fixture(scope="module")
 def idx_dir():
