@@ -50,7 +50,7 @@ def test_windows_respect_the_cap_and_each_has_its_own_gate_final():
 def test_128k_cells_depend_on_the_memory_gate_and_nothing_else_is_conditional():
     cells = cc.cells()
     cond = {i for i, c in cells.items() if c["workload"]["depends_on"]}
-    assert cond == {"CV-GL-128k-ba", "CV-GL-128k-ba-spec"}
+    assert cond == {"CV-GL-128k-ba"}
     assert all(cells[i]["workload"]["depends_on"] == ["CV-GL-mem128"] for i in cond)
 
 

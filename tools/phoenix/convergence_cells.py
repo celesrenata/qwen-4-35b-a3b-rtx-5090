@@ -126,7 +126,7 @@ def build() -> dict[str, dict]:
     # ======================================================================================================================= W1: GRIDLOCK, native decode, occupied contexts
     cfgs = [("ba", "BA", "nvfp4", "BATCH-A NVFP4"), ("u7", "U7", "nvfp4", "U7 NVFP4 control"), ("u7i", "U7", "int8", "U7 INT8 reference")]
     for tag, eng, kv, nm in cfgs:
-        add(occ_cell(f"CV-GL-{tag}-16k", "G1", engine=eng, kv=kv, ctx_name="16k", levels="1,2,4,6", worst=420,
+        add(occ_cell(f"CV-GL-{tag}-16k", "G1", engine=eng, kv=kv, ctx_name="16k", levels="1,2,4,6", worst=360,
                      purpose=f"{nm}: native decode (--spec 0), occupied 16K context, 1/2/4/6 sessions, two bursts per level, six slots configured",
                      decisive="what are the aggregate, per-session and whole-request decode rates, TTFT and fairness at an occupied 16K context for 1, 2, 4 and 6 simultaneous sessions?"))
     for tag, eng, kv, nm in cfgs:
@@ -134,7 +134,7 @@ def build() -> dict[str, dict]:
                      purpose=f"{nm}: native decode, occupied 64K context, 1 and 2 sessions",
                      decisive="does the aggregate rate and TTFT at an occupied 64K context keep the 16K ordering (BATCH-A against U7 against INT8) at 1 and 2 sessions?"))
     for tag, eng, kv, nm in cfgs:
-        add(occ_cell(f"CV-GL-{tag}-64k-hi", "G3", engine=eng, kv=kv, ctx_name="64k", levels="4,6", worst=540,
+        add(occ_cell(f"CV-GL-{tag}-64k-hi", "G3", engine=eng, kv=kv, ctx_name="64k", levels="4,6", worst=480,
                      purpose=f"{nm}: native decode, occupied 64K context, 4 and 6 sessions (a configuration that does not fit records its failure as the capacity result)",
                      decisive="do 4 and 6 simultaneous 64K sessions fit with the reserve, and what do they deliver?"))
     # ======================================================================================================================= W2: speculation, 128K, packed-kernel trace, discriminating batch check
@@ -142,8 +142,6 @@ def build() -> dict[str, dict]:
         add(occ_cell(f"CV-GL-spec-{n}-16k", "H1", engine=cfg[1], kv=cfg[2], ctx_name="16k", levels="1,2,4,6", spec=2, worst=420,
                      purpose=f"{cfg[3]} with MTP 2 (--spec 2), occupied 16K, 1/2/4/6 sessions",
                      decisive="does MTP 2 add to the batched NVFP4 rate at an occupied 16K context, and how does it compare with the same arm on U7?"))
-    add(occ_cell("CV-GL-spec-ba-64k-lo", "H1", engine="BA", kv="nvfp4", ctx_name="64k", levels="1,2", spec=2, worst=300, purpose="BATCH-A NVFP4 with MTP 2, occupied 64K, 1 and 2 sessions",
-                 decisive="does MTP 2 pay at an occupied 64K context on the promising configuration?"))
     add(occ_cell("CV-GL-spec-ba-64k-hi", "H1", engine="BA", kv="nvfp4", ctx_name="64k", levels="4,6", spec=2, worst=540, purpose="BATCH-A NVFP4 with MTP 2, occupied 64K, 4 and 6 sessions",
                  decisive="does MTP 2 pay at 4 and 6 simultaneous 64K sessions, and how much VRAM is left?"))
     add(occ_cell("CV-GL-nsys-ba-n2", "H2", engine="BA", kv="nvfp4", ctx_name="16k", levels="2", repeats=6, worst=420, nsys=(40, 30),
@@ -152,7 +150,7 @@ def build() -> dict[str, dict]:
     add(occ_cell("CV-GL-nsys-ba-n6", "H2", engine="BA", kv="nvfp4", ctx_name="16k", levels="6", repeats=6, worst=480, nsys=(40, 30),
                  purpose="node-level Nsight trace of BATCH-A NVFP4 decode with 6 simultaneous occupied-16K sessions",
                  decisive="do the packed kernels run with 6 sessions, and does the family set differ from 2 sessions?"))
-    for n, kv, nm in ((2, "nvfp4", "BATCH-A NVFP4"), (4, "nvfp4", "BATCH-A NVFP4, 4 sessions"), (2, "fp16", "FP16 control"), (2, "int8", "INT8 packed reference")):
+    for n, kv, nm in ((2, "nvfp4", "BATCH-A NVFP4"), (4, "nvfp4", "BATCH-A NVFP4, 4 sessions"), (2, "fp16", "FP16 control")):
         add(_tag(bc.batch_check_cell(f"CV-GL-chk-{kv}-n{n}", "H3", engine="BAC", kv=kv, n=n, worst=120,
                                      purpose=f"the engine's own solo-versus-batch check on the {nm} path, with the controls of patch 0052: solo repeated, batch repeated, batch with reversed segment order, picks and max |dlogit|",
                                      decisive="is the DIFFERS of BREAKOUT a bitwise difference of the batch kernels or of the check (does the solo path repeat itself, does the batch repeat and is it order-independent, how far apart are the logits)?")))
@@ -160,11 +158,9 @@ def build() -> dict[str, dict]:
     add(occ_cell("CV-GL-128k-ba", "H4", engine="BA", kv="nvfp4", ctx_name="128k", levels="1,2", max_running=2, worst=360, requires=["CV-GL-mem128"],
                  purpose="BATCH-A NVFP4 native decode at an occupied 126K context, 1 and 2 sessions (two slots configured at 131,072), only when the 64K 6-session cell left the memory",
                  decisive="does the promising configuration scale to 128K, and what are the rates, TTFT and free VRAM?"))
-    add(occ_cell("CV-GL-128k-ba-spec", "H4", engine="BA", kv="nvfp4", ctx_name="128k", levels="1,2", spec=2, max_running=2, worst=360, requires=["CV-GL-mem128"],
-                 purpose="BATCH-A NVFP4 with MTP 2 at an occupied 126K context, 1 and 2 sessions", decisive="does MTP 2 pay at 128K?"))
     # ======================================================================================================================= W3: S1-09 and MTP1207
     routing = f"{OUT}/s109-routing.txt"
-    for layer_i in (5, 20, 35):
+    for layer_i in (5, 20):
         run = sc.cell_dir(f"CV-S109-e2e-L{layer_i:02d}")
         argv = [PY, CD, "e2e", "--cell-id", f"CV-S109-e2e-L{layer_i:02d}", "--out", run, "--bench", f"{bc.root_of('XH')}/bin/qwen4exp_expert_e2e_bench", "--pack", "${FOXFIRE_PACK}", "--routing", routing,
                 "--layer", str(layer_i), "--reps", "10", "--warmup", "3", "--seed", "1"]
@@ -203,9 +199,9 @@ def build() -> dict[str, dict]:
                        purpose=f"the compiled GPU test {t} of the HAWKEYE2 source (pooled indexer ownership and conversation snapshot save/restore with the FP8 indexer; scoring parity with the FP32 reference)" if t.startswith("conv") else
                        "the compiled GPU test qsa_scores_parity (FP8 scoring against the FP32 reference over the same pooled keys)",
                        decisive="does the test pass on the 5090 (exit 0; exit 77 is a skip and is recorded as not run)?"))
-    add(pool_cell("CV-HW-pool-fp32", "P2", engine="HW", indexer="fp32", worst=360, purpose="HAWKEYE2, FP32 indexer: serve mode, a fresh server for 1, 2, 4 and 6 configured slots, the same number of sessions active at once (4K occupied each)",
+    add(pool_cell("CV-HW-pool-fp32", "P2", engine="HW", indexer="fp32", worst=300, purpose="HAWKEYE2, FP32 indexer: serve mode, a fresh server for 1, 2, 4 and 6 configured slots, the same number of sessions active at once (4K occupied each)",
                   decisive="what does the engine allocate for the first slot and for each further slot, with the FP32 indexer?"))
-    add(pool_cell("CV-HW-pool-fp8", "P2", engine="HW", indexer="fp8", worst=360, purpose="HAWKEYE2, FP8 indexer: the same arms as CV-HW-pool-fp32 (same engine binary)",
+    add(pool_cell("CV-HW-pool-fp8", "P2", engine="HW", indexer="fp8", worst=300, purpose="HAWKEYE2, FP8 indexer: the same arms as CV-HW-pool-fp32 (same engine binary)",
                   decisive="how much of the per-slot allocation does the FP8 indexer save in serve mode (the pooled allocation of patch 0040)?"))
     for ix in ("fp32", "fp8"):
         fl = ["--indexer-fp8"] if ix == "fp8" else []
@@ -213,7 +209,7 @@ def build() -> dict[str, dict]:
                      purpose=f"HAWKEYE2 {ix.upper()} indexer, serve mode, occupied 16K, 1/2/4/6 sessions simultaneously active", decisive="what do N occupied sessions cost in VRAM and rate with this indexer, with the expert cache and the 1,024 MiB reserve preserved?"))
     for ix in ("fp32", "fp8"):
         fl = ["--indexer-fp8"] if ix == "fp8" else []
-        add(occ_cell(f"CV-HW-occ-{ix}-64k", "P4", engine="HW", kv="nvfp4", ctx_name="64k", levels="1,2,4,6", worst=540, flags_extra=fl,
+        add(occ_cell(f"CV-HW-occ-{ix}-64k", "P4", engine="HW", kv="nvfp4", ctx_name="64k", levels="1,2,4,6", worst=480, flags_extra=fl,
                      purpose=f"HAWKEYE2 {ix.upper()} indexer, serve mode, occupied 64K, 1/2/4/6 sessions simultaneously active", decisive="how many simultaneous 64K sessions fit with this indexer, and what does the FP8 saving buy?"))
     s_snap = F0 + ["--spec", "2", "--kv", "nvfp4", "--max-running", "2", "--prompt-cache", "6", "--prompt-cache-root", "2048", "--indexer-fp8"]
     add(_tag(bc.regress_cell("CV-HW-snapshot", "P5", engine="HW", pack="R0", flags=s_snap, scenarios="prefix-reuse-4k,prefix-reuse-8k,six-sessions", ctx=16384, worst=360,
@@ -262,10 +258,10 @@ def gate_cell(layer: str, plan_id: str, targets: list[str]) -> dict:
     x["inputs"] = sorted(set(x["inputs"] + [CV, "tools/phoenix/breakout_validate.py"]))
     return x
 def mem_gate_cell(plan_id: str) -> dict:
-    """CPU step of W2 after the 64K 6-session BATCH-A cell: `pass` only when that cell recorded 6 completed sessions with at least 2,048 MiB free at its minimum (the 128K cells hold at most two 131,072-cell slots,
+    """CPU step of W2 after the 64K 6-session BATCH-A cell: `pass` only when that cell recorded 6 completed sessions with at least 2,048 MiB free at its minimum (the 128K cell holds at most two 131,072-cell slots,
     fewer cells than six 65,536-cell slots), else `not_promising`, which the guards of the 128K cells read as a failed dependency and skip."""
     argv = [PY, CV, "memgate", "--run-root", RUN, "--plan-id", plan_id, "--cell", "CV-GL-spec-ba-64k-hi", "--min-free-mib", "2048", "--sessions", "6"]
-    x = bc._bv_cpu("CV-GL-mem128", argv, [f"{RUN}/gates/CV-GL-mem128.verdict.json"], "pass when CV-GL-spec-ba-64k-hi ran 6 sessions and its minimum free VRAM stays at least 2,048 MiB (the 128K cells hold fewer cells than that run)", bc.SMALL_S)
+    x = bc._bv_cpu("CV-GL-mem128", argv, [f"{RUN}/gates/CV-GL-mem128.verdict.json"], "pass when CV-GL-spec-ba-64k-hi ran 6 sessions and its minimum free VRAM stays at least 2,048 MiB (the 128K cell holds fewer cells than that run)", bc.SMALL_S)
     x["feat"] = FEAT
     x["inputs"] = sorted(set(x["inputs"] + [CV, "tools/phoenix/breakout_validate.py"]))
     return x

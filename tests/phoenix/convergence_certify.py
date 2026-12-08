@@ -196,14 +196,14 @@ def main(argv=None) -> int:
         g1, g2, g3, g4 = (vdoc(roots[1], "CV-GL-ba-16k"), vdoc(roots[2], "CV-GL-spec-ba-64k-hi"), vdoc(roots[3], "CV-MTP-new"), vdoc(roots[4], "CV-HW-pool-fp8"))
         reading = {"CV-GL-ba-16k_levels": sorted(g1["measured"]["levels"]), "CV-GL-ba-16k_aggregate_6": g1["measured"]["levels"]["6"]["aggregate_decode_tok_s"], "CV-GL-ba-16k_occupied": g1["measured"]["levels"]["6"]["occupied_prompt_tokens"],
                    "CV-GL-ba-16k_active_bursts_6": g1["measured"]["levels"]["6"]["bursts_with_common_interval"], "mem128": vdoc(roots[2], "CV-GL-mem128")["verdict"],
-                   "128k_ran": [k for k in ("CV-GL-128k-ba", "CV-GL-128k-ba-spec") if rows[1]["verdicts"].get(k) == "recorded"],
+                   "128k_ran": [k for k in ("CV-GL-128k-ba",) if rows[1]["verdicts"].get(k) == "recorded"],
                    "nsys_packed": vdoc(roots[2], "CV-GL-nsys-ba-n2")["measured"].get("packed_kernel_reading"), "check_controls": vdoc(roots[2], "CV-GL-chk-nvfp4-n2")["measured"].get("controls"),
                    "check_reading": vdoc(roots[2], "CV-GL-chk-nvfp4-n2")["measured"].get("controls_reading"), "e2e_cases": len(vdoc(roots[3], "CV-S109-e2e-L20")["measured"]["cases"]),
                    "routing": [vdoc(roots[3], "CV-S109-routing")["measured"].get("runs", [{}])[0].get("variant")], "mtp_arms": sorted(g3["measured"]["arms"]), "mtp_new_metrics": {k: g3["measured"]["arms"]["s2"].get(k) for k in ("windows", "natural_acceptance", "committed_per_window", "drafter_ms_mean", "committed_tokens_per_window_ms")},
                    "hc8": vdoc(roots[3], "CV-MTP-hc8")["measured"].get("claim_drafter_only"), "pool_slots": [p["max_running"] for p in g4["measured"]["points"]],
                    "gputests": {k: vdoc(roots[4], k)["measured"]["result"] for k in ("CV-HW-conversation-snapshot-test", "CV-HW-qsa-scores-parity")},
                    "mw_arms": sorted(vdoc(roots[4], "CV-MW-accept")["measured"]["arms"]), "mw_text_identical": vdoc(roots[4], "CV-MW-accept")["measured"].get("text_identical_to_base")}
-        reading_ok = (reading["CV-GL-ba-16k_levels"] == ["1", "2", "4", "6"] and reading["CV-GL-ba-16k_aggregate_6"] and reading["CV-GL-ba-16k_active_bursts_6"][0] >= 1 and reading["mem128"] == "pass" and len(reading["128k_ran"]) == 2
+        reading_ok = (reading["CV-GL-ba-16k_levels"] == ["1", "2", "4", "6"] and reading["CV-GL-ba-16k_aggregate_6"] and reading["CV-GL-ba-16k_active_bursts_6"][0] >= 1 and reading["mem128"] == "pass" and len(reading["128k_ran"]) == 1
                       and reading["check_controls"] and reading["e2e_cases"] == 8 and reading["mtp_arms"] == ["s2", "s4", "s8"] and (reading["mtp_new_metrics"]["windows"] or 0) > 0 and reading["hc8"] is True
                       and reading["pool_slots"] == [1, 2, 4, 6] and all(v == "PASSED" for v in reading["gputests"].values()) and reading["mw_arms"] == ["mw0", "mw2048", "mw4096", "mw8192"])
         pos_ok = bool(pos_ok and reading_ok)
@@ -216,9 +216,9 @@ def main(argv=None) -> int:
         pkg = Package(T / "n1", windows=(2,), mutate={2: [hang]})
         r = pkg.run_window(2)
         v = verdicts(r)
-        negs.append(neg("CV-GL-spec-ba-64k-hi hangs", "its guard kills it (fail), CV-GL-mem128 reads not_promising, both 128K cells are dependency_failed, every other launching cell is recorded",
-                        {"hi": v.get("CV-GL-spec-ba-64k-hi"), "mem": v.get("CV-GL-mem128"), "128k": [v.get("CV-GL-128k-ba"), v.get("CV-GL-128k-ba-spec")], "steps_run": len(r["commands"])},
-                        v.get("CV-GL-spec-ba-64k-hi") == "fail" and v.get("CV-GL-mem128") == "not_promising" and v.get("CV-GL-128k-ba") == "dependency_failed" and v.get("CV-GL-128k-ba-spec") == "dependency_failed"
+        negs.append(neg("CV-GL-spec-ba-64k-hi hangs", "its guard kills it (fail), CV-GL-mem128 reads not_promising, the 128K cell is dependency_failed, every other launching cell is recorded",
+                        {"hi": v.get("CV-GL-spec-ba-64k-hi"), "mem": v.get("CV-GL-mem128"), "128k": [v.get("CV-GL-128k-ba")], "steps_run": len(r["commands"])},
+                        v.get("CV-GL-spec-ba-64k-hi") == "fail" and v.get("CV-GL-mem128") == "not_promising" and v.get("CV-GL-128k-ba") == "dependency_failed"
                         and len(r["commands"]) == len(pkg.specs[2]["commands"]) and all(v.get(x) == "recorded" for x in ("CV-GL-spec-ba-16k", "CV-GL-nsys-ba-n2", "CV-GL-chk-nvfp4-n2"))))
         pkg.sb.cleanup()
         # ---- negatives 2 and 3: declared evidence deleted after the run; a wrong engine hash
