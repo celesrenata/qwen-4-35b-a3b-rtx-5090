@@ -186,3 +186,14 @@ def test_gate_timeouts_cover_the_measured_gate_durations():
             if cmd["id"] in ("gate-final", "CV-GL-mem128"):
                 assert cmd["timeout_s"] >= 30
     assert cc.bc.GATE_NSYS_S >= 4 * 42 and cc.bc.GATE_S >= 40
+
+
+def test_the_hc8_cell_argv_is_accepted_by_the_tool(tmp_path):
+    """The cell's own argv (not a hand-written call) must parse and run: the certification found `--layers` left over after the tool dropped it."""
+    c = cc.cells()["CV-MTP-hc8"]
+    a = c["argv"][c["argv"].index("--") + 1:] if "--" in c["argv"] else c["argv"]
+    i = a.index("tools/mtp1207/hc8_verify.py")
+    args = list(a[i + 1:])
+    base, new = _pack(tmp_path, "b.basalt", mtp_tag=b"r0"), _pack(tmp_path, "n.basalt", mtp_tag=b"12")
+    args[args.index("--base") + 1], args[args.index("--new") + 1], args[args.index("--out") + 1] = base, new, str(tmp_path / "o.json")
+    assert hv.main(args) == 0

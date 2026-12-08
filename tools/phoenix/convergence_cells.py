@@ -206,7 +206,7 @@ def build() -> dict[str, dict]:
                       purpose=f"MTP at spec depths 2, 4 and 8 with {label}: same U7 engine, flags, prompts and sampling; natural acceptance, committed tokens per window, drafter latency and committed tokens per window millisecond from the draft log",
                       decisive="does the MTP1207 drafter accept more, commit more tokens per verification window, and cost less per committed token than R0's, at depth 2, 4 and 8?"))
     # hc8: the candidate pack against R0 (CPU, read-only on both packs)
-    hc8 = [PY, "tools/mtp1207/hc8_verify.py", "--base", "${FOXFIRE_PACK}", "--new", "${FOXFIRE_PACK_MTP1207}", "--layers", "41", "--out", f"{sc.cell_dir('CV-MTP-hc8')}/hc8_verify.json"]
+    hc8 = [PY, "tools/mtp1207/hc8_verify.py", "--base", "${FOXFIRE_PACK}", "--new", "${FOXFIRE_PACK_MTP1207}", "--out", f"{sc.cell_dir('CV-MTP-hc8')}/hc8_verify.json"]
     add(bench_cell("CV-MTP-hc8", "S0", engine="U7", kind="hc8", argv=hc8, outputs=[f"{sc.cell_dir('CV-MTP-hc8')}/hc8_verify.json"], inputs=["tools/mtp1207/hc8_verify.py"], worst=180, pack="R0",
                    purpose="the regenerated hc8 section of the MTP1207 pack against R0's, byte for byte on the host, and every other section by its header digest", decisive="is MTP1207 a drafter-only change of R0 (is hc8 identical in every target-layer block)?"))
     # ======================================================================================================================= W4: HAWKEYE2 pooled memory and bounded MTP

@@ -268,8 +268,8 @@ def main(argv=None) -> int:
         d6 = vdoc(r1, "CV-MTP-hc8")
         d7 = vdoc(r3, "CV-GL-chk-bk-nvfp4-n2")
         negs.append(neg("the candidate pack differs in a target hc8 entry", "CV-MTP-hc8 is recorded with claim_drafter_only false and names the target entry", {"verdict": d6["verdict"], "claim": d6["measured"].get("claim_drafter_only"), "reading": d6["measured"].get("reading", "")[:80],
-                        "target_entries": d6["measured"]["hc8"].get("target_entries_that_differ")},
-                        d6["verdict"] == "recorded" and d6["measured"].get("claim_drafter_only") is False and bool(d6["measured"]["hc8"].get("target_entries_that_differ"))))
+                        "target_entries": d6["measured"].get("hc8", {}).get("target_entries_that_differ")},
+                        d6["verdict"] == "recorded" and d6["measured"].get("claim_drafter_only") is False and bool(d6["measured"].get("hc8", {}).get("target_entries_that_differ"))))
         negs.append(neg("a window is not repeatable alone", "the check is read as non-discriminating", {"verdict": d7["verdict"], "reading": d7["measured"].get("check_reading", "")[:90]},
                         d7["verdict"] == "recorded" and "cannot discriminate" in d7["measured"].get("check_reading", "")))
         pkg.sb.cleanup()

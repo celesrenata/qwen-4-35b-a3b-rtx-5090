@@ -17,7 +17,7 @@ for x in a b; do
 done
 cmp "$S/freeze/freeze-a.json" "$S/freeze/freeze-b.json" && echo "freeze IDENTICAL"
 install -o root -g vllm -m 0640 "$S/freeze/freeze-a.json" "$S/cv-host-frozen-plans.json"; sha256sum "$S/cv-host-frozen-plans.json"; cat "$S/freeze/freeze-a.log"
-for w in 1 2 3 4; do
+for w in 1 2 3 4 5; do
   runuser -u vllm -- env -i PATH=/run/current-system/sw/bin PYTHONDONTWRITEBYTECODE=1 $ENVV FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/convergence-w$w-r1 python3 tools/wildfire/campaign.py validate --manifest "$S/cv-host-frozen-plans.json" --root "$S/tree" --ledger /var/lib/foxfire/repo/docs/QUANTIZATION_EXECUTION_LEDGER.md --window $w > "$S/freeze/validate-w$w.log" 2>&1
   echo "validate w$w rc $?: $(grep -c FAIL "$S/freeze/validate-w$w.log") FAIL line(s); $(cut -c1-200 "$S/freeze/validate-w$w.log" | head -1)"
 done
