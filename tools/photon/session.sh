@@ -24,7 +24,7 @@ mkdir -p "$RAW"
 if [ -e "$RAW/.last-session" ]; then
   age=$(( $(date +%s) - $(cat "$RAW/.last-session") )); [ $age -lt 600 ] && { echo "last session ended ${age}s ago; waiting $((600-age))s"; sleep $((600-age)); }
 fi
-ssh "$HOST" "mkdir -p $OUT" && scp -q "$HERE/session_remote.sh" "$CMDS" ${EXTRA:-} "$HOST:$OUT/" || exit 1
+ssh "$HOST" "mkdir -p $OUT" && scp -q "$HERE/session_remote.sh" "$CMDS" ${PHOTON_EXTRA:-} "$HOST:$OUT/" || exit 1
 ssh "$HOST" "systemd-run --unit=photon-sess-$NAME --collect --wait -q --setenv=PATH=/run/current-system/sw/bin:/run/wrappers/bin ${BENCH_DIR:+--setenv=BENCH_DIR=$BENCH_DIR} bash $OUT/session_remote.sh $NAME $CAP $OUT/$(basename "$CMDS") $OUT" </dev/null; rc=$?
 mkdir -p "$RAW/$NAME"; rsync -a "$HOST:$OUT/" "$RAW/$NAME/"; date +%s > "$RAW/.last-session"
 echo "session $NAME rc=$rc; raw in $RAW/$NAME"; tail -3 "$RAW/$NAME/session-$NAME.log"; exit $rc
