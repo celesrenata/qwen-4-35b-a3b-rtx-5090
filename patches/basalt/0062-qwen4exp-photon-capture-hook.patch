@@ -1,6 +1,6 @@
 --- a/src/models/qwen4exp/prefill/qsa.cpp	2026-12-08 06:35:06
-+++ b/src/models/qwen4exp/prefill/qsa.cpp	2026-12-08 06:59:02
-@@ -249,6 +249,51 @@
++++ b/src/models/qwen4exp/prefill/qsa.cpp	2026-12-08 08:23:01
+@@ -249,6 +249,56 @@
      basalt::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table)
                                                   : core::qsa_attn_pools(st);
      pools.kv_fp4 = st.kv_fp4;
@@ -17,6 +17,11 @@
 +        };
 +        const char* wl = std::getenv("BASALT_PHOTON_DUMP_LAYER");
 +        const char* wp = std::getenv("BASALT_PHOTON_DUMP_P0");
++        static int said = 0;
++        if (said++ < 6)
++            basalt::log::warn("basalt prefill", "PHOTON hook: layer=%lld p0=%lld T=%lld fp4=%d k=%d v=%d table=%d bf16=%d",
++                              (long long) qsa_index, (long long) p0, (long long) T, (int) pools.kv_fp4, pools.k_q4 != nullptr,
++                              pools.v_q4 != nullptr, pools.page_table != nullptr, (int) m.qsa_bf16);
 +        if (pools.kv_fp4 && pools.k_q4 && pools.v_q4 && pools.page_table && !m.qsa_bf16 &&
 +            in_list(wl, (long long) qsa_index) && in_list(wp, (long long) p0)) {
 +            cudaStreamSynchronize((cudaStream_t) m.cs);
