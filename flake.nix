@@ -201,6 +201,13 @@ engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = upHawkeye3Series; withTests = true; pname = "basalt-qwen4-up07-hawkeye3-cpu-tests"; version = "0.7.0";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # FOXFIRE INTEGRATED (compile-only until the GPU gate): series.integrated = U7 + HAWKEYE 0040-0044 (FP32 indexer default, --indexer-fp8 opt-in at budget mult 1) + 0031 BATCH-A + 0051 bounded MTP + 0064 (PHOTON v3 prompt kernel over 0031). CUDA 13.5 via mkCandidate. New outputs only.
+      integratedSeries = seriesPatches ./patches/basalt/series.integrated;
+      engineIntegrated = mkCandidate { src = upstreamSrc07; patches = integratedSeries; pname = "basalt-qwen4-integrated"; version = "0.7.0"; };
+      engineIntegratedCpuTests = mkCandidate {
+        src = upstreamSrc07; patches = integratedSeries; withTests = true; pname = "basalt-qwen4-integrated-cpu-tests"; version = "0.7.0";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       # CONVERGENCE: the HAWKEYE2 source, test programs only. The cpu-tests output above installs only `qwen4exp_*` and platform_cpu_test, so conversation_snapshot_test and qsa_scores_parity (GPU-labelled, the pooled-ownership
       # and scoring-parity tests of patch 0040) were compiled but not kept. Same source and patches as HAWKEYE2: this is a test-binary derivation, not an engine candidate (its bin/basalt is not used). Never run by the build.
       engineUp07Hawkeye2GpuTests = (mk { src = upstreamSrc07; patches = upHawkeye2Series; withTests = true; pname = "basalt-qwen4-up07-hawkeye2-gpu-tests"; version = "0.7.0"; jobs = fastJobs; }).overrideAttrs (old: {
@@ -302,6 +309,8 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-hawkeye2-gpu-tests = engineUp07Hawkeye2GpuTests;
         basalt-up07-hawkeye3 = engineUp07Hawkeye3;
         basalt-up07-hawkeye3-cpu-tests = engineUp07Hawkeye3CpuTests;
+        basalt-integrated = engineIntegrated;
+        basalt-integrated-cpu-tests = engineIntegratedCpuTests;
         basalt-up07-e2e = engineUp07E2e;
         basalt-up07-bck = engineUp07Bck;
         basalt-up07-bcf = engineUp07Bcf;
