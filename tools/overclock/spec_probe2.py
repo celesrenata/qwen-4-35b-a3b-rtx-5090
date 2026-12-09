@@ -39,10 +39,11 @@ def boot(mode):
            "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", str(a.max_running), "--prefill", "16384"]
     if mode == "spec0": cmd += ["--spec", "0"]
     else:
-        m = re.match(r"(mtp|dflash|dmtpnv|dmtp)(\d+)$", mode)
+        m = re.match(r"(mtp|dflash|dmtpnv|dmtpbf|dmtp)(\d+)$", mode)
         name, depth = m.group(1), m.group(2)
-        cmd += ["--spec", depth, "--drafter", {"mtp": "mtp", "dflash": "dflash2", "dmtp": "dmtp", "dmtpnv": "dmtp"}[name]]
+        cmd += ["--spec", depth, "--drafter", {"mtp": "mtp", "dflash": "dflash2", "dmtp": "dmtp", "dmtpnv": "dmtp", "dmtpbf": "dmtp"}[name]]
         if name == "dmtpnv": cmd += ["--dmtp-weights", "nvfp4"]
+        if name == "dmtpbf": cmd += ["--dmtp-weights", "bf16"]
     cmd += shlex.split(a.extra)
     out = open(d / "server.out", "w")
     p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, HOME=str(home)), start_new_session=True)

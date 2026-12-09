@@ -38,7 +38,7 @@ check("chat_legacy_id", c == 200 and d.get("model") == "qwen4-35b-a3b" and (d.ge
 # streaming
 s = socket.create_connection(("127.0.0.1", 18081)); body = json.dumps({"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "Count from 1 to 40, one number per line."}],
      "max_tokens": 200, "temperature": 0, "reasoning_effort": "none", "stream": True, "stream_options": {"include_usage": True}}).encode()
-s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18081\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
 buf = b""; arrivals = []; t0 = time.time()
 while True:
     ch = s.recv(65536)
@@ -64,14 +64,17 @@ check("context_limit", c == 400, status=c, message=str(d)[:240])
 # cancellation
 s = socket.create_connection(("127.0.0.1", 18081)); body = json.dumps({"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "Write a 3000-word essay about rivers."}],
      "max_tokens": 4000, "temperature": 0, "reasoning_effort": "none", "stream": True}).encode()
-s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
-got = b""
-while got.count(b"data:") < 10: got += s.recv(4096)
+s.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:18081\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body)
+got = b""; t_c = time.time()
+while got.count(b"data:") < 10 and time.time() - t_c < 120:
+    ch = s.recv(4096)
+    if not ch: break
+    got += ch
 s.close(); t_cancel = time.time()
 time.sleep(2)
 c, st = get("/v1/status")
 t1 = time.time(); c2, d2 = post({"model": "qwen4-35b-a3b", "messages": [{"role": "user", "content": "Say ok."}], "max_tokens": 4, "temperature": 0, "reasoning_effort": "none"}, timeout=120)
-check("cancellation", c2 == 200, status_after=st.get("status") if isinstance(st, dict) else None, busy=(st or {}).get("busy") if isinstance(st, dict) else None, next_request_s=round(time.time() - t1, 2))
+check("cancellation", c2 == 200 and got.count(b"data:") >= 10, events_before_cancel=got.count(b"data:"), status_after=st.get("status") if isinstance(st, dict) else None, busy=(st or {}).get("busy") if isinstance(st, dict) else None, next_request_s=round(time.time() - t1, 2))
 res["all_ok"] = all(v["ok"] for v in res["checks"].values()); (OUT / "smoke.json").write_text(json.dumps(res, indent=1))
 print(json.dumps({k: v["ok"] for k, v in res["checks"].items()}))
 sys.exit(0 if res["all_ok"] else 1)

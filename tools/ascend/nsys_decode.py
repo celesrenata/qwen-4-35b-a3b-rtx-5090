@@ -8,7 +8,7 @@ import argparse, json, os, pathlib, signal, subprocess, time, urllib.request
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--tag", required=True); ap.add_argument("--nsys", required=True); ap.add_argument("--port", type=int, default=18471)
-ap.add_argument("--spec", default="0"); ap.add_argument("--drafter", default=""); ap.add_argument("--reqs", type=int, default=3); ap.add_argument("--max-tokens", type=int, default=256)
+ap.add_argument("--graph-trace", default="node"); ap.add_argument("--spec", default="0"); ap.add_argument("--drafter", default=""); ap.add_argument("--reqs", type=int, default=3); ap.add_argument("--max-tokens", type=int, default=256)
 a = ap.parse_args()
 OUT = pathlib.Path(a.out) / a.tag; OUT.mkdir(parents=True, exist_ok=True); home = OUT / "home"; home.mkdir(exist_ok=True)
 PROMPT = "Write a Python function merge_intervals(intervals) that merges overlapping closed intervals and returns them sorted, with a docstring and three doctest examples. Reply with code only."
@@ -17,7 +17,7 @@ def post():
     r = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     return json.load(urllib.request.urlopen(r, timeout=900))["usage"]["completion_tokens"]
 sess = f"asc{a.tag}"
-cmd = [a.nsys, "launch", f"--session-new={sess}", "--trace=cuda", "--cuda-graph-trace=node", "--",
+cmd = [a.nsys, "launch", f"--session-new={sess}", "--trace=cuda", "--cuda-graph-trace=" + a.graph_trace, "--",
        a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", "16384", "--greedy", "--gpu", "0",
        "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "1", "--prefill", "256", "--spec", a.spec] + (["--drafter", a.drafter] if a.drafter else [])
 out = open(OUT / "server.out", "w")
