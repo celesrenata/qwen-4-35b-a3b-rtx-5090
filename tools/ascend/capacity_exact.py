@@ -7,7 +7,7 @@ Overlap evidence (no hidden parking): each session's first-token and last-token 
 must be non-empty and each session must have produced tokens inside it; tokens/s inside the window are reported. The engine log lines about every
 speculative and scratch allocation are copied for the audit. Errors are recorded, not hidden.
 """
-import argparse, concurrent.futures as cf, json, os, pathlib, re, signal, subprocess, threading, time, urllib.request, uuid
+import argparse, concurrent.futures as cf, json, os, pathlib, re, signal, subprocess, threading, time, urllib.error, urllib.request, uuid
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18451); ap.add_argument("--configs", default="spec0-fp32,dflash4-fp32")
@@ -57,6 +57,8 @@ def session(i, tag, n_lines, pad):
                 if (ch.get("delta") or {}).get("content"):
                     now = time.time(); first = first or now; last = now; chunks += 1
                 if ch.get("finish_reason"): fin = ch["finish_reason"]
+    except urllib.error.HTTPError as ex:
+        err = f"HTTP {ex.code}: " + ex.read().decode(errors="replace")[:400]
     except Exception as ex:
         err = repr(ex)[:300]
     return {"session": i, "ok": err is None, "error": err, "t_first": first, "t_last": last, "t_start": t0, "t_end": time.time(), "chunks": chunks, "usage": usage, "finish_reason": fin}
