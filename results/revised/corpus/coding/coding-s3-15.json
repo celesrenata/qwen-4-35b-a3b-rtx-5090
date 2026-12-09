@@ -1,0 +1,17 @@
+{
+ "category": "structured",
+ "family": "s3",
+ "files": {
+  "logparse.py": "def parse_line(line):\n    head, _, rest = line.partition(' ')\n    out = {'level': head.strip('**')}\n    for tok in rest.split():\n        k, _, val = tok.partition('=')\n        out[k] = val\n    return out\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_s3.py": "import unittest\nfrom logparse import parse_line\n\nclass Hidden(unittest.TestCase):\n    def test_line(self):\n        self.assertEqual(parse_line('*WARN* user=ann n=12 msg=\"disk almost full\" code=-3 empty='), {'level': 'WARN', 'user': 'ann', 'n': 12, 'msg': 'disk almost full', 'code': -3, 'empty': ''})\n    def test_bad(self):\n        with self.assertRaises(ValueError):\n            parse_line('no level here')\n"
+ },
+ "id": "coding-s3-15",
+ "prompt": "parse_line() in logparse.py must parse lines like '*WARN* user=ann n=12 msg=\"disk almost full\" code=-3 empty=' into a dict: 'level' is the upper-case word inside the '*'...'*' delimiters, key=value pairs follow, a value may be double-quoted (quotes removed, spaces kept), unquoted integers (optionally negative) become int, and a line without the level prefix raises ValueError.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "logparse.py": "import re\n\ndef parse_line(line):\n    m = re.match(r'^' + re.escape('*') + r'([A-Z]+)' + re.escape('*') + r' (.*)$', line)\n    if not m:\n        raise ValueError(line)\n    out = {'level': m.group(1)}\n    for k, q, bare in re.findall(r'(\\w+)=(?:\"([^\"]*)\"|(\\S*))', m.group(2)):\n        val = q if q or bare == '' and False else bare\n        out[k] = int(val) if re.fullmatch(r'-?\\d+', val) and not q else val\n    return out\n"
+ }
+}

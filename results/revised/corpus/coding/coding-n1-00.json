@@ -1,0 +1,24 @@
+{
+ "category": "navigation",
+ "family": "n1",
+ "files": {
+  "pkg/__init__.py": "",
+  "pkg/clients/__init__.py": "",
+  "pkg/clients/auth.py": "\"\"\"HTTP client for the auth backend.\"\"\"\nBASE_URL = \"https://auth.internal.example/v1\"\nDEFAULT_TIMEOUT = 8\nRETRIES = 4\n",
+  "pkg/clients/base.py": "def timeout_for(module):\n    return module.DEFAULT_TIMEOUT\n",
+  "pkg/clients/billing.py": "\"\"\"HTTP client for the billing backend.\"\"\"\nBASE_URL = \"https://billing.internal.example/v1\"\nDEFAULT_TIMEOUT = 5\nRETRIES = 1\n",
+  "pkg/clients/cache.py": "\"\"\"HTTP client for the cache backend.\"\"\"\nBASE_URL = \"https://cache.internal.example/v1\"\nDEFAULT_TIMEOUT = 9\nRETRIES = 5\n",
+  "pkg/clients/mailer.py": "\"\"\"HTTP client for the mailer backend.\"\"\"\nBASE_URL = \"https://mailer.internal.example/v1\"\nDEFAULT_TIMEOUT = 7\nRETRIES = 3\n",
+  "pkg/clients/search.py": "\"\"\"HTTP client for the search backend.\"\"\"\nBASE_URL = \"https://search.internal.example/v1\"\nDEFAULT_TIMEOUT = 6\nRETRIES = 2\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_n1.py": "import importlib\n\nclass Hidden(__import__('unittest').TestCase):\n    def test_timeouts(self):\n        self.assertEqual(importlib.import_module('pkg.clients.billing').DEFAULT_TIMEOUT, 16)\n        self.assertEqual(importlib.import_module('pkg.clients.search').DEFAULT_TIMEOUT, 6)\n        self.assertEqual(importlib.import_module('pkg.clients.mailer').DEFAULT_TIMEOUT, 7)\n        self.assertEqual(importlib.import_module('pkg.clients.auth').DEFAULT_TIMEOUT, 8)\n        self.assertEqual(importlib.import_module('pkg.clients.cache').DEFAULT_TIMEOUT, 9)\n"
+ },
+ "id": "coding-n1-00",
+ "prompt": "Requests to the billing backend give up too early. Its client's default timeout must be 16 seconds instead of 5. Do not change any other client.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "pkg/clients/billing.py": "\"\"\"HTTP client for the billing backend.\"\"\"\nBASE_URL = \"https://billing.internal.example/v1\"\nDEFAULT_TIMEOUT = 16\nRETRIES = 1\n"
+ }
+}

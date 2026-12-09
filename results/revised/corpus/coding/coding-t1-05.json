@@ -1,0 +1,19 @@
+{
+ "category": "tests",
+ "family": "t1",
+ "files": {
+  "tests/__init__.py": "",
+  "tests/test_visible.py": "import unittest\nfrom textkit5 import human_bytes\n\nclass Visible(unittest.TestCase):\n    def test_examples(self):\n        self.assertEqual(human_bytes(*(0,)), '0 B')\n        self.assertEqual(human_bytes(*(1023,)), '1023 B')\n",
+  "textkit5.py": "def human_bytes(n):\n    raise NotImplementedError\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_t1.py": "import unittest\nfrom textkit5 import human_bytes\n\nclass Hidden(unittest.TestCase):\n    def test_all(self):\n        self.assertEqual(human_bytes(*(0,)), '0 B')\n        self.assertEqual(human_bytes(*(1023,)), '1023 B')\n        self.assertEqual(human_bytes(*(1024,)), '1.0 KiB')\n        self.assertEqual(human_bytes(*(1536,)), '1.5 KiB')\n        self.assertEqual(human_bytes(*(1048576,)), '1.0 MiB')\n        self.assertEqual(human_bytes(*(5368709120,)), '5.0 GiB')\n"
+ },
+ "id": "coding-t1-05",
+ "prompt": "tests/test_visible.py fails because `human_bytes` in textkit5.py is not implemented. Implement it so the examples pass and the rule generalises to other inputs.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "textkit5.py": "def human_bytes(n):\n    if n < 1024:\n        return f'{n} B'\n    x = float(n)\n    for u in ['KiB', 'MiB', 'GiB', 'TiB']:\n        x /= 1024\n        if x < 1024 or u == 'TiB':\n            return f'{x:.1f} {u}'\n"
+ }
+}

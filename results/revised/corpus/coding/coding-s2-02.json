@@ -1,0 +1,17 @@
+{
+ "category": "structured",
+ "family": "s2",
+ "files": {
+  "rowwriter.py": "def write_row(fields):\n    return '\\t'.join(str(f) for f in fields) + '\\n'\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_s2.py": "import unittest\nfrom rowwriter import write_row\n\nclass Hidden(unittest.TestCase):\n    def test_row(self):\n        self.assertEqual(write_row(['plain', 'a\\tb', 'say \"hi\"', None, 7, 'two\\nlines']), 'plain\\t\"a\\tb\"\\t\"say \"\"hi\"\"\"\\t\\\\N\\t7\\t\"two\\nlines\"\\n')\n    def test_simple(self):\n        self.assertEqual(write_row(['a', 1]), 'a\t1\\n')\n"
+ },
+ "id": "coding-s2-02",
+ "prompt": "write_row() in rowwriter.py must emit one delimited line ('\\t' separator, '\\n' terminator). A field containing the delimiter, a double quote or a newline is wrapped in double quotes with inner quotes doubled; None is written as '\\\\N'; other values via str().",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "rowwriter.py": "def write_row(fields):\n    out = []\n    for f in fields:\n        if f is None:\n            out.append('\\\\N')\n            continue\n        s = str(f)\n        if '\\t' in s or '\"' in s or '\\n' in s:\n            s = '\"' + s.replace('\"', '\"\"') + '\"'\n        out.append(s)\n    return '\\t'.join(out) + '\\n'\n"
+ }
+}

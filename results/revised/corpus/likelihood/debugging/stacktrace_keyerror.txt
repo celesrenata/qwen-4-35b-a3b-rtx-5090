@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "/srv/app/worker.py", line 88, in handle
+    plan = PLANS[job["tier"]]
+KeyError: 'enterprise-legacy'
+
+Notes from triage:
+
+The job payload comes from the billing sync. The tier name 'enterprise-legacy' does not exist in the PLANS table, which was last edited in March. Searching the history shows the name was introduced by the importer for accounts migrated from the old system; those accounts were supposed to be mapped to 'enterprise' on import, but the mapping only runs when the account has a contract id.
+
+Three accounts have no contract id, which is why only a handful of jobs fail and why the failures started the day the migration batch ran.
+
+Short term: add the three accounts' contract ids by hand and requeue their jobs. Long term: the worker should not index the table directly; it should raise an error naming the account and the unknown tier, and the importer should reject unmapped tiers instead of passing them through.

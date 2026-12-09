@@ -1,0 +1,24 @@
+{
+ "category": "navigation",
+ "family": "n2",
+ "files": {
+  "pkg/__init__.py": "",
+  "pkg/a.py": "from pkg.store import get_order\n\ndef run(key):\n    return get_order(key)['n'] * 2\n",
+  "pkg/b.py": "import pkg.store as store\n\ndef run(key):\n    return store.get_order(key)['id'].upper()\n",
+  "pkg/c.py": "from pkg.store import get_order as _g\n\ndef run(key):\n    rec = _g(key)\n    return rec['id'] + str(rec['n'])\n",
+  "pkg/store.py": "DATA = {'k1': {'id': 'k1', 'n': 1}, 'k2': {'id': 'k2', 'n': 2}}\n\ndef get_order(key):\n    return dict(DATA[key])\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_n2.py": "import unittest\nimport pkg.store as s\nfrom pkg import a, b, c\n\nclass Hidden(unittest.TestCase):\n    def test_renamed(self):\n        self.assertTrue(hasattr(s, 'load_order'))\n        self.assertFalse(hasattr(s, 'get_order'))\n    def test_callers(self):\n        self.assertEqual(a.run('k2'), 4)\n        self.assertEqual(b.run('k1'), 'K1')\n        self.assertEqual(c.run('k2'), 'k22')\n"
+ },
+ "id": "coding-n2-01",
+ "prompt": "Rename `get_order` in pkg/store.py to `load_order` and update every caller in the package. The old name must be gone.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "pkg/a.py": "from pkg.store import load_order\n\ndef run(key):\n    return load_order(key)['n'] * 2\n",
+  "pkg/b.py": "import pkg.store as store\n\ndef run(key):\n    return store.load_order(key)['id'].upper()\n",
+  "pkg/c.py": "from pkg.store import load_order as _g\n\ndef run(key):\n    rec = _g(key)\n    return rec['id'] + str(rec['n'])\n",
+  "pkg/store.py": "DATA = {'k1': {'id': 'k1', 'n': 1}, 'k2': {'id': 'k2', 'n': 2}}\n\ndef load_order(key):\n    return dict(DATA[key])\n"
+ }
+}

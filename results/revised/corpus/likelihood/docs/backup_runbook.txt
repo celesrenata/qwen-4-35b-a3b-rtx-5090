@@ -1,0 +1,19 @@
+# Restoring the metrics store from a nightly snapshot
+
+Use this procedure when the metrics store has lost data or will not start after an upgrade. It assumes snapshots are taken at 02:10 UTC and kept for fourteen days on the backup volume.
+
+## Before you start
+
+1. Confirm the failure is in the store and not in the collectors. If the collectors are still sending but the dashboards are empty, check the query gateway first; restoring will not help.
+2. Announce the restore in the operations channel. Writes made after the snapshot will be lost, so tell the owners of any batch jobs to pause.
+3. Check free space. The restore needs about 1.4 times the snapshot size on the data volume.
+
+## Procedure
+
+Stop the store service and move the damaged data directory aside instead of deleting it; you may need it for the post-incident review. Then list the available snapshots, pick the newest one that predates the problem, and run the restore command with the snapshot name. The command verifies checksums before it writes anything, and it refuses to run if the data directory is not empty.
+
+When the restore finishes, start the service and wait for the readiness probe to pass. The first few minutes of queries will be slow because caches are cold. Compare the point count of one busy series with the figure in the snapshot manifest; a difference of more than a fraction of a percent means the wrong snapshot was used.
+
+## After the restore
+
+Replay the buffered writes from the collectors' spool directory if it still holds data from the gap. Record the snapshot name, the time the restore began and ended, and the amount of data lost in the incident ticket.

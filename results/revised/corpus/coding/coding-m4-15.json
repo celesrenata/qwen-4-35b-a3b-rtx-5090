@@ -1,0 +1,23 @@
+{
+ "category": "multifile",
+ "family": "m4",
+ "files": {
+  "pipe/__init__.py": "",
+  "pipe/pipeline.py": "from pipe.stages import strip, collapse, lower\n\nSTAGES = [\n    strip.run,\n    collapse.run,\n    lower.run,\n]\n\ndef run(text):\n    for stage in STAGES:\n        text = stage(text)\n    return text\n",
+  "pipe/stages/__init__.py": "",
+  "pipe/stages/collapse.py": "def run(text):\n    return ' '.join(text.split())\n",
+  "pipe/stages/lower.py": "def run(text):\n    return text.lower()\n",
+  "pipe/stages/strip.py": "def run(text):\n    return text.strip()\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_m4.py": "import unittest\nfrom pipe.pipeline import run\n\nclass Hidden(unittest.TestCase):\n    def test_order(self):\n        self.assertEqual(run('  Hello%%World  FOO%bar '), 'hello world foo bar')\n    def test_plain(self):\n        self.assertEqual(run('  A  B '), 'a b')\n"
+ },
+ "id": "coding-m4-15",
+ "prompt": "Add a pipeline stage `clean` (new module pipe/stages/clean.py) that replaces every '%' with a space. It has to run after `strip` and before `collapse` so that doubled separators end up as a single space.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "pipe/pipeline.py": "from pipe.stages import strip, collapse, lower, clean\n\nSTAGES = [\n    strip.run,\n    clean.run,\n    collapse.run,\n    lower.run,\n]\n\ndef run(text):\n    for stage in STAGES:\n        text = stage(text)\n    return text\n",
+  "pipe/stages/clean.py": "def run(text):\n    return text.replace('%', ' ')\n"
+ }
+}

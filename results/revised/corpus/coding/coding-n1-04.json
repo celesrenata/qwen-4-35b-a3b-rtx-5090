@@ -1,0 +1,24 @@
+{
+ "category": "navigation",
+ "family": "n1",
+ "files": {
+  "pkg/__init__.py": "",
+  "pkg/clients/__init__.py": "",
+  "pkg/clients/audit.py": "\"\"\"HTTP client for the audit backend.\"\"\"\nBASE_URL = \"https://audit.internal.example/v1\"\nDEFAULT_TIMEOUT = 10\nRETRIES = 2\n",
+  "pkg/clients/base.py": "def timeout_for(module):\n    return module.DEFAULT_TIMEOUT\n",
+  "pkg/clients/cache.py": "\"\"\"HTTP client for the cache backend.\"\"\"\nBASE_URL = \"https://cache.internal.example/v1\"\nDEFAULT_TIMEOUT = 9\nRETRIES = 1\n",
+  "pkg/clients/export.py": "\"\"\"HTTP client for the export backend.\"\"\"\nBASE_URL = \"https://export.internal.example/v1\"\nDEFAULT_TIMEOUT = 11\nRETRIES = 3\n",
+  "pkg/clients/importer.py": "\"\"\"HTTP client for the importer backend.\"\"\"\nBASE_URL = \"https://importer.internal.example/v1\"\nDEFAULT_TIMEOUT = 12\nRETRIES = 4\n",
+  "pkg/clients/metrics.py": "\"\"\"HTTP client for the metrics backend.\"\"\"\nBASE_URL = \"https://metrics.internal.example/v1\"\nDEFAULT_TIMEOUT = 13\nRETRIES = 5\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_n1.py": "import importlib\n\nclass Hidden(__import__('unittest').TestCase):\n    def test_timeouts(self):\n        self.assertEqual(importlib.import_module('pkg.clients.cache').DEFAULT_TIMEOUT, 28)\n        self.assertEqual(importlib.import_module('pkg.clients.audit').DEFAULT_TIMEOUT, 10)\n        self.assertEqual(importlib.import_module('pkg.clients.export').DEFAULT_TIMEOUT, 11)\n        self.assertEqual(importlib.import_module('pkg.clients.importer').DEFAULT_TIMEOUT, 12)\n        self.assertEqual(importlib.import_module('pkg.clients.metrics').DEFAULT_TIMEOUT, 13)\n"
+ },
+ "id": "coding-n1-04",
+ "prompt": "Requests to the cache backend give up too early. Its client's default timeout must be 28 seconds instead of 9. Do not change any other client.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "pkg/clients/cache.py": "\"\"\"HTTP client for the cache backend.\"\"\"\nBASE_URL = \"https://cache.internal.example/v1\"\nDEFAULT_TIMEOUT = 28\nRETRIES = 1\n"
+ }
+}

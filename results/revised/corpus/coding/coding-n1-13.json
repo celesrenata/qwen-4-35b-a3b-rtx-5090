@@ -1,0 +1,24 @@
+{
+ "category": "navigation",
+ "family": "n1",
+ "files": {
+  "pkg/__init__.py": "",
+  "pkg/clients/__init__.py": "",
+  "pkg/clients/base.py": "def timeout_for(module):\n    return module.DEFAULT_TIMEOUT\n",
+  "pkg/clients/billing.py": "\"\"\"HTTP client for the billing backend.\"\"\"\nBASE_URL = \"https://billing.internal.example/v1\"\nDEFAULT_TIMEOUT = 5\nRETRIES = 5\n",
+  "pkg/clients/geo.py": "\"\"\"HTTP client for the geo backend.\"\"\"\nBASE_URL = \"https://geo.internal.example/v1\"\nDEFAULT_TIMEOUT = 20\nRETRIES = 3\n",
+  "pkg/clients/pdf.py": "\"\"\"HTTP client for the pdf backend.\"\"\"\nBASE_URL = \"https://pdf.internal.example/v1\"\nDEFAULT_TIMEOUT = 21\nRETRIES = 4\n",
+  "pkg/clients/upload.py": "\"\"\"HTTP client for the upload backend.\"\"\"\nBASE_URL = \"https://upload.internal.example/v1\"\nDEFAULT_TIMEOUT = 18\nRETRIES = 1\n",
+  "pkg/clients/webhook.py": "\"\"\"HTTP client for the webhook backend.\"\"\"\nBASE_URL = \"https://webhook.internal.example/v1\"\nDEFAULT_TIMEOUT = 19\nRETRIES = 2\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_n1.py": "import importlib\n\nclass Hidden(__import__('unittest').TestCase):\n    def test_timeouts(self):\n        self.assertEqual(importlib.import_module('pkg.clients.upload').DEFAULT_TIMEOUT, 55)\n        self.assertEqual(importlib.import_module('pkg.clients.webhook').DEFAULT_TIMEOUT, 19)\n        self.assertEqual(importlib.import_module('pkg.clients.geo').DEFAULT_TIMEOUT, 20)\n        self.assertEqual(importlib.import_module('pkg.clients.pdf').DEFAULT_TIMEOUT, 21)\n        self.assertEqual(importlib.import_module('pkg.clients.billing').DEFAULT_TIMEOUT, 5)\n"
+ },
+ "id": "coding-n1-13",
+ "prompt": "Requests to the upload backend give up too early. Its client's default timeout must be 55 seconds instead of 18. Do not change any other client.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "pkg/clients/upload.py": "\"\"\"HTTP client for the upload backend.\"\"\"\nBASE_URL = \"https://upload.internal.example/v1\"\nDEFAULT_TIMEOUT = 55\nRETRIES = 1\n"
+ }
+}

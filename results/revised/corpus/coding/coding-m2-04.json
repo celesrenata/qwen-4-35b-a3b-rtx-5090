@@ -1,0 +1,21 @@
+{
+ "category": "multifile",
+ "family": "m2",
+ "files": {
+  "units/__init__.py": "",
+  "units/fmt.py": "from units.table import FACTORS\n\nLABELS = {\n    'm': 'metres',\n    'km': 'kilometres',\n}\n\ndef format_length(meters, unit):\n    return f\"{round(meters / FACTORS[unit], 6):g} {LABELS[unit]}\"\n",
+  "units/parse.py": "from units.table import FACTORS\n\ndef to_meters(text):\n    value, unit = text.split()\n    return float(value) * FACTORS[unit]\n",
+  "units/table.py": "FACTORS = {\n    'm': 1.0,\n    'km': 1000.0,\n}\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_m2.py": "import unittest\nfrom units.parse import to_meters\nfrom units.fmt import format_length\n\nclass Hidden(unittest.TestCase):\n    def test_new_unit(self):\n        self.assertAlmostEqual(to_meters('3 nmi') / 1852.0, 3.0, places=6)\n        self.assertEqual(format_length(3 * 1852.0, 'nmi'), '3 nautical miles')\n    def test_existing(self):\n        self.assertEqual(to_meters('2 km'), 2000.0)\n        self.assertEqual(format_length(1500.0, 'km'), '1.5 kilometres')\n"
+ },
+ "id": "coding-m2-04",
+ "prompt": "Support the unit `nmi` (1852.0 metres, spelled 'nautical miles') both when parsing lengths and when formatting them.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "units/fmt.py": "from units.table import FACTORS\n\nLABELS = {\n    'm': 'metres',\n    'km': 'kilometres',\n    'nmi': 'nautical miles',\n}\n\ndef format_length(meters, unit):\n    return f\"{round(meters / FACTORS[unit], 6):g} {LABELS[unit]}\"\n",
+  "units/table.py": "FACTORS = {\n    'm': 1.0,\n    'km': 1000.0,\n    'nmi': 1852.0,\n}\n"
+ }
+}

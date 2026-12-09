@@ -1,0 +1,20 @@
+{
+ "category": "multifile",
+ "family": "m3",
+ "files": {
+  "tool/__init__.py": "",
+  "tool/cli.py": "KNOWN = {'lower', 'strip'}\nUSAGE = 'usage: textool [--lower] [--strip] [text]'\n\ndef parse(argv):\n    flags = []\n    for a in argv:\n        if a.startswith('--'):\n            if a[2:] not in KNOWN:\n                raise SystemExit(2)\n            flags.append(a[2:])\n    return flags\n\ndef main(argv, text):\n    from tool import core\n    return core.render(text, parse(argv))\n",
+  "tool/core.py": "OPS = {\n    'lower': lambda s: s.lower(),\n    'strip': lambda s: s.strip(),\n}\n\ndef render(text, flags):\n    for f in flags:\n        text = OPS[f](text)\n    return text\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_m3.py": "import unittest\nfrom tool import cli\n\nclass Hidden(unittest.TestCase):\n    def test_flag(self):\n        self.assertEqual(cli.parse(['--sort-lines']), ['sort-lines'])\n        self.assertEqual(cli.main(['--sort-lines'], 'Hello  World\\nfoo bar\\n\\nfoo bar\\n  Zed  '), '\\n  Zed  \\nHello  World\\nfoo bar\\nfoo bar')\n    def test_chain(self):\n        self.assertEqual(cli.main(['--strip', '--sort-lines'], 'Hello  World\\nfoo bar\\n\\nfoo bar\\n  Zed  '), '\\n  Zed\\nHello  World\\nfoo bar\\nfoo bar')\n    def test_unknown(self):\n        with self.assertRaises(SystemExit):\n            cli.parse(['--bogus'])\n"
+ },
+ "id": "coding-m3-03",
+ "prompt": "Add a `--sort-lines` option to the text tool that sorts the lines alphabetically. It must work through cli.main and be accepted by cli.parse (and appear in the usage line), and combine with the existing options in the order given.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "tool/cli.py": "KNOWN = {'lower', 'strip', 'sort-lines'}\nUSAGE = 'usage: textool [--lower] [--sort-lines] [--strip] [text]'\n\ndef parse(argv):\n    flags = []\n    for a in argv:\n        if a.startswith('--'):\n            if a[2:] not in KNOWN:\n                raise SystemExit(2)\n            flags.append(a[2:])\n    return flags\n\ndef main(argv, text):\n    from tool import core\n    return core.render(text, parse(argv))\n",
+  "tool/core.py": "OPS = {\n    'lower': lambda s: s.lower(),\n    'strip': lambda s: s.strip(),\n    'sort-lines': lambda s: '\\n'.join(sorted(s.split('\\n'))),\n}\n\ndef render(text, flags):\n    for f in flags:\n        text = OPS[f](text)\n    return text\n"
+ }
+}

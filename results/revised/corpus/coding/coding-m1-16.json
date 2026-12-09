@@ -1,0 +1,22 @@
+{
+ "category": "multifile",
+ "family": "m1",
+ "files": {
+  "jobs/__init__.py": "",
+  "jobs/models.py": "from dataclasses import dataclass\n\n@dataclass\nclass Job:\n    id: str\n    name: str\n",
+  "jobs/serial.py": "def to_dict(job):\n    return {\"id\": job.id, \"name\": job.name}\n",
+  "jobs/validate.py": "def validate(job):\n    errors = []\n    if not job.name:\n        errors.append(\"name required\")\n    return errors\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_m1.py": "import unittest\nfrom jobs.models import Job\nfrom jobs.serial import to_dict\nfrom jobs.validate import validate\n\nclass Hidden(unittest.TestCase):\n    def test_default(self):\n        j = Job('1', 'x')\n        self.assertEqual(j.window, 7)\n        self.assertEqual(to_dict(j), {'id': '1', 'name': 'x', 'window': 7})\n        self.assertEqual(validate(j), [])\n    def test_range(self):\n        self.assertEqual(validate(Job('1', 'x', window=366)), ['window out of range'])\n        self.assertEqual(validate(Job('1', 'x', window=0)), ['window out of range'])\n        self.assertEqual(validate(Job('1', 'x', window=365)), [])\n        self.assertEqual(validate(Job('1', '', window=1)), ['name required'])\n"
+ },
+ "id": "coding-m1-16",
+ "prompt": "Add an integer field `window` (default 7) to Job, include it in to_dict under the same key, and make validate() add the error string 'window out of range' when it is outside [1, 365] (inclusive).",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "jobs/models.py": "from dataclasses import dataclass\n\n@dataclass\nclass Job:\n    id: str\n    name: str\n    window: int = 7\n",
+  "jobs/serial.py": "def to_dict(job):\n    return {\"id\": job.id, \"name\": job.name, \"window\": job.window}\n",
+  "jobs/validate.py": "def validate(job):\n    errors = []\n    if not job.name:\n        errors.append(\"name required\")\n    if not 1 <= job.window <= 365:\n        errors.append(\"window out of range\")\n    return errors\n"
+ }
+}

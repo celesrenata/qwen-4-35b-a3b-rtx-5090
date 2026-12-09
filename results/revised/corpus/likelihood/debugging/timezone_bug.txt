@@ -1,0 +1,7 @@
+Customer report: reminders for appointments on the morning of March 31st are sent an hour late, but only for customers in Europe, and only this week.
+
+Reproduction: schedule a reminder for 08:00 Europe/Berlin on 2025-03-31 with an offset of 24 hours. Expected send time is 08:00 on March 30. Actual send time is 09:00 on March 30.
+
+That is the day clocks changed. The code computes `reminder = appointment_utc - timedelta(hours=24)` and then converts to local time. Subtracting 24 absolute hours across the transition lands one local hour off, because March 30 itself was only 23 hours long in Berlin: 24 absolute hours before 08:00 on the 31st is 09:00 local time on the 30th.
+
+The requirement says "the same wall-clock time on the previous day". That is calendar arithmetic, not duration arithmetic. Convert the appointment to the local zone first, subtract one calendar day, then attach the zone again and convert to UTC. The test should cover both transition dates and an ordinary week.

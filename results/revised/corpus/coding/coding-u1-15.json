@@ -1,0 +1,17 @@
+{
+ "category": "tooluse",
+ "family": "u1",
+ "files": {
+  "toolcheck.py": "def validate(args, schema):\n    return sorted('missing: ' + k for k in schema['required'] if k not in args)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_u1.py": "import unittest\nfrom toolcheck import validate\n\nSCHEMA = {'type': 'object', 'required': ['expr'], 'properties': {'expr': {'type': 'string'}, 'precise': {'type': 'boolean'}}, 'additionalProperties': False}\n\nclass Hidden(unittest.TestCase):\n    def test_cases(self):\n        self.assertEqual(validate({'expr': 'x'}, SCHEMA), [])\n        self.assertEqual(validate({}, SCHEMA), ['missing: expr'])\n        self.assertEqual(validate({'expr': 5}, SCHEMA), ['type: expr'])\n        self.assertEqual(validate({'expr': 'x', 'zzz': 1}, SCHEMA), ['unknown: zzz'])\n"
+ },
+ "id": "coding-u1-15",
+ "prompt": "toolcheck.validate(args, schema) should validate arguments of the `calc` tool call against its JSON-schema-like dict and return a sorted list of error strings: 'missing: <key>' for absent required keys, 'type: <key>' for values of the wrong type (a bool is not an integer or number), and 'unknown: <key>' for keys not in properties when additionalProperties is false. Currently it only checks required keys.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "toolcheck.py": "PY = {'string': str, 'integer': int, 'number': (int, float), 'boolean': bool, 'array': list, 'object': dict}\n\ndef validate(args, schema):\n    errors = []\n    props = schema['properties']\n    for k in schema['required']:\n        if k not in args:\n            errors.append('missing: ' + k)\n    for k, val in args.items():\n        if k not in props:\n            if not schema.get('additionalProperties', True):\n                errors.append('unknown: ' + k)\n            continue\n        t = props[k]['type']\n        ok = isinstance(val, PY[t])\n        if t in ('integer', 'number') and isinstance(val, bool):\n            ok = False\n        if not ok:\n            errors.append('type: ' + k)\n    return sorted(errors)\n"
+ }
+}

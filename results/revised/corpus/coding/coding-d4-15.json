@@ -1,0 +1,17 @@
+{
+ "category": "debugging",
+ "family": "d4",
+ "files": {
+  "kv.py": "def parse(text):\n    out = {}\n    for part in text.split('<'):\n        k, v = part.split('=')\n        out[k] = v\n    return out\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_d4.py": "import unittest\nfrom kv import parse\n\nclass Hidden(unittest.TestCase):\n    def test_values_with_equals(self):\n        self.assertEqual(parse('a=1< b = x=y<<c=<'), {'a': '1', 'b': 'x=y', 'c': ''})\n    def test_simple(self):\n        self.assertEqual(parse('k=v'), {'k': 'v'})\n"
+ },
+ "id": "coding-d4-15",
+ "prompt": "parse() in kv.py mishandles input such as 'a=1< b = x=y<<c=': values may contain '=', whitespace around keys and values is insignificant, and empty segments must be ignored. Fix it.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "kv.py": "def parse(text):\n    out = {}\n    for part in text.split('<'):\n        if not part.strip():\n            continue\n        k, v = part.split('=', 1)\n        out[k.strip()] = v.strip()\n    return out\n"
+ }
+}

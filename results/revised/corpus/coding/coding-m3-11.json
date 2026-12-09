@@ -1,0 +1,20 @@
+{
+ "category": "multifile",
+ "family": "m3",
+ "files": {
+  "tool/__init__.py": "",
+  "tool/cli.py": "KNOWN = {'lower', 'strip'}\nUSAGE = 'usage: textool [--lower] [--strip] [text]'\n\ndef parse(argv):\n    flags = []\n    for a in argv:\n        if a.startswith('--'):\n            if a[2:] not in KNOWN:\n                raise SystemExit(2)\n            flags.append(a[2:])\n    return flags\n\ndef main(argv, text):\n    from tool import core\n    return core.render(text, parse(argv))\n",
+  "tool/core.py": "OPS = {\n    'lower': lambda s: s.lower(),\n    'strip': lambda s: s.strip(),\n}\n\ndef render(text, flags):\n    for f in flags:\n        text = OPS[f](text)\n    return text\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_m3.py": "import unittest\nfrom tool import cli\n\nclass Hidden(unittest.TestCase):\n    def test_flag(self):\n        self.assertEqual(cli.parse(['--dedupe-spaces']), ['dedupe-spaces'])\n        self.assertEqual(cli.main(['--dedupe-spaces'], 'Hello  World\\nfoo bar\\n\\nfoo bar\\n  Zed  '), 'Hello World\\nfoo bar\\n\\nfoo bar\\n Zed ')\n    def test_chain(self):\n        self.assertEqual(cli.main(['--strip', '--dedupe-spaces'], 'Hello  World\\nfoo bar\\n\\nfoo bar\\n  Zed  '), 'Hello World\\nfoo bar\\n\\nfoo bar\\n Zed')\n    def test_unknown(self):\n        with self.assertRaises(SystemExit):\n            cli.parse(['--bogus'])\n"
+ },
+ "id": "coding-m3-11",
+ "prompt": "Add a `--dedupe-spaces` option to the text tool that collapses runs of spaces into one. It must work through cli.main and be accepted by cli.parse (and appear in the usage line), and combine with the existing options in the order given.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "tool/cli.py": "KNOWN = {'lower', 'strip', 'dedupe-spaces'}\nUSAGE = 'usage: textool [--dedupe-spaces] [--lower] [--strip] [text]'\n\ndef parse(argv):\n    flags = []\n    for a in argv:\n        if a.startswith('--'):\n            if a[2:] not in KNOWN:\n                raise SystemExit(2)\n            flags.append(a[2:])\n    return flags\n\ndef main(argv, text):\n    from tool import core\n    return core.render(text, parse(argv))\n",
+  "tool/core.py": "OPS = {\n    'lower': lambda s: s.lower(),\n    'strip': lambda s: s.strip(),\n    'dedupe-spaces': lambda s: __import__('re').sub(' +', ' ', s),\n}\n\ndef render(text, flags):\n    for f in flags:\n        text = OPS[f](text)\n    return text\n"
+ }
+}

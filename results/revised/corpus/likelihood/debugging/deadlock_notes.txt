@@ -1,0 +1,7 @@
+Two requests hang forever whenever they touch the same pair of accounts in opposite directions. Thread dumps show thread A holding the lock on account 17 and waiting for 42, while thread B holds 42 and waits for 17.
+
+The transfer function takes `from_account.lock` and then `to_account.lock`. A transfer from 17 to 42 and a simultaneous transfer from 42 to 17 therefore acquire the locks in opposite orders, which is the textbook recipe for a deadlock.
+
+The standard remedy is a global lock order. Sort the two accounts by id and always lock the lower id first, regardless of the direction of the transfer. A transfer from an account to itself must be handled before locking, otherwise the same non-reentrant lock is taken twice.
+
+Alternatives I rejected: a single global lock (serialises all transfers and will not scale), and lock timeouts with retry (hides the bug and adds latency under contention).

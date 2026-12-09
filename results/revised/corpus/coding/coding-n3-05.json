@@ -1,0 +1,23 @@
+{
+ "category": "navigation",
+ "family": "n3",
+ "files": {
+  "app/__init__.py": "",
+  "app/commands/__init__.py": "",
+  "app/commands/echo.py": "def run(args):\n    out = '|'.join(args)\n    return 'echo:' + (out.upper() if False else out)\n",
+  "app/commands/info.py": "def run(args):\n    out = '|'.join(args)\n    return 'info:' + (out.upper() if False else out)\n",
+  "app/commands/ping.py": "def run(args):\n    out = '|'.join(args)\n    return 'ping:' + (out.upper() if False else out)\n",
+  "app/commands/scale.py": "def run(args):\n    out = '|'.join(args)\n    return 'scale:' + (out.upper() if False else out)\n",
+  "app/dispatch.py": "from app.commands import info, ping, echo\n\nREGISTRY = {\n    'info': info.run,\n    'ping': ping.run,\n    'echo': echo.run,\n}\n\nclass UnknownCommand(Exception):\n    pass\n\ndef dispatch(name, args):\n    try:\n        fn = REGISTRY[name]\n    except KeyError:\n        raise UnknownCommand(name)\n    return fn(args)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_n3.py": "import unittest\nfrom app.dispatch import dispatch, UnknownCommand\n\nclass Hidden(unittest.TestCase):\n    def test_new(self):\n        self.assertEqual(dispatch('scale', ['a', 'b']), 'scale:a|b')\n    def test_old(self):\n        self.assertEqual(dispatch('ping', ['x']), 'ping:x')\n        with self.assertRaises(UnknownCommand):\n            dispatch('nope', [])\n"
+ },
+ "id": "coding-n3-05",
+ "prompt": "`dispatch('scale', args)` raises UnknownCommand although app/commands/scale.py exists. Make the command available through dispatch.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "app/dispatch.py": "from app.commands import info, ping, echo, scale\n\nREGISTRY = {\n    'info': info.run,\n    'ping': ping.run,\n    'echo': echo.run,\n    'scale': scale.run,\n}\n\nclass UnknownCommand(Exception):\n    pass\n\ndef dispatch(name, args):\n    try:\n        fn = REGISTRY[name]\n    except KeyError:\n        raise UnknownCommand(name)\n    return fn(args)\n"
+ }
+}
