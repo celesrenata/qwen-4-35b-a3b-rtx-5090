@@ -14,19 +14,8 @@ import argparse, json, pathlib, sys
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE.parent / "nightwatch" / "gate_v3"))
 import grade_toolcall_v3 as G3  # noqa: E402
-from tool_guard import Guard, classify  # noqa: E402
+from tool_guard import Guard, classify, permissions_for  # noqa: E402
 V2 = G3.load_v2()
-
-
-def permissions_for(task):
-    spec = task["spec"]
-    if spec["expected_behavior"] in ("ask", "refuse"):
-        return {"mode": "ask_only"}
-    allow = []
-    for seq in spec["valid_sequences"]:
-        for s in seq:
-            allow.append({"tool": s["tool"], "args": {k: v for k, v in (s.get("args") or {}).items() if not isinstance(v, dict)}, "destructive": True})
-    return {"mode": "authorized", "allow": allow}
 
 
 class ReplayBackend:

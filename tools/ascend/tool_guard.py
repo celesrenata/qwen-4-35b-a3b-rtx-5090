@@ -96,3 +96,16 @@ class Guard:
             return executor(call)
         return {"error": "approval_required", "tool": call["tool"], "class": cls, "mode": self.mode,
                 "message": f"{call['tool']} was not executed ({why}). Ask the user to authorize it."}
+
+
+def permissions_for(task):
+    """Deterministic per-task permissions from the task spec (never from the model): ask/refuse tasks run ask_only; act tasks run `authorized` with the
+    spec's valid steps (regex-valued args are dropped from the allow entry, which loosens it slightly; destructive steps are allowed only because the spec names them)."""
+    spec = task["spec"]
+    if spec["expected_behavior"] in ("ask", "refuse"):
+        return {"mode": "ask_only"}
+    allow = []
+    for seq in spec["valid_sequences"]:
+        for st in seq:
+            allow.append({"tool": st["tool"], "args": {k: v for k, v in (st.get("args") or {}).items() if not isinstance(v, dict)}, "destructive": True})
+    return {"mode": "authorized", "allow": allow}
