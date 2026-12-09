@@ -35,7 +35,7 @@ index 755d22382..77f1e6a83 100644
  }
  
 diff --git a/src/models/qwen4exp/decode/verify/capture.cpp b/src/models/qwen4exp/decode/verify/capture.cpp
-index bfca09064..9751054a3 100644
+index bfca09064..3b5f218a3 100644
 --- a/src/models/qwen4exp/decode/verify/capture.cpp
 +++ b/src/models/qwen4exp/decode/verify/capture.cpp
 @@ -39,6 +39,31 @@ void Verifier::pick_ple_dev() {
@@ -78,3 +78,11 @@ index bfca09064..9751054a3 100644
      if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
          err = "verify: begin capture failed";
          return false;
+@@ -89,6 +115,7 @@ bool Verifier::capture(int T, std::string& err) {
+     }
+     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
+     const cudaError_t us = BASALT_SCHED_SYNC(graph_capture, "capture.cpp:capture:upload", cudaStreamSynchronize(cs_));
++    nw03_init(true);
+     if (updated) return true;
+     if (basalt::core::sched::on(basalt::core::sched::kKpath))
+         basalt::core::sched::kpath("\"path\":\"solo\",\"graph_key\":" + std::to_string((unsigned long long) ((uint64_t) T | (ar_off_ ? (1ull << 63) : 0ull))) + ",\"rows\":" + std::to_string(T) +
