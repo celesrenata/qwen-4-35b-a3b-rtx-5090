@@ -1,3 +1,5 @@
+> **Correction (ASCEND-06, 2026-12-09):** the probes below show that six sessions of about 261K tokens each *complete* with all experts resident. They do not show that six run at the same time: at 262,136 tokens per session the engine runs five and queues the sixth (`KV pool: a request ... waits for slot 0`), and finished conversations are parked in RAM. See `docs/ascend/ASCEND06_EXACT_OCCUPANCY.md`.
+
 # Six-agent context capacity, measured (expert residency unchanged)
 GPU queue jobs `20261209-034538-capacity` and `20261209-041802-capacity2`, raw `results/nightwatch/capacity/`. INTEGRATED engine (bin sha256 `430c8624…df9c`), R0M-KV pack, `--kv nvfp4`, `--max-running 6 --max-context 262144`, prefill chunk 16,384, `--expert-profile` as always; native only (`--spec 0`) and MTP (`--spec 4 --drafter mtp`), each with the FP32 indexer (default) and with `--indexer-fp8` (opt-in). Expert residency was not changed.
 
