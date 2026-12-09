@@ -8,10 +8,11 @@ Row: {ts, slot, pp (prompt tokens), cached (prompt tokens reused from a cache), 
 dl (committed tokens per window), ttft_s, end, active (sessions seen in the last `live |` line), class}.
 class is derived from shape only: "tool" when the request ended with tool calls, "long-prompt" above 32K prompt tokens, "short-answer" under 64 tokens, else "generation"."""
 import json, re, subprocess, sys, time, statistics, pathlib
-DONE = re.compile(r"\[server\]\s+s(\d+)\s+done\s+pp=(\d+)/(\d+)c\s+([\d.]+)s(?:\s+(\d+)t/s)?\s+tg=(\d+)\s+([\d.]+)t/s(?:\s+acc=(\d+)%\s+dl=([\d.]+))?\s+ttft=([\d.]+)s\s+end=(\S+)")
+DONE = re.compile(r"\[server\]\s+s(\d+)\s+done\s+pp=(\d+)/(\d+)c(?:\s+([\d.]+)s)?(?:\s+(\d+)t/s)?\s+tg=(\d+)(?:\s+([\d.]+)t/s)?(?:\s+acc=(\d+)%)?(?:\s+dl=([\d.]+))?(?:\s+ttft=([\d.]+)s)?\s+end=(\S+)")
 LIVE = re.compile(r"\[server\]\s+live\s+\|(.*)\|\s+total")
 def classify(pp, tg, end):
     if end == "tool_calls": return "tool"
+    if end in ("error", "cancelled"): return end
     if pp > 32768: return "long-prompt"
     if tg < 64: return "short-answer"
     return "generation"
@@ -24,8 +25,8 @@ def parse_line(line, state):
     if not m: return None
     slot, pp, cached, pre_s, pre_rate, tg, rate, acc, dl, ttft, end = m.groups()
     pp, cached, tg = int(pp), int(cached), int(tg)
-    return {"ts": round(time.time(), 1), "slot": int(slot), "pp": pp, "cached": cached, "prefill_s": float(pre_s), "prefill_tok_s": int(pre_rate) if pre_rate else None,
-            "tg": tg, "tok_s": float(rate), "acc": int(acc) if acc else None, "dl": float(dl) if dl else None, "ttft_s": float(ttft), "end": end,
+    return {"ts": round(time.time(), 1), "slot": int(slot), "pp": pp, "cached": cached, "prefill_s": float(pre_s) if pre_s else None, "prefill_tok_s": int(pre_rate) if pre_rate else None,
+            "tg": tg, "tok_s": float(rate) if rate else None, "acc": int(acc) if acc else None, "dl": float(dl) if dl else None, "ttft_s": float(ttft) if ttft else None, "end": end,
             "active": state.get("active"), "class": classify(pp, tg, end)}
 def q(xs, p):
     xs = sorted(xs)
@@ -43,8 +44,8 @@ def summary(path):
             "output_tokens": {p: q(tg, v) for p, v in (("p50", .5), ("p90", .9), ("p99", .99), ("max", 1))},
             "prefix_reuse_fraction": round(sum(r["cached"] for r in rows) / max(1, sum(pp)), 4), "requests_with_reuse": sum(1 for r in rows if r["cached"] > 0),
             "classes": classes, "end_reasons": ends, "active_sessions_at_finish": {str(k): sum(1 for r in rows if r["active"] == k) for k in sorted({r["active"] for r in rows if r["active"] is not None})},
-            "ttft_s": {p: q([r["ttft_s"] for r in rows], v) for p, v in (("p50", .5), ("p95", .95), ("p99", .99))},
-            "decode_tok_s": {p: q([r["tok_s"] for r in rows], v) for p, v in (("p50", .5), ("p10", .1))},
+            "ttft_s": {p: q([r["ttft_s"] for r in rows if r["ttft_s"] is not None], v) for p, v in (("p50", .5), ("p95", .95), ("p99", .99))},
+            "decode_tok_s": {p: q([r["tok_s"] for r in rows if r["tok_s"]], v) for p, v in (("p50", .5), ("p10", .1))},
             "spec": {"requests": len(spec), "acc_pct_weighted": round(sum(r["tg"] * r["acc"] for r in spec) / max(1, sum(r["tg"] for r in spec)), 1) if spec else None,
                      "tokens_per_window_weighted": round(sum(r["tg"] * r["dl"] for r in spec) / max(1, sum(r["tg"] for r in spec)), 2) if spec else None}}
 def main(argv):
