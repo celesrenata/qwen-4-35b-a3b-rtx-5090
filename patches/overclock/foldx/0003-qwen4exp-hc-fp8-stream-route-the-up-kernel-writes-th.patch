@@ -1,0 +1,104 @@
+From 1d4de778634cb4583c2657fc8daddeaf79632515 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 14:15:50 -0800
+Subject: [PATCH 3/4] qwen4exp hc fp8 stream route: the up kernel writes the
+ mixed rows' q8_1 blocks (FOXFIRE OC-03; BASALT_HC_UP_Q8=0 restores the
+ separate quantize launch)
+
+
+diff --git a/src/models/qwen4exp/kernels/hc_fp8_mix.cu b/src/models/qwen4exp/kernels/hc_fp8_mix.cu
+index 5adaded3..6b93bf17 100644
+--- a/src/models/qwen4exp/kernels/hc_fp8_mix.cu
++++ b/src/models/qwen4exp/kernels/hc_fp8_mix.cu
+@@ -22,6 +22,7 @@
+ #include "basalt/log.hpp"
+ #include "basalt/kernels/fp8_tma/fp8_gemm.cuh"
+ #include "basalt/kernels/native_mmvq.hpp"
++#include "basalt/kernels/q8_1_fm.cuh"
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+ #include "hc_fp8_mix_internal.hpp"
+@@ -138,7 +139,12 @@ struct UpOutput {
+     const Bf* z;     // the normalized rows, BF16 [m][4H]
+     float* x;        // the mixed rows, FP32 [m][H]
+     int columns;
++    void* xq = nullptr;           // FOXFIRE OC-03: the stream route also writes the mixed rows' q8_1 blocks (native_quantize_q8_1's bits)
++    unsigned* q8cnt = nullptr;    //   per q8_1 block of a row, the features written so far (the CTA that completes a block quantizes it)
+ };
++// OC-03 counter sets: consecutive reads take different sets (a read's CTAs may start before the previous read is done)
++constexpr int kUpQ8Sets = 64;
++__device__ unsigned g_up_q8cnt[kUpQ8Sets][G::kWidth / 32];
+ 
+ // Store adjacent FP32 sigmoid values in 8-feature groups. Rotate the shared-memory bank groups by feature block so MMA
+ // writers and output readers can use vectors.
+@@ -638,6 +644,26 @@ __global__ __launch_bounds__(128, 2) void grouped_up_kernel(const std::uint8_t*
+                                                   __bfloat1622float2(*reinterpret_cast<const Pair*>(row_scales + row))};
+     };
+     A8UpEpilogue<>::template finish<S, true>(output, shared, sum, row_begin, 0, load);
++    if constexpr (Latent) {   // OC-03: producer-side q8_1 of the mixed rows, in place of a native_quantize_q8_1 launch after the read
++        constexpr int F = Rows / Sg::kStreams;   // the features of a row this CTA wrote: [row_begin / kStreams, + F)
++        static_assert(32 % F == 0, "a q8_1 block is whole CTAs' features");
++        if (output.xq != nullptr) {
++            __shared__ int s_done;
++            const int j = row_begin / Sg::kStreams / 32;
++            __threadfence();
++            __syncthreads();
++            if (tid == 0) {
++                const bool done = atomicAdd(&output.q8cnt[j], (unsigned) F) + (unsigned) F == 32u;
++                if (done) { output.q8cnt[j] = 0; __threadfence(); }
++                s_done = done;
++            }
++            __syncthreads();
++            if (s_done)
++                for (int t = warp; t < output.columns; t += Threads / 32)
++                    q8_1_store_fm(__ldcg(output.x + (std::int64_t) t * Sg::kWidth + 32 * j + lane), static_cast<Q81Fm*>(output.xq),
++                                  (std::size_t) t * (Sg::kWidth / 32) + j, lane);
++        }
++    }
+ }
+ 
+ // ---- m <= 2: the stream route ---------------------------------------------------------------------------------------
+@@ -873,6 +899,7 @@ struct Read {
+     const Bf* inject;    // [4][4H] or null
+     float* inject_out;   // [m][4] raw dots
+     float* mixed;        // [m][H]
++    void* xq = nullptr;   // OC-03: set when the stream route writes the q8_1 rows itself
+ };
+ 
+ // whether the stream route stages R' for the up kernel to copy to R_out
+@@ -915,7 +942,13 @@ void launch_stream_up(const Read& r, Mode mode, Scratch s, cudaStream_t stream,
+     constexpr auto kernel = grouped_up_kernel<Sg, 16, true>;
+     const int bytes = prepare_shared<S::kSharedBytes, kernel>();
+     const dim3 grid(G::kTotal / S::kBlockRows);
+-    const UpOutput output{s.normalized, r.mixed, m};
++    UpOutput output{s.normalized, r.mixed, m};
++    if (r.xq != nullptr) {
++        static unsigned* sets = [] { void* p = nullptr; FP8_TMA_CUDA_CHECK(cudaGetSymbolAddress(&p, g_up_q8cnt)); return static_cast<unsigned*>(p); }();
++        static unsigned next = 0;
++        output.xq = r.xq;
++        output.q8cnt = sets + (std::size_t) (next++ % kUpQ8Sets) * (G::kWidth / 32);
++    }
+     const float* staged = stage ? s.staged : nullptr;
+     if (plain)
+         kernel<<<grid, S::kThreads, bytes, stream>>>((const std::uint8_t*) nullptr, (const float*) nullptr, r.up.codes,
+@@ -1031,11 +1064,14 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
+     Mode mode{};
+     if (!prepare_read(a, r, mode)) return false;
+     const Scratch s = scratch();
+-    if (a.T <= kStreamColumns)
++    // OC-03: BASALT_HC_UP_Q8=0 keeps the separate native_quantize_q8_1 launch (the default is the producer-side q8_1 of the stream route)
++    static const bool up_q8 = [] { const char* v = std::getenv("BASALT_HC_UP_Q8"); return !(v != nullptr && v[0] == '0'); }();
++    if (a.T <= kStreamColumns) {
++        if (up_q8) r.xq = a.xq;
+         launch_stream(r, mode, s, stream);
+-    else
++    } else
+         launch_encoded(r, mode, s, stream, true);
+-    if (a.xq != nullptr) native_quantize_q8_1(a.mixed, a.xq, a.n_embd, a.T, stream);
++    if (a.xq != nullptr && r.xq == nullptr) native_quantize_q8_1(a.mixed, a.xq, a.n_embd, a.T, stream);
+     FP8_TMA_CUDA_CHECK(cudaGetLastError());
+     return true;
+ }
+-- 
+2.56.1
+
