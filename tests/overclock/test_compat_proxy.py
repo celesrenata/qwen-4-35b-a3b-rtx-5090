@@ -8,7 +8,9 @@ class Up(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
     def do_GET(self):
-        b = json.dumps({"object": "list", "data": [{"id": "qwen4-35b-a3b", "object": "model", "owned_by": "basalt"}]}).encode()
+        if self.path == "/v1/models" and SEEN.get("loading"):
+            b = json.dumps({"object": "list", "data": [{"id": "qwen4-35b-a3b", "status": {"value": "loading"}}]}).encode()
+        else: b = json.dumps({"object": "list", "data": [{"id": "qwen4-35b-a3b", "object": "model", "owned_by": "basalt", "status": {"value": "loaded"}}]}).encode()
         self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0)); body = self.rfile.read(n); SEEN["bodies"].append(json.loads(body)); j = SEEN["bodies"][-1]
@@ -60,3 +62,14 @@ def test_stream_is_incremental_and_client_cancel_reaches_upstream():
         time.sleep(0.3); rows = [json.loads(l) for l in tel.read_text().splitlines()]
         assert rows[-1]["outcome"] == "client_cancel" and rows[-1]["stream"] is True
     finally: pr.kill(); up.shutdown()
+
+def test_health_reports_model_readiness_not_liveness():
+    up, pr, pp, tel = start()
+    try:
+        SEEN["loading"] = True
+        c = http.client.HTTPConnection("127.0.0.1", pp); c.request("GET", "/health"); r = c.getresponse(); d = json.loads(r.read())
+        assert r.status == 503 and d["ready"] is False and r.getheader("Retry-After") == "2"
+        SEEN["loading"] = False
+        c = http.client.HTTPConnection("127.0.0.1", pp); c.request("GET", "/ready"); r = c.getresponse(); d = json.loads(r.read())
+        assert r.status == 200 and d["ready"] is True
+    finally: SEEN["loading"] = False; pr.kill(); up.shutdown()

@@ -5,6 +5,8 @@ What it changes, and nothing else:
   - requests: a JSON body whose "model" is a legacy id (--legacy, default "inkling-2-mini") is forwarded with the engine's own id, so existing OmniRoute combos
     (`vllm/inkling-2-mini`) keep resolving. Responses always carry the engine's true model id (no response rewriting except GET /v1/models, below).
   - GET /v1/models: the engine's list plus one entry per legacy id (owned_by "foxfire-alias", `alias_of` = the engine's id) so syncs show both.
+Readiness: GET /health, /api/health, /ready and /api/ready answer from the engine's model state, not from process liveness: 200 {"ready": true} once
+  /v1/models reports status "loaded", otherwise 503 with Retry-After while the model loads or the engine is down (the engine itself answers /health 200 while loading, OC-01).
 What it measures, as metadata only (--telemetry FILE.jsonl, one row per request; no request or response text, no headers, no client address):
   ts, path, method, status, stream, requested_model, n_tools, max_tokens, bytes_in, bytes_out, ttfb_s, duration_s, outcome in {ok, upstream_error, client_cancel, timeout}.
 Cancellation: a client that closes its connection makes the proxy close the upstream connection at once (the engine ends that request); counted as client_cancel.
@@ -57,6 +59,15 @@ def patch_models(body, legacy, engine_model):
                 m = dict(base); m.update(id=lid, owned_by="foxfire-alias", alias_of=engine_model); data.append(m)
         return json.dumps(j).encode()
     except Exception: return body
+async def model_ready():
+    try:
+        r, w = await asyncio.wait_for(asyncio.open_connection(*hp(A.upstream)), 3)
+        w.write(b"GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); await w.drain()
+        raw = await asyncio.wait_for(r.read(-1), 5); w.close()
+        j = json.loads(raw.partition(b"\r\n\r\n")[2] or b"{}"); st = ((j.get("data") or [{}])[0].get("status") or {}).get("value")
+        return st == "loaded", st
+    except Exception as e:
+        return False, type(e).__name__
 async def handle(cr, cw):
     t0 = time.monotonic(); row = {"ts": round(time.time(), 1), "path": None, "method": None, "status": None, "stream": None, "requested_model": None, "n_tools": 0, "max_tokens": None,
                                   "bytes_in": 0, "bytes_out": 0, "ttfb_s": None, "duration_s": None, "outcome": "ok"}
@@ -68,9 +79,14 @@ async def handle(cr, cw):
         meta = {}
         if body and method == "POST": body, meta = rewrite(body, A.legacy_set, A.engine_model)
         row.update({k: v for k, v in meta.items()})
-        ur, uw = await asyncio.open_connection(*hp(A.upstream))
         heads = [req] + [l for l in rest if l.split(":", 1)[0].strip().lower() not in ("content-length", "connection", "transfer-encoding", "expect")]
         heads += [f"Content-Length: {len(body)}", "Connection: close"]
+        if method == "GET" and row["path"] in ("/health", "/api/health", "/ready", "/api/ready"):
+            ok, detail = await model_ready()
+            b = json.dumps({"status": "ok" if ok else "loading", "ready": ok, "detail": detail}).encode()
+            cw.write(("HTTP/1.1 %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n%s\r\n" % ("200 OK" if ok else "503 Service Unavailable", len(b), "" if ok else "Retry-After: 2\r\n")).encode() + b)
+            await cw.drain(); row.update(status=200 if ok else 503, bytes_out=len(b)); return
+        ur, uw = await asyncio.open_connection(*hp(A.upstream))
         uw.write(("\r\n".join(heads) + "\r\n\r\n").encode("latin-1") + body); await uw.drain()
         is_models = method == "GET" and row["path"] in ("/v1/models", "/models")
         gone = asyncio.ensure_future(cr.read())   # resolves when the client closes (or sends more, which we ignore)
