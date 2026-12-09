@@ -280,10 +280,17 @@ engineUp07R0dCpuTests = mk {
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
       ocStackPatches = builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack));
-      engineOcStackTests = mkCandidate {
+      engineOcStackTests = (mkCandidate {
         src = ocFold2050Src; patches = ocStackPatches; withTests = true; pname = "basalt-qwen4-oc-stack2098-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
-      };
+      }).overrideAttrs (old: {
+        installPhase = old.installPhase + ''
+          for n in gdn_fold_parity gdn_commit_fuse_bench qsa_seg_parity qsa_prompt_attn_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$n" | head -n 1)
+            if [ -n "$f" ]; then cp "$f" $out/bin/; fi
+          done
+        '';
+      });
       engineOcPr2035 = ocEngine "basalt-qwen4-oc-pr2035" ocPr2035Src [ ];
       engineOcPr2022 = ocEngine "basalt-qwen4-oc-pr2022" ocPr2022Src [ ];
       engineOcPr2037 = ocEngine "basalt-qwen4-oc-pr2037" ocPr2037Src [ ];
