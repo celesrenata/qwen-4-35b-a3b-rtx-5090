@@ -1,6 +1,6 @@
 # R0M-KV qualification (FOXFIRE R0M-KV task)
 R0M-KV is the `kaushikvira/Qwen4-35B-A3B-NVFP4` pack (`kaushikvira-3d7ac372`). R0 and R0D were only read. R0M-KV is not the default pack and nothing here changes a default. inkling2-rtx was restored and verified after every GPU session.
-Frozen gate: `docs/phoenix/R0MKV_FIDELITY_GATE.md`, commit `01062931d7d79142d01cf108a8f2187db9c50a7d`, blob (`git rev-parse HEAD:docs/phoenix/R0MKV_FIDELITY_GATE.md`) `aeb0d06cb2c64106b583ed17120a45c3cc8395b0`, sha256 `9400493502c6bf07d03b3c1b6bb4f7ccdb9d6301800fd2bb3bfd67741c97d24c`. The file was committed before any new evaluation and has not changed.
+Frozen gate: `docs/phoenix/R0MKV_FIDELITY_GATE.md`, commit `1c3005bfb36433ca9d776f6b8780a55028598d14` (`01062931d7d79142d01cf108a8f2187db9c50a7d` before the rebase onto phoenix 2da7470; the blob is unchanged), blob (`git rev-parse HEAD:docs/phoenix/R0MKV_FIDELITY_GATE.md`) `aeb0d06cb2c64106b583ed17120a45c3cc8395b0`, sha256 `9400493502c6bf07d03b3c1b6bb4f7ccdb9d6301800fd2bb3bfd67741c97d24c`. The file was committed before any new evaluation and has not changed.
 
 ## 1. Verdict: FAIL on the frozen gate (two criteria), one PROVISIONAL
 Source: `results/r0mkv/gate-verdict.md` (data in `results/r0mkv/gate/gate-all.json`). R0M-KV against R0 on the FOXFIRE U7 CUDA 13.5 engine, 54,040 scored positions in 191 clusters, 95% paired bootstrap clustered by stream or task (10,000 resamples, seed 20261208).
