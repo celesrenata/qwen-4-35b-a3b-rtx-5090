@@ -275,6 +275,11 @@ engineUp07R0dCpuTests = mk {
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
+      ocStackPatches = builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack));
+      engineOcStackTests = mkCandidate {
+        src = ocFold2050Src; patches = ocStackPatches; withTests = true; pname = "basalt-qwen4-oc-stack2098-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       engineOcPr2035 = ocEngine "basalt-qwen4-oc-pr2035" ocPr2035Src [ ];
       engineOcPr2022 = ocEngine "basalt-qwen4-oc-pr2022" ocPr2022Src [ ];
       engineOcPr2037 = ocEngine "basalt-qwen4-oc-pr2037" ocPr2037Src [ ];
@@ -346,6 +351,7 @@ engineUp07R0dCpuTests = mk {
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
         basalt-oc-stack2098 = engineOcStack;
+        basalt-oc-stack2098-tests = engineOcStackTests;
         basalt-oc-pr2035 = engineOcPr2035;
         basalt-oc-pr2022 = engineOcPr2022;
         basalt-oc-pr2037 = engineOcPr2037;
