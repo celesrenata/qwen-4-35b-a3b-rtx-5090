@@ -44,7 +44,7 @@ def calibrate(tag, off=0, P=None):
         pad = max(0, pad + (T - c)); c = count(n, tag, pad)
     return n, pad, c
 def session(i, tag, n_lines, pad):
-    body = {"messages": [{"role": "user", "content": text(n_lines, tag, pad)}], "temperature": 0, "max_tokens": a.gen, "reasoning_effort": "none", "stream": True,
+    body = {"messages": [{"role": "user", "content": text(n_lines, tag, pad)}], "temperature": 0, "max_tokens": a.gen, "reasoning_effort": "none", "logit_bias": {"248046": -100, "248044": -100}, "stream": True,
             "stream_options": {"include_usage": True}}
     t0 = time.time(); first = last = None; chunks = 0; usage = None; fin = None; err = None
     try:

@@ -20,6 +20,7 @@ SPECS = {
     "V2": dict(name="r0+hc_fp8.v3", add={"hc_fp8": "hc_fp8"}, meta_keys=["hc_fp8"], drop_index_for="hc_fp8"),
     "V3": dict(name="r0+head_i8.v2", add={"head_i8": "head_i8"}, meta_keys=["head_i8"]),
     "V4": dict(name="r0+ple_iq4nl.v2", ple=True),
+    "V13": dict(name="r0+dense_i8+head_i8", add={"dense_i8": "dense_i8", "head_i8": "head_i8"}, meta_keys=["dense_i8", "head_i8"]),   # ASCEND-02 interaction pair: the two largest single effects
 }
 PLE = "per_layer_token_embd.weight"
 def _chunks(parts, chunk=64 << 20):
