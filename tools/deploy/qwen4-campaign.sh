@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SUPERSEDED OPERATIONS (2026-12-09): this script implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.
 # qwen4-campaign: the WILDFIRE campaign window. A versioned wrapper around qwen4-window.sh (which is not edited: FIRST LIGHT depends on it).
 # Runs ON the host. It adds nothing of its own to the stop/restore machinery: the window script takes T0 before anything is stopped, arms the deadman and the
 # watcher, stops production within its budget, runs the controller as the sandboxed transient unit foxfire-fl.service under the 5090 lease with SIGINT first,

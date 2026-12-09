@@ -1,0 +1,1 @@
+Superseded 2026-12-09 (docs/OPERATING_POLICY.md). The smoke1 window mechanics: queue gate with a quiet period, deadman, restore, restoration verification and a manual-marker collector. Kept as the record of how smoke1 ran. Do not reuse; submit jobs with gpuq instead.

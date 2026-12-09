@@ -1,4 +1,5 @@
 # FOXFIRE WILDFIRE II: host-frozen authorization request, plans A to E
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 
 **Status: NOT AUTHORIZED.** This document asks for authorization and records none. It does not permit GPU use, a production stop or benchmark traffic. No F-03, F-04, Q or older authorization is used or consumed. The host ledger was not written: its sha256 is `75eaf7e04919bb4bcdb0c9430265486f465b0dcce5b200f7fed75b34785c5282` before staging, after the freeze and after validation.
 

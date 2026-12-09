@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SUPERSEDED OPERATIONS (2026-12-09): this script implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.
 # qwen4-campaign-v2: documented successor launcher to qwen4-campaign.sh (df6313e7..., frozen and not edited), docs/WILDFIRE2_RESTORATION_VERIFIER_AND_WINDOW.md.
 # Campaign H's frozen ch-window.sh never exported MAX_WINDOW, so qwen4-window.sh refused an 11,200 s window AFTER the arm, and the relaunch needed an undocumented
 # `MAX_WINDOW=11200` environment override. This launcher makes the authorized ceiling an explicit, validated argument, checked BEFORE the frozen wrapper (and so before

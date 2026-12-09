@@ -1,4 +1,5 @@
 # Foxfire Campaign H: revised execution request (targeted re-freeze)
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 **Status: NOT AUTHORIZED.**
 No authorization is recorded, no GPU or engine ran, Inkling was not stopped, nothing is pushed. The owner approved the 11,200 s ceiling and the revised scope; that is budget approval, not execution approval. This request asks for final approval of the identities below. It supersedes `docs/FOXFIRE_CAMPAIGN_H_FINAL_EXECUTION_REQUEST.md` (host manifest `149abbd6...`), which stays as the record of the first freeze.
 `tests/wildfire/test_foxfire_campaign_h_revised_request.py` binds this text to `results/wildfire/campaign-h/host/ch-host-frozen-plans.json`.

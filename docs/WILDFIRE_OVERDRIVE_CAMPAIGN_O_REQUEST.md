@@ -1,4 +1,5 @@
 # OVERDRIVE Campaign O: owner authorization request, host-frozen (NOT AUTHORIZED, NOT RECORDED)
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 **Staged 2026-12-04 17:45 PST on esnixi.** This is the single request for Campaign O. It replaces the pre-freeze draft `docs/OVERDRIVE_CAMPAIGN_O_REQUEST.md`, whose hashes were CPU-side precomputed values for drift checking only. The hashes below are the authorizable ones.
 
 The repository archive was made from commit `bdb6827`, the commit before the one that adds this document. This document is not part of the staged tree, and adding it does not change the archive.

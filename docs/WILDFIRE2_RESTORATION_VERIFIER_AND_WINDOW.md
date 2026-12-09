@@ -1,4 +1,5 @@
 # WILDFIRE II section 10: restoration verifier and launch configuration
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 
 ## Campaign H facts (preserved, not rewritten)
 - The Campaign H verdict `raw/stage/ch-verdict-w1.json` (sha256 b1169b49...) says RESTORE_FAILED. Its only failing check was `no_experimental_process`, which matched the

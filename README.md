@@ -1,5 +1,5 @@
 # qwen-4-35b-a3b-rtx-5090
 Inference engine work for Qwen4-35B-A3B on one RTX 5090 (SM120), successor to the Inkling 2 Mini RATFIRE program.
-Status: Phase 00 complete, Phase 01 preparation in progress. Nothing here has run on a GPU. Nothing is deployed.
+Status (2026-12-09): engines and packs run on the RTX 5090 on esnixi under the homelab operating policy, `docs/OPERATING_POLICY.md` (GPU work goes through the `gpuq` queue; no windows, deadman timers, restoration or authorization steps). Older documents describing those steps are historical, see `docs/SUPERSEDED_OPERATIONS.md`. The line below about "nothing has run on a GPU" was written in Phase 00 and is out of date.
 Start with `docs/PHASE00_REPORT.md`. Claims in `docs/` carry one of five tags: **[V]** verified (source/metadata read, check reproducible), **[M]** measured (a run happened), **[C]** calculated, **[H]** hypothesis, **[U]** unknown.
-Production (`inkling2-rtx`, port 18081) is untouched. The experimental service is `qwen4-rtx-exp` on port 18082 and is never enabled by default.
+`inkling2-rtx` (port 18081) is an experimental service that is stopped whenever a queued job needs the GPU and is not restored between jobs. The experimental service unit `qwen4-rtx-exp` (port 18082) is never started at boot.

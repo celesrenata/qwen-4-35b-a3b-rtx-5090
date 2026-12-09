@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SUPERSEDED OPERATIONS (2026-12-09): this script implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.
 # Offline tests for tools/deploy/qwen4-window.sh with stubbed systemctl, systemd-run, nvidia-smi, curl, sleep and flock.
 # Touches nothing outside a temp directory. Run: bash tests/deploy/test_window.sh
 set -u
