@@ -8,13 +8,14 @@ import argparse, pathlib
 ap = argparse.ArgumentParser()
 ap.add_argument("--tag", required=True); ap.add_argument("--engine", required=True); ap.add_argument("--binsha", required=True)
 ap.add_argument("--pack", default="$KVP"); ap.add_argument("--spec", default="0"); ap.add_argument("--drafter", default="dflash2"); ap.add_argument("--extra", default="")
-ap.add_argument("--run", default="r1"); ap.add_argument("--out", default="/var/lib/foxfire/overclock/a01")
+ap.add_argument("--run", default="r1"); ap.add_argument("--env", default="", help="space-separated K=V exported before the run"); ap.add_argument("--out", default="/var/lib/foxfire/overclock/a01")
 a = ap.parse_args()
 body = f'''. /var/lib/foxfire/nw01/scripts/env_nw01.sh
 . /root/integ/tools/integrated/env.sh
 R0D=/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt
 MTP=/var/lib/foxfire/packs-candidates/r0mkv-mtp1207/Qwen4-35B-A3B-NVFP4.r0mkv-mtp1207.basalt
 ENG={a.engine}
+{('export ' + a.env) if a.env else ''}
 [ "$(sha256sum $ENG/bin/basalt | cut -d" " -f1)" = {a.binsha} ] || {{ echo "engine hash differs" >&2; exit 2; }}
 OUT={a.out}/{a.run}/{a.tag}; rm -rf $OUT; mkdir -p $OUT; cd /root/integ
 $PY /root/integ/tools/integrated/inkcmp/inkbench_d.py --arm {a.tag} --out $OUT --work /root/integ/ink/work/work-qwen4.jsonl.gz --plan /root/integ/ink/work/plan.json --passes 6:full --boot-engine $ENG --pack {a.pack} --spec {a.spec} --drafter {a.drafter} {('--server-extra "' + a.extra + '"') if a.extra else ''}
