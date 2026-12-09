@@ -81,7 +81,7 @@ def patch_models(body, legacy, engine_model):
 async def model_ready():
     try:
         r, w = await asyncio.wait_for(asyncio.open_connection(*hp(A.upstream)), 3)
-        w.write(b"GET /v1/models HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"); await w.drain()
+        w.write(b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"); await w.drain()
         raw = await asyncio.wait_for(r.read(-1), 5); w.close()
         j = json.loads(raw.partition(b"\r\n\r\n")[2] or b"{}"); st = ((j.get("data") or [{}])[0].get("status") or {}).get("value")
         return st == "loaded", st
