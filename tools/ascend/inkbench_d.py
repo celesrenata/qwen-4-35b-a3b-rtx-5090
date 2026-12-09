@@ -87,13 +87,13 @@ def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--arm", required=True); ap.add_argument("--out", required=True); ap.add_argument("--work", required=True); ap.add_argument("--plan", required=True)
     ap.add_argument("--passes", default="6:full,1:sub,2:sub,4:sub"); ap.add_argument("--url", default="http://127.0.0.1:18081"); ap.add_argument("--journal-unit")
     ap.add_argument("--boot-engine"); ap.add_argument("--pack"); ap.add_argument("--spec", default="2"); ap.add_argument("--max-context", type=int, default=149504); ap.add_argument("--port", type=int, default=18190)
-    ap.add_argument("--deadline-full", type=float, default=1500.0); ap.add_argument("--deadline-sub", type=float, default=900.0); ap.add_argument("--tag-prefix", default=""); ap.add_argument("--drafter", default="auto")
+    ap.add_argument("--deadline-full", type=float, default=1500.0); ap.add_argument("--deadline-sub", type=float, default=900.0); ap.add_argument("--tag-prefix", default=""); ap.add_argument("--drafter", default="auto"); ap.add_argument("--server-extra", default="")
     a = ap.parse_args(); out = pathlib.Path(a.out); out.mkdir(parents=True, exist_ok=True)
     work = load_work(a.work); plan = json.loads(pathlib.Path(a.plan).read_text()); srv = None; url = a.url
     if a.boot_engine:
         os.environ["PORT"] = str(a.port); import qlib
         url = f"http://127.0.0.1:{a.port}"
-        cmd = qlib.server_cmd(a.boot_engine, a.pack, a.max_context, 6, a.spec, "nvfp4", False, (("mtp" if a.drafter=="auto" else a.drafter) if str(a.spec) != "0" else None), port=a.port)
+        cmd = qlib.server_cmd(a.boot_engine, a.pack, a.max_context, 6, a.spec, "nvfp4", False, (("mtp" if a.drafter=="auto" else a.drafter) if str(a.spec) != "0" else None), port=a.port, extra=__import__("shlex").split(a.server_extra))
         srv = qlib.Srv(cmd, out, boot_timeout=1800); t0 = time.time(); ok = srv.start()
         (out / "boot.json").write_text(json.dumps({"ok": ok, "boot_s": round(time.time() - t0, 1), "cmd": cmd, "facts": srv.boot_facts() if ok else None}, indent=1, default=str) + "\n")
         if not ok: print("server did not become healthy"); srv.stop(); sys.exit(1)
