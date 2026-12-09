@@ -1,3 +1,5 @@
+> **Correction (OVERCLOCK OC-04, 2026-12-09):** the GPU-idle figures here come from a node-level trace. A graph-level capture shows the idle is one gap per token between decode graphs, 173 to 201 us on INTEGRATED, almost all of it `cudaGraphLaunch` latency (178 us) rather than host synchronization (23 us). The activation-quantize "+187 us" is a fair-share figure: removing those launches (OC-03) saved kernel time but not critical path. See `docs/overclock/OC02_OC03_OC04_KERNELS_AND_IDLE.md`.
+
 # ASCEND-02: where R0M-KV's native decode regression against R0 comes from
 
 ## Result in one table
