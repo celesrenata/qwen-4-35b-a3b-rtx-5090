@@ -9,7 +9,7 @@ import argparse, hashlib, json, os, pathlib, re, signal, subprocess, time, urlli
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--tag", required=True); ap.add_argument("--port", type=int, default=18461); ap.add_argument("--reps", type=int, default=3)
-ap.add_argument("--max-tokens", type=int, default=512)
+ap.add_argument("--max-tokens", type=int, default=512); ap.add_argument("--no-profile", action="store_true")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out) / a.tag; OUT.mkdir(parents=True, exist_ok=True)
 PROMPTS = {
@@ -64,7 +64,7 @@ def phase(name, extra):
     return r
 res = {"tag": a.tag, "pack": a.pack}
 res["plain"] = phase("plain", [])
-res["profile"] = phase("profile", ["--profile"])
+res["profile"] = phase("profile", ["--profile"]) if not a.no_profile else {"reqs": []}
 (OUT / "summary.json").write_text(json.dumps({"tag": a.tag, "pack": a.pack,
     "plain_us_per_token": [q.get("us_per_token") for q in res["plain"]["reqs"] if q["rep"] >= 0],
     "profile_us_per_token": [q.get("us_per_token") for q in res["profile"]["reqs"] if q["rep"] >= 0]}, indent=1))

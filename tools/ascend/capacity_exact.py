@@ -11,10 +11,10 @@ import argparse, concurrent.futures as cf, json, os, pathlib, re, signal, subpro
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18451); ap.add_argument("--configs", default="spec0-fp32,dflash4-fp32")
-ap.add_argument("--gen", type=int, default=12000); ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--total", type=int, default=262144)
+ap.add_argument("--gen", type=int, default=12000); ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--total", type=int, default=262144); ap.add_argument("--ctx", type=int, default=262144)
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
-P = a.total - a.gen
+P = a.total - a.gen   # default; a config name may carry -p<prefill chunk> and -t<total tokens>
 URL = f"http://127.0.0.1:{a.port}"
 def post(path, body, timeout=3600):
     r = urllib.request.Request(URL + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -29,7 +29,8 @@ def offset():
     """chat/completions' usage.prompt_tokens minus count_tokens for the same short text (the two routes may render the template differently)"""
     body = {"messages": [{"role": "user", "content": text(5, "off")}], "temperature": 0, "max_tokens": 1, "reasoning_effort": "none", "stream": False}
     return json.load(post("/v1/chat/completions", body))["usage"]["prompt_tokens"] - count(5, "off")
-def calibrate(tag, off=0):
+def calibrate(tag, off=0, P=None):
+    P = P if P is not None else globals()["P"]
     """lines to within one line below P, then ' ok' words (one token each, verified by the engine's own count) until the count equals P"""
     T = P - off; n = int(T / a.tok_per_line)
     for _ in range(20):
@@ -74,12 +75,13 @@ class Smi:
             self.stop_.wait(1.0)
     def done(self):
         self.stop_.set(); self.t.join(5); return {"baseline_mib": self.base, "peak_mib": self.peak}
-res = {"engine": a.engine, "pack": a.pack, "total": a.total, "prompt_tokens_target": P, "gen": a.gen, "configs": {}}
+res = {"engine": a.engine, "pack": a.pack, "total": a.total, "ctx": a.ctx, "prompt_tokens_target": P, "gen": a.gen, "configs": {}}
 for cfg in a.configs.split(","):
-    spec, idx = cfg.split("-")
+    spec, idx, *extra = cfg.split("-")
+    pre = next((int(x[1:]) for x in extra if x.startswith("p")), 16384); total = next((int(x[1:]) for x in extra if x.startswith("t")), a.total); Pc = total - a.gen
     d = OUT / cfg; d.mkdir(exist_ok=True); home = d / "home"; home.mkdir(exist_ok=True)
-    cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.total), "--greedy", "--gpu", "0",
-           "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "6", "--prefill", "16384"]
+    cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.ctx), "--greedy", "--gpu", "0",
+           "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "6", "--prefill", str(pre)]
     if spec == "spec0": cmd += ["--spec", "0"]
     elif spec == "spec4": cmd += ["--spec", "4", "--drafter", "mtp"]
     elif spec == "dflash4": cmd += ["--spec", "4", "--drafter", "dflash2"]
@@ -88,7 +90,7 @@ for cfg in a.configs.split(","):
     if idx == "fp8": cmd += ["--indexer-fp8"]
     out = open(d / "server.out", "w"); smi = Smi()
     p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, HOME=str(home)), start_new_session=True)
-    r = {"cmd": cmd}; t0 = time.monotonic(); loaded = False
+    r = {"cmd": cmd, "prefill_chunk": pre, "total": total}; t0 = time.monotonic(); loaded = False
     while time.monotonic() - t0 < 600:
         if p.poll() is not None: break
         try:
@@ -101,7 +103,7 @@ for cfg in a.configs.split(","):
             tags = [f"s{i}-{uuid.uuid4().hex[:8]}" for i in range(6)]
             off = offset(); r["chat_minus_count_offset"] = off; lines = []
             for tg in tags:   # distinct text per session; the tag has a fixed token length, so one calibration of the line count serves all, then each is verified
-                n, pd, c = calibrate(tg, off); lines.append((n, pd, c))
+                n, pd, c = calibrate(tg, off, Pc); lines.append((n, pd, c))
             r["calibration"] = [{"lines": n, "pad": pd, "counted": c} for n, pd, c in lines]
             t1 = time.time()
             with cf.ThreadPoolExecutor(6) as ex: ss = list(ex.map(lambda i: session(i, tags[i], lines[i][0], lines[i][1]), range(6)))
@@ -110,8 +112,12 @@ for cfg in a.configs.split(","):
             if len(ok) == 6:
                 w0, w1 = max(s["t_first"] for s in ok), min(s["t_last"] for s in ok)
                 r["overlap_window_s"] = round(w1 - w0, 2)
-            r["exact"] = [bool(s["usage"] and s["usage"]["prompt_tokens"] + s["usage"]["completion_tokens"] == a.total and s["finish_reason"] == "length") for s in ss]
+            r["exact"] = [bool(s["usage"] and s["usage"]["prompt_tokens"] + s["usage"]["completion_tokens"] == total and s["finish_reason"] == "length") for s in ss]
             r["occupancy"] = [(s["usage"]["prompt_tokens"], s["usage"]["completion_tokens"]) if s["usage"] else None for s in ss]
+            ev = sorted([(x["t_first"], 1) for x in ok] + [(x["t_last"], -1) for x in ok], key=lambda e: (e[0], e[1])); cur = mx = 0
+            for _, k in ev: cur += k; mx = max(mx, cur)
+            r["max_sessions_decoding_at_once"] = mx   # by first/last streamed token times: a session counts from its first token to its last
+            r["first_token_offsets_s"] = [round(x["t_first"] - t1, 1) for x in ok]; r["last_token_offsets_s"] = [round(x["t_last"] - t1, 1) for x in ok]
             r["wall_s"] = round(time.time() - t1, 1)
     finally:
         for s in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
@@ -124,6 +130,7 @@ for cfg in a.configs.split(","):
     txt = logs[-1].read_text(errors="replace") if logs else ""
     pat = r"elastic KV|VRAM free|KV cache and state per slot|indexer|expert cache|mtp|MTP|dflash|DFlash|graph|workspace|snapshot|scratch|recurrent|verify|MiB|GiB"
     r["allocation_lines"] = [l[:260] for l in txt.splitlines() if re.search(pat, l)][:120]
+    r["pool_waits"] = [l[:260] for l in txt.splitlines() if "waits for slot" in l]; r["idle_to_ram"] = len([l for l in txt.splitlines() if "left VRAM to RAM" in l])
     r["slot_transitions"] = sorted(set(re.findall(r"expert cache (\d+) -> (\d+) slots", txt)))
     r["min_expert_slots"] = min([int(y) for x, y in r["slot_transitions"]] + [10240])
     res["configs"][cfg] = r; (OUT / "capacity_exact.json").write_text(json.dumps(res, indent=1, default=str))

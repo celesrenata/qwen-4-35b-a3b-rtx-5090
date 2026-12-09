@@ -5,16 +5,16 @@ Per kernel: microseconds of GPU time per generated token (total time / tokens in
 pattern; every kernel falls in exactly one component, `other` last). Critical path: from trace.csv the capture's span (first kernel start to last kernel end), the union of
 kernel intervals (GPU busy), and their difference (GPU idle: host sync, launch gaps), all per token. Runs on esnixi (stdlib only) or the Mac."""
 import argparse, csv, json, pathlib, re, sys
-COMPONENTS = [   # first match wins
-    ("head_i8", r"prefill::i8::.*gemv_kernel"),
-    ("hc", r"combine_stream_down|bf16_f32_mmvf_pair|broadcast_streams|sigmoid_scale_rows|w8a8_quantize|hc_"),
+COMPONENTS = [   # first match wins; one map for every pack (R0's GGUF kernels and R0M-KV's INT8/FP8 kernels land in the same components)
+    ("head", r"q80p_screen|q80p_rows|prefill::i8::.*gemv_kernel"),
+    ("hc", r"hc_fused|grouped_up_kernel|combine_stream_down|bf16_f32_mmvf_pair|broadcast_streams"),
+    ("act_quant", r"native_quantize_q8_1|w8a8_quantize"),
     ("ple", r"ple_|embed_rows"),
     ("gdn", r"mkmid_a3b|gdn_|conv1d|delta"),
     ("attention", r"attn_|q4_flash|block_scores|block_topk|qsa|rope|kv_post|q_post"),
-    ("experts", r"grouped_up|gate_up_tma|down_tma|route_plan|moe|expert"),
-    ("dense_i8", r"native_i8row_gemv|native_quantize_q8_1|dense_sk_kernel|i8row"),
-    ("dense_other", r"bf16_f32_mmvf_kernel|gemv|mmq|mmvq"),
-    ("sampler_misc", r"sampler|copy_|wait_flag|region_copy|combine\("),
+    ("experts", r"gate_up_tma|down_tma|route_plan|moe|expert"),
+    ("dense", r"shexp_q6k|dense_tc|native_i8row|dense_sk|bf16_f32_mmvf_kernel|sigmoid_scale_rows|gemv|mmq|mmvq"),
+    ("sampler_misc", r"sampler|copy_|wait_flag|region_copy|combine\(")
 ]
 def component(name):
     for c, pat in COMPONENTS:
