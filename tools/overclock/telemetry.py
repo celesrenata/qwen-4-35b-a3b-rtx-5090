@@ -47,7 +47,7 @@ def summary(path):
             "ttft_s": {p: q([r["ttft_s"] for r in rows if r["ttft_s"] is not None], v) for p, v in (("p50", .5), ("p95", .95), ("p99", .99))},
             "decode_tok_s": {p: q([r["tok_s"] for r in rows if r["tok_s"]], v) for p, v in (("p50", .5), ("p10", .1))},
             "spec": {"requests": len(spec), "acc_pct_weighted": round(sum(r["tg"] * r["acc"] for r in spec) / max(1, sum(r["tg"] for r in spec)), 1) if spec else None,
-                     "tokens_per_window_weighted": round(sum(r["tg"] * r["dl"] for r in spec) / max(1, sum(r["tg"] for r in spec)), 2) if spec else None}}
+                     "tokens_per_window_weighted": round(sum(r["tg"] * r["dl"] for r in spec if r["dl"]) / max(1, sum(r["tg"] for r in spec if r["dl"])), 2) if spec else None}}
 def main(argv):
     if len(argv) >= 3 and argv[0] == "parse":
         st = {}; n = 0
