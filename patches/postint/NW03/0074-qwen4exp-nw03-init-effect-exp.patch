@@ -1,0 +1,80 @@
+diff --git a/include/basalt/models/qwen4exp/decode/verify.hpp b/include/basalt/models/qwen4exp/decode/verify.hpp
+index 33f7f4801..e30f780fa 100644
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -455,6 +455,11 @@ private:
+     DecMoe* dm_ = nullptr;   // the device-planned MoE tail (null: off)
+     int dm_rows_ = 0;        // the rows of a window it holds
+     bool dm_init(std::string& err);
++    // NIGHTWATCH NW-03 experiment (--exp nw03_init=N, default 0 = off): work on the verification stream around its first graph capture
++    // (see docs/nightwatch/NW03_INIT_EFFECT_PROTOCOL.md). nw03_init(false) runs before a capture begins, nw03_init(true) after one ended.
++    void nw03_init(bool after_capture);
++    unsigned char* nw03_buf_ = nullptr;
++    bool nw03_pre_done_ = false, nw03_post_done_ = false;
+     // the head split by vocabulary with the peer card, when the peer streams its rows faster than CUDA0 does
+     void hs_init();
+     void hs_free();
+diff --git a/src/models/qwen4exp/decode/verify/batch_capture.cpp b/src/models/qwen4exp/decode/verify/batch_capture.cpp
+index 755d22382..77f1e6a83 100644
+--- a/src/models/qwen4exp/decode/verify/batch_capture.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_capture.cpp
+@@ -33,6 +33,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
+         ex = nullptr;
+         return capture_batch(R, err);
+     };
++    nw03_init(false);
+     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+         err = "verify: begin batch capture failed";
+         return false;
+@@ -77,6 +78,7 @@ bool Verifier::instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::st
+     if (ie != cudaSuccess) { ex = nullptr; err = std::string("verify: batch instantiate: ") + cudaGetErrorString(ie); return false; }
+     cudaGraphUpload(ex, cs_);
+     BASALT_SCHED_SYNC(graph_capture, "batch_capture.cpp:instantiate_batch:upload", cudaStreamSynchronize(cs_));
++    nw03_init(true);
+     return true;
+ }
+ 
+diff --git a/src/models/qwen4exp/decode/verify/capture.cpp b/src/models/qwen4exp/decode/verify/capture.cpp
+index bfca09064..9751054a3 100644
+--- a/src/models/qwen4exp/decode/verify/capture.cpp
++++ b/src/models/qwen4exp/decode/verify/capture.cpp
+@@ -39,6 +39,31 @@ void Verifier::pick_ple_dev() {
+     if (ple_dev_ == nullptr) basalt::log::warn("basalt ple", "device gather off: %s", why.c_str());
+ }
+ 
++// NIGHTWATCH NW-03: an unverified initialization effect reported upstream (#1960): GPU work on the verification stream before its first
++// graph capture lowered the time per decode window by about 0.095 ms in that author's runs, and the effect was absent under Nsight Systems.
++//   nw03_init=0 off; 1 an 80 KiB cudaMemsetAsync before the first capture; 2 the same after the first capture;
++//   3 control: a 4-byte memset and an event record before the first capture; 4 as 1 with 40 KiB; 5 as 2 with 40 KiB.
++// Once per Verifier, whichever capture function runs first. The buffer is a fresh allocation that nothing reads.
++void Verifier::nw03_init(bool after_capture) {
++    static const int mode = (int) basalt::core::exp_flag("nw03_init", 0);
++    if (mode == 0) return;
++    bool& done = after_capture ? nw03_post_done_ : nw03_pre_done_;
++    const bool is_after = mode == 2 || mode == 5, is_ctl = mode == 3;
++    if (done || after_capture != is_after) return;
++    done = true;
++    const size_t bytes = is_ctl ? 4 : ((mode == 4 || mode == 5) ? 40u * 1024 : 80u * 1024);
++    if (nw03_buf_ == nullptr && cudaMalloc((void**) &nw03_buf_, 80u * 1024) != cudaSuccess) { (void) cudaGetLastError(); return; }
++    cudaMemsetAsync(nw03_buf_, 0, bytes, cs_);
++    if (is_ctl) {
++        cudaEvent_t ev = nullptr;
++        if (cudaEventCreateWithFlags(&ev, cudaEventDisableTiming) == cudaSuccess) {
++            cudaEventRecord(ev, cs_);
++            cudaEventDestroy(ev);
++        }
++    }
++    basalt::log::info("basalt verify", "nw03_init=%d: %zu-byte memset on the verification stream %s the first graph capture", mode, bytes,
++                      after_capture ? "after" : "before");
++}
+ bool Verifier::capture(int T, std::string& err) {
+     pick_ple_dev();
+     cudaGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
+@@ -56,6 +81,7 @@ bool Verifier::capture(int T, std::string& err) {
+         stale_t = false;
+         return capture(T, err);
+     };
++    nw03_init(false);
+     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
+         err = "verify: begin capture failed";
+         return false;
