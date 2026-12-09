@@ -7,6 +7,10 @@ What it changes, and nothing else:
   - GET /v1/models: the engine's list plus one entry per legacy id (owned_by "foxfire-alias", `alias_of` = the engine's id) so syncs show both.
 Readiness: GET /health, /api/health, /ready and /api/ready answer from the engine's model state, not from process liveness: 200 {"ready": true} once
   /v1/models reports status "loaded", otherwise 503 with Retry-After while the model loads or the engine is down (the engine itself answers /health 200 while loading, OC-01).
+Tool permissions (opt-in per request, enforced before the engine sees the request): "foxfire_permissions": {"mode": "ask_only"} offers the model only the tools
+  whose function definition carries "x-readonly": true; {"allow_tools": [names]} offers only those. The engine runs every tool call through its grammar, so a call
+  to a tool that is not offered cannot be produced. The field is removed before forwarding. The engine executes no tools; the execution boundary itself is the
+  client's (tools/ascend/tool_guard.py is the library for it).
 What it measures, as metadata only (--telemetry FILE.jsonl, one row per request; no request or response text, no headers, no client address):
   ts, path, method, status, stream, requested_model, n_tools, max_tokens, bytes_in, bytes_out, ttfb_s, duration_s, outcome in {ok, upstream_error, client_cancel, timeout}.
 Cancellation: a client that closes its connection makes the proxy close the upstream connection at once (the engine ends that request); counted as client_cancel.
@@ -45,8 +49,23 @@ def rewrite(body, legacy, engine_model):
     if not isinstance(j, dict): return body, meta
     meta.update(stream=bool(j.get("stream")), requested_model=j.get("model") if isinstance(j.get("model"), str) else None,
                 n_tools=len(j.get("tools") or []) if isinstance(j.get("tools"), list) else 0, max_tokens=j.get("max_tokens") or j.get("max_completion_tokens"))
+    changed = False
     if isinstance(j.get("model"), str) and j["model"] in legacy:
-        j["model"] = engine_model; body = json.dumps(j, separators=(",", ":")).encode()
+        j["model"] = engine_model; changed = True
+    perm = j.pop("foxfire_permissions", None)
+    if perm is not None:
+        changed = True; tools = j.get("tools") if isinstance(j.get("tools"), list) else []
+        name = lambda t: (t.get("function") or {}).get("name") if isinstance(t, dict) else None
+        if isinstance(perm, dict) and isinstance(perm.get("allow_tools"), list):
+            keep = [t for t in tools if name(t) in set(perm["allow_tools"])]
+        elif isinstance(perm, dict) and perm.get("mode") == "ask_only":
+            keep = [t for t in tools if isinstance(t, dict) and (t.get("function") or {}).get("x-readonly") is True]
+        else:
+            keep = tools
+        meta["tools_withheld"] = len(tools) - len(keep)
+        if keep: j["tools"] = keep
+        else: j.pop("tools", None); j.pop("tool_choice", None)
+    if changed: body = json.dumps(j, separators=(",", ":")).encode()
     return body, meta
 def patch_models(body, legacy, engine_model):
     try:

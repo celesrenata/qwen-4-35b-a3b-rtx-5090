@@ -73,3 +73,13 @@ def test_health_reports_model_readiness_not_liveness():
         c = http.client.HTTPConnection("127.0.0.1", pp); c.request("GET", "/ready"); r = c.getresponse(); d = json.loads(r.read())
         assert r.status == 200 and d["ready"] is True
     finally: SEEN["loading"] = False; pr.kill(); up.shutdown()
+def test_permissions_withhold_mutating_tools():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("cp", PROXY); cp = importlib.util.module_from_spec(spec); spec.loader.exec_module(cp)
+    ro = {"type": "function", "function": {"name": "list_tables", "x-readonly": True}}; mu = {"type": "function", "function": {"name": "run_query"}}
+    b, m = cp.rewrite(json.dumps({"model": "x", "tools": [ro, mu], "foxfire_permissions": {"mode": "ask_only"}}).encode(), set(), "e")
+    j = json.loads(b); assert [t["function"]["name"] for t in j["tools"]] == ["list_tables"] and "foxfire_permissions" not in j and m["tools_withheld"] == 1
+    b, m = cp.rewrite(json.dumps({"model": "x", "tools": [mu], "tool_choice": "auto", "foxfire_permissions": {"allow_tools": []}}).encode(), set(), "e")
+    j = json.loads(b); assert "tools" not in j and "tool_choice" not in j
+    b, m = cp.rewrite(json.dumps({"model": "x", "tools": [ro, mu]}).encode(), set(), "e")
+    assert len(json.loads(b)["tools"]) == 2
