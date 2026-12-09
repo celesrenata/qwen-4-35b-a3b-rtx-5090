@@ -261,6 +261,23 @@ engineUp07R0dCpuTests = mk {
         src = upstreamSrc07; patches = upBcfSeries; withTests = true; pname = "basalt-qwen4-up07-bcf-cpu-tests"; version = "0.7.0";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # OVERCLOCK (2026-12-09): upstream Basalt 0.7.2 (tag v0.7.2 -> c696074aa19b348df8efcdf2ce5da31f3a61293e) and fold candidates, CUDA 13.5 120-real. New outputs only.
+      ocSrc = rev: narHash: builtins.fetchTree { type = "github"; owner = "jesdga95"; repo = "basalt"; inherit rev narHash; };
+      ocU072Src = ocSrc "c696074aa19b348df8efcdf2ce5da31f3a61293e" "sha256-XL+FJri0ESYZNHGE+plkNxU4AdAB1q+jVQsAbRKDewY=";
+      ocMainMSrc = ocSrc "14e0a6c211ed46eb46baeb801628c47e099e3281" "sha256-lVkXRhV30Elg0yRr8FfvKsx2vJmAT+uNfQenV7b2S3I=";
+      ocFold2050Src = ocSrc "8375f9794db0a4ed12de799dce0843483444adcd" "sha256-cI9rkpGlUH/2MalqmpDdyPm9SAhdET+41oAkXZy05lE=";
+      ocPr2035Src = ocSrc "8ecf8a88d47f618d8cfcbb8fb79eba779e18deee" "sha256-rGiza1Ss16DCzNOAW438mopw4RWFfY5ZRFnwTL0+7WY=";
+      ocPr2022Src = ocSrc "5aaa6bf21aa90212bf44e9896f02735c4b41a677" "sha256-Aon75mifsAvLiGJ8IYQaDhPWEqdJIWGVieiADYpJTIE=";
+      ocPr2037Src = ocSrc "4134dc72be7daaece78a8fe86c483031640ec919" "sha256-3DJRHR1jnZLM7e5ZNgQduxXkqx3qdMFl5UHrYkpWGis=";
+      ocEngine = pname: src: patches: mkCandidate { inherit src patches pname; version = "0.7.2"; };
+      engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
+      engineOcC072 = ocEngine "basalt-qwen4-oc-c072" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)));
+      engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
+      engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
+      engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
+      engineOcPr2035 = ocEngine "basalt-qwen4-oc-pr2035" ocPr2035Src [ ];
+      engineOcPr2022 = ocEngine "basalt-qwen4-oc-pr2022" ocPr2022Src [ ];
+      engineOcPr2037 = ocEngine "basalt-qwen4-oc-pr2037" ocPr2037Src [ ];
       engineTests = mk { withTests = true; pname = "basalt-qwen4-tests"; };
       wrappers = pkgs.callPackage ./nix/wrappers.nix { basalt = engine; };
       # Pinned by the nixpkgs revision above; Hypothesis drives the FOXFIRE property tests.
@@ -324,6 +341,14 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-hawkeye2-gpu-tests = engineUp07Hawkeye2GpuTests;
         basalt-up07-hawkeye3 = engineUp07Hawkeye3;
         basalt-up07-hawkeye3-cpu-tests = engineUp07Hawkeye3CpuTests;
+        basalt-oc-u072 = engineOcU072;
+        basalt-oc-c072 = engineOcC072;
+        basalt-oc-main-m = engineOcMainM;
+        basalt-oc-fold2050 = engineOcFold;
+        basalt-oc-stack2098 = engineOcStack;
+        basalt-oc-pr2035 = engineOcPr2035;
+        basalt-oc-pr2022 = engineOcPr2022;
+        basalt-oc-pr2037 = engineOcPr2037;
         basalt-integrated = engineIntegrated;
         basalt-integrated-cpu-tests = engineIntegratedCpuTests;
         basalt-pi-unity = piEngine "basalt-qwen4-pi-unity" piUnity;
