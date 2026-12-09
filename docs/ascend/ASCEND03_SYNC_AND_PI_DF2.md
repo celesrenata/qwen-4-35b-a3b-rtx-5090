@@ -1,3 +1,5 @@
+> **Correction (OVERCLOCK OC-04, 2026-12-09):** the 5 percent idle bound below was read from a node-level trace of a DFlash 2 window. For native decode a graph-level capture shows about 200 us of idle a token at the graph boundary, nearly all graph-launch latency; see `docs/overclock/OC02_OC03_OC04_KERNELS_AND_IDLE.md`.
+
 # ASCEND-03: speculative sync, relay and graph overhead; PI-DF2 against INTEGRATED
 
 ## Conclusion
