@@ -272,6 +272,7 @@ engineUp07R0dCpuTests = mk {
       ocEngine = pname: src: patches: mkCandidate { inherit src patches pname; version = "0.7.2"; };
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
       engineOcC072 = ocEngine "basalt-qwen4-oc-c072" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)));
+      engineOcC072d = ocEngine "basalt-qwen4-oc-c072d" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)) ++ builtins.map (f: ./patches/overclock/c072d + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072d)));
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -348,6 +349,7 @@ engineUp07R0dCpuTests = mk {
         basalt-up07-hawkeye3-cpu-tests = engineUp07Hawkeye3CpuTests;
         basalt-oc-u072 = engineOcU072;
         basalt-oc-c072 = engineOcC072;
+        basalt-oc-c072d = engineOcC072d;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
         basalt-oc-stack2098 = engineOcStack;
