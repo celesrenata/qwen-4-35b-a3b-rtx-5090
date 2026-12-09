@@ -58,3 +58,18 @@ def test_stratified_sample_includes_outliers_and_is_seeded():
     pos = synth(); pos[5]["dnll"] = 4.0; pos[9]["flip"] = True; pos[9]["margin"] = 1.5
     s1, s2 = S.stratified_sample(pos, 20), S.stratified_sample(pos, 20)
     assert s1 == s2 and dict(s1)[5] == "outlier" and dict(s1)[9] == "outlier"
+
+def test_overall_verdict_rules():
+    P, V, F = {"verdict": "PASS"}, {"verdict": "PROVISIONAL"}, {"verdict": "FAIL"}
+    inv = {"critical": "PASS", "retrieval": "PASS", "isolation": "PASS", "rollback": "PASS"}
+    assert S.overall_verdict(P, P, P, P, inv) == "PASS"
+    assert S.overall_verdict(P, F, P, P, inv) == "FAIL"           # symmetric diagnostic may not fail
+    assert S.overall_verdict(P, V, P, V, inv) == "PROVISIONAL"    # low power never PASS
+    assert S.overall_verdict(P, P, P, P, dict(inv, rollback="FAIL")) == "FAIL"
+
+def test_cluster_equal_weight_disagreement_caps_pass():
+    pos = synth(n_clusters=60, per=100, dnll_shift=-0.001)
+    for p in pos:
+        if p["cluster"] == "d0": p["dnll"] += 0.5          # one long-tailed cluster
+    r = S.likelihood_report(pos)
+    assert r["verdict"] != "PASS" or not r["weighting_disagreement"]

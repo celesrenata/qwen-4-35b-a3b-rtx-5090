@@ -62,6 +62,8 @@ def likelihood_report(positions, categories=None):
     out["covered_mass"] = dict(mean=sum(ms) / len(ms), p5=ms[int(0.05 * (len(ms) - 1))], n_below_0_9=sum(m < 0.9 for m in ms))
     verdicts = [out[k]["verdict"] for k in ("mean_kld", "mean_dnll", "top1_disagreement")] + [v["verdict"] for v in out["kld_by_category"].values()]
     out["verdict"] = "FAIL" if "FAIL" in verdicts else "PROVISIONAL" if "PROVISIONAL" in verdicts else "PASS"
+    out["weighting_disagreement"] = [k for k in ("mean_kld", "mean_dnll", "top1_disagreement") if out[k]["verdict"] != out[k]["verdict_cluster_equal_weight"]]
+    if out["weighting_disagreement"] and out["verdict"] == "PASS": out["verdict"] = "PROVISIONAL"   # gate section 3: cluster-equal result differs -> capped
     return out
 def symmetric_report(r0_gen, kv_gen):
     """Secondary diagnostic. r0_gen / kv_gen: positions on R0-generated / R0M-KV-generated continuations (cluster = task id, dnll as above).
@@ -83,6 +85,11 @@ def paired_report(a, b, c, d, n_required, margin=MARGIN):
     else: v = "PROVISIONAL"
     return dict(n=n, n_required=n_required, a_both=a, b_ref_only=b, c_cand_only=c, d_neither=d, diff=diff, lower95_onesided=lo, upper95_onesided=hi, margin=margin,
                 discordance=(b + c) / n if n else None, mcnemar_exact_p=mcnemar_exact(b, c), verdict=v, short_of_power=n < n_required)
+def overall_verdict(likelihood, symmetric, tool, coding, invariants):
+    """Gate section 10. likelihood/symmetric/tool/coding: report dicts; invariants: {name: 'PASS'|'FAIL'|'PROVISIONAL'}."""
+    parts = [likelihood["verdict"], tool["verdict"], coding["verdict"]] + list(invariants.values())
+    if "FAIL" in parts or symmetric["verdict"] == "FAIL": return "FAIL"
+    return "PASS" if all(p == "PASS" for p in parts) else "PROVISIONAL"
 def stratified_sample(positions, per_category=200, seed=SEED):
     """Representative full-vocabulary subset: per category, stratified by reference-margin bucket, fixed seed. Plus every |dNLL| >= 3 or margin >= 1 flip."""
     rng = random.Random(seed); keep = {}
