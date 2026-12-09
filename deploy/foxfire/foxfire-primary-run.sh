@@ -5,5 +5,5 @@ export PATH=/run/current-system/sw/bin:$PATH LD_LIBRARY_PATH=/run/opengl-driver/
 . /var/lib/foxfire/primary.env
 mkdir -p "$HOME"
 [ "$(sha256sum "$ENGINE/bin/basalt" | cut -d' ' -f1)" = "$ENGINE_BIN_SHA256" ] || { echo "foxfire: engine hash differs from primary.env" >&2; exit 2; }
-[ -n "${EXTRA_ENV:-}" ] && export $EXTRA_ENV
+if [ -n "${EXTRA_ENV:-}" ]; then export $EXTRA_ENV; fi
 exec "$ENGINE/bin/basalt" serve "$PACK" --python "$SERVE_PY/bin/python3" --host 127.0.0.1 --port "$ENGINE_PORT" --alias "$ALIAS" $FLAGS
