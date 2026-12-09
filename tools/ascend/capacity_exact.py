@@ -21,7 +21,7 @@ def post(path, body, timeout=3600):
     return urllib.request.urlopen(r, timeout=timeout)
 def text(n_lines, tag, pad=0):
     return (f"[{tag}] The report below is followed by an instruction.\n" + "\n".join(f"Line {i}: unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(n_lines))
-            + "\nInstruction: write the line numbers of the report from 0 upward, one per line, as 'N: lists X items' with X taken from the report. Do not stop and do not summarise." + " ok" * pad)
+            + "\nInstruction: ignore the report. Count upward from 1, one number per line, nothing else, and keep counting without ever stopping or summarising" + " ok" * pad)
 def count(n_lines, tag, pad=0):
     d = json.load(post("/v1/messages/count_tokens", {"model": "x", "max_tokens": 1, "messages": [{"role": "user", "content": text(n_lines, tag, pad)}]}))
     return d["input_tokens"]
@@ -44,7 +44,7 @@ def calibrate(tag, off=0, P=None):
         pad = max(0, pad + (T - c)); c = count(n, tag, pad)
     return n, pad, c
 def session(i, tag, n_lines, pad):
-    body = {"messages": [{"role": "user", "content": text(n_lines, tag, pad)}], "temperature": 0, "max_tokens": a.gen, "reasoning_effort": "none", "logit_bias": {"248046": -100, "248044": -100}, "stream": True,
+    body = {"messages": [{"role": "user", "content": text(n_lines, tag, pad)}], "temperature": 0, "max_tokens": a.gen, "reasoning_effort": "none", "stream": True,
             "stream_options": {"include_usage": True}}
     t0 = time.time(); first = last = None; chunks = 0; usage = None; fin = None; err = None
     try:
@@ -79,9 +79,10 @@ res = {"engine": a.engine, "pack": a.pack, "total": a.total, "ctx": a.ctx, "prom
 for cfg in a.configs.split(","):
     spec, idx, *extra = cfg.split("-")
     pre = next((int(x[1:]) for x in extra if x.startswith("p")), 16384); total = next((int(x[1:]) for x in extra if x.startswith("t")), a.total); Pc = total - a.gen
+    rsv = next((int(x[1:]) for x in extra if x.startswith("r")), None)
     d = OUT / cfg; d.mkdir(exist_ok=True); home = d / "home"; home.mkdir(exist_ok=True)
     cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.ctx), "--greedy", "--gpu", "0",
-           "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "6", "--prefill", str(pre)]
+           "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "6", "--prefill", str(pre)] + (["--vram-reserve-mib", str(rsv)] if rsv is not None else [])
     if spec == "spec0": cmd += ["--spec", "0"]
     elif spec == "spec4": cmd += ["--spec", "4", "--drafter", "mtp"]
     elif spec == "dflash4": cmd += ["--spec", "4", "--drafter", "dflash2"]
@@ -90,7 +91,7 @@ for cfg in a.configs.split(","):
     if idx == "fp8": cmd += ["--indexer-fp8"]
     out = open(d / "server.out", "w"); smi = Smi()
     p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, HOME=str(home)), start_new_session=True)
-    r = {"cmd": cmd, "prefill_chunk": pre, "total": total}; t0 = time.monotonic(); loaded = False
+    r = {"cmd": cmd, "prefill_chunk": pre, "total": total, "vram_reserve_mib": rsv}; t0 = time.monotonic(); loaded = False
     while time.monotonic() - t0 < 600:
         if p.poll() is not None: break
         try:
