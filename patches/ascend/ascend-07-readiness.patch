@@ -1,0 +1,51 @@
+diff --git a/serve/handler.py b/serve/handler.py
+index eeb4e633a..ba1637224 100644
+--- a/serve/handler.py
++++ b/serve/handler.py
+@@ -555,13 +555,21 @@ def make_handler(target: Service | Router):
+                 self.send_header("Content-Length", str(len(body)))
+                 self.end_headers()
+                 self.wfile.write(body)
+-            elif path in ("/health", "/api/health"):
++            elif path in ("/health", "/api/health", "/ready", "/api/ready"):
++                # /health: process liveness (200 while the server is up, as before). /ready, or /health with
++                # BASALT_HEALTH_STRICT=1: model readiness (503 + Retry-After until the weights are loaded and no load is running).
++                strict = path in ("/ready", "/api/ready") or os.environ.get("BASALT_HEALTH_STRICT") == "1"
+                 if router.registering and not router.services:
+                     return self._json(503, {"status": "starting", "service": "basalt", "api_key": bool(shared.api_key),
+                                             "startup": router.registry.status()}, {"Retry-After": str(RETRY_AFTER_S)})
+                 shown = router.shown()
+                 load = shown.load_progress()
+-                self._json(200, {"status": "ok", "max_context": shown.engine.max_context, "model": shown.model,
++                ready = bool(shown.loaded() and not shown.loading)
++                if strict and not ready:
++                    return self._json(503, {"status": "loading", "ready": False, "loaded": shown.loaded(), "loading": shown.loading,
++                                            "service": "basalt", "percent": load.get("percent") if load else None},
++                                      {"Retry-After": str(RETRY_AFTER_S)})
++                self._json(200, {"status": "ok", "ready": ready, "max_context": shown.engine.max_context, "model": shown.model,
+                                  "images": shown.vision is not None, "api_key": bool(shared.api_key),
+                                  "loaded": shown.loaded(), "loading": shown.loading, "service": "basalt",
+                                  "percent": load.get("percent") if load else None, "swap": router.swap_status()})
+diff --git a/serve/tests/test_loading.py b/serve/tests/test_loading.py
+index 6102aeed3..99a0a0861 100644
+--- a/serve/tests/test_loading.py
++++ b/serve/tests/test_loading.py
+@@ -111,6 +111,10 @@ class Loading(unittest.TestCase):
+         else:
+             self.assertNotIn("percent", live["load"])
+         self.assertTrue(self.get("/health")["loading"])
++        self.assertFalse(self.get("/health")["ready"])
++        with self.assertRaises(urllib.error.HTTPError) as cm:      # model readiness: 503 while loading; /health stays 200 (liveness)
++            self.get("/ready")
++        self.assertEqual(cm.exception.code, 503)
+         self.assertEqual(self.get("/v1/models")["data"][0]["status"]["value"], "loading")
+ 
+     def finish(self, t, out):
+@@ -121,6 +125,7 @@ class Loading(unittest.TestCase):
+         self.assertIn(body["choices"][0]["finish_reason"], ("stop", "length"))
+         self.assertEqual(self.get("/metrics")["live"]["state"], "idle")
+         self.assertIsNone(self.get("/metrics")["live"]["load"])
++        self.assertTrue(self.get("/ready")["ready"])
+ 
+     def test_start_up_load_serves_the_page_and_holds_requests_until_loaded(self):
+         ready = threading.Event()
