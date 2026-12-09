@@ -1,0 +1,164 @@
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_select.hpp b/include/basalt/models/qwen4exp/kernels/qsa_select.hpp
+index 9d7fb6b77..4bb039390 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_select.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa_select.hpp
+@@ -116,6 +116,18 @@ inline constexpr int64_t kQsaWatchPrefillSlot = 31;
+ /// rows go out once, at the first decode flush.  No-op when the watch is off.
+ void qsa_watch_flush(int rows, const char* tag);
+ 
++/// ---- THE INDEXER CAPTURE (BASALT_QSA_CAPTURE=<dir>): an env-gated diagnostic that writes what the indexer scorer reads, for
++/// offline study of other key and query formats (NIGHTWATCH NW-04).  The prompt path calls `qsa_idx_capture` after each chunk's
++/// selection; when the chunk reaches a milestone of `BASALT_QSA_CAPTURE_AT` (cells, default 16384,65536,262144; each milestone once
++/// per layer) it writes one file `<dir>/idxcap-L<layer>-N<n_kv>.bin` with the pooled FP32 keys of the completed blocks and the spare
++/// row, the dead key, `BASALT_QSA_CAPTURE_ROWS` (default 8, at most 64) evenly spaced query rows of the chunk as the scorer reads them
++/// (after norm and rotary), their step counts, and the scores and ids the engine produced for the chunk's last row.  Nothing is
++/// written to the device and no kernel launches; it synchronizes the stream and copies (the prompt path is never graph-captured).
++/// Off when the variable is unset, and with `--indexer-fp8` (the FP32 keys do not exist then).  Format: tools/nightwatch/nw04_capture_to_npz.py.
++bool qsa_capture_on();
++void qsa_idx_capture(int64_t layer, const float* pooled, int64_t pooled_stride, bool pooled_is_fp8, const float* dead,
++                     const float* q_rows, const int32_t* steps_host, int64_t T, const float* scores_last,
++                     const int32_t* ids_last, int64_t cap, int64_t idx_dim, int64_t idx_heads, void* stream);
+ /// ids [nq, cap] (cells, ascending); `cap` >= the largest selection width.
+ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+                     const QsaShapes& s, int32_t* ids, void* stream,
+diff --git a/src/models/qwen4exp/kernels/qsa_select.cu b/src/models/qwen4exp/kernels/qsa_select.cu
+index 3a6d195d2..049cfb44d 100644
+--- a/src/models/qwen4exp/kernels/qsa_select.cu
++++ b/src/models/qwen4exp/kernels/qsa_select.cu
+@@ -10,7 +10,12 @@
+ 
+ #include <cuda_runtime.h>
+ 
++#include <algorithm>
+ #include <atomic>
++#include <filesystem>
++#include <map>
++#include <string>
++#include <vector>
+ #include <cfloat>
+ #include <cstdio>
+ #include <cstdlib>
+@@ -1644,6 +1649,107 @@ void qsa_watch_flush(int rows, const char* tag) {
+ }
+ 
+ 
++// ==== The indexer capture (BASALT_QSA_CAPTURE): see qsa_select.hpp.  Host side only: it reads what the scorer read. ====
++namespace {
++struct CaptureState {
++    bool tried = false, on = false;
++    std::string dir;
++    std::vector<int64_t> at;
++    int rows = 8;
++    std::map<int64_t, size_t> next;   // layer -> index of the next milestone
++};
++CaptureState& capture_state() {
++    static CaptureState c;
++    return c;
++}
++}  // namespace
++bool qsa_capture_on() {
++    CaptureState& c = capture_state();
++    if (c.tried) return c.on;
++    c.tried = true;
++    const char* d = std::getenv("BASALT_QSA_CAPTURE");
++    if (d == nullptr || d[0] == 0) return false;
++    c.dir = d;
++    std::string at = std::getenv("BASALT_QSA_CAPTURE_AT") != nullptr ? std::getenv("BASALT_QSA_CAPTURE_AT") : "16384,65536,262144";
++    for (size_t p = 0; p < at.size();) {
++        const size_t q = at.find(',', p);
++        const long long v = std::atoll(at.substr(p, q == std::string::npos ? std::string::npos : q - p).c_str());
++        if (v > 0) c.at.push_back(v);
++        if (q == std::string::npos) break;
++        p = q + 1;
++    }
++    std::sort(c.at.begin(), c.at.end());
++    if (const char* r = std::getenv("BASALT_QSA_CAPTURE_ROWS")) c.rows = std::max(1, std::min(64, std::atoi(r)));
++    std::error_code ec;
++    std::filesystem::create_directories(c.dir, ec);
++    if (ec || c.at.empty()) {
++        basalt::log::error("basalt qsa capture", "cannot use %s (%s)", c.dir.c_str(), ec ? ec.message().c_str() : "no milestones");
++        return false;
++    }
++    c.on = true;
++    basalt::log::info("basalt qsa capture", "writing %s, %zu milestones from %lld cells, %d query rows each", c.dir.c_str(), c.at.size(),
++                      (long long) c.at.front(), c.rows);
++    return true;
++}
++void qsa_idx_capture(int64_t layer, const float* pooled, int64_t pooled_stride, bool pooled_is_fp8, const float* dead,
++                     const float* q_rows, const int32_t* steps_host, int64_t T, const float* scores_last,
++                     const int32_t* ids_last, int64_t cap, int64_t idx_dim, int64_t idx_heads, void* stream) {
++    if (!qsa_capture_on() || T <= 0 || pooled == nullptr || steps_host == nullptr) return;
++    CaptureState& c = capture_state();
++    if (pooled_is_fp8) {
++        static bool said = false;
++        if (!said) { said = true; basalt::log::error("basalt qsa capture", "the pooled keys are FP8 (--indexer-fp8): nothing captured"); }
++        return;
++    }
++    size_t& k = c.next[layer];
++    const int32_t* last = steps_host + (size_t) (T - 1) * kStepCount;
++    const int64_t n_kv = last[kStepNKv], n_bid = last[kStepNBid];
++    if (k >= c.at.size() || n_kv < c.at[k]) return;
++    while (k < c.at.size() && n_kv >= c.at[k]) ++k;   // a chunk that jumps two milestones is captured once, at its own length
++    const int64_t krows = n_bid + 1;                   // the completed blocks and the spare row
++    std::vector<float> keys((size_t) krows * (size_t) idx_dim), dd((size_t) idx_dim);
++    std::vector<float> sc((size_t) krows);
++    std::vector<int32_t> ids((size_t) cap);
++    cudaStream_t cs = (cudaStream_t) stream;
++    bool ok = cudaStreamSynchronize(cs) == cudaSuccess &&
++              cudaMemcpy2D(keys.data(), (size_t) idx_dim * 4, pooled, (size_t) pooled_stride * 4, (size_t) idx_dim * 4, (size_t) krows,
++                           cudaMemcpyDeviceToHost) == cudaSuccess &&
++              cudaMemcpy(dd.data(), dead, (size_t) idx_dim * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
++              cudaMemcpy(sc.data(), scores_last, (size_t) krows * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
++              cudaMemcpy(ids.data(), ids_last, (size_t) cap * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
++    const int64_t qw = idx_heads * idx_dim;
++    const int64_t nq = std::min<int64_t>(c.rows, T);
++    std::vector<int64_t> rows;
++    for (int64_t j = 0; j < nq; ++j) rows.push_back(nq == 1 ? T - 1 : ((T - 1) * (j + 1)) / nq);   // evenly spaced, the last row last
++    rows.back() = T - 1;
++    std::vector<float> qh((size_t) qw);
++    char name[512];
++    std::snprintf(name, sizeof name, "%s/idxcap-L%lld-N%lld.bin", c.dir.c_str(), (long long) layer, (long long) n_kv);
++    FILE* f = ok ? std::fopen(name, "wb") : nullptr;
++    if (f == nullptr) {
++        basalt::log::error("basalt qsa capture", "layer %lld at %lld cells: %s", (long long) layer, (long long) n_kv,
++                           ok ? "cannot open the file" : cudaGetErrorString(cudaGetLastError()));
++        return;
++    }
++    const int32_t head[12] = {(int32_t) layer, (int32_t) n_kv, last[kStepPos], (int32_t) n_bid, (int32_t) krows, (int32_t) idx_dim,
++                              (int32_t) idx_heads, (int32_t) rows.size(), (int32_t) cap, last[kStepWidth], (int32_t) pooled_stride, 0};
++    std::fwrite("NWIDXC01", 1, 8, f);
++    std::fwrite(head, sizeof head, 1, f);
++    std::fwrite(keys.data(), 4, keys.size(), f);
++    std::fwrite(dd.data(), 4, dd.size(), f);
++    for (int64_t t : rows) {
++        const int32_t* st = steps_host + (size_t) t * kStepCount;
++        const int32_t qh2[3] = {st[kStepPos], st[kStepNBid], (int32_t) t};
++        ok = ok && cudaMemcpy(qh.data(), q_rows + (size_t) t * (size_t) qw, (size_t) qw * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
++        std::fwrite(qh2, sizeof qh2, 1, f);
++        std::fwrite(qh.data(), 4, qh.size(), f);
++    }
++    std::fwrite(sc.data(), 4, sc.size(), f);
++    std::fwrite(ids.data(), 4, ids.size(), f);
++    std::fclose(f);
++    basalt::log::info("basalt qsa capture", "layer %lld: %s (%lld blocks, %zu queries)%s", (long long) layer, name, (long long) n_bid, rows.size(),
++                      ok ? "" : " WITH A FAILED QUERY COPY");
++}
+ // ==== Two-pass block scores (the bound and the cut-off rule: qsa_two_pass.hpp) ====
+ // qsa_block_scores_tc scores every block in 3xTF32.  Here every block is scored once in single-pass TF32 (S1), a
+ // per-block bound eps encloses the 3xTF32 score S3 in [S1 - eps, S1 + eps], and only the blocks whose interval
+diff --git a/src/models/qwen4exp/prefill/qsa.cpp b/src/models/qwen4exp/prefill/qsa.cpp
+index e9418c687..982ea3968 100644
+--- a/src/models/qwen4exp/prefill/qsa.cpp
++++ b/src/models/qwen4exp/prefill/qsa.cpp
+@@ -208,6 +208,11 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
+                                              m.sel_scores + (nb - 1) * sel_stride,
+                                              m.steps_dev + (t0 + nb - 1) * basalt::kernels::kStepCount,
+                                              m.sel_ids + (t0 + nb - 1) * m.cap, 1, sel_stride, m.cap, m.cs);
++        // NIGHTWATCH NW-04: the indexer capture (qsa_select.hpp; env-gated, host side, writes files at context milestones)
++        if ((t0 + nb >= T) && basalt::kernels::qsa_capture_on())
++            basalt::kernels::qsa_idx_capture(v.layer(), st.idx_pooled, st.idx_pooled_stride, st.idx_pooled_fp8 != nullptr, st.idx_dead,
++                                             m.q_idx, m.steps_host.data(), T, m.sel_scores + (nb - 1) * sel_stride,
++                                             m.sel_ids + (t0 + nb - 1) * m.cap, m.cap, IDXD, IDXQ / IDXD, m.cs);
+         if (tp_call && tp_check) {
+             // this stage's own buffers, on its own card (a layer split runs one Prefill per card), freed with m.owned
+             if (m.tp_ref_sc == nullptr) {

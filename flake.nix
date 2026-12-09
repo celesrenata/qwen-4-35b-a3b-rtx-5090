@@ -221,6 +221,8 @@ engineUp07R0dCpuTests = mk {
       piI8Head = [ ./patches/postint/PI-I8HEAD/0073-qwen4exp-mtp-i8-head-screen-pr1961-736b1f97.patch ];
       # NIGHTWATCH NW-03: --exp nw03_init=N hook (default 0 = off, bit-identical behaviour); an experiment switch for one binary, ABBA over process starts.
       piNw03 = [ ./patches/postint/NW03/0074-qwen4exp-nw03-init-effect-exp.patch ];
+      # NIGHTWATCH NW-04: BASALT_QSA_CAPTURE=<dir> indexer capture (env-gated, host side, prompt path only); off when the variable is unset.
+      piNw04 = [ ./patches/postint/NW04/0075-qwen4exp-nw04-indexer-capture.patch ];
       # CONVERGENCE: the HAWKEYE2 source, test programs only. The cpu-tests output above installs only `qwen4exp_*` and platform_cpu_test, so conversation_snapshot_test and qsa_scores_parity (GPU-labelled, the pooled-ownership
       # and scoring-parity tests of patch 0040) were compiled but not kept. Same source and patches as HAWKEYE2: this is a test-binary derivation, not an engine candidate (its bin/basalt is not used). Never run by the build.
       engineUp07Hawkeye2GpuTests = (mk { src = upstreamSrc07; patches = upHawkeye2Series; withTests = true; pname = "basalt-qwen4-up07-hawkeye2-gpu-tests"; version = "0.7.0"; jobs = fastJobs; }).overrideAttrs (old: {
@@ -329,6 +331,7 @@ engineUp07R0dCpuTests = mk {
         basalt-pi-df2-batched = piEngine "basalt-qwen4-pi-df2-batched" piDf2Batched;
         basalt-pi-i8head = piEngine "basalt-qwen4-pi-i8head" piI8Head;
         basalt-pi-nw03 = piEngine "basalt-qwen4-pi-nw03" piNw03;
+        basalt-pi-nw04 = piEngine "basalt-qwen4-pi-nw04" piNw04;
         basalt-pi-unity-cpu-tests = piTests "basalt-qwen4-pi-unity-cpu-tests" piUnity "qwen4exp_dense_i8_test";
         basalt-pi-df2-solo-cpu-tests = piTests "basalt-qwen4-pi-df2-solo-cpu-tests" piDf2Solo "qwen4exp_dflash2_checks_test|qwen4exp_dflash2_report_test";
         basalt-pi-df2-batched-cpu-tests = piTests "basalt-qwen4-pi-df2-batched-cpu-tests" piDf2Batched "qwen4exp_dflash2_checks_test|qwen4exp_dflash2_report_test";
