@@ -1,4 +1,5 @@
 # FIRST LIGHT execution gate
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 
 Continues from `935432f`. No GPU work, no service stop, no push. Engine `2a4a5a79...`, pack `6dd4272a...` and the runtime closure are unchanged. FL-01's plan changed on purpose, `e0d0cb42...` to `40a734fc09ac17b308fcf41745b1f9be63cd700ce7dbc76c7a35a8ace35f87b2`. The plan diff contains only `executor.py`, `experiments.py`, `ledger.py`, the spec, and the two declared bookkeeping paths. Engine, pack, Python, profile, prompts and closure manifest are identical. The new plan was frozen twice at the exact host paths (builder, private mount namespace) with identical bytes, and the root step re-freezes on esnixi and refuses on any difference.
 

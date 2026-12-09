@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SUPERSEDED OPERATIONS (2026-12-09): this script implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.
 # foxfire-restoration-verify: INDEPENDENT post-window production verifier (Operation FOXFIRE, Campaign G; arming lifecycle v2). Runs ON the host. Read-only: it restores nothing, stops
 # nothing and edits no unit, drop-in, driver, routing or permission. Its only writes are its own snapshot, arm record, observation log and verdict files.
 #

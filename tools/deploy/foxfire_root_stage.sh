@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SUPERSEDED OPERATIONS (2026-12-09): this script implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.
 # FOXFIRE Part A, the root-only steps on esnixi. The owner runs it once, from a root-owned copy extracted from the verified
 # repository archive (docs/FL01_OWNER_AUTHORIZATION_REQUEST.md, Part A):
 #     bash /root/foxfire/foxfire_root_stage.sh /root/foxfire/foxfire-repo.tar <archive sha256> <expected plan_sha256>

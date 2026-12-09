@@ -1,4 +1,5 @@
 # FIRST LIGHT readiness (FL-01): nothing here is authorized or executed
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 Continues from `019a9d3`. No GPU was used. `esnixi`, Inkling and OmniRoute were not touched; no remote host was contacted, nothing was built, pushed or published. Labels: **[S]** read from the pinned engine source, **[V]** verified here on this machine, **[D]** derived, **[U]** unverified until a GPU run.
 
 ## 1. Defects found in the frozen FL-01 plan, and their fixes

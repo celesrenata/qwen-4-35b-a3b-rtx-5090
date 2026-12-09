@@ -1,4 +1,5 @@
 # Deployment and rollback
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 
 Status: **prepared, tested offline, not installed on `esnixi`, never run against production.** Nothing in this document has been executed on the host. Tags: **[V]** verified, **[M]** measured, **[C]** calculated, **[H]** hypothesis, **[U]** unknown.
 

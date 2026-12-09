@@ -1,0 +1,34 @@
+diff --git a/tools/convert/convert.py b/tools/convert/convert.py
+index 1d3cee36a..8e0f5795a 100644
+--- a/tools/convert/convert.py
++++ b/tools/convert/convert.py
+@@ -540,11 +540,28 @@ def splice_mtp(a) -> None:
+     if {n: {**e, "codes": hc_at + e["codes"], "scales": hc_at + e["scales"]} for n, e in hc.entries.items()} != draft_fp8:
+         die(f"{src}: hc_fp8 does not end with the draft layer's matrices at {a.checkpoint}'s shapes")
+     sources = {r["path"]: r for r in meta.get("sources") or []}
++    foreign = []
+     for path in sorted({ck.t[n][0] for n in ck.t if n.startswith("mtp.")}):
+         if path.name not in sources:
+-            die(f"{src}: meta.sources has no {path.name}; the pack comes from a checkpoint with other shards")
++            # NIGHTWATCH NW-01 local change: the pack's target weights come from another checkpoint's shards (RadixArk
++            # NVFP4). The original records stay as they are; the drafter's source shards are appended and marked as
++            # covering the draft layer only.
++            import os
++            meta.setdefault("sources", []).append({**source_record(path), "role": "mtp-drafter-only",
++                "scope": "mtp.* tensors; no target weight was read from this shard",
++                "checkpoint_repo": os.environ.get("NW_MTP_REPO", ""), "checkpoint_revision": os.environ.get("NW_MTP_REV", "")})
++            foreign.append(path.name)
++            continue
+         sources[path.name].update(source_record(path))
+     rec["source_sha256"] = mtp.source_sha256()
++    if foreign:
++        import os
++        rec["source_sha256_scope"] = ("SHA-256 of the JSON {tensor name: SHA-256 of the tensor bytes} over the checkpoint's mtp.* "
++                                      "tensors only; it says nothing about the target weights")
++        rec["source_checkpoint"] = {"repo": os.environ.get("NW_MTP_REPO", ""), "revision": os.environ.get("NW_MTP_REV", ""),
++                                    "shards": foreign, "revision_supplied_by": "operator environment, not read from the checkpoint"}
++        rec["target_weights_origin"] = ("unchanged from the base pack " + os.environ.get("NW_BASE_PACK_SHA256", "") +
++                                        "; only mtp/dense, mtp/experts and the mtp.* matrices of hc_fp8 were rewritten")
+     partial, w = S.stage_pack(out)
+     job = Job(w)
+     ok = False

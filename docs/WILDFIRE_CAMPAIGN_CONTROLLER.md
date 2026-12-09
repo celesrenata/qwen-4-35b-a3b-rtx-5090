@@ -1,4 +1,5 @@
 # WILDFIRE campaign controller
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 `tools/deploy/qwen4-campaign.sh` over the unchanged `tools/deploy/qwen4-window.sh`, and `tools/wildfire/campaign.py` (tests: `tests/wildfire/test_campaign_rehearsal.py`, `tests/deploy/test_campaign.sh`).
 FIRST LIGHT's `executor.py`, `ledger.py`, `qwen4-window.sh` and `serve_probe_v2.py` are not edited (their hashes are part of FIRST LIGHT's plan hashes).
 

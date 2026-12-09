@@ -1,4 +1,5 @@
 # Campaign Q v2: owner request (nothing is authorized, nothing has run)
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 Campaign Q v2 is staged and host-frozen on esnixi. It replaces the plans that failed in `cq-w1-r1` on generator defects (`docs/OVERDRIVE_CAMPAIGN_Q_W1_RESULTS.md`). Production (`inkling2-rtx.service`, MainPID 8324) was not touched, and no GPU process, authorization or window exists for v2. The old q-03/q-04 authorizations (`aa1a64b5`, `d70391e4`) bind the v1 hashes and match no v2 plan; do not use them.
 ## Decision asked
 Authorize four single-use plans in two maintenance windows. Each window has an absolute outage ceiling of 2,700 s, and the unchanged controller reserves 210 s for restoration.

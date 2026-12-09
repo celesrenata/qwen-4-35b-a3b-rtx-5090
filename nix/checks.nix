@@ -1,4 +1,4 @@
-# Evaluates a NixOS configuration with the experimental module and asserts its safety properties. Pure evaluation, no build.
+# Evaluates a NixOS configuration with the experimental module and asserts its remaining properties (loopback, port, no restart loop, and the absence of the removed production-protection hooks). Pure evaluation, no build.
 { self, nixpkgs, pkgs, system, foxfirePython }:
 let
   sys = nixpkgs.lib.nixosSystem {
@@ -23,8 +23,7 @@ let
     { ok = !(u ? conflicts) || u.conflicts == [ ]; msg = "unit must not declare Conflicts"; }
     { ok = !(u ? partOf) || u.partOf == [ ]; msg = "unit must not be PartOf the production unit"; }
     { ok = sc.Restart == "no"; msg = "experiment must not restart on failure"; }
-    { ok = builtins.match ".*restore-prod.*" sc.ExecStopPost != null; msg = "ExecStopPost must restore production"; }
-    { ok = sc.RuntimeMaxSec <= 14400; msg = "RuntimeMaxSec must bound the experiment"; }
+    { ok = !(sc ? ExecStartPre) && !(sc ? ExecStopPost) && !(sc ? RuntimeMaxSec); msg = "policy 2026-12-09: no production guard, no restore hook, no runtime cap"; }
     { ok = builtins.match ".*--port 18082.*" sc.ExecStart != null; msg = "must listen on 18082"; }
     { ok = builtins.match ".*18081.*" sc.ExecStart == null; msg = "must never mention the production port"; }
     { ok = builtins.match ".*--host 127.0.0.1.*" sc.ExecStart != null; msg = "must bind loopback"; }

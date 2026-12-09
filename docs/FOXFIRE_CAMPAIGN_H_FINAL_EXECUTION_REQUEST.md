@@ -1,4 +1,5 @@
 # Foxfire Campaign H: final execution request
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 **Status: NOT AUTHORIZED.**
 > Superseded by the targeted re-freeze: see `docs/FOXFIRE_CAMPAIGN_H_REVISED_EXECUTION_REQUEST.md`. This text describes the first freeze (host manifest `149abbd6...`, kept in `results/wildfire/campaign-h/host-superseded-149abbd6/`).
 

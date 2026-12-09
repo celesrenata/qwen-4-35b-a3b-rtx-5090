@@ -162,12 +162,6 @@
         nsight-systems = cuda.nsight_systems;
         nsight-compute = cuda.nsight_compute;
         nsight-closure = pkgs.symlinkJoin { name = "nsight-closure"; paths = [ cuda.nsight_systems cuda.nsight_compute ]; };
-        # A transient unit (the deadman timer, the watcher, ExecStopPost) has a minimal PATH: pin what the script calls so the
-        # restore and its verification never depend on the caller's environment. nvidia-smi comes from the host's driver.
-        window = pkgs.writeShellScriptBin "qwen4-window" ''
-          export PATH=${lib.makeBinPath (with pkgs; [ coreutils util-linux curl iproute2 gnugrep gawk gnused systemd ])}:/run/current-system/sw/bin''${PATH:+:$PATH}
-          ${builtins.readFile ./tools/deploy/qwen4-window.sh}
-        '';
       };
       nixosModules = rec {
         default = import ./nix/module.nix { inherit self; };

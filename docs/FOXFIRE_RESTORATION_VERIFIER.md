@@ -1,4 +1,5 @@
 # FOXFIRE restoration verifier (arming lifecycle v2)
+> **SUPERSEDED OPERATIONS (2026-12-09): this document implements production protection (windows, deadman, restoration, authorization or manual markers) that the owner removed on 2026-12-09. It is kept as historical evidence of how earlier results were produced. Do not treat it as a requirement and do not reuse it; see docs/OPERATING_POLICY.md and docs/SUPERSEDED_OPERATIONS.md.**
 Helper: `tools/deploy/foxfire-restoration-verify.sh`, evidence gate and verdict module `tools/wildfire/window_evidence.py`. Tests: `tests/wildfire/test_restoration_verify.py` (evidence and checks), `tests/wildfire/test_restoration_lifecycle.py` (arming, observations, verdict), `tests/wildfire/test_verifier_gate.py` and `tests/deploy/test_campaign.sh` (window gate). Fakes only. The helper passes `preflight.check_restoration_helper`.
 ## Why this exists
 Campaign G's verifier was started after the window, so it refused (exit 3). Starting it was an operator step that nothing enforced. Version 2 makes the start a state the window checks: the window refuses to begin unless the verifier has armed.
