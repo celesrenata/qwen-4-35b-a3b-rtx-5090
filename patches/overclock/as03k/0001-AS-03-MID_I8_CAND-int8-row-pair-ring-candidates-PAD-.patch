@@ -1,0 +1,165 @@
+From fec03247e3cff1dddbf0015bfd6a64e4d47d64fe Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 20:14:33 -0800
+Subject: [PATCH] AS-03: MID_I8_CAND int8-row pair ring candidates PAD/HALF/PFO
+ (default 0 = unchanged) (FOXFIRE AS-03)
+
+---
+ .../qwen4exp/kernels/attn_chain_kernel.cuh    | 13 ++++
+ src/models/qwen4exp/kernels/mid_chain.cu      | 63 ++++++++++++++++---
+ 2 files changed, 67 insertions(+), 9 deletions(-)
+
+diff --git a/src/models/qwen4exp/kernels/attn_chain_kernel.cuh b/src/models/qwen4exp/kernels/attn_chain_kernel.cuh
+index 43c028d9..05e2ff2e 100644
+--- a/src/models/qwen4exp/kernels/attn_chain_kernel.cuh
++++ b/src/models/qwen4exp/kernels/attn_chain_kernel.cuh
+@@ -20,6 +20,11 @@ static_assert(XT <= 2 * RXT, "the recurrence stages at most two halves");
+ // kNativeI8Row (sb_bytes: a 256-value super-block's bytes; Q8_0 is eight 34-byte blocks, the int8-row form 256 codes)
+ constexpr int R_HV = MID_HV, R_HK = 16;
+ constexpr int P_NIN = MID_N, P_NQ = 2 * R_HK * S + R_HV * S, P_NZ = R_HV * S, P_NTQ = P_NQ / 16, P_NT = P_NTQ + P_NZ / 16;
++// MID_I8_CAND (AS-03, int8-row pair ring only; 0 = the unchanged ring): 1 PAD the tile as 16 row copies at an odd 16-byte-unit
++// stride (no 8-way smem bank conflict), 2 HALF (with PAD) the tile as two column halves with a mbarrier each, 4 PFO L2 prefetches
++#ifndef MID_I8_CAND
++#define MID_I8_CAND 0
++#endif
+ constexpr int P_SLOTS = 4, OFF_PRED = 87040;   // the ring: up to 4 slots of the layer's larger tile below OFF_PRED
+ // ---- rec
+ constexpr int R_C = 2 * R_HK * S + R_HV * S, R_ZV = R_HV * S, R_CTA0 = 170 - R_HV;   // [0, 64 KB): the head's state tile
+@@ -39,12 +44,20 @@ struct Geo {
+     int ns, slotb;      // pair ring: slots, slot bytes
+     int orb, ors, ored, ox;   // out: row bytes in smem, row stride, red offset, staged x offset
+     int orow;           // out: a row's bytes in the weights (orb, or more when the row's tail is read from L2)
++    int pst, hlf;       // MID_I8_CAND: the pair ring's row stride (0: tiles contiguous), column halves (2 mbarriers a slot)
+ };
+ __host__ __device__ constexpr Geo make_geo(int tq, int tz, int to, int rc) {
+     Geo g{};
+     g.tq = tq; g.tz = tz; g.to = to;
+     g.tbq = 16 * (P_NIN / 256) * sb_bytes(tq); g.tbz = 16 * (P_NIN / 256) * sb_bytes(tz);
+     g.slotb = g.tbq > g.tbz ? g.tbq : g.tbz;
++    if constexpr ((MID_I8_CAND & 3) != 0) {
++        if (tq == kNativeI8Row && tz == kNativeI8Row) {
++            g.hlf = (MID_I8_CAND & 2) ? 1 : 0;
++            g.pst = (P_NIN / (g.hlf ? 2 : 1)) + 16;   // 2048 B rows (1024 B halves) + 16: an odd number of 16-byte units
++            g.slotb = 16 * g.pst * (g.hlf ? 2 : 1);
++        }
++    }
+     g.ns = OFF_PRED / g.slotb < P_SLOTS ? OFF_PRED / g.slotb : P_SLOTS;
+     // the two tile groups take alternate tiles: an odd ring would give a slot its consecutive tiles from different groups,
+     // and one group's mbarrier wait for the slot's second use would pass before the first use's data arrived
+diff --git a/src/models/qwen4exp/kernels/mid_chain.cu b/src/models/qwen4exp/kernels/mid_chain.cu
+index 2954f842..7bc4fca7 100644
+--- a/src/models/qwen4exp/kernels/mid_chain.cu
++++ b/src/models/qwen4exp/kernels/mid_chain.cu
+@@ -82,15 +82,32 @@ __device__ __forceinline__ void m_tile(const MP& p, const MPerm& L, int tile, co
+     if (tile < P_NTQ) { src = L.lwq + (size_t) tile * L.geo.tbq; bytes = L.geo.tbq; type = L.geo.tq; y = p.qkv; n_out = P_NQ; row0 = tile * 16; }
+     else { const int t = tile - P_NTQ; src = L.lwz + (size_t) t * L.geo.tbz; bytes = L.geo.tbz; type = L.geo.tz; y = p.z; n_out = P_NZ; row0 = t * 16; }
+ }
+-// tile k of this CTA (k < ns: issued at the start) into slot k % ns
+-__device__ __forceinline__ void m_fill(const MP& p, MPerm& P, const PSplit& ps, int k, char* sm) {
++// tile k of this CTA (k < ns: issued at the start) into slot k % ns. MID_I8_CAND: h < 0 the whole tile, else column half h
++__device__ __forceinline__ void m_fill(const MP& p, MPerm& P, const PSplit& ps, int k, char* sm, int h = -1) {
+     const uint8_t* s; int by, ty, no, r0; float* y;
+     m_tile(p, P, ps.tile(k), s, by, ty, y, no, r0);
+     const int sl = k % P.geo.ns;
++    if constexpr ((MID_I8_CAND & 3) != 0) {
++        if (P.geo.pst != 0) {
++            const int nh = P.geo.hlf ? 2 : 1, rb = by / 16, piece = rb / nh;
++            for (int q = h < 0 ? 0 : h; q < (h < 0 ? nh : h + 1); ++q) {
++                uint64_t* bar = &P.slot[sl * nh + q];
++                char* dst = sm + (size_t) sl * P.geo.slotb + (size_t) q * 16 * P.geo.pst;
++                mbar_expect_tx(bar, 16 * piece);
++                for (int r = 0; r < 16; ++r) bulk_w2s(dst + (size_t) r * P.geo.pst, s + (size_t) r * rb + q * piece, piece, bar);
++            }
++            return;
++        }
++    }
+     mbar_expect_tx(&P.slot[sl], by);
+     bulk_w2s(sm + (size_t) sl * P.geo.slotb, s, by, &P.slot[sl]);
+ }
+-
++// MID_I8_CAND & 4: L2 prefetch of tile k
++__device__ __forceinline__ void m_pf(const MP& p, const MPerm& P, const PSplit& ps, int k) {
++    const uint8_t* s; int by, ty, no, r0; float* y;
++    m_tile(p, P, ps.tile(k), s, by, ty, y, no, r0);
++    pf_l2(s, (size_t) by);
++}
+ __device__ __forceinline__ void stamp_at(const MP& p, int b, int pt) {
+     unsigned long long t;
+     asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+@@ -150,6 +167,8 @@ __global__ void __launch_bounds__(CT, 1) k_mid(const __grid_constant__ MP p) {
+     // the weights do not depend on the first read: the CTA's first pair tiles and the rec head's state and conv history
+     // are requested before the grid dependency wait
+     if (tid == 0) { pfence(); for (int k = 0; k < P.geo.ns && k < mine; ++k) m_fill(p, P, ps, k, sm); }
++    if constexpr ((MID_I8_CAND & 4) != 0)
++        if (tid == 0 && P.geo.tq == kNativeI8Row) for (int k = P.geo.ns; k < 2 * P.geo.ns && k < mine; ++k) m_pf(p, P, ps, k);
+     if (rec_role && tid == 96) {
+         const int head = b - rec0, qh = head % R_HK, qk = S * R_HK;
+         const float* st0 = p.rec.state;
+@@ -201,11 +220,28 @@ __global__ void __launch_bounds__(CT, 1) k_mid(const __grid_constant__ MP p) {
+             const int ns = P.geo.ns, slot = k % ns;
+             const uint8_t* s; int by, ty, no, row0; float* y;
+             m_tile(p, P, ps.tile(k), s, by, ty, y, no, row0);
+-            mwait(&P.slot[slot], ((PH >> (PB_SLOT + slot)) ^ (unsigned) (k / ns)) & 1u);   // slot uses before tile k: k / ns
+             const uint8_t* sl = reinterpret_cast<const uint8_t*>(sm) + (size_t) slot * P.geo.slotb;
+             const int row_bytes = (P_NIN / 256) * sb_bytes(ty);
+             float acc[4] = {0.f, 0.f, 0.f, 0.f};
+-            by_tq_tz<FQ, FZ>(ty, P.geo.tq, [&](auto TY) { pair_terms_xr<decltype(TY)::value>(acc, sl + g * row_bytes, sl + (g + 8) * row_bytes, lw, hb, n, t, nchunk, xs, P.grid); });
++            const bool qrel = ps.tile(k) < P_NTQ && (k + 2 >= mine || ps.tile(k + 2) >= P_NTQ);   // this group's last qkv tile
++            bool halves = false;
++            if constexpr ((MID_I8_CAND & 3) != 0) halves = P.geo.pst != 0 && P.geo.hlf != 0;
++            if (halves) {   // column half h (chunk j = h of the warp's chunks): acc carried over, the chunk order unchanged
++                for (int h = 0; h < 2; ++h) {
++                    mwait(&P.slot[slot * 2 + h], ((PH >> (PB_SLOT + slot * 2 + h)) ^ (unsigned) (k / ns)) & 1u);
++                    const uint8_t* hs = sl + (size_t) h * 16 * P.geo.pst + (hb >> 1) * 256 + (lw >> 2) * 512;
++                    const uint8_t* const pp[2] = {hs + g * P.geo.pst, hs + (g + 8) * P.geo.pst};
++                    half_sb_terms<kNativeI8Row>(acc, pp, n, t, xs[h], 0u, 0u, 0u, 0u, P.grid);
++                    if (h == 0) {
++                        barn(2 + gi, 256);
++                        if (ltid == 0 && k + ns < mine && !qrel) { pfence(); m_fill(p, P, ps, k + ns, sm, 0); }
++                    }
++                }
++            } else {
++                mwait(&P.slot[slot], ((PH >> (PB_SLOT + slot)) ^ (unsigned) (k / ns)) & 1u);   // slot uses before tile k: k / ns
++                const int rst = ((MID_I8_CAND & 3) != 0 && P.geo.pst != 0) ? P.geo.pst : row_bytes;
++                by_tq_tz<FQ, FZ>(ty, P.geo.tq, [&](auto TY) { pair_terms_xr<decltype(TY)::value>(acc, sl + g * rst, sl + (g + 8) * rst, lw, hb, n, t, nchunk, xs, P.grid); });
++            }
+             float* rw = gred + lw * 16 * kMaxCols;
+             rw[g * kMaxCols + 2 * t] = acc[0];
+             rw[g * kMaxCols + 2 * t + 1] = acc[1];
+@@ -213,8 +249,13 @@ __global__ void __launch_bounds__(CT, 1) k_mid(const __grid_constant__ MP p) {
+             rw[(g + 8) * kMaxCols + 2 * t + 1] = acc[3];
+             barn(2 + gi, 256);
+             STP(ltid == 0 && k < ST_PAIR_REL - ST_TILE0, ST_TILE0 + k);   // the first tiles only: the record has room for seven
+-            const bool qrel = ps.tile(k) < P_NTQ && (k + 2 >= mine || ps.tile(k + 2) >= P_NTQ);   // this group's last qkv tile
+-            if (ltid == 0 && k + ns < mine && !qrel) { pfence(); m_fill(p, P, ps, k + ns, sm); }   // the slot's next tile
++            if (ltid == 0 && k + ns < mine && !qrel) { pfence(); m_fill(p, P, ps, k + ns, sm, halves ? 1 : -1); }   // the slot's next tile
++            if constexpr ((MID_I8_CAND & 4) != 0) {
++                if (ltid == 0 && P.geo.tq == kNativeI8Row) {
++                    if (k + 2 * ns < mine) m_pf(p, P, ps, k + 2 * ns);   // the tile after the refill
++                    if (gi == 0 && out_role && k + ns >= mine && k + ns - 2 < mine) pf_l2(P.lwo + (size_t) (b * 16) * P.geo.orow, (size_t) 16 * P.geo.orow);   // this CTA's out tile
++                }
++            }
+             if (ltid < 16 * kMaxCols) {
+                 const int row = ltid / kMaxCols, col = ltid % kMaxCols;
+                 if (col < T) {
+@@ -231,11 +272,15 @@ __global__ void __launch_bounds__(CT, 1) k_mid(const __grid_constant__ MP p) {
+             if (gi == 1 && (full ? (b >= Q3_0 && b < Q3_0 + 40 && k == 1) : qrel)) ab_jobs();
+             if (ltid == 0 && qrel) { STP(true, ST_PAIR_REL + gi); redrel(&c[C_PAIR]); }
+             if (p.rflag != 0 && ltid == 0 && ps.tile(k) < P_NTQ) redrel(&flg[ps.tile(k)]);
+-            if (ltid == 0 && k + ns < mine && qrel) { pfence(); m_fill(p, P, ps, k + ns, sm); }   // after the release
++            if (ltid == 0 && k + ns < mine && qrel) { pfence(); m_fill(p, P, ps, k + ns, sm, halves ? 0 : -1); if (halves) m_fill(p, P, ps, k + ns, sm, 1); }   // after the release
+         }
+         if (ltid == 0) { STP(true, ST_PZ_REL + gi); redrel(&c[C_PZ]); }
+         // every slot's uses by both groups
+-        for (int k = 0; k < mine; ++k) PH ^= 1u << (PB_SLOT + k % P.geo.ns);
++        for (int k = 0; k < mine; ++k) {
++            const bool hv = (MID_I8_CAND & 3) != 0 && P.geo.pst != 0 && P.geo.hlf != 0;
++            if (hv) PH ^= 3u << (PB_SLOT + 2 * (k % P.geo.ns));
++            else PH ^= 1u << (PB_SLOT + k % P.geo.ns);
++        }
+         cbar();
+         STP(tid == 0, ST_PAIR_END);
+     }
+-- 
+2.56.1
+

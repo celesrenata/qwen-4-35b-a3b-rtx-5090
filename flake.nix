@@ -312,6 +312,18 @@ engineUp07R0dCpuTests = mk {
       engineAsUp1 = ocEngine "basalt-qwen4-as-up1" ocU072Src (ocDirs (asHk ++ [ ./patches/overclock/asup ]));
       # AS-04 research: as-up1 + BASALT_QWEN4_QSA_TRACE (selection traces, env-gated)
       engineAsTrace = ocEngine "basalt-qwen4-as-trace" ocU072Src (ocDirs (asHk ++ [ ./patches/overclock/asup ./patches/overclock/astrace ]));
+      # AS-03 candidates: the bench tree + the kernel patch + a one-line MID_I8_CAND define (c1 PAD, c2 PAD|HALF, c3 PFO, c4 PAD|HALF|PFO)
+      mkAs03Cand = n: (mkCandidate {
+        src = ocU072Src; patches = ocDirs (asHk ++ [ ./patches/overclock/as03b ./patches/overclock/as03k ] ++ (if n == "0" then [ ] else [ ./patches/overclock/as03-c${n} ])); withTests = true; pname = "basalt-qwen4-as03-c${n}"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        doCheck = false;
+        installPhase = old.installPhase + ''
+          f=$(find . -maxdepth 4 -type f -executable -name mid_chain_parity | head -n 1)
+          [ -n "$f" ] || { echo "as03-c${n}: mid_chain_parity was not built" >&2; exit 1; }
+          cp "$f" $out/bin/
+        '';
+      });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -411,6 +423,11 @@ engineUp07R0dCpuTests = mk {
         basalt-as03-bench = engineAs03Bench;
         basalt-as04 = engineAs04;
         basalt-as04-tests = engineAs04Tests;
+        basalt-as03-c0 = mkAs03Cand "0";
+        basalt-as03-c1 = mkAs03Cand "1";
+        basalt-as03-c2 = mkAs03Cand "2";
+        basalt-as03-c3 = mkAs03Cand "3";
+        basalt-as03-c4 = mkAs03Cand "4";
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
         basalt-oc-stack2098 = engineOcStack;
