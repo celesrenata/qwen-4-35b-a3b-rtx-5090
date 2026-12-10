@@ -1,0 +1,146 @@
+From 627e64ebbf513325c36a170b0ea2c53a9d59f390 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 09:14:04 -0800
+Subject: [PATCH] feat: LV02C bench compares against the deployed tile experts
+ (moe::gate_up_tile + down_tile; Verifier::tile_type is 40 for NVFP4 2048 x
+ 512 on the zero-doorbell path) as the control; native_expert_grouped (dp4a)
+ stays as a reference line. Job 20261210-090902-lv02c2-bench (v2 kernels, dp4a
+ as control): captured plans R>=26 fused_f16_m2 1.1-1.3x faster than dp4a,
+ narrow 0.8x
+
+---
+ CMakeLists.txt                                |  2 +-
+ .../qwen4exp/kernels/lv02_expert_bench.cpp    | 51 ++++++++++++++-----
+ 2 files changed, 40 insertions(+), 13 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 94cc9cec..eb91d1fc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1734,7 +1734,7 @@ set_tests_properties(lv02_stats_parity PROPERTIES SKIP_RETURN_CODE 77)
+ add_executable(lv02_expert_bench tests/models/qwen4exp/kernels/lv02_expert_bench.cpp tests/models/qwen4exp/kernels/lv02_expert_kernels.cu)
+ set_target_properties(lv02_expert_bench PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
+ target_include_directories(lv02_expert_bench PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/qwen4exp/kernels)
+-target_link_libraries(lv02_expert_bench PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
++target_link_libraries(lv02_expert_bench PRIVATE model_qwen4exp_kernels kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME lv02_expert_bench COMMAND lv02_expert_bench --selftest)
+ set_tests_properties(lv02_expert_bench PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+ # the overlapped windows kernels: the list copy of a stage snapshot against a CPU copy, and the flag raised behind a
+diff --git a/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp b/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
+index bc64bcf6..95fc6a2c 100644
+--- a/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
++++ b/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
+@@ -2,7 +2,9 @@
+ //
+ //     build/lv02_expert_bench [--cap DIR] [--json FILE] [--layers N] [--reps N] [--rows 1,2,6,...] [--union FILE] [--quick]
+ //
+-// Control: native_expert_grouped (dp4a, q8_1 activations), the engine's grouped call.  Candidates: lv02_expert_kernels.cu
++// Control: the engine's deployed expert call at this geometry, moe::gate_up_tile + moe::down_tile (tensor-core W4A16 on f16 activations,
++// kernels/cuda/moe_tile.cu; Verifier::tile_type returns 40 for NVFP4 2048 x 512 on the zero-doorbell path).  Reference: native_expert_grouped
++// (dp4a on q8_1 activations), the engine's call for the formats and geometries the tiles do not cover.  Candidates: lv02_expert_kernels.cu
+ // (W4A16 on f16 mma, native FP4 block-scaled mma with one or two activation terms, 1 or 2 row tiles a block, and the two
+ // persistent fused kernels).  Dimensions are Qwen4-35B-A3B's: n_embd 2048, expert n_ff 512, top-8 of 256 experts, NVFP4
+ // blobs with their 16-byte FP32 tail (checked against native_expert_layout).
+@@ -21,6 +23,7 @@
+ // One JSON line per (geometry, kernel); exit 0 when every kernel ran, wrote every entry row and the control's own error vs
+ // the reference is sane (a harness check), 3 otherwise.  The verdict on the candidates is made from the JSON.
+ #include "basalt/kernels/iq_kernels.hpp"
++#include "basalt/kernels/moe_ffn.hpp"
+ #include "lv02_expert_kernels.hpp"
+ #include <cuda_runtime.h>
+ #include <algorithm>
+@@ -266,7 +269,8 @@ struct DevPlan {
+     int32_t *start = nullptr, *n = nullptr, *dst = nullptr, *tok = nullptr;
+     float* x = nullptr;
+     uint8_t* xq = nullptr;
+-    uint8_t* scr_c = nullptr;   // control scratch
++    uint8_t* scr_c = nullptr;   // dp4a scratch
++    uint16_t *xh = nullptr, *h16 = nullptr;   // the tile experts' f16 activation rows and h
+     uint8_t* scr_v = nullptr;   // candidates' scratch
+     float* out = nullptr;
+     int64_t cap_groups = 0, cap_entries = 0;
+@@ -301,6 +305,8 @@ DevPlan upload_plan(const PlanHost& h, const Ctx& c, cudaStream_t s) {
+     d.xq = dmal<uint8_t>((size_t) h.R * (NE / 32) * 36);
+     K::quantize_q8_1_rows(d.x, h.R, NE, d.xq, s);
+     d.scr_c = dmal<uint8_t>(K::native_expert_scratch_bytes(d.cap_entries, FF));
++    d.xh = dmal<uint16_t>((size_t) h.R * NE);
++    d.h16 = dmal<uint16_t>((size_t) d.cap_entries * FF);
+     d.scr_v = dmal<uint8_t>(lv02::scratch_bytes(h.R, d.cap_entries));
+     d.out = dmal<float>((size_t) d.cap_entries * NE);
+     d.unique_bytes = (size_t) ng * lv02::kBlobBytes;
+@@ -309,9 +315,23 @@ DevPlan upload_plan(const PlanHost& h, const Ctx& c, cudaStream_t s) {
+ }
+ void free_plan(DevPlan& d) {
+     cudaFree(d.ptr); cudaFree(d.start); cudaFree(d.n); cudaFree(d.dst); cudaFree(d.tok); cudaFree(d.x); cudaFree(d.xq);
+-    cudaFree(d.scr_c); cudaFree(d.scr_v); cudaFree(d.out);
++    cudaFree(d.scr_c); cudaFree(d.scr_v); cudaFree(d.out); cudaFree(d.xh); cudaFree(d.h16);
+ }
+ lv02::Plan vplan(const DevPlan& d) { return {d.ptr, d.start, d.n, d.dst, d.tok, d.cap_groups, d.cap_entries}; }
++// the deployed call: the tile experts (x is converted to f16 inside gate_up_tile when the window is wide)
++void call_tile(const Ctx& c, DevPlan& d, cudaStream_t s) {
++    K::moe::Experts ex;
++    ex.base = c.blobs[0];
++    ex.blob = c.slot;
++    ex.n_expert = NEXP;
++    ex.hidden = NE;
++    ex.ff = FF;
++    ex.type = 40;
++    K::moe::TilePlan tp;
++    tp.ptr = d.ptr; tp.start = d.start; tp.n_groups = d.n; tp.dst = d.dst; tp.tok = d.tok; tp.pairs = d.h.entries();
++    K::moe::gate_up_tile(ex, tp, d.x, d.h.R, d.xh, d.h16, s);
++    K::moe::down_tile(ex, tp, d.h16, d.out, s);
++}
+ void call_control(const Ctx& c, DevPlan& d, cudaStream_t s, bool prep) {
+     if (prep) K::quantize_q8_1_rows(d.x, d.h.R, NE, d.xq, s);
+     K::native_expert_grouped(c.L, d.ptr, d.start, d.n, d.dst, d.tok, d.cap_groups, d.cap_entries, d.xq, d.scr_c, d.out, s);
+@@ -520,23 +540,29 @@ int main(int argc, char** argv) {
+         double ss = 0;
+         for (double v : ref) ss += v * v;
+         const double ref_rms = std::sqrt(ss / ref.size());
+-        // control
+-        std::vector<float> yc;
+-        Err ec;
++        // controls: the tile experts (deployed) and the dp4a grouped call (reference)
++        std::vector<float> yc, yd;
++        Err ec, ed;
+         {
+             ck(cudaMemset(p0.out, 0xFF, (size_t) p0.cap_entries * NE * 4), "poison");
+-            call_control(c, p0, s, true);
+-            ck(cudaStreamSynchronize(s), "control");
++            call_tile(c, p0, s);
++            ck(cudaStreamSynchronize(s), "tile control");
+             yc = fetch(p0);
+             ec = errors(p0, yc, ents, ref, ref_rms, nullptr);
++            ck(cudaMemset(p0.out, 0xFF, (size_t) p0.cap_entries * NE * 4), "poison");
++            call_control(c, p0, s, true);
++            ck(cudaStreamSynchronize(s), "dp4a control");
++            yd = fetch(p0);
++            ed = errors(p0, yd, ents, ref, ref_rms, &yc);
+         }
+-        const bool ctl_sane = ec.finite && ec.rel_ref < 0.05;
+-        if (!ctl_sane) { std::printf("HARNESS: control error vs the reference %.3e finite=%d: the reference or the layout is wrong\n", ec.rel_ref, (int) ec.finite); ++g_bad; }
++        const bool ctl_sane = ec.finite && ec.rel_ref < 0.05 && ed.finite && ed.rel_ref < 0.05;
++        if (!ctl_sane) { std::printf("HARNESS: control error vs the reference: tile %.3e dp4a %.3e: the reference or the layout is wrong\n", ec.rel_ref, ed.rel_ref); ++g_bad; }
++        const double us_t = time_graph(plans, s, reps, [&](DevPlan& p) { call_tile(c, p, s); });
+         const double us_c = time_graph(plans, s, reps, [&](DevPlan& p) { call_control(c, p, s, false); });
+         const double us_cp = time_graph(plans, s, reps, [&](DevPlan& p) { call_control(c, p, s, true); });
+         const auto line = [&](const char* name, double us, double usp, const Err& e, bool ok) {
+             const double gbs = bytes / (us * 1e-6) / 1e9;
+-            std::printf("  %-16s %8.1f us  (+prep %8.1f)  %7.1f GB/s  err vs ref %.2e (max/rms %.2e)  vs ctl %.2e  %s\n", name, us, usp, gbs,
++            std::printf("  %-16s %8.1f us  (+prep %8.1f)  %7.1f GB/s  err vs ref %.2e (max/rms %.2e)  vs tile %.2e  %s\n", name, us, usp, gbs,
+                         e.rel_ref, e.max_over_rms, e.rel_ctl, ok ? "ok" : "ERR-WORSE");
+             if (jf)
+                 std::fprintf(jf,
+@@ -546,7 +572,8 @@ int main(int argc, char** argv) {
+                              R, geom, name, us, usp, gbs, mean_groups, mean_entries, mult, bytes, e.rel_ref, e.max_over_rms, e.rel_ctl, (int) e.finite,
+                              (int) ok, (int) ctl_sane, bw, cap_dir.empty() ? "synthetic" : "captured");
+         };
+-        line("control_dp4a", us_c, us_cp, ec, ctl_sane);
++        line("control_tile", us_t, us_t, ec, ctl_sane);
++        line("control_dp4a", us_c, us_cp, ed, ctl_sane);
+         for (const auto& v : vars) {
+             ck(cudaMemset(p0.out, 0xFF, (size_t) p0.cap_entries * NE * 4), "poison");
+             lv02::run(v, vplan(p0), p0.x, R, p0.scr_v, p0.out, s, true);
+-- 
+2.56.1
+
