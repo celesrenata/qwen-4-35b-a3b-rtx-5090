@@ -1,0 +1,91 @@
+From b3112588a92f4bebace842f3792c898e58fc8f82 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 11:51:59 -0800
+Subject: [PATCH] qwen4exp: LV-01 BASIN FEAT-003: BASALT_QWEN4_BASIN_ACCEPT_CAP
+ (cap drafts kept per window; 0 = reject all) and per-window 'basin window: T
+ accepted' log lines under BASALT_QWEN4_BASIN_STATS (test hooks; unset == arm
+ F)
+
+---
+ src/program/serve/basin_spec_hooks.hpp | 26 ++++++++++++++++++++++++++
+ src/program/serve/batch_round.cpp      |  2 ++
+ src/program/serve/session_engine.cpp   |  3 ++-
+ 3 files changed, 30 insertions(+), 1 deletion(-)
+ create mode 100644 src/program/serve/basin_spec_hooks.hpp
+
+diff --git a/src/program/serve/basin_spec_hooks.hpp b/src/program/serve/basin_spec_hooks.hpp
+new file mode 100644
+index 00000000..c37b2869
+--- /dev/null
++++ b/src/program/serve/basin_spec_hooks.hpp
+@@ -0,0 +1,26 @@
++#pragma once
++// LV-01 BASIN test hooks for the speculative acceptance (both unset == arm F bit-for-bit).
++//   BASALT_QWEN4_BASIN_ACCEPT_CAP=N : a window keeps at most N drafts (0 = every draft is rejected). The kept rows are the target's own
++//                                     greedy picks, so the committed text is unchanged; the rejected rows' K/V cells are overwritten.
++//   BASALT_QWEN4_BASIN_STATS=1      : one log line per window: "basin window: T=<rows> accepted=<a>" (T-1 drafts offered).
++#include "basalt/log.hpp"
++
++#include <algorithm>
++#include <cstdlib>
++
++namespace basalt::program::basin {
++inline int accept_cap() {
++    static const int c = [] { const char* e = std::getenv("BASALT_QWEN4_BASIN_ACCEPT_CAP"); return e && *e ? std::max(0, std::atoi(e)) : -1; }();
++    return c;
++}
++inline bool window_stats() {
++    static const bool on = [] { const char* e = std::getenv("BASALT_QWEN4_BASIN_STATS"); return e && *e && *e != '0'; }();
++    return on;
++}
++// `a` drafts accepted of T-1 offered; `capped` is false when the window's rows were rewritten by a tree (never capped then)
++inline int shape_accept(int a, int T, bool capped_ok) {
++    if (capped_ok && accept_cap() >= 0) a = std::min(a, accept_cap());
++    if (window_stats() && T > 1) basalt::log::info("basalt basin", "window: T=%d accepted=%d", T, a);
++    return a;
++}
++}  // namespace basalt::program::basin
+diff --git a/src/program/serve/batch_round.cpp b/src/program/serve/batch_round.cpp
+index f56f5ad2..a102172a 100644
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -1,6 +1,7 @@
+ // src/program/serve/batch_round.cpp - the batch slots' rounds, for every model (docs/architecture/batching.md): each active slot's
+ // window, the rows the windows share, the groups that run as one batch through the model's sessions, then each slot's
+ // accepted drafts, grammar, logprobs, tokens out and next drafts.
++#include "basin_spec_hooks.hpp"
+ #include "batch_plan.hpp"
+ #include "logprobs.hpp"
+ #include "state.hpp"
+@@ -209,6 +210,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
+     int a = 0;
+     if (w.tree_acc >= 0) a = w.tree_acc;
+     else while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
++    a = basalt::program::basin::shape_accept(a, T, w.tree_acc < 0);
+     const int64_t ctx = slot_context(b);
+     int emit_a = a;   // last row whose pick is emitted (-1 if grammar hits a dead end on row 0)
+     if (sl.script_guard.on && script_vocab) {
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index 37998f96..47f162c7 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -2,6 +2,7 @@
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "session_engine.hpp"
+ 
++#include "basin_spec_hooks.hpp"
+ #include "batch_plan.hpp"
+ #include "media_cache.hpp"
+ #include "prompt_parts.hpp"
+@@ -1465,7 +1466,7 @@ public:
+         if (tree_acc_ >= 0) return tree_acc_;
+         int a = 0;
+         while (a < T - 1 && window[(size_t) a + 1] == outv[(size_t) a]) ++a;
+-        return a;
++        return basalt::program::basin::shape_accept(a, T, true);
+     }
+     int tree_acc_ = -1;
+     bool grammar_mutated_ = false;
+-- 
+2.56.1
+
