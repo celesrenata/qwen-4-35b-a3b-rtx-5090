@@ -1,0 +1,116 @@
+From 3afe82f6d1ddc5f87b3f3311acaab822d2f120b9 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 06:00:21 -0800
+Subject: [PATCH] fix: LV02 A1 takes the best prefix of drafts (as
+ DraftCost::shares) instead of stopping at the first dear step: screen job
+ 20261210-045405-lv02b-screen showed A1 at concurrency 6 cutting rows 29.7 ->
+ 18.2 a window and committed tokens per GPU ms 2.45 -> 2.11 (noisy
+ measured-union steps ended the greedy scan). Host g++ batch_plan_test: all
+ passed (new: equals shares() without a bound, passes a dear step)
+
+---
+ src/program/serve/batch_plan.hpp  | 52 ++++++++++++++++++-------------
+ tests/program/batch_plan_test.cpp | 15 +++++++++
+ 2 files changed, 46 insertions(+), 21 deletions(-)
+
+diff --git a/src/program/serve/batch_plan.hpp b/src/program/serve/batch_plan.hpp
+index b46ae10a..d922923b 100644
+--- a/src/program/serve/batch_plan.hpp
++++ b/src/program/serve/batch_plan.hpp
+@@ -462,9 +462,8 @@ public:
+         for (int m = 0; m < take; ++m) ++out[(size_t) marg[(size_t) m].second];
+         return out;
+     }
+-    /// LV02 A1: as shares(), per slot (`ids`: each slot's number, for the starvation bound) by the marginal rule: a draft row is taken
+-    /// while its chance of being accepted a marginal ms of the window (t(R+1) - t(R), with U the measured union) is at least the
+-    /// tokens a ms of the round so far. A slot with a draft ready that took none for kMaxSkip rounds takes its first one, so no
++    /// LV02 A1: as shares(), with U the measured union table when set, and per slot (`ids`: each slot's number) a starvation bound:
++    /// the drafts are taken in order of their chance up to the prefix of the most expected tokens a ms. A slot with a draft ready that took none for kMaxSkip rounds takes its first one, so no
+     /// slot's depth is starved by the others' chances. Verifies fewer or more drafts only; no token's routed experts change.
+     static constexpr int kMaxSkip = 8;
+     std::vector<int> shares_adapt(const std::vector<std::vector<double>>& joint, const std::vector<int>& ids, int most, int cap) {
+@@ -489,26 +488,37 @@ public:
+                 ++taken;
+             }
+         }
+-        std::vector<int> used((size_t) n, 0);
+-        for (int i = 0; i < n; ++i) used[(size_t) i] = forced[(size_t) i] ? 1 : 0;
+-        // before the fit holds, every fourth round takes a random share (so the fit sees several widths); then the marginal rule
+-        const int explore = !ok_ && rounds_ % 4 == 0 && room > 0 ? (int) (rng() % (uint32_t) (room + 1)) : 0;
+-        for (const auto& c : marg) {
+-            if (taken >= room) break;
+-            const int i = c.second, j = used[(size_t) i];
+-            if (j >= (int) joint[(size_t) i].size()) continue;
+-            if (ok_) {
+-                const double dms = predict(n + taken + 1) - predict(n + taken);
+-                const double mean = tok / (predict(n + taken) + draft_ms_);
+-                if (!(joint[(size_t) i][(size_t) j] >= mean * dms)) break;
+-            } else if (taken >= explore) {
+-                break;
++        // the drafts still open in order of their chance (a forced slot's first one is taken already); within a slot the chances fall,
++        // so every prefix of this order is a set of per-slot prefixes
++        std::vector<std::pair<double, int>> open;
++        open.reserve(marg.size());
++        {
++            std::vector<int> seen((size_t) n, 0);
++            for (const auto& c : marg) {
++                const int i = c.second;
++                if (seen[(size_t) i]++ == 0 && forced[(size_t) i]) continue;
++                open.push_back(c);
+             }
+-            tok += joint[(size_t) i][(size_t) j];
+-            ++used[(size_t) i];
+-            ++out[(size_t) i];
+-            ++taken;
+         }
++        const int avail = std::min((int) open.size(), room - taken);
++        int take = 0;
++        if (!ok_) {   // before the fit holds, every fourth round takes a random share so the fit sees several widths
++            if (rounds_ % 4 == 0 && avail > 0) take = (int) (rng() % (uint32_t) (avail + 1));
++            else take = avail;
++        } else {
++            // the prefix of the most expected tokens a ms of the round, over every prefix: the measured union is a table of
++            // noisy points, so a row whose step is dear does not end the scan (a greedy stop there dropped the drafts that paid)
++            double best = tok / (predict(n + taken) + draft_ms_), t = tok;
++            for (int m = 1; m <= avail; ++m) {
++                t += open[(size_t) m - 1].first;
++                const double v = t / (predict(n + taken + m) + draft_ms_);
++                if (v > best) {
++                    best = v;
++                    take = m;
++                }
++            }
++        }
++        for (int m = 0; m < take; ++m) ++out[(size_t) open[(size_t) m].second];
+         for (int i = 0; i < n; ++i) {
+             const size_t id = (size_t) ids[(size_t) i];
+             skipped_[id] = out[(size_t) i] > 1 ? 0 : (joint[(size_t) i].empty() || most <= 1 ? 0 : skipped_[id] + 1);
+diff --git a/tests/program/batch_plan_test.cpp b/tests/program/batch_plan_test.cpp
+index 2f4f249e..f04c94db 100644
+--- a/tests/program/batch_plan_test.cpp
++++ b/tests/program/batch_plan_test.cpp
+@@ -266,6 +266,21 @@ void lv02_adapt() {
+     }
+     check(within, "a round's rows stay within the cap");
+     check(got > 0 && max_gap <= DraftCost::kMaxSkip, "no slot goes more than kMaxSkip rounds with a ready draft untaken");
++    // with no slot at its bound the choice is shares()' (the best prefix), also past a dear step of a measured table
++    DraftCost e, f;
++    for (DraftCost* x : {&e, &f}) {
++        x->set_experts(256, 8);
++        x->set_union_table({{1, 8.0}, {4, 20.0}, {5, 40.0}, {6, 41.0}, {12, 48.0}});
++        for (int i = 0; i < 400; ++i) {
++            const int rows = 1 + i % 12;
++            x->observe(rows, 1.0 + 0.1 * x->uniq(rows));
++        }
++        x->observe_draft(1e-3);
++    }
++    const std::vector<std::vector<double>> sure = {{0.99, 0.98, 0.97, 0.96, 0.95, 0.94}, {0.99, 0.98, 0.97, 0.96, 0.95}};
++    const std::vector<int> pa = e.shares_adapt(sure, ids, 8, 12), pb = f.shares(sure, 8, 12);
++    check(pa == pb, "without a slot at its bound shares_adapt takes shares()' best prefix");
++    check(pa[0] + pa[1] == 12, "drafts of high chance are taken past a dear step of the measured union");
+     const std::vector<int> cap1 = d.shares_adapt(joint, ids, 8, 2);
+     check(cap1[0] == 1 && cap1[1] == 1, "no room beyond one row a slot gives no drafts");
+     const std::vector<int> none = d.shares_adapt({{}, {}}, {1, 2}, 8, 16);
+-- 
+2.56.1
+
