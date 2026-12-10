@@ -4,8 +4,8 @@
 export BASALT_QWEN4_PROMPT_WHOLE=1
 CW=/nix/store/gwhkwybh9kp07q4585b5fz79j5vg5lkg-basalt-qwen4-oc-c072w-0.7.2
 CW_SHA=9450ff8aceb5086230654e7d0724700e9d8cabdb9072bc9ac616744f052cd7e5
-A2=/nix/store/h8z61w46j2y52adghgnvq84yhlq91kr6-basalt-qwen4-as02-0.7.2
-A2_SHA=129a0015127505baf16fafd1e59e3d8b0fa8f0d739920d9c239a1c5b3515ba94
+A2=/nix/store/zqpa7k8vlccplln66l1jwbxzzvhbd3pk-basalt-qwen4-as02-0.7.2
+A2_SHA=145c0001421eed74209f050678b25bd9cef7a7bf83499309f8c628be39cf8d6a
 for p in "$CW $CW_SHA" "$A2 $A2_SHA"; do set -- $p; [ "$(sha256sum $1/bin/basalt | cut -d" " -f1)" = "$2" ] || { echo hash $1 >&2; exit 2; }; done
 J=$GPUQ_JOB_DIR; bad=0
 echo "c072w $CW $CW_SHA; as02 $A2 $A2_SHA" | tee $J/binary.txt
