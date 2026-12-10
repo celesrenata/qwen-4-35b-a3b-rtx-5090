@@ -2,6 +2,7 @@
 """LV-02C: verdict and decision from lv02_expert_bench JSON lines.
   lv02c_verdict.py report BENCH.jsonl [BENCH2.jsonl ...] [--mix STATS.jsonl] [--out DIR]
   lv02c_verdict.py capstat DIR [--min-records N] [--min-classes N]   the engine's capture files (BASALT_QWEN4_LV02_CAP): records by rows, exit 1 below the minimums
+Control = the engine's deployed expert call (moe::gate_up_tile + down_tile, tensor-core W4A16); control_dp4a (native_expert_grouped) is reported as a reference.
 BENCH lines: one per (R, kernel): us (kernels only), us_prep (with the activation preparation), gbs, rel_ref (error against the FP64 reference),
 rel_ctl (against the control), num_ok (bench's own check: finite, every row written, repeatable, rel_ref <= 1.25 x control + 1e-4), ctl_sane.
 Two verdicts, kept apart:
@@ -13,7 +14,7 @@ The mix (windows by engine rows) comes from a stats JSONL (--mix, field erows) w
 import argparse, json, math, pathlib, sys
 MIN_GAIN = 0.05
 NARROW_MAX = 2
-CONTROL = "control_dp4a"
+CONTROL = "control_tile"   # the deployed call at this geometry; control_dp4a is a reference line, never a candidate
 def load(paths):
     rows = []
     for p in paths:
@@ -67,7 +68,7 @@ def validate(geoms, kernels):
         why.append("no bench lines")
     return why
 def decide(geoms, mix, kernels):
-    cands = [k for k in kernels if k != CONTROL]
+    cands = [k for k in kernels if not k.startswith("control_")]
     out = {"per_geometry": {}, "kernels": {}}
     tot_ctl = tot_best = tot_best_noprep = 0.0
     for R, ks in geoms.items():

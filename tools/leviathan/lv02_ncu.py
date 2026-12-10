@@ -9,12 +9,13 @@ ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", requir
 ap.add_argument("--out", required=True); ap.add_argument("--ncu", required=True); ap.add_argument("--port", type=int, default=18491); ap.add_argument("--conc", type=int, default=6)
 ap.add_argument("--kernels", default="regex:native_gu_multi|native_down|native_expert_grouped|grouped_up|grouped_down"); ap.add_argument("--skip", type=int, default=2000)
 ap.add_argument("--count", type=int, default=240); ap.add_argument("--extra", default="")
+ap.add_argument("--lines", type=int, default=120, help="lines of the prompt: a short prompt keeps the profiled launches in decode windows (a long prompt under ncu outlasts the server's 300 s engine silence)")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True); home = OUT / "home"; home.mkdir(exist_ok=True)
-LINES = "\n".join(f"Line {i}: the quarterly report for unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(120))
+LINES = "\n".join(f"Line {i}: the quarterly report for unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(a.lines))
 def post(n):
     body = {"messages": [{"role": "user", "content": f"[{n}] Report:\n{LINES}\nWrite a long analysis of this report, section by section."}], "temperature": 0,
-            "max_tokens": 160, "reasoning_effort": "none", "stream": False}
+            "max_tokens": 200, "reasoning_effort": "none", "stream": False}
     r = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     return json.load(urllib.request.urlopen(r, timeout=3000))["usage"]["completion_tokens"]
 M = "lts__t_sector_hit_rate.pct,dram__bytes_read.sum,lts__t_bytes.sum,gpu__time_duration.sum"

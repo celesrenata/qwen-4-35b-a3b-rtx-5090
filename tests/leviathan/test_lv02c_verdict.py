@@ -16,7 +16,7 @@ def run(tmp_path, rows, mix=None, capsys=None):
 def geoms(speed, ok=True):
     rows = []
     for R in (1, 8):
-        rows += [line(R, "control_dp4a", 100.0), line(R, "cand", 100.0 * speed, 100.0 * speed + 2, ok=ok)]
+        rows += [line(R, "control_tile", 100.0), line(R, "control_dp4a", 60.0), line(R, "cand", 100.0 * speed, 100.0 * speed + 2, ok=ok)]
     return rows
 def test_faster_candidate_is_integrated(tmp_path):
     rc, d = run(tmp_path, geoms(0.7))
@@ -32,7 +32,7 @@ def test_gain_below_threshold_is_rejected(tmp_path):
     rc, d = run(tmp_path, geoms(0.97))
     assert d["decision"]["decision"] == "reject"
 def test_missing_geometry_line_is_invalid(tmp_path):
-    rows = geoms(0.7) + [line(16, "control_dp4a", 100.0)]
+    rows = geoms(0.7) + [line(16, "control_tile", 100.0)]
     rc, d = run(tmp_path, rows)
     assert rc == 1 and not d["valid"] and any("R=16: no line for cand" in w for w in d["why_invalid"])
 def test_insane_control_is_invalid(tmp_path):
@@ -46,7 +46,7 @@ def test_nonpositive_time_is_invalid(tmp_path):
 def test_mix_weights_follow_windows(tmp_path):
     m = tmp_path / "s.jsonl"
     m.write_text("\n".join(json.dumps({"erows": 1}) for _ in range(9)) + "\n" + json.dumps({"erows": 8}) + "\n")
-    rows = [line(1, "control_dp4a", 100), line(1, "cand", 50), line(8, "control_dp4a", 100), line(8, "cand", 200)]
+    rows = [line(1, "control_tile", 100), line(1, "cand", 50), line(8, "control_tile", 100), line(8, "cand", 200)]
     rc, d = run(tmp_path, rows, mix=m)
     assert d["decision"]["per_geometry"]["1"]["weight"] == pytest.approx(0.9)
     assert d["decision"]["gain_prep"] == pytest.approx(0.45)
@@ -69,3 +69,9 @@ def test_capstat_rejects_a_bad_expert_id_and_truncation(tmp_path, capsys):
     assert v.main() == 1 and "out of range" in capsys.readouterr().out
     (tmp_path / "cap-L02.bin").write_bytes(_rec(2, 4)[:-5])
     assert v.main() == 1
+
+def test_dp4a_reference_is_never_a_candidate(tmp_path):
+    rows = geoms(1.3)   # the candidate loses; control_dp4a at 60 us beats the control but is a reference only
+    rc, d = run(tmp_path, rows)
+    assert rc == 0 and d["decision"]["decision"] == "reject"
+    assert all(g["best_ok"] != "control_dp4a" for g in d["decision"]["per_geometry"].values())
