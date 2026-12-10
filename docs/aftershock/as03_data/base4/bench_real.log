@@ -1,0 +1,21 @@
+real int8-row tensors from /var/lib/foxfire/aftershock/as03/tensors: layers 0 13 26 38 (each uploaded as a distinct copy per bench layer, 48 layers cycling)
+Qwen4-35B-A3B mid chain (type 1001 pair 25.17 MB + out 8.39 MB a layer, out in the chain: yes), cold: 48 distinct layers, plain launches in a graph, 20 reps
+  T                                            us/layer   GB/s of the pair's bytes
+  1   mid_chain (pair + recurrence)               27.00     932.1
+  1   mid_chain pair only                         19.90    1264.7
+  1   dense_tc_pair (today's pair kernel)         18.12    1389.2
+  1   dense_tc, same bytes as one projection   (dense_tc does not take this shape)
+  3   mid_chain (pair + recurrence)               30.19     833.5
+  3   mid_chain pair only                         20.64    1219.3
+  3   dense_tc_pair (today's pair kernel)         17.43    1443.8
+  3   dense_tc, same bytes as one projection   (dense_tc does not take this shape)
+  8   mid_chain (pair + recurrence)               40.19     626.1
+  8   mid_chain pair only                         21.70    1159.8
+  8   dense_tc_pair (today's pair kernel)         22.85    1101.3
+  8   dense_tc, same bytes as one projection   (dense_tc does not take this shape)
+ceilings (read-only, same bytes as the pair; cold, 48 distinct layers):
+  T                                                        us/layer   GB/s of the pair's bytes
+  -   ceiling: bulk ring, 1 slot per group (k_mid's shape)    16.30    1544.3
+  -   ceiling: bulk ring, 2 half-tile slots per group         16.09    1564.3
+  -   ceiling: coalesced uint4 loads                          17.90    1406.3
+a3b bench: no error (the int8-row form has no stamping instance)

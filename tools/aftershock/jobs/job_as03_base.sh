@@ -1,8 +1,8 @@
 # AS-03 baseline profile of mkmid_a3b::k_mid's int8-row pair phase: bench timings (chain, pair only, ceilings) on random and on real
 # tensors at T = 1, 3, 8, then ncu of k_mid (chain and pair only).  Verdict from measured fields.
 . /var/lib/foxfire/nw01/scripts/env_nw01.sh
-BIN=/nix/store/nzhijnr58nzay0dbpfsx3b60lyw3w8k2-basalt-qwen4-as03-bench-0.7.2
-BIN_SHA=57dc3a864b487c3457164ae2908163c0356945a3d4d1310430a721d602b6d644
+BIN=/nix/store/h18f7fraadmi2c37p55pb8xfyx00rbkc-basalt-qwen4-as03-bench-0.7.2
+BIN_SHA=b3e54d6d29faf0a72b514d0e72350a7f6acadccb12812715914f55f681a8c5b5
 NCU=/nix/store/06y381q4rmrzsabv41h1f1ryx79z7g6x-cuda13.4-nsight_compute-2026.3.1.2/bin/ncu
 TEN=/var/lib/foxfire/aftershock/as03/tensors
 J=$GPUQ_JOB_DIR
@@ -29,10 +29,11 @@ MET=gpu__time_duration.sum,dram__bytes_read.sum,dram__throughput.avg.pct_of_peak
 for m in 1 2; do
   nm=chain; [ $m = 2 ] && nm=pair
   # launches before the profiled ones: the 3 warm-up graph launches and the first rep of the 48 layers are skipped (one rep: 48 launches)
-  $NCU --kernel-name regex:k_mid --launch-skip 96 --launch-count 6 --cache-control all --clock-control base $SECT --metrics $MET --print-metric-instances values -f -o $J/ncu_$nm \
+  $NCU --kernel-name regex:k_mid --launch-skip 96 --launch-count 6 --cache-control all --clock-control none $SECT --metrics $MET --print-metric-instances values -f -o $J/ncu_$nm \
       $BIN/bin/mid_chain_parity --a3b-bench-i8 --weights $TEN --bench-t 1 --bench-modes $m --bench-reps 1 > $J/ncu_$nm.log 2>&1 || bad=1
-  $NCU -i $J/ncu_$nm.ncu-rep --page details --csv --print-metric-instances values > $J/ncu_$nm.details.csv 2>$J/ncu_$nm.details.err || bad=1
-  $NCU -i $J/ncu_$nm.ncu-rep --page raw --csv --print-metric-instances values --metrics $MET > $J/ncu_$nm.raw.csv 2>$J/ncu_$nm.raw.err || bad=1
+  $NCU -i $J/ncu_$nm.ncu-repz --page details --csv --print-metric-instances values > $J/ncu_$nm.details.csv 2>$J/ncu_$nm.details.err || bad=1
+  $NCU -i $J/ncu_$nm.ncu-repz --page raw --csv --print-metric-instances values > $J/ncu_$nm.raw.csv 2>$J/ncu_$nm.raw.err || bad=1
+  $SERVE_PY/bin/python3 /var/lib/foxfire/aftershock/as03/as03_ncu_summary.py $J/ncu_$nm.raw.csv --json $J/ncu_$nm.summary.json > $J/ncu_$nm.summary.txt 2>&1 || bad=1
 done
 # the verdict: every bench log has a timing row (us/layer, a number) for chain and pair only at T = 1, 3, 8 and the three ceilings; the
 # parity guard passed; both ncu reports hold k_mid rows with a measured duration and DRAM byte count
@@ -51,19 +52,18 @@ for f in ("bench_rand", "bench_real", "bench_real2"):
         for nm in ("mid_chain (pair + recurrence)", "mid_chain pair only"):
             m = re.search(r"^\s+%d\s+%s\s+([0-9.]+)\s+([0-9.]+)\s*$" % (T, re.escape(nm)), t, re.M)
             need(bool(m) and float(m.group(1)) > 0 and float(m.group(2)) > 0, "%s T=%d %s timing" % (f, T, nm))
-    for nm in ("bulk ring, 1 slot", "bulk ring, 2 slots", "coalesced uint4"):
+    for nm in ("bulk ring, 1 slot", "bulk ring, 2 half-tile slots", "coalesced uint4"):
         m = re.search(r"ceiling: %s.*?\s([0-9.]+)\s+([0-9.]+)\s*$" % nm, t, re.M)
         need(bool(m) and float(m.group(2)) > 0, "%s ceiling %s" % (f, nm))
     need("a3b bench: no error" in t, f + " finished without a CUDA error")
 need("real int8-row tensors" in open(J + "/bench_real.log").read(), "bench_real used the real tensors")
+import json
 for nm in ("chain", "pair"):
-    rows = list(csv.DictReader(open(J + "/ncu_%s.raw.csv" % nm)))
-    rows = [r for r in rows if "k_mid" in (r.get("Kernel Name") or "") or "k_mid" in (r.get("Function Name") or "")]
-    need(len(rows) >= 1, "ncu %s: %d k_mid rows" % (nm, len(rows)))
-    if rows:
-        for k in ("gpu__time_duration.sum", "dram__bytes_read.sum"):
-            vals = [r.get(k, "") for r in rows]
-            need(all(v not in ("", None) for v in vals), "ncu %s: %s measured: %s" % (nm, k, vals[:3]))
+    j = json.load(open(J + "/ncu_%s.summary.json" % nm))
+    m = j["metrics"]
+    need(j["launches"] >= 1, "ncu %s: %d k_mid launches" % (nm, j["launches"]))
+    for k in ("gpu__time_duration.sum", "fbpa__dram_read_bytes.sum", "launch__registers_per_thread"):
+        need(m.get(k, 0) > 0, "ncu %s: %s measured: %s" % (nm, k, m.get(k)))
 sys.exit(0 if ok else 1)
 PY
 cat $J/verdict.why
