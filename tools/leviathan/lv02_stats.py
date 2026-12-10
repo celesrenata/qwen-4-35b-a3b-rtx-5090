@@ -164,12 +164,17 @@ def check(recs: list[dict], min_windows: int, min_engine_frac: float, min_conc: 
 
 
 def union_table(recs: list[dict], min_n: int = 5) -> list[tuple[int, float]]:
-    """The measured distinct experts a layer by engine rows run (mean over windows with at least min_n of them): BASALT_QWEN4_LV02_ADAPT_UNION=<file> lines `rows union`."""
+    """The measured distinct experts a layer by engine rows run (mean over windows with at least min_n of them): BASALT_QWEN4_LV02_ADAPT_UNION=<file> lines `rows union`, held non-decreasing in rows."""
     by = defaultdict(list)
     for r in recs:
         if r.get("layers", 0) > 0 and r.get("erows", 0) > 0:
             by[r["erows"]].append(r["unique_sum"] / r["layers"])
-    return [(t, round(sum(v) / len(v), 3)) for t, v in sorted(by.items()) if len(v) >= min_n]
+    out, top = [], 0.0
+    for t, v in sorted(by.items()):
+        if len(v) >= min_n:   # a union cannot shrink with more rows: thin wide cells are held at the running maximum
+            top = max(top, sum(v) / len(v))
+            out.append((t, round(top, 3)))
+    return out
 def whatif(recs: list[dict], experts: int = 256, max_skip: int = 8) -> dict:
     """LV-02A offline what-if on window records: a round is the run of records from group 0 up to the next group 0. For rounds the GroupPolicy cut into several
     groups, the groups read their unique experts apart (sum of the groups' bytes_unique); one group of the round's rows would read the model union of the round's

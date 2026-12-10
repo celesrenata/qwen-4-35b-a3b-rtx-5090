@@ -213,3 +213,7 @@ def test_equal_conc_fails_when_nothing_graded(tmp_path):
     assert not all(ok for ok, _ in ls.equal_conc([c1, c2], [arm], "dflash8"))
     err = _eqc_probe(tmp_path, "e", {"text_c2": {"error": "boom"}})
     assert not all(ok for ok, _ in ls.equal_conc([c1, c1], [err], "dflash8"))
+
+def test_union_table_is_non_decreasing():
+    recs = [rec(i, T=4, uniq_per_layer=30) for i in range(5)] + [rec(10 + i, T=8, uniq_per_layer=20) for i in range(5)]
+    assert ls.union_table(recs) == [(4, 30.0), (8, 30.0)]
