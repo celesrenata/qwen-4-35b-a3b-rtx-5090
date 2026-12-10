@@ -26,6 +26,9 @@ c = sub.add_parser("ctx"); c.add_argument("--tag", required=True); c.add_argumen
 t = sub.add_parser("trace"); t.add_argument("--tag", required=True)
 for k in ("dbg", "dbgsha", "rnd", "rndsha"):
     t.add_argument("--" + k, required=True)
+x = sub.add_parser("aux"); x.add_argument("--tag", required=True)
+for k in ("dbg", "dbgsha", "rnd", "rndsha"):
+    x.add_argument("--" + k, required=True)
 q = sub.add_parser("qref"); q.add_argument("--tag", required=True); q.add_argument("--engine", required=True); q.add_argument("--sha", required=True)
 a = ap.parse_args()
 d = pathlib.Path(__file__).resolve().parent / "jobs"; d.mkdir(exist_ok=True)
@@ -76,6 +79,22 @@ V2=$($SERVE_PY/bin/python3 $L/tools/lv05_trace_grade.py $B/dbg18 --plan fp32:$AL
 V3=$($SERVE_PY/bin/python3 $L/tools/lv05_trace_grade.py $B/rnd18 --plan rnd:$ALL:1:1 --out $B/grade-rnd18.json 2>>$B/grade.err)
 echo "$V $V2 $V3" > $B/verdicts.txt
 if [ "$V" = pass ] && [ "$V2" = pass ] && [ "$V3" = pass ]; then echo pass > $GPUQ_JOB_DIR/verdict; else echo fail > $GPUQ_JOB_DIR/verdict; fi
+exit 0
+"""
+    p = d / f"job_{a.tag}.sh"
+elif a.c == "aux":
+    body = HEAD + f"""# LV-05 auxiliary checks on the trace job's artifacts and one more execution-path switch.
+# (1) rounding-only engine against real FP8 storage, score float for score float and selection for selection (lv05_rndcheck.py, numpy, from the trace job's files);
+# (2) the four named tasks with BASALT_QWEN4_PROMPT_WHOLE=1 (the whole prompt in one pass instead of chunks), FP32 and FP8 on the lv05dbg engine.
+# Verdict: pass when (1) produced its summary and every (2) run is complete and carries its own banner (lv05_trace_grade.py); the equality counts are the measurement.
+DBG={a.dbg}
+chk $DBG {a.dbgsha}
+B=$L/aux; rm -rf $B; mkdir -p $B
+$PY312 $L/tools/lv05_rndcheck.py $L/trace --out $B/rndcheck.json > $B/rndcheck.txt 2>&1; rc1=$?
+W=/root/integ/ink/work/work-qwen4.jsonl.gz
+BASALT_QWEN4_PROMPT_WHOLE=1 $SERVE_PY/bin/python3 $L/tools/lv05_trace_run.py --engine $DBG --serve-py $SERVE_PY --pack $KVP --work $W --out $B/pw --tasks {NAMED} --arm fp32= --arm fp8=--indexer-fp8 --windows 64 > $B/pw.log 2>&1 || true
+V=$($SERVE_PY/bin/python3 $L/tools/lv05_trace_grade.py $B/pw --plan fp32:{NAMED}:1:1 --plan fp8:{NAMED}:1:1 --out $B/grade-pw.json 2>$B/grade.err)
+if [ $rc1 = 0 ] && [ -s $B/rndcheck.json ] && [ "$V" = pass ]; then echo pass > $GPUQ_JOB_DIR/verdict; else echo fail > $GPUQ_JOB_DIR/verdict; fi
 exit 0
 """
     p = d / f"job_{a.tag}.sh"
