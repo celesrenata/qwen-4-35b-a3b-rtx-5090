@@ -1,0 +1,26 @@
+From 3805903b179ab942b1199f83dec8ca8e50b1b540 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 04:32:07 -0800
+Subject: [PATCH] qwen4exp: LV-05 debug build lv05dbgrnd defines
+ BASALT_LV05_IDX_ROUND (FP32 pooled rows hold E4M3-rounded values;
+ rounding-only isolation engine) (FOXFIRE LV-05)
+
+---
+ include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh b/include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh
+index 4a41f4a7..8e2b6c60 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh
++++ b/include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh
+@@ -19,6 +19,7 @@ namespace basalt::kernels {
+ // holds, exactly as the official engines keep their raw ring in bf16.
+ // LV-05 debug: with BASALT_LV05_IDX_ROUND defined at build time (patch dir lv05dbgrnd), the FP32 pooled rows hold the E4M3-rounded
+ // values (code then decode, the FP8 rows' own values) - rounding-only, FP32 storage and FP32 scores.  Undefined: the identity.
++#define BASALT_LV05_IDX_ROUND 1   // lv05dbgrnd: rounding-only engine
+ #ifdef BASALT_LV05_IDX_ROUND
+ __device__ __forceinline__ float qsa_idx_round(float v) { return kv4_e4m3_value(kv4_e4m3_code(v)); }
+ #else
+-- 
+2.56.1
+

@@ -351,6 +351,10 @@ engineUp07R0dCpuTests = mk {
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
       engineLv05Up = ocEngine "basalt-qwen4-lv05-up" ocU072Src (ocDirs lv05Up);
+      # LEVIATHAN LV-05 debug engines (not stacked into any default): arm F + astrace + lv05dbg (score trace, env-gated) and + lv05dbgrnd (FP32 pooled rows hold E4M3-rounded values)
+      lv05Dbg = asF ++ [ ./patches/overclock/astrace ./patches/overclock/lv05dbg ];
+      engineLv05Dbg = ocEngine "basalt-qwen4-lv05-dbg" ocU072Src (ocDirs lv05Dbg);
+      engineLv05DbgRnd = ocEngine "basalt-qwen4-lv05-dbgrnd" ocU072Src (ocDirs (lv05Dbg ++ [ ./patches/overclock/lv05dbgrnd ]));
       engineLv05UpTests = mkCandidate {
         src = ocU072Src; patches = ocDirs lv05Up; withTests = true; pname = "basalt-qwen4-lv05-up-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
@@ -465,6 +469,8 @@ engineUp07R0dCpuTests = mk {
         basalt-as06-f = engineAsF;
         basalt-lv03 = engineLv03;
         basalt-lv05-up = engineLv05Up;
+        basalt-lv05-dbg = engineLv05Dbg;
+        basalt-lv05-dbgrnd = engineLv05DbgRnd;
         basalt-as06-f-tests = engineAsFTests;
         basalt-lv05-up-tests = engineLv05UpTests;
         basalt-as03-eng-tests = engineAs03EngTests;
