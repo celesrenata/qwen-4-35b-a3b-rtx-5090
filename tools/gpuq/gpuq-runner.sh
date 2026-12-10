@@ -29,14 +29,27 @@ next_job() {   # the oldest queued job whose prerequisites are not failed; marks
     [ $ok = 1 ] && { echo $d; return; }
   done
 }
+# AFTERSHOCK AS-05: the primary endpoint resumes as soon as the queue has nothing left to run (no delay, no quiet period). It is not started when
+# the queue still holds a runnable job, when Inkling holds the GPU, or when /var/lib/foxfire/primary.disabled exists.
+resume_primary() {
+  [ -n "$(next_job_peek)" ] && return 0
+  [ -e /var/lib/foxfire/primary.disabled ] && return 0
+  systemctl is-active --quiet inkling2-rtx && return 0
+  systemctl is-active --quiet foxfire-qwen4 && return 0
+  log "queue empty ($1): starting foxfire-qwen4"; systemctl start --no-block foxfire-qwen4 || log "start foxfire-qwen4 failed"
+}
+next_job_peek() {   # a queued job exists (prerequisites aside): the queue is not idle
+  for d in $(ls -1 $Q/jobs | sort); do [ "$(cat $Q/jobs/$d/state 2>/dev/null)" = queued ] && { echo $d; return; }; done
+}
 log "runner start pid $$"
+resume_primary "runner start"
 while :; do
   d=$(next_job); [ -z "$d" ] && { sleep 5; continue; }
   J=$Q/jobs/$d
   exec 9>/run/foxfire-gpu.lock; flock 9
   attempt=$(( $(cat $J/attempt 2>/dev/null || echo 0) + 1 )); echo $attempt > $J/attempt
   setstate $J running; date -Is > $J/started; log "start $d attempt $attempt"
-  if systemctl is-active --quiet inkling2-rtx; then log "stopping inkling2-rtx for $d"; systemctl stop inkling2-rtx; sleep 8; fi
+  for svc in inkling2-rtx foxfire-qwen4; do if systemctl is-active --quiet $svc; then log "stopping $svc for $d"; systemctl stop $svc; sleep 8; fi; done
   cap=$(cat $J/cap 2>/dev/null || echo 0)
   ( cd $J; if [ "$cap" -gt 0 ]; then exec setsid timeout -k 30 $cap bash $J/cmd > $J/stdout 2> $J/stderr; else exec setsid bash $J/cmd > $J/stdout 2> $J/stderr; fi ) &
   pid=$!; wait $pid; rc=$?
@@ -49,4 +62,5 @@ while :; do
   if [ $st = retry ]; then setstate $J queued; else setstate $J $st; fi
   log "end $d rc $rc -> $st"
   flock -u 9; exec 9>&-
+  resume_primary "after $d"
 done
