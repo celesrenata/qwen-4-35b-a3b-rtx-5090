@@ -1,0 +1,27 @@
+From 62d5899a2a158372f3e8f99ebde28aa5674afae2 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 07:17:10 -0800
+Subject: [PATCH] fix: lv02_cap_test buffer holds the default five layers (the
+ off case cleared past the end: ctest abort in the gremlin-2 tests build).
+ Run: host g++ with -fsanitize=address, on and off ok
+
+---
+ tests/core/lv02_cap_test.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tests/core/lv02_cap_test.cpp b/tests/core/lv02_cap_test.cpp
+index 74309214..06cad50a 100644
+--- a/tests/core/lv02_cap_test.cpp
++++ b/tests/core/lv02_cap_test.cpp
+@@ -28,7 +28,7 @@ int main(int argc, char** argv) {
+     CHECK(cap::enabled() == !off);
+     const size_t slot = cap::slot_bytes(max_tok, k, n_embd);
+     CHECK(slot % 4 == 0 && slot == 16 + cap::ids_bytes(max_tok, k) + (size_t) max_tok * n_embd * 4);
+-    std::vector<uint8_t> buf(slot * 2, 0xAB);
++    std::vector<uint8_t> buf(slot * 5, 0xAB);   // the default list has five layers, the test list two
+     std::vector<int> written, seen;
+     cap::clear(buf.data(), slot);
+     if (off) {
+-- 
+2.56.1
+
