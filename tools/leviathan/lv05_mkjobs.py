@@ -22,7 +22,7 @@ PY312=/nix/store/4dr4iyc0j48m4f899afvjrdg39fld7sp-python3-3.12.16-env/bin/python
 """
 
 ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="c", required=True)
-c = sub.add_parser("ctx"); c.add_argument("--tag", required=True); c.add_argument("--ctxs", required=True); c.add_argument("--decoys", default="4"); c.add_argument("--reasoning", default=""); c.add_argument("--max-tokens", default="96")
+c = sub.add_parser("ctx"); c.add_argument("--tag", required=True); c.add_argument("--ctxs", required=True); c.add_argument("--decoys", default="4"); c.add_argument("--reasoning", default=""); c.add_argument("--max-tokens", default="96"); c.add_argument("--seed-start", default="0")
 t = sub.add_parser("trace"); t.add_argument("--tag", required=True)
 for k in ("dbg", "dbgsha", "rnd", "rndsha"):
     t.add_argument("--" + k, required=True)
@@ -38,7 +38,7 @@ if a.c == "ctx":
     for item in a.ctxs.split(","):
         ctx, seeds = item.split(":")
         runs += (f'$SERVE_PY/bin/python3 $L/tools/lv05_ctxprobe.py run --engine $E --serve-py $SERVE_PY --pack $KVP --out $B/{ctx} --ctx {ctx} --seeds {seeds} '
-                 f'--decoys {a.decoys} --arm fp32= --arm fp8=--indexer-fp8' + (f' --reasoning {a.reasoning}' if a.reasoning else '') + f' --max-tokens {a.max_tokens}' + ' > $B/' + ctx + '.log 2>&1 || true\n')
+                 f'--decoys {a.decoys} --arm fp32= --arm fp8=--indexer-fp8' + (f' --reasoning {a.reasoning}' if a.reasoning else '') + f' --max-tokens {a.max_tokens} --seed-start {a.seed_start}' + ' > $B/' + ctx + '.log 2>&1 || true\n')
     body = HEAD + f"""# LV-05 FP32 vs FP8 indexer long-context probe (near-duplicate decoys, lv05_ctxprobe.py) on the AS-06 arm F engine, FP8 at the original selection
 # budget (no BASALT_QSA_FP8_BUDGET_MULT).  Contexts {a.ctxs} (ctx:prompts, three graded slots a prompt), decoys {a.decoys}.  One server a (context, arm), same prompts.
 # Verdict: pass when the grader's selftest passes and the analysis finds both arms' own banner lines (indexer-fp8 present only on the FP8 arm) and every
