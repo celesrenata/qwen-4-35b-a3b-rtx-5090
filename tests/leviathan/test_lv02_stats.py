@@ -152,3 +152,45 @@ def test_cli_summarize_and_check(tmp_path, capsys):
     assert json.loads(out.read_text())["windows"] == 12
     assert ls.main(["check", str(p), "--min-windows", "12"]) == 0
     assert ls.main(["check", str(p), "--min-windows", "13"]) == 1
+
+def test_union_table_means_by_rows_and_drops_thin_rows():
+    recs = [rec(i, T=4, uniq_per_layer=30) for i in range(6)] + [rec(10 + i, T=8, uniq_per_layer=50) for i in range(5)] + [rec(20, T=2), rec(21, engine=False)]
+    assert ls.union_table(recs) == [(4, 30.0), (8, 50.0)]
+    assert ls.union_table(recs, min_n=1)[0][0] == 2
+def test_whatif_merge_estimate_and_counts(tmp_path):
+    single = [rec(i, conc=4, T=8, uniq_per_layer=ls.model_union(8, 10, 256)) for i in range(4)]
+    a, b = rec(10, conc=4, T=4, uniq_per_layer=45), rec(11, conc=4, T=4, uniq_per_layer=45)
+    a["groups"] = b["groups"] = 2
+    b["group"] = 1
+    w = ls.whatif(single + [a, b])
+    assert w["rounds"] == 5 and w["split_rounds"] == 1 and w["split_share"] == 0.2
+    assert 0 < w["bytes_saved_share"] < 1   # two 4-row groups of 45 each against one 8-row union of about 73 with the measured scale of 1
+    assert w["bytes_if_merged_mb"] < w["bytes_split_rounds_mb"]
+    assert ls.whatif(single)["split_rounds"] == 0
+def test_cli_union_table_and_whatif(tmp_path, capsys):
+    p = write(tmp_path, [rec(i, T=4) for i in range(6)])
+    out = tmp_path / "u.txt"
+    assert ls.main(["union-table", str(p), "--out", str(out)]) == 0 and out.read_text() == "4 30.0\n"
+    assert ls.main(["whatif", str(p)]) == 0
+
+def _arm(n, committed, window_ms=10.0, conc=(1, 2)):
+    return [rec(i, conc=c, committed=(committed,), window_ms=window_ms) for i in range(n) for c in conc]
+def test_arm_rates_use_window_plus_drafter_ms():
+    r = ls.arm_rates([rec(0, committed=(2, 2), window_ms=9.0)])   # draft_ms 1.0 in rec()
+    assert r["per_concurrency"] == {"2": 0.4} and r["mean"] == 0.4
+def test_arms_table_winner_needs_more_than_noise_and_no_bad_cell():
+    arms = {"C0a": _arm(300, 2), "C0b": _arm(300, 2), "A1": _arm(300, 3), "S4": _arm(300, 2), "thin": _arm(5, 9)}
+    t = ls.arms_table(arms, ["C0a", "C0b"])
+    assert t["winner"] == "A1" and t["arms"]["A1"]["beats_noise"] and not t["arms"]["S4"]["beats_noise"]
+    assert not t["arms"]["thin"]["valid"]            # too few windows to win
+    arms["A1"] = [rec(i, conc=1, committed=(3,)) for i in range(300)] + [rec(i, conc=2, committed=(1,)) for i in range(300)]
+    assert ls.arms_table(arms, ["C0a", "C0b"])["winner"] is None   # a cell far below control disqualifies
+def test_arms_table_noise_from_control_repeats():
+    arms = {"C0a": _arm(300, 2, 10.0), "C0b": _arm(300, 2, 11.0), "A1": _arm(300, 2, 9.8)}   # control spread ~ 10 %: a 4 % gain is inside it
+    t = ls.arms_table(arms, ["C0a", "C0b"])
+    assert t["noise"] > 0.08 and t["winner"] is None
+def test_cli_arms(tmp_path):
+    a, b, c = (write(tmp_path, _arm(300, x), n) for x, n in ((2, "a.jsonl"), (2, "b.jsonl"), (3, "c.jsonl")))
+    assert ls.main(["arms", f"C0a={a}", f"C0b={b}", f"A1={c}", "--control", "C0a", "C0b", "--json", str(tmp_path / "o.json")]) == 0
+    assert json.loads((tmp_path / "o.json").read_text())["winner"] == "A1"
+    assert ls.main(["arms", f"C0a={a}", f"A1={tmp_path / 'missing'}", "--control", "C0a"]) == 1
