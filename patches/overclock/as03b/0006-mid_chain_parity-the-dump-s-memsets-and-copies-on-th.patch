@@ -1,0 +1,38 @@
+From 8ae66c16e15a9062b1d791c2a9c12932bc06e68d Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 21:23:09 -0800
+Subject: [PATCH] mid_chain_parity: the dump's memsets and copies on the launch
+ stream (the legacy default stream does not order against a non-blocking one)
+ (FOXFIRE AS-03)
+
+---
+ tests/models/qwen4exp/kernels/mid_chain_parity.cpp | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/tests/models/qwen4exp/kernels/mid_chain_parity.cpp b/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
+index 11497eb0..0a7339dc 100644
+--- a/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
++++ b/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
+@@ -322,15 +322,15 @@ static int a3b_bench(int ty) {
+             int ord = 0;
+             auto put = [&](const void* d, size_t n) {
+                 std::vector<uint8_t> h(n);
+-                CK(cudaMemcpy(h.data(), d, n, cudaMemcpyDeviceToHost));
++                CK(cudaMemcpyAsync(h.data(), d, n, cudaMemcpyDeviceToHost, s)); CK(cudaStreamSynchronize(s));   // on the launch stream: s is non-blocking, the legacy default stream does not order against it
+                 std::fwrite(h.data(), 1, n, f);
+                 total += n;
+             };
+             for (int T = 1; T <= TM; ++T) {
+                 for (int i = 0; i < ND; ++i) {
+-                    CK(cudaMemset(qkv, 0, (size_t) TM * C * 4)); CK(cudaMemset(z, 0, (size_t) TM * ZV * 4)); CK(cudaMemset(hh, 0, (size_t) TM * C * 4));
+-                    CK(cudaMemset(gate, 0, TM * HV * 4)); CK(cudaMemset(beta, 0, TM * HV * 4)); CK(cudaMemset(yrec, 0, (size_t) TM * ZV * 4));
+-                    CK(cudaMemset(bo, 0, (size_t) TM * 2560 * 4)); CK(cudaMemset(yq, 0, (size_t) TM * (ZV / 32) * 36));
++                    CK(cudaMemsetAsync(qkv, 0, (size_t) TM * C * 4, s)); CK(cudaMemsetAsync(z, 0, (size_t) TM * ZV * 4, s)); CK(cudaMemsetAsync(hh, 0, (size_t) TM * C * 4, s));
++                    CK(cudaMemsetAsync(gate, 0, TM * HV * 4, s)); CK(cudaMemsetAsync(beta, 0, TM * HV * 4, s)); CK(cudaMemsetAsync(yrec, 0, (size_t) TM * ZV * 4, s));
++                    CK(cudaMemsetAsync(bo, 0, (size_t) TM * 2560 * 4, s)); CK(cudaMemsetAsync(yq, 0, (size_t) TM * (ZV / 32) * 36, s));
+                     { K::PdlScope ps(false); K::mid_chain(margs(ls[i], T, ord++), s); }
+                     CK(cudaStreamSynchronize(s));
+                     put(qkv, (size_t) TM * C * 4); put(z, (size_t) TM * ZV * 4); put(hh, (size_t) TM * C * 4); put(gate, TM * HV * 4);
+-- 
+2.56.1
+
