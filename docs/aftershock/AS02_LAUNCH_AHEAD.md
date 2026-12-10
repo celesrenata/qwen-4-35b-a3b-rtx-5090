@@ -137,3 +137,51 @@ Our engine tree is `/tmp/wt-as02` (as02 off as01, tip `3f2e2e7d`). The orchestra
 Cancellation: the serve loop's cancel is checked at the window boundary (`runtime_.halted()` in `decode_loop.hpp`, after the commit and the output). Stage 1 skips the pending gated window at cancel (`release_gpu_waits` sets skip, `la_settle` waits for the event), so the extra window never writes state. A speculative window already enqueued with its drafts could not be skipped without discarding the draft pass and the rows it wrote into the drafter ring (`commit` into the ring happens in the window's shadow), and the ring floor would need a rollback. This is an additional reason, beyond the feasibility below, not to queue speculative windows.
 
 Checkpoint restore with an open commit: described above (#2123). Launch-ahead on the native path cannot leave a commit open. On the spec path the commit is host-parameterised by the accepted count and is already left open on purpose (the draft launches first, the commit and output run in its shadow, `decode_loop.hpp` 251-295).
+
+### Feasibility (read from `program/serve/decode_loop.hpp` 55-345 and `Verifier`; no speculative launch-ahead was implemented)
+Window N+1 needs, from window N's result on the host:
+1. The accepted count `a` and the picks (`outv`), which decide `keep`, `reply_rows` (EOS, max_new, stop), and the next input token `x`.
+2. The drafts. `fill_drafts`, `lookup_window` (suffix lookup, host), the grammar guard `refine_drafts` and `draft_next` (DFlash2 draft pass seeded from the accepted rows) all run on the host after `after_accept`. `T`, which keys the captured graph, varies with the adaptive policy (`observe_policy`, `tier.before_window`) and with grammar/suffix drafts.
+3. The commit, parameterised by `keep`. With a drafter `decode_kept` leaves it open (T>1 windows have no in-place commit, only `commit_in_window` for T==1), and the drafter ring commit and ring floor move with it.
+
+The Stage 1 gate works because the next window's input is a pure function of the previous greedy token and a stop condition, with a fixed graph shape (T==1) and no commit. Under speculation every one of the three inputs is a host decision that changes the graph shape (T), the draft content or the commit extent. Queuing the successor early would need device-side accept, device-side draft generation (the suffix lookup and grammar guard have no device form), a conditional graph per T, and rollback of a queued window's ring and GDN/indexer writes on a mismatch (a skipped T==1 window writes nothing; a speculative window does). The serve loop already overlaps the draft launch with commit, adaptive round and output ("the draft launches first", `decode_loop.hpp` 251-295), so the host's critical path is the accept read plus the draft launch, not a graph launch gap.
+
+Measured (not node-level): `20261209-214806-as02-nsys3`, `nsys --cuda-graph-trace=graph` plus `graph_gaps.py`, 4 requests of 256 tokens, `--spec 8 --drafter dflash2`, 2 repeats per arm.
+
+| arm | gap p50 (us) | launch p50 (us) | host after graph done p50 (us) | gap sum per token (us) | graphs/token |
+|---|---|---|---|---|---|
+| c072w r1 / r2 | 533 / 525 | 20.6 / 20.1 | 519 / 515 | 158.8 / 150.6 | 0.65 |
+| as02 OFF r1 / r2 | 525 / 537 | 19.6 / 22.5 | 513 / 524 | 150.2 / 160.6 | 0.65 |
+| as02 ON r1 / r2 | 528 / 546 | 20.7 / 22.8 | 515 / 533 | 155.4 / 164.8 | 0.65 |
+
+Under DFlash2 the launch itself is about 20 us. The ~520 us between windows is the host after the graph finished (read of the accepted count, draft, commit). That interval is the host decision in items 1-3, which launch-ahead of the graph does not remove. The sum per token (150-165 us) is the same in all arms. ON equals OFF equals c072w within noise, and the gate never acted (0 windows released).
+
+### Equivalence and throughput (`20261209-214805-as02-eq3`, pass)
+`spec_probe2.py --modes dflash8 --kinds text,code,reasoning,json,tool --conc 1,6 --nreq 6 --max-tokens 384`, c072w vs as02 OFF vs as02 ON (`BASALT_QWEN4_LAUNCH_AHEAD=1`), 2 interleaved repeats. Verdict computed from measured fields: every arm loaded and measured 10 cells, fixed-prompt greedy output sha of OFF and ON equals c072w for all 5 kinds in both repeats, c072w reproducible across repeats, 132 accept lines from each engine, and the ON engine report shows 0 launch-ahead windows released (`la_lines.json`: released `[0, 0]`; logged refusals "window is not one row" and "turned off"). Aggregate tok/s, median of the two repeats:
+
+| cell | c072w | OFF | ON |
+|---|---|---|---|
+| text c1 / c6 | 435.1 / 914.9 | 423.2 / 864.0 | 437.6 / 881.9 |
+| code c1 / c6 | 596.5 / 1137.2 | 589.7 / 1119.7 | 589.5 / 1139.7 |
+| reasoning c1 / c6 | 630.0 / 1139.0 | 611.1 / 1156.2 | 638.3 / 1178.5 |
+| json c1 / c6 | 777.2 / 1427.2 | 782.1 / 1454.2 | 782.1 / 1438.4 |
+| tool c1 / c6 | 555.5 / 807.8 | 546.7 / 862.2 | 509.1 / 799.6 |
+| median of cells | 792.5 | 822.2 (+3.7%) | 790.9 (-0.2%) |
+
+Acceptance median 81% (c072w), 80% (OFF, ON). The per-cell spread (tool c6 808 vs 862 between identical-code arms) is the noise of 6-request cells; OFF's +3.7% median is that noise, not a feature effect (OFF runs the same code path as c072w with the flag unset). ON is indistinguishable from c072w.
+
+### Stage 3 result: CLOSED, NEGATIVE (not implemented)
+Speculative launch-ahead is not feasible without device-side drafting, a conditional graph per T and rollback of speculative writes, and the measured benefit it could target is not there: the DFlash2 graph launch is ~20 us, and the inter-window interval is host work (accept read, draft, commit) that the serve loop already overlaps. Engine unchanged: as02 tip `3f2e2e7d`, `basalt-as02` `/nix/store/zqpa7k8vlccplln66l1jwbxzzvhbd3pk-basalt-qwen4-as02-0.7.2`, bin/basalt sha256 `145c0001421eed74209f050678b25bd9cef7a7bf83499309f8c628be39cf8d6a` (c072w control `/nix/store/gwhkwybh9kp07q4585b5fz79j5vg5lkg-basalt-qwen4-oc-c072w-0.7.2`, sha256 `9450ff8aceb5086230654e7d0724700e9d8cabdb9072bc9ac616744f052cd7e5`). No engine build was needed, so as02 was not stacked on asup. If asup is later adopted, #2123 (`dd6520d4`) and #2118 (`c20be143`) apply independently of this work (no conflict with the la_* code, which touches `verify/{la,capture,execution}.cpp`).
+
+| job id | engine | verdict | note |
+|---|---|---|---|
+| 20261209-214805-as02-eq3 | zqpa7k8v (145c0001…) vs c072w (9450ff8a…) | pass | dflash8 equivalence, tok/s, 0 released |
+| 20261209-214806-as02-nsys3 | same | pass | graph-level gaps under DFlash2 |
+Data: `docs/aftershock/as02_data/stage3/{eq3,nsys3}`. Scripts: `tools/aftershock/jobs/job_as02_{eq3,nsys3}.sh`. Raw output on esnixi under `/var/lib/foxfire/aftershock/as02/{eq3,nsys3}`.
+
+## AS-06 recommendation: REJECT graph launch-ahead
+- Stage 1 (native T==1): correct (equivalence, EOS, stop, max_tokens, context exhaustion, cancel, tool call, slot reuse, prefix cache) but no unprofiled gain: c072w 320.75, OFF 320.4, ON 319.65 tok/s (noise ±1.5). The ~180 us gap in the CUPTI graph trace did not turn into engine decode time. Jobs `20261209-212532-as02-{term5,eq5,state5,nsys5}`.
+- Stage 2 (batched): closed with a negative result from Stage 1 evidence, no job.
+- Stage 3 (DFlash2): closed, negative; ON equals c072w (790.9 vs 792.5 median tok/s), launch ~20 us, inter-window interval ~520 us is host work. Jobs `20261209-214805-as02-eq3`, `20261209-214806-as02-nsys3`.
+- Leave `BASALT_QWEN4_LAUNCH_AHEAD` unset (the default). Do not include as02 in the AS-06 combined candidate F. Keep the c072w control for A. If AS-06 wants a launch-to-start number, measure it with CUDA events, not CUPTI.
+- Separate from launch-ahead: the audit found #2123 (settle the open commit before restores) as a real defect in our tree that `as-up1` already fixes.
