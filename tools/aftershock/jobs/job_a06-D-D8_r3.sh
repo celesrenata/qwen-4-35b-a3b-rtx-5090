@@ -1,0 +1,14 @@
+. /var/lib/foxfire/nw01/scripts/env_nw01.sh
+. /root/integ/tools/integrated/env.sh
+R0D=/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt
+MTP=/var/lib/foxfire/packs-candidates/r0mkv-mtp1207/Qwen4-35B-A3B-NVFP4.r0mkv-mtp1207.basalt
+ENG=/nix/store/fg0jwpvbc6bccfgvd0zpmlla176s4sws-basalt-qwen4-as03-eng-0.7.2
+export BASALT_QWEN4_PROMPT_WHOLE=1
+[ "$(sha256sum $ENG/bin/basalt | cut -d" " -f1)" = e2e03f19f2bcea38f5964f0b6eb6d347983122c64f07bb4918d1a0b408d6c73e ] || { echo "engine hash differs" >&2; exit 2; }
+OUT=/var/lib/foxfire/aftershock/a06/r3/a06-D-D8; rm -rf $OUT; mkdir -p $OUT; cd /root/integ
+$PY /root/integ/tools/integrated/inkcmp/inkbench_d.py --arm a06-D-D8 --out $OUT --work /root/integ/ink/work/work-qwen4.jsonl.gz --plan /root/integ/ink/work/plan.json --passes 6:full --boot-engine $ENG --pack $KVP --spec 8 --drafter dflash2 
+rc=$?
+sha256sum $KVP > $OUT/pack.sha256; echo $ENG > $OUT/engine.path; sha256sum $ENG/bin/basalt > $OUT/engine.sha256
+nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader >> $OUT/vram_after.txt
+if [ $rc = 0 ] && [ -s $OUT/L6-full/responses.jsonl ]; then echo pass > $GPUQ_JOB_DIR/verdict; else echo fail > $GPUQ_JOB_DIR/verdict; fi
+exit 0
