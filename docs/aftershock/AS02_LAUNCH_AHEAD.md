@@ -60,7 +60,7 @@ The ON engine's exit report: 2745 gated windows enqueued, 2722 released and run,
 | as02 OFF + `--exp ple_dev=1` | 276.1 | 320.95 | 316.05 | 322.3 |
 | as02 ON | 271.9 | 317.45 | 307.45 | 319.65 |
 
-The first 8 requests include each of the 6 slots' one-time gated-graph capture. From request 9 on, ON is within noise of the control. ON counters per run: about 12,000 released, about 38 skipped by the host, 0 device stops, about 31 timeouts, about 35 reruns.
+The first 8 and the later 20 requests are medians over the 3 runs (28 requests per run), computed from the per-request `tg=384` lines of each server log: `docs/aftershock/as02_data/stage1/eq5/per_request.json`. The first 8 requests include each of the 6 slots' one-time gated-graph capture. From request 9 on, ON is within noise of the control. ON engine exit reports (`docs/aftershock/as02_data/stage1/eq5/per_request.json`, `on_exit_reports`), runs 1-3: released 12018 / 11999 / 12252, skipped by the host 38 / 37 / 40, device stops 0 / 0 / 0, gate timeouts 32 / 32 / 30, rerun on the control path 35 / 34 / 35. The engine's `released and run` counter increments at the release (`la_n_adopt_`), so it includes the windows whose gate had already skipped or timed out and which the host then reran on the control path. Windows that the gated graph actually ran are released minus rerun: 11983 / 11965 / 12217. The counter keeps its name because the engine is not rebuilt in this convergence (a rebuild would change the binary every job here identifies).
 
 **Graph-level profile (`nsys5`, `nsys_decode.py --graph-trace graph`, 4 × 256-token requests, `graph_gaps.py` and `tools/aftershock/as02_graph_span.py`, 2 repeats).**
 

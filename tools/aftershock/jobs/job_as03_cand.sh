@@ -3,18 +3,18 @@
 # bit-identical candidate.  Verdict from measured fields: any differing dump, missing timing or missing ncu metric fails it.
 . /var/lib/foxfire/nw01/scripts/env_nw01.sh
 declare -A BIN SHA
-BIN[base]=@BASE@
-SHA[base]=@BASESHA@
-BIN[c0]=/nix/store/39y71vii1y13bc4hifpy5ywjsz84a07z-basalt-qwen4-as03-c0-0.7.2
-SHA[c0]=f6b01fcf9ef4fa55183d00fd7a31e487fffebd217a61e460f2ad3546c614548e
-BIN[c1]=/nix/store/15rb93k11wlkkbxr3gavyw5c1621y1k7-basalt-qwen4-as03-c1-0.7.2
-SHA[c1]=360987989a7bfa8d8c2f7c7c2bdfeb9f4dfc916716bd4f2a0192584c746a61f5
-BIN[c2]=/nix/store/fmma3589bvzilqv1y29054565pfg83a6-basalt-qwen4-as03-c2-0.7.2
-SHA[c2]=cc3f896d7480a6d2c7276611567ec0e86447a46b9a91fffd261ec20344daa5cc
-BIN[c3]=/nix/store/382z5iayz0489mg7fkvf4mii0fcjzsvd-basalt-qwen4-as03-c3-0.7.2
-SHA[c3]=7fa2d51b1eb4224f0415ba3295219ad7ebe73be3bab09dc5f01aab2586d6cbcc
-BIN[c4]=/nix/store/gkar47lhz3wz922zdq332fp16ggkqka8-basalt-qwen4-as03-c4-0.7.2
-SHA[c4]=df4a8bf343aa1af81444b5f945aa9976e3193569dbf76fb075cc7d5d259c44a9
+BIN[base]=/nix/store/hf83zz0y1ih6mwjiv6xm7rj82xdk8fkq-basalt-qwen4-as03-bench-0.7.2
+SHA[base]=ef707cd0bb30fed034d0c2c14b9afb6c4329346a86522ea40ca8206c202a16b8
+BIN[c0]=/nix/store/10s9r9qlzbz6cs5bkgd6rx3amk2xvmi1-basalt-qwen4-as03-c0-0.7.2
+SHA[c0]=8c4bca5717445d3001110b151e9a1dd4484c149b7fc8a88387679718b5bb4e6f
+BIN[c1]=/nix/store/8byzmhjaqh1gn4r1c48kwaki3pl5i28r-basalt-qwen4-as03-c1-0.7.2
+SHA[c1]=2fafbcc2ef938c9cda5c4946b14b1a5f5d6d16df27d4a1cbb729bfb1fca9eb4f
+BIN[c2]=/nix/store/i6zlmncl58w46s125m4z2dayvf5k3sr7-basalt-qwen4-as03-c2-0.7.2
+SHA[c2]=59d6643d45cfabf24f5a7f3a514ce8c08f03345c0c99f272c83817da5f2a443b
+BIN[c3]=/nix/store/mb45phbmpgi8xh6vdlx96lsyc66ibyb4-basalt-qwen4-as03-c3-0.7.2
+SHA[c3]=bccb4443ccbec10ecf9e58402c5a783415799d9c8df40871ac15d0ebb87283d7
+BIN[c4]=/nix/store/a7cd8k2w0l6yd1dl16vrqvbhmimcalp4-basalt-qwen4-as03-c4-0.7.2
+SHA[c4]=7ef4a90a967b632e61b3431a539b2fa1feb44e88fce6c1c21c6743cca04f6f53
 NCU=/nix/store/06y381q4rmrzsabv41h1f1ryx79z7g6x-cuda13.4-nsight_compute-2026.3.1.2/bin/ncu
 TEN=/var/lib/foxfire/aftershock/as03/tensors
 J=$GPUQ_JOB_DIR

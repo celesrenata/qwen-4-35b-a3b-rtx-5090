@@ -27,6 +27,9 @@ for k in ct:
     if ct[k]["ok"]: need(on[k]["ok"], f"{k}: control passes, ON passes")
     else: need(on[k].get("cached_tokens") == ct[k].get("cached_tokens"), f"{k}: control fails (pre-existing); ON cached_tokens {on[k].get('cached_tokens')} == control {ct[k].get('cached_tokens')}; ON ok={on[k]['ok']}")
 need(all(on[k]["ok"] for k in ("isolation", "retrieval", "cancel")), "isolation, retrieval, cancel all pass on ON")
+# the conversation-cache restore (the best test of in-place T==1 state after termination): ON's warm answer and cold answer must equal the control's, whatever each engine's own warm-vs-cold result
+need(on["reuse"].get("warm_sha") and on["reuse"]["warm_sha"] == ct["reuse"].get("warm_sha"), f"reuse: ON warm answer sha {str(on['reuse'].get('warm_sha'))[:12]} == control warm answer sha {str(ct['reuse'].get('warm_sha'))[:12]}")
+need(on["reuse"].get("cold_sha") and on["reuse"]["cold_sha"] == ct["reuse"].get("cold_sha"), "reuse: ON cold answer equals the control's cold answer")
 t = "".join(p.read_text(errors="replace") for p in pathlib.Path(D + "/on").rglob("*") if p.is_file() and p.suffix in (".log", ".out"))
 m = [int(x) for x in re.findall(r"(\\d+) released and run", t)]
 need(m and max(m) > 0, f"ON engine reports {max(m) if m else None} launch-ahead windows released and run")
