@@ -346,6 +346,10 @@ engineUp07R0dCpuTests = mk {
       engineLv03 = ocEngine "basalt-qwen4-lv03" ocU072Src (ocDirs lv03);
       # LEVIATHAN LV-00: arm F + upstream #2148/#2149 (serve layer; patches/overclock/lv05up)
       lv05Up = asF ++ [ ./patches/overclock/lv05up ];
+      engineAsFTests = mkCandidate {
+        src = ocU072Src; patches = ocDirs asF; withTests = true; pname = "basalt-qwen4-as06-f-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       engineLv05Up = ocEngine "basalt-qwen4-lv05-up" ocU072Src (ocDirs lv05Up);
       engineLv05UpTests = mkCandidate {
         src = ocU072Src; patches = ocDirs lv05Up; withTests = true; pname = "basalt-qwen4-lv05-up-tests"; version = "0.7.2";
@@ -461,6 +465,7 @@ engineUp07R0dCpuTests = mk {
         basalt-as06-f = engineAsF;
         basalt-lv03 = engineLv03;
         basalt-lv05-up = engineLv05Up;
+        basalt-as06-f-tests = engineAsFTests;
         basalt-lv05-up-tests = engineLv05UpTests;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
