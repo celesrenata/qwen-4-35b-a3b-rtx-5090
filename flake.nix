@@ -383,10 +383,10 @@ engineUp07R0dCpuTests = mk {
         src = ocU072Src; patches = ocDirs asLv01; withTests = true; pname = "basalt-qwen4-lv01-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       }).overrideAttrs (old: {
-        # the shared offload builder gremlin-1 runs other agents' nvcc builds beside this check: conversation_store_test and
-        # ple_reader_concurrency_test (8-12 s on an idle node) hit their 120 s TIMEOUT there in five builds in a row. A test that
-        # times out runs again (at most 3 runs); every test still has to pass, nothing is excluded.
-        checkPhase = builtins.replaceStrings [ "--output-on-failure -j1" ] [ "--output-on-failure -j1 --repeat after-timeout:3" ] old.checkPhase;
+        # conversation_store_test and ple_reader_concurrency_test pass in 8-12 s on gremlin-2/4 but time out (120 s, also on three
+        # consecutive reruns) on the gremlin-1 offload builder, where the daemon kept sending this build. Build where sched.py
+        # placed it; every test still runs and must pass.
+        preferLocalBuild = true;
         # the GPU-labelled parity programs are built by withTests but not installed: keep them for the gpuq jobs (never run by the build)
         installPhase = old.installPhase + ''
           for t in kv_stream_parity kv_nvfp4_parity; do
