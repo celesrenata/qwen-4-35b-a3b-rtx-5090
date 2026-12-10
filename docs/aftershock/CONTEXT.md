@@ -44,3 +44,32 @@ Deployed flags (c072w): `--max-context 149504 --max-running 6 --spec 8 --kv nvfp
 - as-hk FP8 + narrow verifier, DFlash2 depth 8: six at once but experts evicted to 9,743 slots (497 short); depth 4: 9,668.
 - as-hk FP8 without narrow verifier, native: 10240 resident, six at once.
 Rerun with `--eos-ids 248319` queued as `as01-cap2` (output `/var/lib/foxfire/aftershock/cap2/`).
+
+## Updates for LEVIATHAN agents (2026-12-10)
+- Full AFTERSHOCK results: `docs/aftershock/AFTERSHOCK_REPORT.md` (+ per-item docs). AS-06 combined evaluation jobs are running in gpuq
+  (`a06-*`, outputs `/var/lib/foxfire/aftershock/a06/{r1,r2,r3,eq,state,cap,qual}`); the orchestrator collects them. Do not cancel them.
+- More engines: as03e (c072w + AS-03 PAD+HALF) `/nix/store/fg0jwpvbc6bccfgvd0zpmlla176s4sws-basalt-qwen4-as03-eng-0.7.2` sha `e2e03f19f2bcea38f5964f0b6eb6d347983122c64f07bb4918d1a0b408d6c73e`;
+  as04 (as-hk + memory switches) `/nix/store/a28a987wqbh3s6m609a4cnnxlkcwak1d-basalt-qwen4-as04-0.7.2` sha `102da19f…63eb`;
+  as-up1 (as-hk + #2123 + #2118) `/nix/store/1nga9c5nk3f0bm9qiyl9q83nrl9jc6jb-basalt-qwen4-as-up1-0.7.2` sha `f6667d8f…6049`;
+  as-trace (as-up1 + `BASALT_QWEN4_QSA_TRACE`) `/nix/store/f5lc09fb6qpcnah718r8c1h7d8jd3ihs-basalt-qwen4-as-trace-0.7.2` sha `6c49ee43…6a65`;
+  **arm F (current best combined candidate)** = as-hk + as04 + as03e + #2123: flake attr `basalt-as06-f`, patch list `asF` in
+  `.worktrees/overclock/flake.nix`, `/nix/store/7yi0zzqvnbqyqcbnhn8z6hsjzn885gpq-basalt-qwen4-as06-f-0.7.2` sha `dcf154e893d83193d1327252237d97392bad4ccd2055e0b9dd3a441086f3c619`.
+  Env for F: `BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 BASALT_QWEN4_AS04_LANE1_WS=1 BASALT_QWEN4_AS04_LANE1_VMM=1 BASALT_QWEN4_AS04_SPEC_ROWS=1 BASALT_QWEN4_AS04_GRAPH_MIB=0`.
+- Basalt branches in /Users/celes/work/basalt-up: `as01` (HAWKEYE + nwr), `as-up1` (worktree /tmp/wt-up1: + #2123, #2118, QSA trace),
+  `as03k` (AS-03 kernel), `as02` (launch-ahead, closed negative), as04 branch (memory switches). New work: own worktree + own branch.
+- The flake worktree `.worktrees/overclock` (branch `overclock`) is shared: other agents commit there too. Prefer your own qwen worktree
+  off `overclock` and fast-forward at the end; if you commit in `.worktrees/overclock` directly, re-read flake.nix first and add only
+  your own attribute lines.
+- QSA selection trace: engine env `BASALT_QWEN4_QSA_TRACE=FILE` (format in `qsa_trace.cpp`, patch dir `astrace`); runner
+  `tools/aftershock/trace_run.py`; analyser `tools/aftershock/qsa_trace_analyze.py` (numpy; run on esnixi with
+  `/nix/store/4dr4iyc0j48m4f899afvjrdg39fld7sp-python3-3.12.16-env/bin/python3`); raw traces `/var/lib/foxfire/aftershock/trace/*/qsa.trace`;
+  real source corpus `/var/lib/foxfire/aftershock/tracecorpus`. PCIe bench `tools/aftershock/pcie_bench.cu` (build command in its job file).
+- BF16 reference (read-only): `/var/lib/foxfire/quality/qwen4-35b-a3b/` (+ `SHA256SUMS`), job pattern `tools/aftershock/jobs/job_qref.sh`, `docs/aftershock/NUMERICAL_REFERENCE.md`.
+- gpuq: `gpuq submit` prepends `export GPUQ_JOB=… GPUQ_JOB_DIR=…` to the copied script; never overwrite a queued job's `cmd` file wholesale.
+  A verdict file that is not exactly `pass` counts as unsuccessful. NixOS changes: switch only at a job boundary with
+  `tools/aftershock/switch_at_boundary.sh` (holds the GPU lock).
+- Corpus arms: `tools/overclock/mkjob.py` (`--extra=` with `=`; harness adds `--vram-reserve-mib 1024`, extra flags appended override it);
+  collect with `RAWDIR=… BASE=… tools/ascend/a01_collect.sh RUN TAG`.
+- Capacity: the serve layer ends replies on chat-template stop tokens regardless of `--eos-ids` and refuses `logit_bias` beside other
+  slots; capacity jobs retry attempts until six exact (see `tools/aftershock/jobs/job_a06_cap.sh`).
+- Hardware: see `docs/leviathan/DIRECTIVE.md` (hardware amendment). PCIe Gen4 x16; host DRAM ~32 GB/s STREAM triad at 4 threads.
