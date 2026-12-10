@@ -12,9 +12,10 @@ Detail documents: `LV02A_AUDIT.md` (window profile, scheduler audit, fixed-vs-ad
 | A1 first (superseded) | `/nix/store/44vffbn83753zi1l2x24iiwad2hrl4kd-basalt-qwen4-lv02-0.7.2` | 528a1d4b4c216d808c6c81a7023730259a579ed2e52e7771ce36f94f71739381 | 88116a29, 0001-0003 |
 | A1 final | `/nix/store/61mv98yab8qbvscz1qsx6grfv3sxp75n-basalt-qwen4-lv02-0.7.2` | 6cb7dc36d0415708790672ad6c9f43eb119dbe739c2a9db190cd53e1f912b6e3 | 3afe82f6, 0001-0004 |
 | capture engine | `/nix/store/fsvfgvaxrakkz0ssw4l8i2d1rzbkpykd-basalt-qwen4-lv02-0.7.2` | 25ab2d13412b917a5aeefdf27c30fc21b74b61ee70d13ecd46a385b02ab255e6 | patches 0001-0006 |
+| final `basalt-lv02` (integration jobs) | `/nix/store/n5hzdpm2k8a3pwmijm3isk94mn3k3i71-basalt-qwen4-lv02-0.7.2` | f07fa72359dc6e430e0f030c8d52b1fa8d19da35685f877583757b6d7861feb7 | e7d42bac, patches 0001-0010 |
 | expert bench (tests attr) | `/nix/store/awc7incm5561al6a322rh9j1zj57pvjz-basalt-qwen4-lv02-tests-0.7.2/bin/lv02_expert_bench` | 0bd291cbec1bcede5cf92bfb5745e4ac4b15e762fb904eadedaec1a4a5542b8e | patches 0001-0010 |
 
-The `basalt-lv02` attribute at the final head (patches 0001-0010) builds: sched.py build on gremlin-4, 481 s, store `/nix/store/n5hzdpm2k8a3pwmijm3isk94mn3k3i71-basalt-qwen4-lv02-0.7.2` (not imported to esnixi, no job uses it; patches 0007-0010 touch only tests and the bench). ctest -L cpu passed 136/136 on the tests attribute (store `awc7incm...`).
+The `basalt-lv02` attribute at the final head (patches 0001-0010) builds: sched.py build on gremlin-4, 479 s, imported to esnixi, bin sha256 above; the integration jobs of section 3 and 6 ran on it. ctest -L cpu passed 136/136 on the tests attribute (store `awc7incm...`).
 
 ## 1. Window profile (LV-02A data, job `20261210-013906-lv02a-profile`)
 185-task corpus at six workers, `--spec 8 --drafter dflash2`, control env Fbal, 4,339 windows, 100% carry engine counts; 185/185 tasks ok, wall 342.7 s (1,943 tasks/GPU-hour). Engine invariants held in every window: entries per layer = rows x k (top-8 of 256, 40 layers), histogram groups = unique experts, engine rows = scheduler rows.
@@ -52,9 +53,18 @@ Committed tokens per GPU ms, mean over concurrency 1, 2, 4, 6, five spec_probe2 
 | S4 `--spec 4` | 1.557 (-3.4%) | 1.521 (-3.2%) |
 | A1 | 1.470 (-8.8%, greedy-stop defect, fixed in 3afe82f6) | 1.591 (+1.3%, worst cell -2.3%) |
 
-Aggregate tok/s (mean of 20 cells, screen2): C0a 704.2, C0b 708.1, C1 705.3, S6 704.2, A1 709.3, S4 679.4. No arm qualifies, so the corpus-repeat jobs (`...-lv02b-corpus`, `...-lv02b2-corpus`) took the "nothing to run" branch. **Tasks per GPU-hour for adaptive arms was therefore not measured.** The reference is the control: 1,943 tasks/GPU-hour (lv02a-profile, stats on). AS-06 wall times for the same 185-task corpus (three repeats each, wall_s) show no engine arm beyond noise: A 341.7/341.6/342.2, B 341.4/338.0/337.8, D 341.4/342.1/345.4, Fbal 344.0/343.0/343.6 (1,939 tasks/GPU-hour at the mean), Fmax 339.9/339.5/339.2, E700 344.9/343.4/343.8, E128 342.7/344.0/344.9. Those AS-06 numbers include no LV-02 change.
+Aggregate tok/s (mean of 20 cells, screen2): C0a 704.2, C0b 708.1, C1 705.3, S6 704.2, A1 709.3, S4 679.4. No arm qualifies, so the corpus-repeat jobs (`...-lv02b-corpus`, `...-lv02b2-corpus`) took the "nothing to run" branch. The integration job `20261210-100652-lv02i-corpus` therefore forced A1 on the final engine (hash-gated) for the repeats the screen skipped: 185-task corpus, six workers, three alternating repeats, all 185/185 ok.
 
-Equality: A1 and C1 greedy hashes equal control at concurrency 1 (5 kinds) and for fixed prompts sent 2, 4, 6 at a time (60/60 cells graded) in jobs `20261210-045405-lv02b-eq` and `20261210-060843-lv02b2-eq`.
+| repeat | control (AS-06 arm F, Fbal env) | A1 (final engine, union table) |
+|---|---|---|
+| 1 | 339.4 s = 1,962 tasks/GPU-hour | 342.4 s = 1,945 |
+| 2 | 339.2 s = 1,964 | 340.3 s = 1,957 |
+| 3 | 338.4 s = 1,968 | 350.0 s = 1,903 |
+| mean | 1,965 | 1,935 (-1.5%) |
+
+A1 does not beat the control on tasks per GPU-hour (never better in any repeat), consistent with the screen. AS-06 wall times for the same 185-task corpus (three repeats each, wall_s) show no engine arm beyond noise: A 341.7/341.6/342.2, B 341.4/338.0/337.8, D 341.4/342.1/345.4, Fbal 344.0/343.0/343.6 (1,939 tasks/GPU-hour at the mean), Fmax 339.9/339.5/339.2, E700 344.9/343.4/343.8, E128 342.7/344.0/344.9. Those AS-06 numbers include no LV-02 change.
+
+Equality: A1 and C1 greedy hashes equal control at concurrency 1 (5 kinds) and for fixed prompts sent 2, 4, 6 at a time (60/60 cells graded) in jobs `20261210-045405-lv02b-eq` and `20261210-060843-lv02b2-eq`. The same checks were repeated on the final engine (patches 0001-0010) in `20261210-100652-lv02i-eq`, with a fourth arm that has the capture on (`BASALT_QWEN4_LV02_CAP`, every 50th window): A1, C1 and capture hashes equal control at concurrency 1 (5 kinds, 2 repeats) and at 2, 4, 6 (60/60 cells each); stats checks on both A1 runs ok (6,324 and 6,281 windows, all engine counts).
 
 Why nothing moves: the measured union is 0.50-0.65 of the uniform model, so DraftCost's U(R) overprices draft rows, but at the observed acceptance the best prefix is already near-full. A better union model does not change throughput.
 
@@ -107,6 +117,8 @@ Mapping to the LV-02 decisions (all low confidence at this sample size):
 | 20261210-020039-lv02b-{eq,screen,corpus} | blocked | ran `--after` the unsuccessful profile job; resubmitted as 20261210-045405 |
 | 20261210-045405-lv02b-{eq,screen,corpus} | succeeded | screen1, pass, winner none |
 | 20261210-060843-lv02b2-{eq,screen,corpus} | succeeded | screen2 with fixed A1, pass, winner none |
+| 20261210-100652-lv02i-eq | succeeded | final engine: A1, C1, capture hashes equal control, stats invariants ok |
+| 20261210-100652-lv02i-corpus | succeeded | A1 vs control x3, 185/185 ok each; A1 1,935 vs 1,965 tasks/GPU-hour |
 | 20261210-085257-lv02c-smoke | succeeded | kernels v1 |
 | 20261210-085523-lv02c-bench, 090902-lv02c2-bench, 092615-lv02c3-bench | succeeded | superseded (dp4a control; c3 had a stale verdict tool) |
 | 20261210-092917-lv02c4-bench | succeeded | tile control, reject |
