@@ -282,6 +282,13 @@ engineUp07R0dCpuTests = mk {
       engineOcCwh = ocEngine "basalt-qwen4-oc-cwh" ocU072Src (ocDirs [ ./patches/overclock/c072 ./patches/overclock/c072d ./patches/overclock/c072w ./patches/overclock/hcq8 ]);
       engineOcFoldx = ocEngine "basalt-qwen4-oc-foldx" ocFold2050Src (ocStackPatches ++ ocDirs [ ./patches/overclock/foldx ]);
       engineOcCwhn = ocEngine "basalt-qwen4-oc-cwhn" ocU072Src (ocDirs [ ./patches/overclock/c072 ./patches/overclock/c072d ./patches/overclock/c072w ./patches/overclock/hcq8 ./patches/overclock/nwr ]);
+      # AFTERSHOCK AS-01: c072w + HAWKEYE FP8 indexer port (opt-in) + narrow native verifier switch
+      asHk = [ ./patches/overclock/c072 ./patches/overclock/c072d ./patches/overclock/c072w ./patches/overclock/as01 ./patches/overclock/as01n ];
+      engineAsHk = ocEngine "basalt-qwen4-as-hk" ocU072Src (ocDirs asHk);
+      engineAsHkTests = mkCandidate {
+        src = ocU072Src; patches = ocDirs asHk; withTests = true; pname = "basalt-qwen4-as-hk-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -374,6 +381,8 @@ engineUp07R0dCpuTests = mk {
         basalt-oc-cwh = engineOcCwh;
         basalt-oc-foldx = engineOcFoldx;
         basalt-oc-cwhn = engineOcCwhn;
+        basalt-as-hk = engineAsHk;
+        basalt-as-hk-tests = engineAsHkTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
         basalt-oc-stack2098 = engineOcStack;
