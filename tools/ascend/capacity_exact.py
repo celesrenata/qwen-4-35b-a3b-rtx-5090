@@ -12,7 +12,8 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18451); ap.add_argument("--configs", default="spec0-fp32,dflash4-fp32")
 ap.add_argument("--gen", type=int, default=12000); ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--total", type=int, default=262144); ap.add_argument("--ctx", type=int, default=262144)
-ap.add_argument("--eos-ids", default="248046,248044", help="end-of-turn ids; an id the model never emits forces every session to its length limit")
+ap.add_argument("--eos-ids", default="248046,248044", help="the engine's end-of-turn ids")
+ap.add_argument("--ban-eos", action="store_true", help="logit_bias -100 on the end-of-turn ids in every session request, so each runs to its length limit (the serve layer also ends replies on its own stop tokens, so --eos-ids alone does not)")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 P = a.total - a.gen   # default; a config name may carry -p<prefill chunk> and -t<total tokens>
@@ -47,6 +48,7 @@ def calibrate(tag, off=0, P=None):
 def session(i, tag, n_lines, pad):
     body = {"messages": [{"role": "user", "content": text(n_lines, tag, pad)}], "temperature": 0, "max_tokens": a.gen, "reasoning_effort": "none", "stream": True,
             "stream_options": {"include_usage": True}}
+    if a.ban_eos: body["logit_bias"] = {"248046": -100, "248044": -100}
     t0 = time.time(); first = last = None; chunks = 0; usage = None; fin = None; err = None
     try:
         resp = post("/v1/chat/completions", body)
@@ -76,7 +78,7 @@ class Smi:
             self.stop_.wait(1.0)
     def done(self):
         self.stop_.set(); self.t.join(5); return {"baseline_mib": self.base, "peak_mib": self.peak}
-res = {"eos_ids": a.eos_ids, "engine": a.engine, "pack": a.pack, "total": a.total, "ctx": a.ctx, "prompt_tokens_target": P, "gen": a.gen, "configs": {}}
+res = {"eos_ids": a.eos_ids, "ban_eos": a.ban_eos, "engine": a.engine, "pack": a.pack, "total": a.total, "ctx": a.ctx, "prompt_tokens_target": P, "gen": a.gen, "configs": {}}
 for cfg in a.configs.split(","):
     spec, idx, *extra = cfg.split("-")
     pre = next((int(x[1:]) for x in extra if x.startswith("p")), 16384); total = next((int(x[1:]) for x in extra if x.startswith("t")), a.total); Pc = total - a.gen
