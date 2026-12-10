@@ -289,6 +289,18 @@ engineUp07R0dCpuTests = mk {
         src = ocU072Src; patches = ocDirs asHk; withTests = true; pname = "basalt-qwen4-as-hk-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # AFTERSHOCK AS-03: the as-hk tree + the int8-row a3b bench (bench only, no engine change); ships mid_chain_parity, no check phase
+      engineAs03Bench = (mkCandidate {
+        src = ocU072Src; patches = ocDirs (asHk ++ [ ./patches/overclock/as03b ]); withTests = true; pname = "basalt-qwen4-as03-bench"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        doCheck = false;
+        installPhase = old.installPhase + ''
+          f=$(find . -maxdepth 4 -type f -executable -name mid_chain_parity | head -n 1)
+          [ -n "$f" ] || { echo "as03-bench: mid_chain_parity was not built" >&2; exit 1; }
+          cp "$f" $out/bin/
+        '';
+      });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -383,6 +395,7 @@ engineUp07R0dCpuTests = mk {
         basalt-oc-cwhn = engineOcCwhn;
         basalt-as-hk = engineAsHk;
         basalt-as-hk-tests = engineAsHkTests;
+        basalt-as03-bench = engineAs03Bench;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
         basalt-oc-stack2098 = engineOcStack;
