@@ -10,6 +10,7 @@ ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", requir
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18431); ap.add_argument("--modes", default="spec0,dflash8")
 ap.add_argument("--kinds", default="text,code,reasoning,json,tool"); ap.add_argument("--conc", default="1,2,4,6"); ap.add_argument("--nreq", type=int, default=12)
 ap.add_argument("--lines", type=int, default=160); ap.add_argument("--max-tokens", type=int, default=256); ap.add_argument("--extra", default=""); ap.add_argument("--max-running", type=int, default=6)
+ap.add_argument("--eq-conc", default="", help="also hash fixed prompts sent N at a time (distinct fixed nonces), e.g. 2,4,6: equivalence_conc[kind_cN] = [sha...]")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 def body_text(n):
@@ -23,7 +24,7 @@ INSTR = {
     "tool": "Call unit_status for each of the units 0 to 7, one call per unit, in a single reply.",
 }
 def req(kind, fixed=False, max_tokens=None):
-    nonce = "fixed" if fixed else uuid.uuid4().hex
+    nonce = fixed if isinstance(fixed, str) else "fixed" if fixed else uuid.uuid4().hex
     body = {"messages": [{"role": "user", "content": f"[{nonce}] Below is a report.\n" + body_text(a.lines) + "\n" + INSTR[kind]}], "temperature": 0,
             "max_tokens": max_tokens or a.max_tokens, "reasoning_effort": "none", "stream": False}
     if kind == "tool": body["tools"] = TOOLS
@@ -64,13 +65,18 @@ def stop(p, out):
     out.close()
 res = {"engine": a.engine, "pack": a.pack, "extra": a.extra, "modes": {}}
 for mode in a.modes.split(","):
-    p, out, d, cmd, ok, boot_s = boot(mode); cells = []; eq = {}; err = None
+    p, out, d, cmd, ok, boot_s = boot(mode); cells = []; eq = {}; eqc = {}; err = None
     try:
         if ok:
             req("text", max_tokens=16)   # warm-up
             for kind in a.kinds.split(","):
                 try: eq[kind] = req(kind, fixed=True, max_tokens=a.max_tokens)
                 except Exception as ex: eq[kind] = {"error": repr(ex)[:200]}
+                for n in [int(x) for x in a.eq_conc.split(",") if x]:
+                    try:
+                        with cf.ThreadPoolExecutor(n) as ex: rs = list(ex.map(lambda i: req(kind, fixed=f"fixed-c{n}-{i}", max_tokens=a.max_tokens), range(n)))
+                        eqc[f"{kind}_c{n}"] = [r["sha"] for r in rs]
+                    except Exception as ex: eqc[f"{kind}_c{n}"] = {"error": repr(ex)[:200]}
                 for conc in [int(x) for x in a.conc.split(",")]:
                     try:
                         t0 = time.monotonic()
@@ -89,7 +95,7 @@ for mode in a.modes.split(","):
     done = [{"tg": int(m.group(1)), "acc": int(m.group(3)) if m.group(3) else None, "dl": float(m.group(4)) if m.group(4) else None}
             for m in re.finditer(r"done\s+pp=\d+/\d+c?\s+[\d.]+s\s+(?:\d+t/s\s+)?tg=(\d+)\s+([\d.]+)t/s(?:\s+acc=(\d+)%\s+dl=([\d.]+))?", txt)]
     tgs = sum(x["tg"] for x in done if x["acc"] is not None)
-    res["modes"][mode] = {"cmd": cmd, "loaded": ok, "boot_s": boot_s, "error": err, "equivalence": eq, "cells": cells,
+    res["modes"][mode] = {"cmd": cmd, "loaded": ok, "boot_s": boot_s, "error": err, "equivalence": eq, "equivalence_conc": eqc, "cells": cells,
                           "acc_pct": round(sum(x["tg"] * x["acc"] for x in done if x["acc"] is not None) / tgs, 1) if tgs else None,
                           "tokens_per_window": round(sum(x["tg"] * x["dl"] for x in done if x["dl"] is not None) / tgs, 2) if tgs else None,
                           "free_vram_line": next((l for l in (elog + txt).splitlines() if "VRAM free with everything loaded" in l), None),

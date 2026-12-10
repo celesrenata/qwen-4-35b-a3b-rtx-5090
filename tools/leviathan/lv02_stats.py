@@ -265,6 +265,30 @@ def equal(paths: list[str], mode: str) -> list[tuple[bool, str]]:
     return res
 
 
+def equal_conc(ctl: list[str], arm: list[str], mode: str, min_graded: float = 0.5) -> list[tuple[bool, str]]:
+    """spec_probe2 --eq-conc: fixed prompts sent N at a time. A cell (kind, N, request i) is graded when every control probe gives one hash for it (control is
+    deterministic there); every arm probe must then give that hash. Pass needs at least min_graded of the cells graded, so a control that is never
+    deterministic cannot make the check pass by grading nothing."""
+    cp, ap_ = [_probe(p, mode).get("equivalence_conc", {}) for p in ctl], [_probe(p, mode).get("equivalence_conc", {}) for p in arm]
+    keys = sorted(set.intersection(*[set(x) for x in cp + ap_])) if cp and ap_ else []
+    res = [(len(keys) >= 1, f"concurrent cells compared: {keys}")]
+    total = graded = 0
+    for k in keys:
+        cs, as_ = [x[k] for x in cp], [x[k] for x in ap_]
+        if any(not isinstance(v, list) for v in cs + as_):
+            res.append((False, f"{k}: a request failed"))
+            continue
+        for i in range(len(cs[0])):
+            total += 1
+            ref = {v[i] for v in cs if i < len(v)}
+            if len(ref) != 1:
+                res.append((True, f"{k}[{i}]: control not deterministic, not graded"))
+                continue
+            graded += 1
+            got = {v[i] for v in as_ if i < len(v)}
+            res.append((got == ref, f"{k}[{i}]: control {next(iter(ref))[:12]} arm {sorted(h[:12] for h in got)}"))
+    res.append((total > 0 and graded >= min_graded * total, f"graded {graded}/{total} concurrent cells"))
+    return res
 def overhead(off: str, on: str, mode: str) -> dict:
     a, b = _probe(off, mode), _probe(on, mode)
     ca = {(c["kind"], c["conc"]): c["aggregate_tok_s"] for c in a["cells"] if "aggregate_tok_s" in c}
@@ -287,7 +311,14 @@ def main(argv=None) -> int:
     w = sub.add_parser("whatif"); w.add_argument("files", nargs="+"); w.add_argument("--experts", type=int, default=256); w.add_argument("--json")
     m = sub.add_parser("arms"); m.add_argument("arm", nargs="+", help="NAME=stats.jsonl"); m.add_argument("--control", nargs="+", required=True)
     m.add_argument("--min-windows", type=int, default=200); m.add_argument("--json")
+    q = sub.add_parser("equal-conc"); q.add_argument("--ctl", nargs="+", required=True); q.add_argument("--arm", nargs="+", required=True)
+    q.add_argument("--mode", default="dflash8"); q.add_argument("--min-graded", type=float, default=0.5)
     a = ap.parse_args(argv)
+    if a.cmd == "equal-conc":
+        lines = equal_conc(a.ctl, a.arm, a.mode, a.min_graded)
+        for ok, msg in lines:
+            print(("ok   " if ok else "FAIL ") + msg)
+        return 0 if all(ok for ok, _ in lines) else 1
     if a.cmd == "arms":
         arms = {}
         for x in a.arm:

@@ -194,3 +194,22 @@ def test_cli_arms(tmp_path):
     assert ls.main(["arms", f"C0a={a}", f"C0b={b}", f"A1={c}", "--control", "C0a", "C0b", "--json", str(tmp_path / "o.json")]) == 0
     assert json.loads((tmp_path / "o.json").read_text())["winner"] == "A1"
     assert ls.main(["arms", f"C0a={a}", f"A1={tmp_path / 'missing'}", "--control", "C0a"]) == 1
+
+def _eqc_probe(tmp_path, name, cells):
+    p = tmp_path / name
+    p.write_text(json.dumps({"modes": {"dflash8": {"loaded": True, "equivalence": {}, "equivalence_conc": cells, "cells": []}}}))
+    return str(p)
+def test_equal_conc_grades_only_deterministic_control_cells(tmp_path):
+    c1 = _eqc_probe(tmp_path, "c1", {"text_c2": ["a", "b"]})
+    c2 = _eqc_probe(tmp_path, "c2", {"text_c2": ["a", "x"]})       # request 1 differs between control repeats: not graded
+    good = _eqc_probe(tmp_path, "g", {"text_c2": ["a", "zz"]})
+    bad = _eqc_probe(tmp_path, "b", {"text_c2": ["q", "b"]})
+    assert all(ok for ok, _ in ls.equal_conc([c1, c2], [good], "dflash8"))
+    assert not all(ok for ok, _ in ls.equal_conc([c1, c2], [bad], "dflash8"))
+def test_equal_conc_fails_when_nothing_graded(tmp_path):
+    c1 = _eqc_probe(tmp_path, "c1", {"text_c2": ["a", "b"]})
+    c2 = _eqc_probe(tmp_path, "c2", {"text_c2": ["x", "y"]})
+    arm = _eqc_probe(tmp_path, "a", {"text_c2": ["a", "b"]})
+    assert not all(ok for ok, _ in ls.equal_conc([c1, c2], [arm], "dflash8"))
+    err = _eqc_probe(tmp_path, "e", {"text_c2": {"error": "boom"}})
+    assert not all(ok for ok, _ in ls.equal_conc([c1, c1], [err], "dflash8"))
