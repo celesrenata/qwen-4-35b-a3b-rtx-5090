@@ -296,6 +296,13 @@ engineUp07R0dCpuTests = mk {
         src = ocU072Src; patches = ocDirs as04; withTests = true; pname = "basalt-qwen4-as04-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # AFTERSHOCK AS-02: the as-hk tree + graph launch-ahead (BASALT_QWEN4_LAUNCH_AHEAD=1, opt-in)
+      asLa = asHk ++ [ ./patches/overclock/as02 ];
+      engineAsLa = ocEngine "basalt-qwen4-as02" ocU072Src (ocDirs asLa);
+      engineAsLaTests = mkCandidate {
+        src = ocU072Src; patches = ocDirs asLa; withTests = true; pname = "basalt-qwen4-as02-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       # AFTERSHOCK AS-03: the as-hk tree + the int8-row a3b bench (bench only, no engine change); ships mid_chain_parity, no check phase
       engineAs03Bench = (mkCandidate {
         src = ocU072Src; patches = ocDirs (asHk ++ [ ./patches/overclock/as03b ]); withTests = true; pname = "basalt-qwen4-as03-bench"; version = "0.7.2";
@@ -430,6 +437,8 @@ engineUp07R0dCpuTests = mk {
         basalt-as-hk-tests = engineAsHkTests;
         basalt-as-up1 = engineAsUp1;
         basalt-as-trace = engineAsTrace;
+        basalt-as02 = engineAsLa;
+        basalt-as02-tests = engineAsLaTests;
         basalt-as03-bench = engineAs03Bench;
         basalt-as04 = engineAs04;
         basalt-as04-tests = engineAs04Tests;
