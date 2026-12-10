@@ -1,0 +1,57 @@
+From 9094975673e6cbd9677e4d6a4b642107d24b4fb4 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 04:55:53 -0800
+Subject: [PATCH 3/3] test: kv_stream_parity: optional section names (debug
+ aid)
+
+---
+ .../qwen4exp/kernels/kv_stream_parity.cpp     | 25 +++++++++++++++----
+ 1 file changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+index fe7f22ee..2214c600 100644
+--- a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
++++ b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+@@ -30,6 +30,7 @@
+ #include <cstring>
+ #include <random>
+ #include <set>
++#include <string>
+ #include <vector>
+ 
+ namespace k = basalt::kernels;
+@@ -660,12 +661,26 @@ bool run_union(int fmt, bool fp4) {
+ }  // namespace
+ 
+ int main(int argc, char** argv) {
+-    const bool bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
++    bool bench = false;
++    std::set<std::string> only;   // optional section names (a debugging aid): int8 fp16 q4_0 nvfp4 seg-int8 seg-q4_0 seg-nvfp4 union-q4_0 union-nvfp4
++    for (int i = 1; i < argc; ++i) {
++        if (std::strcmp(argv[i], "--bench") == 0) bench = true;
++        else only.insert(argv[i]);
++    }
++    const auto want = [&](const char* n) { return only.empty() || only.count(n) != 0; };
+     std::printf("kv_stream_parity: streamed vs resident KV, bitwise\n");
+-    const bool a = run(k::kKvInt8), b = run(k::kKvF16), c = run(k::kKvQ4), d = run_segments(bench, k::kKvInt8);
+-    const bool e = run(k::kKvQ4, true), f = run_segments(false, k::kKvQ4, true), g = run_segments(false, k::kKvQ4, false);
+-    const bool h = run_union(k::kKvQ4, false), i = run_union(k::kKvQ4, true);
+-    if (!a || !b || !c || !d || !e || !f || !g || !h || !i) ++g_fail;
++    bool ok = true;
++    const auto sec = [&](const char* n, bool pass) { std::fflush(stdout); ok = ok && pass; (void) n; };
++    if (want("int8")) sec("int8", run(k::kKvInt8));
++    if (want("fp16")) sec("fp16", run(k::kKvF16));
++    if (want("q4_0")) sec("q4_0", run(k::kKvQ4));
++    if (want("seg-int8")) sec("seg-int8", run_segments(bench, k::kKvInt8));
++    if (want("nvfp4")) sec("nvfp4", run(k::kKvQ4, true));
++    if (want("seg-nvfp4")) sec("seg-nvfp4", run_segments(false, k::kKvQ4, true));
++    if (want("seg-q4_0")) sec("seg-q4_0", run_segments(false, k::kKvQ4, false));
++    if (want("union-q4_0")) sec("union-q4_0", run_union(k::kKvQ4, false));
++    if (want("union-nvfp4")) sec("union-nvfp4", run_union(k::kKvQ4, true));
++    if (!ok) ++g_fail;
+     std::printf(g_fail ? "FAIL\n" : "PASS\n");
+     return g_fail ? 1 : 0;
+ }
+-- 
+2.56.1
+
