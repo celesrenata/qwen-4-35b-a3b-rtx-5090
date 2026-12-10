@@ -285,6 +285,7 @@ def analyze(a):
         both = f32only = f8only = neither = 0
         kinds32, kinds8 = {}, {}
         prompts_all = {"fp32": 0, "fp8": 0}
+        p32only = p8only = 0
         paired = []
         for s in seeds:
             for k in range(3):
@@ -295,20 +296,26 @@ def analyze(a):
                 elif y["ok"]: f8only += 1
                 else: neither += 1
                 kinds32[x["kind"]] = kinds32.get(x["kind"], 0) + 1; kinds8[y["kind"]] = kinds8.get(y["kind"], 0) + 1
-            prompts_all["fp32"] += all(g["ok"] for g in m32[s]["slots"]); prompts_all["fp8"] += all(g["ok"] for g in m8[s]["slots"])
+            o32, o8 = all(g["ok"] for g in m32[s]["slots"]), all(g["ok"] for g in m8[s]["slots"])
+            prompts_all["fp32"] += o32; prompts_all["fp8"] += o8
+            p32only += o32 and not o8; p8only += o8 and not o32
         n = len(seeds) * 3
         k32, k8 = both + f32only, both + f8only
         res["contexts"][cdir.name] = {
             "prompts": len(seeds), "slots": n, "prompt_tokens": sorted({m32[s]["prompt_tokens"] for s in seeds})[:1] + sorted({m32[s]["prompt_tokens"] for s in seeds})[-1:],
             "fp32_ok": k32, "fp8_ok": k8, "fp32_ci95": wilson(k32, n), "fp8_ci95": wilson(k8, n),
             "both_ok": both, "fp32_only_ok": f32only, "fp8_only_ok": f8only, "neither_ok": neither, "mcnemar_exact_p": round(mcnemar(f32only, f8only), 4),
-            "all_three_ok_prompts": prompts_all, "miss_kinds_fp32": kinds32, "miss_kinds_fp8": kinds8, "paired_head": paired[:6]}
+            "all_three_ok_prompts": prompts_all,
+            "prompt_level": {"fp32_only_all_ok": p32only, "fp8_only_all_ok": p8only, "mcnemar_exact_p": round(mcnemar(p32only, p8only), 4)}, "miss_kinds_fp32": kinds32, "miss_kinds_fp8": kinds8, "paired_head": paired[:6]}
         for key, v in (("fp32", k32), ("fp8", k8)):
             pool.setdefault(key, [0, 0]); pool[key][0] += v; pool[key][1] += n
         pool.setdefault("disc", [0, 0]); pool["disc"][0] += f32only; pool["disc"][1] += f8only
+        pool.setdefault("pdisc", [0, 0]); pool["pdisc"][0] += p32only; pool["pdisc"][1] += p8only
+        pool.setdefault("prompts", 0); pool["prompts"] += len(seeds)
     if pool:
         res["pooled"] = {"fp32_ok": pool["fp32"][0], "fp8_ok": pool["fp8"][0], "slots": pool["fp32"][1], "fp32_only_ok": pool["disc"][0], "fp8_only_ok": pool["disc"][1],
-                         "mcnemar_exact_p": round(mcnemar(*pool["disc"]), 4)}
+                         "mcnemar_exact_p": round(mcnemar(*pool["disc"]), 4),
+                         "prompts": pool["prompts"], "prompt_fp32_only_all_ok": pool["pdisc"][0], "prompt_fp8_only_all_ok": pool["pdisc"][1], "prompt_mcnemar_exact_p": round(mcnemar(*pool["pdisc"]), 4)}
     # the harness is only a measurement when both arms' banners show what they claim
     res["harness_ok"] = bool(res["contexts"]) and all(ev["fp8"]["banner_has_indexer_fp8"] and not ev["fp32"]["banner_has_indexer_fp8"] and ev["fp8"]["cmd_has_flag"] and not ev["fp32"]["cmd_has_flag"]
                                                       for ev in res["evidence"].values()) and all(c["slots"] > 0 for c in res["contexts"].values())
