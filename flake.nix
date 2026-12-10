@@ -324,6 +324,13 @@ engineUp07R0dCpuTests = mk {
           cp "$f" $out/bin/
         '';
       });
+      # AS-03 engine: c072w + as03e (the as03k kernel patch with MID_I8_CAND default 3 = PAD|HALF); applies on the c072w set, no HAWKEYE
+      as03Eng = [ ./patches/overclock/c072 ./patches/overclock/c072d ./patches/overclock/c072w ./patches/overclock/as03e ];
+      engineAs03Eng = ocEngine "basalt-qwen4-as03-eng" ocU072Src (ocDirs as03Eng);
+      engineAs03EngTests = mkCandidate {
+        src = ocU072Src; patches = ocDirs as03Eng; withTests = true; pname = "basalt-qwen4-as03-eng-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -428,6 +435,8 @@ engineUp07R0dCpuTests = mk {
         basalt-as03-c2 = mkAs03Cand "2";
         basalt-as03-c3 = mkAs03Cand "3";
         basalt-as03-c4 = mkAs03Cand "4";
+        basalt-as03-eng = engineAs03Eng;
+        basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
         basalt-oc-stack2098 = engineOcStack;
