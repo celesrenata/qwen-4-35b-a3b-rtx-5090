@@ -4,11 +4,12 @@ The server runs under `nsys launch` (CUDA trace, graph nodes traced); the captur
 of fixed greedy decode (spec 0, one session), then stopped. Output: kernels.csv (cuda_gpu_kern_sum: name, total time, instances), gaps.csv (the GPU idle time inside the
 capture from cuda_gpu_trace), summary.json with tokens generated in the capture, so total kernel time per token and idle time per token follow. The traced run is slower than
 an untraced one; the untraced rate is measured by decode_profile.py, and kernel durations (not wall time) are what is attributed."""
-import argparse, json, os, pathlib, signal, subprocess, time, urllib.request
+import argparse, json, os, pathlib, shlex, signal, subprocess, time, urllib.request
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--tag", required=True); ap.add_argument("--nsys", required=True); ap.add_argument("--port", type=int, default=18471)
 ap.add_argument("--graph-trace", default="node"); ap.add_argument("--spec", default="0"); ap.add_argument("--drafter", default=""); ap.add_argument("--reqs", type=int, default=3); ap.add_argument("--max-tokens", type=int, default=256)
+ap.add_argument("--extra", default="")   # more server flags (AS-02: --exp ple_dev=1)
 a = ap.parse_args()
 OUT = pathlib.Path(a.out) / a.tag; OUT.mkdir(parents=True, exist_ok=True); home = OUT / "home"; home.mkdir(exist_ok=True)
 PROMPT = "Write a Python function merge_intervals(intervals) that merges overlapping closed intervals and returns them sorted, with a docstring and three doctest examples. Reply with code only."
@@ -19,7 +20,7 @@ def post():
 sess = f"asc{a.tag}"
 cmd = [a.nsys, "launch", f"--session-new={sess}", "--trace=cuda", "--cuda-graph-trace=" + a.graph_trace, "--",
        a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", "16384", "--greedy", "--gpu", "0",
-       "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "1", "--prefill", "256", "--spec", a.spec] + (["--drafter", a.drafter] if a.drafter else [])
+       "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "1", "--prefill", "256", "--spec", a.spec] + (["--drafter", a.drafter] if a.drafter else []) + shlex.split(a.extra)
 out = open(OUT / "server.out", "w")
 p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, HOME=str(home)), start_new_session=True)
 res = {"tag": a.tag, "pack": a.pack, "cmd": cmd}
