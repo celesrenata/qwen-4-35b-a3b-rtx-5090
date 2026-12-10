@@ -39,14 +39,15 @@ try:
         time.sleep(0.5)
     n = int(a.target / 24)
     for _ in range(8):   # size the haystack to the target with the engine's own count
-        c = count(prompt(n, "cal", 0.5, "COBALT-0000-LANTERN"))
+        c = count(prompt(n, "h50s0", 0.5, "COBALT-0000-LANTERN"))   # same tag width as the needles' tags
         if abs(c - a.target) < 300: break
         n = int(n * a.target / c)
     for depth in [float(x) for x in a.depths.split(",")]:
         for s in range(a.seeds):
             r = random.Random(f"{depth}-{s}")
             key = f"{r.choice(WORDS)}-{r.randrange(1000, 9999)}-{r.choice(WORDS)}"
-            text = prompt(n, f"h{depth}s{s}", depth, key)
+            text = prompt(n, f"h{int(depth * 100):02d}s{s}", depth, key)
+            if count(text) + 24 > a.ctx: raise SystemExit(f"calibration: prompt {count(text)} tokens does not fit {a.ctx}")
             t1 = time.time()
             out = post("/v1/chat/completions", {"messages": [{"role": "user", "content": text}], "temperature": 0, "max_tokens": 24, "reasoning_effort": "none", "stream": False})
             ans = out["choices"][0]["message"].get("content") or ""
