@@ -163,6 +163,92 @@ def check(recs: list[dict], min_windows: int, min_engine_frac: float, min_conc: 
     return res
 
 
+def union_table(recs: list[dict], min_n: int = 5) -> list[tuple[int, float]]:
+    """The measured distinct experts a layer by engine rows run (mean over windows with at least min_n of them): BASALT_QWEN4_LV02_ADAPT_UNION=<file> lines `rows union`."""
+    by = defaultdict(list)
+    for r in recs:
+        if r.get("layers", 0) > 0 and r.get("erows", 0) > 0:
+            by[r["erows"]].append(r["unique_sum"] / r["layers"])
+    return [(t, round(sum(v) / len(v), 3)) for t, v in sorted(by.items()) if len(v) >= min_n]
+def whatif(recs: list[dict], experts: int = 256, max_skip: int = 8) -> dict:
+    """LV-02A offline what-if on window records: a round is the run of records from group 0 up to the next group 0. For rounds the GroupPolicy cut into several
+    groups, the groups read their unique experts apart (sum of the groups' bytes_unique); one group of the round's rows would read the model union of the round's
+    rows scaled by the measured union/model ratio of the single-group windows at the same concurrency (an estimate: expert ids are not recorded, so
+    which ready slots verify together cannot be replayed, only whether merging a split would cut weight bytes). Fairness bound: merged rounds skip no slot
+    (every ready slot verifies every round), so the skip bound is 0 <= max_skip."""
+    rounds, cur = [], []
+    for r in recs:
+        if r.get("group", 0) == 0 and cur:
+            rounds.append(cur)
+            cur = []
+        cur.append(r)
+    if cur:
+        rounds.append(cur)
+    ratio = defaultdict(lambda: [0.0, 0.0])
+    for r in recs:
+        if r.get("layers", 0) > 0 and r.get("groups", 1) == 1:
+            ratio[r["concurrency"]][0] += r["unique_sum"]
+            ratio[r["concurrency"]][1] += model_union(r["erows"], r["k"], experts) * r["layers"]
+    split_bytes = merged_bytes = all_bytes = committed = 0.0
+    n_split = n_eng = 0
+    for rd in rounds:
+        if not all(r.get("layers", 0) > 0 for r in rd):
+            continue
+        n_eng += 1
+        b = sum(r["bytes_unique"] for r in rd)
+        all_bytes += b
+        committed += sum(sum(r["committed"]) for r in rd)
+        if len(rd) > 1:
+            n_split += 1
+            u, m = ratio[rd[0]["concurrency"]]
+            sc = u / m if m > 0 else 1.0
+            est = model_union(sum(r["erows"] for r in rd), rd[0]["k"], experts) * rd[0]["layers"] * sc * rd[0]["blob"]
+            split_bytes += b
+            merged_bytes += min(b, est)   # a merge never reads more than the split does in this estimate
+    saved = split_bytes - merged_bytes
+    return {"rounds": n_eng, "split_rounds": n_split, "split_share": round(n_split / n_eng, 4) if n_eng else None,
+            "bytes_all_mb": round(all_bytes / 1e6, 2), "bytes_split_rounds_mb": round(split_bytes / 1e6, 2),
+            "bytes_if_merged_mb": round(merged_bytes / 1e6, 2), "bytes_saved_share": round(saved / all_bytes, 4) if all_bytes else None,
+            "bytes_saved_per_committed_token_mb": round(saved / 1e6 / committed, 4) if committed else None, "max_skip": max_skip}
+def arm_rates(recs: list[dict]) -> dict:
+    """Committed tokens per GPU ms by concurrency, from window records: sum(committed) / sum(window_ms + draft_ms) (a group's verification window and its drafter pass),
+    and the mean over the concurrencies present (each weighs the same)."""
+    by = defaultdict(lambda: [0.0, 0.0, 0])
+    for r in recs:
+        c = by[r["concurrency"]]
+        c[0] += sum(r["committed"])
+        c[1] += r["window_ms"] + max(0.0, r.get("draft_ms", 0.0))
+        c[2] += 1
+    per = {str(k): round(v[0] / v[1], 5) for k, v in sorted(by.items()) if v[1] > 0}
+    return {"per_concurrency": per, "mean": round(sum(per.values()) / len(per), 5) if per else None,
+            "windows": sum(v[2] for v in by.values()), "committed": sum(v[0] for v in by.values())}
+def arms_table(arms: dict[str, list[dict]], control: list[str], min_windows: int = 200, floor: float = 0.01) -> dict:
+    """Fixed-vs-adaptive table. `control` names the repeats of the control arm: their spread is the noise (|a-b| / mean of the repeats' means, at least `floor`).
+    An arm wins when its mean committed tokens per GPU ms beats the control mean by more than twice the noise and no concurrency cell is more than 2*noise
+    below the control's cell. The winner is the best such arm, or None. Arms with fewer than min_windows windows are reported invalid and cannot win."""
+    rates = {k: arm_rates(v) for k, v in arms.items()}
+    cm = [rates[c]["mean"] for c in control if c in rates and rates[c]["mean"]]
+    base = sum(cm) / len(cm) if cm else None
+    noise = max(floor, (max(cm) - min(cm)) / base) if len(cm) >= 2 and base else floor
+    cc = defaultdict(list)
+    for c in control:
+        for k, v in rates.get(c, {}).get("per_concurrency", {}).items():
+            cc[k].append(v)
+    out = {"control": control, "control_mean": round(base, 5) if base else None, "noise": round(noise, 4), "arms": {}, "winner": None}
+    best = None
+    for k, r in rates.items():
+        valid = r["windows"] >= min_windows and r["mean"] is not None
+        row = dict(r, valid=valid)
+        if base and valid:
+            row["vs_control_pct"] = round(100 * (r["mean"] / base - 1), 2)
+            cells = {c: v / (sum(cc[c]) / len(cc[c])) - 1 for c, v in r["per_concurrency"].items() if cc.get(c)}
+            row["worst_cell_pct"] = round(100 * min(cells.values()), 2) if cells else None
+            row["beats_noise"] = k not in control and r["mean"] > base * (1 + 2 * noise) and (not cells or min(cells.values()) > -2 * noise)
+            if row["beats_noise"] and (best is None or r["mean"] > rates[best]["mean"]):
+                best = k
+        out["arms"][k] = row
+    out["winner"] = best
+    return out
 def _probe(path, mode):
     return json.loads(pathlib.Path(path).read_text())["modes"][mode]
 
@@ -197,7 +283,34 @@ def main(argv=None) -> int:
     e = sub.add_parser("equal"); e.add_argument("probes", nargs="+"); e.add_argument("--mode", default="dflash8")
     o = sub.add_parser("overhead"); o.add_argument("--off", required=True); o.add_argument("--on", required=True); o.add_argument("--mode", default="dflash8")
     o.add_argument("--json")
+    u = sub.add_parser("union-table"); u.add_argument("files", nargs="+"); u.add_argument("--min-n", type=int, default=5); u.add_argument("--out")
+    w = sub.add_parser("whatif"); w.add_argument("files", nargs="+"); w.add_argument("--experts", type=int, default=256); w.add_argument("--json")
+    m = sub.add_parser("arms"); m.add_argument("arm", nargs="+", help="NAME=stats.jsonl"); m.add_argument("--control", nargs="+", required=True)
+    m.add_argument("--min-windows", type=int, default=200); m.add_argument("--json")
     a = ap.parse_args(argv)
+    if a.cmd == "arms":
+        arms = {}
+        for x in a.arm:
+            n, _, f = x.partition("=")
+            arms[n] = load([f]) if pathlib.Path(f).exists() else []
+        r = arms_table(arms, a.control, a.min_windows)
+        print(json.dumps(r, indent=1))
+        if a.json:
+            pathlib.Path(a.json).write_text(json.dumps(r, indent=1))
+        return 0 if r["control_mean"] and all(v["valid"] for v in r["arms"].values()) else 1
+    if a.cmd == "union-table":
+        t = union_table(load(a.files), a.min_n)
+        text = "".join(f"{r} {u}\n" for r, u in t)
+        if a.out:
+            pathlib.Path(a.out).write_text(text)
+        print(text, end="")
+        return 0 if t else 1
+    if a.cmd == "whatif":
+        r = whatif(load(a.files), a.experts)
+        print(json.dumps(r, indent=1))
+        if a.json:
+            pathlib.Path(a.json).write_text(json.dumps(r, indent=1))
+        return 0 if r["rounds"] > 0 else 1
     if a.cmd == "summarize":
         recs = load(a.files)
         if not recs:
