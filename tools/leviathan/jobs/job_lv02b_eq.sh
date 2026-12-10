@@ -14,8 +14,9 @@ probe() { # TAG ENGINE MODE STATS_FILE_OR_EMPTY [ENV=VAL ...]
   ( t=$1; e=$2; m=$3; s=$4; shift 4; for kv in "$@"; do export "$kv"; done
     [ -n "$s" ] && export BASALT_QWEN4_LV02_STATS=$s
     $ST $SP --engine $e --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $D/$t --modes $m \
-      --kinds text,code,reasoning,json,tool --conc 1,2,4,6 --nreq 8 ) || true
+      --kinds text,code,reasoning,json,tool --conc 1,2,4,6 --nreq 8 $EQC ) || true
 }
+EQC=--eq-conc=2,4,6
 for r in 1 2; do
   probe ctl$r $E_F dflash8 ""
   probe a1_$r $LV dflash8 $D/stats-a1_$r.jsonl BASALT_QWEN4_LV02_ADAPT=1 BASALT_QWEN4_LV02_ADAPT_UNION=$UN
@@ -27,6 +28,9 @@ ok=1; chkl() { "$@" && echo "ok: $*" || { echo "FAIL: $*"; ok=0; }; }
 for t in ctl1 a1_1 c1_1 ctl2 a1_2 c1_2; do [ -s $D/$t/probe.json ] || { echo "FAIL: no probe $t"; ok=0; }; done
 chkl $ST $TOOL equal $D/ctl1/probe.json $D/a1_1/probe.json $D/ctl2/probe.json $D/a1_2/probe.json
 chkl $ST $TOOL equal $D/ctl1/probe.json $D/c1_1/probe.json $D/c1_2/probe.json
+# concurrency 2,4,6: fixed prompts sent together, graded where the control repeats agree
+chkl $ST $TOOL equal-conc --ctl $D/ctl1/probe.json $D/ctl2/probe.json --arm $D/a1_1/probe.json $D/a1_2/probe.json
+chkl $ST $TOOL equal-conc --ctl $D/ctl1/probe.json $D/ctl2/probe.json --arm $D/c1_1/probe.json $D/c1_2/probe.json
 for r in 1 2; do chkl $ST $TOOL check $D/stats-a1_$r.jsonl --min-windows 300 --min-engine-frac 0.9 --min-conc 1 2 4 6; done
 echo ok=$ok
 } > $J/verdict.why 2>&1
