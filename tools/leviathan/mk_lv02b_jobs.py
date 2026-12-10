@@ -11,6 +11,8 @@ import argparse, pathlib
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--binsha", required=True); ap.add_argument("--tag", default="lv02b")
 ap.add_argument("--profile-dir", default="/var/lib/foxfire/leviathan/lv02/lv02a-profile")
+ap.add_argument("--force-winner", default="", help="corpus job runs this arm (C1,S4,S6,A1) instead of the screen's winner; it then needs no screen job")
+ap.add_argument("--cap-eq", action="store_true", help="eq job adds an arm with BASALT_QWEN4_LV02_CAP set (capture must not change greedy hashes)")
 a = ap.parse_args()
 PRE = f'''. /var/lib/foxfire/aftershock/jobs/a06/job_a06_common.sh
 LV={a.engine}
@@ -36,14 +38,14 @@ for r in 1 2; do
   probe ctl$r $E_F dflash8 ""
   probe a1_$r $LV dflash8 $D/stats-a1_$r.jsonl BASALT_QWEN4_LV02_ADAPT=1 BASALT_QWEN4_LV02_ADAPT_UNION=$UN
   probe c1_$r $LV dflash8 "" BASALT_EXP_DRAFT_COST=1
-done
+@CAPRUN@done
 {
 ok=1; chkl() { "$@" && echo "ok: $*" || { echo "FAIL: $*"; ok=0; }; }
 [ -s $UN ] && echo "ok: union table $(wc -l < $UN) points" || { echo "FAIL: no union table from $PD"; ok=0; }
 for t in ctl1 a1_1 c1_1 ctl2 a1_2 c1_2; do [ -s $D/$t/probe.json ] || { echo "FAIL: no probe $t"; ok=0; }; done
 chkl $ST $TOOL equal $D/ctl1/probe.json $D/a1_1/probe.json $D/ctl2/probe.json $D/a1_2/probe.json
 chkl $ST $TOOL equal $D/ctl1/probe.json $D/c1_1/probe.json $D/c1_2/probe.json
-# concurrency 2,4,6: fixed prompts sent together, graded where the control repeats agree
+@CAPCHK@# concurrency 2,4,6: fixed prompts sent together, graded where the control repeats agree
 chkl $ST $TOOL equal-conc --ctl $D/ctl1/probe.json $D/ctl2/probe.json --arm $D/a1_1/probe.json $D/a1_2/probe.json
 chkl $ST $TOOL equal-conc --ctl $D/ctl1/probe.json $D/ctl2/probe.json --arm $D/c1_1/probe.json $D/c1_2/probe.json
 for r in 1 2; do chkl $ST $TOOL check $D/stats-a1_$r.jsonl --min-windows 300 --min-engine-frac 0.9 --min-conc 1 2 4 6; done
@@ -82,7 +84,7 @@ grep -q "^ok=1" $J/verdict.why && echo pass > $J/verdict || echo fail > $J/verdi
 exit 0
 '''
 CORPUS = PRE.replace("@N@", "corpus") + '''SD=$L/@TAG@-screen
-W=$(cat $SD/winner.txt 2>/dev/null)
+W=@WSRC@
 if [ -z "$W" ]; then echo "FAIL: no winner.txt from the screen job" > $J/verdict.why; echo fail > $J/verdict; exit 0; fi
 if [ "$W" = none ]; then echo "no winner: the screen found no arm beyond noise, nothing to run" > $J/verdict.why; echo pass > $J/verdict; exit 0; fi
 . /root/integ/tools/integrated/env.sh
@@ -119,7 +121,11 @@ echo ok=$ok
 } >> $J/verdict.why 2>&1
 grep -q "^ok=1" $J/verdict.why && echo pass > $J/verdict || echo fail > $J/verdict
 exit 0
-'''.replace("@TAG@", a.tag)
+'''.replace("@TAG@", a.tag).replace("@WSRC@", a.force_winner or "$(cat $SD/winner.txt 2>/dev/null)")
+CAPRUN = '  probe cap$r $LV dflash8 "" BASALT_QWEN4_LV02_CAP=$D/cap$r BASALT_QWEN4_LV02_CAP_EVERY=50\n' if a.cap_eq else ""
+CAPCHK = ("chkl $ST $TOOL equal $D/ctl1/probe.json $D/cap1/probe.json $D/cap2/probe.json\n"
+          "chkl $ST $TOOL equal-conc --ctl $D/ctl1/probe.json $D/ctl2/probe.json --arm $D/cap1/probe.json $D/cap2/probe.json\n") if a.cap_eq else ""
+EQ = EQ.replace("@CAPRUN@", CAPRUN).replace("@CAPCHK@", CAPCHK)
 d = pathlib.Path(__file__).resolve().parent / "jobs"; d.mkdir(exist_ok=True)
 for n, b in (("eq", EQ), ("screen", SCREEN), ("corpus", CORPUS)):
     p = d / f"job_{a.tag}_{n}.sh"; p.write_text(b); print(p)
