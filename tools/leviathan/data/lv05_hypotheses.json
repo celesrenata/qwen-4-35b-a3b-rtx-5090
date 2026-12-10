@@ -1,5 +1,5 @@
 {
- "summary": "The FP8 indexer changes outputs because it stores unscaled E4M3 pooled keys: the rounded values move the block scores by a median 4-9% of their value (p90 20-41%), so on average 17-24% of the selected blocks of a layer row are swapped around the selection cutoff (no layer row of the 1230 compared kept its FP32 selection), and a different attended block set moves the decode path at output token [0, 6] of the four named tasks (decisions between near-duplicate values: onyx vs onix code, DELETE vs PUT, prod vs dev). Storage layout, score accumulation, snapshots and the prompt path are excluded. The same mechanism flips tasks both ways: 10 lost, 8 gained, sign test p=0.81; FP32 output is reproducible run to run. The net 147 vs 145 is therefore not shown to be a systematic loss.",
+ "summary": "The FP8 indexer changes outputs because it stores unscaled E4M3 pooled keys: the rounded values move the block scores by a median 4-9% of their value (p90 20-41%), so on average 17-24% of the selected blocks of a layer row are swapped around the selection cutoff (no layer row of the 1230 compared kept its FP32 selection), and a different attended block set moves the decode path at output token [0, 6] of the four named tasks (decisions between near-duplicate values: onyx vs onix code, DELETE vs PUT, prod vs dev). Storage layout, score accumulation, snapshots and the prompt path are excluded. The same mechanism flips tasks both ways: 10 lost, 8 gained, sign test p=0.81; FP32 output is reproducible run to run. The L6 net 147 vs 145 is too small to show a systematic loss; the long-context probe (lv05_ctxprobe.py) does measure one with reasoning: 708/720 slots exact for FP32 against 693/720 for FP8 (FP32-only 18 slots, FP8-only 3, McNemar p=0.0015), and a null without reasoning (851/1050 against 851/1050).",
  "named_task_divergence": {
   "needle-32-001": {
    "prompt_tokens": 32959,
@@ -234,5 +234,30 @@
    }
   ]
  },
- "ctx_probe": null
+ "ctx_probe": {
+  "no_reasoning": {
+   "fp32_ok": 851,
+   "fp8_ok": 851,
+   "slots": 1050,
+   "fp32_only_ok": 42,
+   "fp8_only_ok": 42,
+   "mcnemar_exact_p": 1.0,
+   "prompts": 350,
+   "prompt_fp32_only_all_ok": 29,
+   "prompt_fp8_only_all_ok": 20,
+   "prompt_mcnemar_exact_p": 0.2529
+  },
+  "reasoning_low": {
+   "fp32_ok": 708,
+   "fp8_ok": 693,
+   "slots": 720,
+   "fp32_only_ok": 18,
+   "fp8_only_ok": 3,
+   "mcnemar_exact_p": 0.0015,
+   "prompts": 240,
+   "prompt_fp32_only_all_ok": 17,
+   "prompt_fp8_only_all_ok": 3,
+   "prompt_mcnemar_exact_p": 0.0026
+  }
+ }
 }
