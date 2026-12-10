@@ -12,6 +12,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18451); ap.add_argument("--configs", default="spec0-fp32,dflash4-fp32")
 ap.add_argument("--gen", type=int, default=12000); ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--total", type=int, default=262144); ap.add_argument("--ctx", type=int, default=262144)
+ap.add_argument("--eos-ids", default="248046,248044", help="end-of-turn ids; an id the model never emits forces every session to its length limit")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 P = a.total - a.gen   # default; a config name may carry -p<prefill chunk> and -t<total tokens>
@@ -75,14 +76,14 @@ class Smi:
             self.stop_.wait(1.0)
     def done(self):
         self.stop_.set(); self.t.join(5); return {"baseline_mib": self.base, "peak_mib": self.peak}
-res = {"engine": a.engine, "pack": a.pack, "total": a.total, "ctx": a.ctx, "prompt_tokens_target": P, "gen": a.gen, "configs": {}}
+res = {"eos_ids": a.eos_ids, "engine": a.engine, "pack": a.pack, "total": a.total, "ctx": a.ctx, "prompt_tokens_target": P, "gen": a.gen, "configs": {}}
 for cfg in a.configs.split(","):
     spec, idx, *extra = cfg.split("-")
     pre = next((int(x[1:]) for x in extra if x.startswith("p")), 16384); total = next((int(x[1:]) for x in extra if x.startswith("t")), a.total); Pc = total - a.gen
     rsv = next((int(x[1:]) for x in extra if x.startswith("r")), None)
     d = OUT / cfg; d.mkdir(exist_ok=True); home = d / "home"; home.mkdir(exist_ok=True)
     cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.ctx), "--greedy", "--gpu", "0",
-           "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "6", "--prefill", str(pre)] + (["--vram-reserve-mib", str(rsv)] if rsv is not None else [])
+           "--eos-ids", a.eos_ids, "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "6", "--prefill", str(pre)] + (["--vram-reserve-mib", str(rsv)] if rsv is not None else [])
     if spec == "spec0": cmd += ["--spec", "0"]
     elif spec == "spec4": cmd += ["--spec", "4", "--drafter", "mtp"]
     elif spec == "dflash4": cmd += ["--spec", "4", "--drafter", "dflash2"]
