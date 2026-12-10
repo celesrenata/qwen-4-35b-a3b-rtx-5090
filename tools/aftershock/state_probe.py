@@ -83,7 +83,7 @@ try:
 finally:
     c.stop()
 cached = (r2["usage"].get("prompt_tokens_details") or {}).get("cached_tokens", 0)
-res["checks"]["reuse"] = {"ok": cached > 0 and r2["sha"] == r2c["sha"], "cached_tokens": cached, "turn1_completion_tokens": r1["usage"].get("completion_tokens"), "prompt_tokens": r2["usage"].get("prompt_tokens"), "warm_equals_cold": r2["sha"] == r2c["sha"]}
+res["checks"]["reuse"] = {"ok": cached > 0 and r2["sha"] == r2c["sha"], "cached_tokens": cached, "turn1_completion_tokens": r1["usage"].get("completion_tokens"), "prompt_tokens": r2["usage"].get("prompt_tokens"), "warm_equals_cold": r2["sha"] == r2c["sha"], "warm_sha": r2["sha"], "cold_sha": r2c["sha"], "warm_head": r2["text"][:120], "cold_head": r2c["text"][:120]}
 res["checks"]["cancel"] = {"ok": got.count(b"data:") >= 10 and rc["sha"] == rcc["sha"], "events_before_cancel": got.count(b"data:"), "after_equals_cold": rc["sha"] == rcc["sha"]}
 warm_log = (OUT / "warm" / "server.out").read_text(errors="replace") + "".join(f.read_text(errors="replace") for f in (OUT / "warm" / "home").rglob("engine.log"))
 res["evidence"] = {"cancelled_lines": warm_log.count("end=cancelled"), "parked_or_restored": [l[:200] for l in warm_log.splitlines() if "cache" in l.lower() and ("park" in l.lower() or "restor" in l.lower() or "reuse" in l.lower())][:12]}

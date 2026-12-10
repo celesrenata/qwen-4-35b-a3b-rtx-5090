@@ -33,6 +33,13 @@ for arm in ("cw", "off", "pd", "on"):
         tab[arm].append({"gap_p50_us": g["gap_us"]["p50"], "gap_sum_per_token_us": g["gap_us"]["sum_per_token"], "launch_p50_us": g["launch_us"]["p50"], "host_after_done_p50_us": g["host_after_done_us"]["p50"],
                          "graph_p50_us": g["graph_duration_us"]["p50"], "graphs_per_token": g["graphs_per_token"], "overlapping_pairs": g["overlapping_pairs"]})
 import pathlib, re
+for r in (1, 2):   # the as02 OFF engine (variable unset) must not touch launch-ahead, and its graph and gap counts must equal c072w's
+    g0 = json.load(open(f"{D}/cw_r{r}/gaps.json"))
+    for arm in ("off", "pd"):
+        g = json.load(open(f"{D}/{arm}_r{r}/gaps.json"))
+        need(g["decode_gaps"] == g0["decode_gaps"] and g["graphs"] == g0["graphs"], f"{arm} r{r}: {g['graphs']} graphs / {g['decode_gaps']} gaps == c072w {g0['graphs']} / {g0['decode_gaps']}")
+        t = "".join(p.read_text(errors="replace") for p in pathlib.Path(f"{D}/{arm}_r{r}").rglob("*") if p.is_file() and p.suffix in (".log", ".out"))
+        need("launch-ahead" not in t, f"{arm} r{r}: engine log has no launch-ahead line")
 for r in (1, 2):
     t = "".join(p.read_text(errors="replace") for p in pathlib.Path(f"{D}/on_r{r}").rglob("*") if p.is_file() and p.suffix in (".log", ".out"))
     m = [int(x) for x in re.findall(r"(\\d+) released and run", t)]
@@ -40,5 +47,7 @@ for r in (1, 2):
 json.dump(tab, open("$J/gaps.json", "w"), indent=1); print(json.dumps(tab, indent=1))
 sys.exit(0 if ok else 1)
 PY
+ARMS=""; for r in 1 2; do for a in cw off pd on; do ARMS="$ARMS ${a}_r$r"; done; done
+$SERVE_PY/bin/python3 /var/lib/foxfire/aftershock/as02_graph_span.py $ARMS > $J/span_per_token.json 2>$J/span.err
 cat $J/verdict.why
 exit 0

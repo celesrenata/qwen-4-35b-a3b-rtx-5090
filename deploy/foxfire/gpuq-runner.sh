@@ -4,7 +4,7 @@
 # experiments cannot invalidate measurements; a holder is simply waited for), stop the conflicting inference service if it is running,
 # run the job immediately, kill whatever the job left behind, record the outcome, start the next one. No deadman, no quiet period, no
 # duration cap unless the job names one, no restore between jobs, no manual marker: the state files are the markers.
-# Job states: queued, running, succeeded, unsuccessful (ran to completion, the job wrote a verdict file saying fail), failed (non-zero exit), retry (re-queued automatically after exit 75, at most MAX_ATTEMPTS), blocked (a job it
+# Job states: queued, running, succeeded, unsuccessful (ran to completion, the job wrote a verdict file that does not say "pass"), failed (non-zero exit), retry (re-queued automatically after exit 75, at most MAX_ATTEMPTS), blocked (a job it
 # is `after` failed, was unsuccessful or was blocked: its prerequisite failed technically, so it cannot run; resubmit after fixing the prerequisite).
 export PATH=/run/current-system/sw/bin:/run/wrappers/bin:$PATH
 Q=${GPUQ_DIR:-/var/lib/foxfire/gpuq}; MAX_ATTEMPTS=${GPUQ_MAX_ATTEMPTS:-3}
@@ -55,7 +55,7 @@ while :; do
   pid=$!; wait $pid; rc=$?
   pkill -9 -g $pid 2>/dev/null   # abandoned processes of this job (its own process group); the next job starts clean
   fin=$(date -Is)
-  if [ $rc = 0 ]; then st=succeeded; [ -f $J/verdict ] && grep -qi fail $J/verdict && st=unsuccessful   # ran to the end, the experiment's own verdict is a failure
+  if [ $rc = 0 ]; then st=succeeded; [ -f $J/verdict ] && ! grep -qix "pass" $J/verdict && st=unsuccessful   # ran to the end; a verdict file that does not say exactly "pass" (fail, empty, garbled: a grader that crashed) is a failure
   elif [ $rc = 75 ] && [ $attempt -lt $MAX_ATTEMPTS ]; then st=retry
   else st=failed; fi
   result $J "{\"state\":\"$st\",\"rc\":$rc,\"attempt\":$attempt,\"started\":\"$(cat $J/started)\",\"finished\":\"$fin\"}"
