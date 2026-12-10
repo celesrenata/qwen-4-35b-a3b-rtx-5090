@@ -3,6 +3,8 @@
 # "N failures" lines are read;  3. lv01_smoke.py: resident vs streamed NVFP4 serve.  The verdict is pass only when all three pass.
 HERE=/var/lib/foxfire/leviathan/lv01/jobs
 . $HERE/lv01.env
+STEPS=${LV01_STEPS:-parity,serve}   # which parts run; a skipped part makes the verdict "partial" (never "pass")
+LINES=${LV01_LINES:-1100}
 . /var/lib/foxfire/nw01/scripts/env_nw01.sh
 export BASALT_QWEN4_PROMPT_WHOLE=1 BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 BASALT_QWEN4_AS04_LANE1_WS=1 BASALT_QWEN4_AS04_LANE1_VMM=1 BASALT_QWEN4_AS04_SPEC_ROWS=1 BASALT_QWEN4_AS04_GRAPH_MIB=0
 KVP=/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt
@@ -11,6 +13,10 @@ echo fail > $GPUQ_JOB_DIR/verdict
 got=$(sha256sum $LV01_ENGINE/bin/basalt | cut -d" " -f1)
 [ "$got" = "$LV01_ENGINE_SHA256" ] || { echo "engine hash mismatch: $got" | tee $O/hash.txt; exit 2; }
 echo "engine $LV01_ENGINE sha256 $got" | tee $O/hash.txt
+if [[ ,$STEPS, == *,sanitize,* ]]; then   # debugging: compute-sanitizer over chosen kv_stream_parity sections (LV01_SAN_ARGS); never part of a pass
+  compute-sanitizer --tool memcheck $LV01_TESTS/bin/kv_stream_parity $LV01_SAN_ARGS > $O/sanitizer.out 2>&1; echo "sanitizer exit $?"; head -60 $O/sanitizer.out
+fi
+if [[ ,$STEPS, == *,parity,* ]]; then
 PAR=$(ls $LV01_TESTS/bin/kv_stream_parity $LV01_TESTS/tests/kv_stream_parity $LV01_TESTS/libexec/kv_stream_parity 2>/dev/null | head -1)
 echo "parity binary: $PAR sha256 $(sha256sum $PAR | cut -d' ' -f1)" | tee -a $O/hash.txt
 $PAR > $O/parity.out 2>&1; PRC=$?
@@ -25,9 +31,16 @@ ok = rc == 0 and t.rstrip().endswith("PASS") and all(re.search(p, t) for p in ne
 print("pass" if ok else "fail")
 PY
 echo "parity verdict: $(cat $O/parity.verdict)"
-$SERVE_PY/bin/python3 $HERE/lv01_smoke.py --engine $LV01_ENGINE --serve-py $SERVE_PY --pack $KVP --out $O/serve > $O/serve.out 2>&1
+else echo skipped > $O/parity.verdict; echo "parity skipped (STEPS=$STEPS)"; fi
+if [[ ,$STEPS, == *,serve,* ]]; then
+$SERVE_PY/bin/python3 $HERE/lv01_smoke.py --engine $LV01_ENGINE --serve-py $SERVE_PY --pack $KVP --lines $LINES --out $O/serve > $O/serve.out 2>&1
 tail -45 $O/serve.out
 SV=$(tail -1 $O/serve.out | sed -n 's/^VERDICT //p')
 echo "serve verdict: $SV"
-if [ "$(cat $O/parity.verdict)" = pass ] && [ "$SV" = pass ]; then echo pass > $GPUQ_JOB_DIR/verdict; else echo fail > $GPUQ_JOB_DIR/verdict; fi
+else SV=skipped; echo "serve skipped (STEPS=$STEPS)"; fi
+PV=$(cat $O/parity.verdict)
+if [ "$PV" = pass ] && [ "$SV" = pass ]; then echo pass > $GPUQ_JOB_DIR/verdict
+elif [ "$PV" = fail ] || [ "$SV" = fail ]; then echo fail > $GPUQ_JOB_DIR/verdict
+else echo partial > $GPUQ_JOB_DIR/verdict; fi
+echo "job verdict: $(cat $GPUQ_JOB_DIR/verdict) (parity $PV, serve $SV)"
 exit 0

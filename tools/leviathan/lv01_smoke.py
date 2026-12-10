@@ -8,7 +8,7 @@ Verdict "pass" only when, from the engine's own output and the response bytes:
   - the streamed server logged the KV-streaming line (cells in VRAM, GiB pinned) and basin counter lines (the device ctl block, read by
     the engine) with calls > 0, hits > 0, misses > 0, lookups > misses and overflow 0
   - every streamed answer (solo and concurrent) is byte-equal to the resident answer of the same prompt, and the answers are non-empty
-  - the streamed log does not contain the slot-turns notice (batch windows were used)
+  - the engine logged batch windows with streamed K/V and captured a 2-row window, and no slot-turns notice
 Prints the JSON and a last line "VERDICT pass|fail"; the caller writes the gpuq verdict from it."""
 import argparse, concurrent.futures as cf, hashlib, json, os, pathlib, re, shlex, signal, subprocess, time, urllib.request
 ap = argparse.ArgumentParser()
@@ -65,7 +65,10 @@ try:
     with cf.ThreadPoolExecutor(2) as ex: conc = list(ex.map(chat, P))
     chat([{"role": "user", "content": "Say hello."}], 8)   # a further sequence: the engine logs the previous one's counters when its map resets
 finally: s.stop()
-log = (OUT / "streamed" / "server.out").read_text(errors="replace")
+# the engine writes its own log under the server's HOME (server.out has only the wrapper's lines)
+logs = sorted((OUT / "streamed" / "home").glob(".cache/basalt/*/engine.log"))
+res["engine_logs"] = [str(p) for p in logs]
+log = (OUT / "streamed" / "server.out").read_text(errors="replace") + "".join(p.read_text(errors="replace") for p in logs)
 res["streamed_solo"] = [{"sha": x["sha"], "usage": x["usage"]} for x in solo]
 res["streamed_concurrent"] = [{"sha": x["sha"], "usage": x["usage"]} for x in conc]
 stream_line = re.search(r"KV streaming: (\d+) of (\d+) cells per QSA layer in VRAM, the K/V in ([\d.]+) GiB of pinned RAM", log)
@@ -82,6 +85,7 @@ ok["counters"] = len(cnt) > 0 and tot["calls"] > 0 and tot["misses"] > 0 and tot
 ok["nonempty"] = all(x["text"].strip() for x in base)
 ok["solo_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base, solo))
 ok["concurrent_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base, conc))
-ok["batch_windows"] = "take turns" not in log and "slot turns" not in log
+ok["batch_windows"] = "take turns" not in log and re.search(r"batch windows of up to \d+ sequences .*the slots' K/V streamed from RAM", log) is not None
+ok["two_row_window"] = "captured the batch window for 2 rows" in log   # the concurrent pair ran in one window
 res["ok"] = ok; res["verdict"] = "pass" if all(ok.values()) else "fail"; save()
 print(json.dumps(res, indent=1)); print("VERDICT", res["verdict"])
