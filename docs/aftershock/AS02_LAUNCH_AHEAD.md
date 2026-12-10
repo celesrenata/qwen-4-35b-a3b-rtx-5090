@@ -6,7 +6,7 @@ Directive: `docs/aftershock/DIRECTIVE.md` (AS-02). Control: c072w, `/nix/store/g
 
 ### Verdict
 
-Not adopted. The mechanism is correct: every termination, equivalence and state check passes, and no extra queued iteration changed committed state. It does not recover unprofiled critical-path time. In steady state the engine's own decode rate is 319.65 tok/s with launch-ahead and 320.75 tok/s on c072w, which is inside run noise (the as02 OFF arm with `--exp ple_dev=1`, whose code path equals OFF on this pack, measured 322.3). The graph-level gap between decode graphs falls from about 180 us to 4 us under `nsys --cuda-graph-trace=graph`, but that saving appears only in the traced run. Unprofiled, the time the gap stood for is either not there or moves into the gated graph.
+Not adopted. The mechanism is correct: every termination, equivalence and state check passes, and no extra queued iteration changed committed state. It does not recover unprofiled critical-path time. In steady state the engine's own decode rate is 319.65 tok/s with launch-ahead and 320.75 tok/s on c072w, which is inside run noise (the as02 OFF arm with `--exp ple_dev=1`, whose code path equals OFF on this pack, measured 322.3). The graph-level gap between decode graphs falls from about 185 us to 4 us under `nsys --cuda-graph-trace=graph`, but that saving appears only in the traced run. Unprofiled, the time the gap stood for is either not there or moves into the gated graph. An unprofiled event probe (`graph_launch_probe`, below) puts the launch-to-start of an idle-stream 708-node graph at 1-2 us, and the most a queued-ahead launch can save per window is the host time it overlaps (about 23 us for the 20 us the native loop spends after the token read).
 
 ### Engine under test
 
@@ -34,22 +34,20 @@ Changes made during this stage (each was a defect the gpuq jobs exposed):
 
 All four verdicts are `pass`. Every verdict comes from measured fields, and each grader fails if the engine log reports zero launch-ahead windows released and run.
 
-**Termination (`term5`, `tools/aftershock/term_probe.py`).** The ON engine and the c072w control received the same request sequence (`--max-running 2 --max-context 4096 --prompt-cache 4 --fit-max-tokens`). After every case, a fixed follow-up request F was sent on the same server.
-
-| case | ON = control (text, tool calls, finish, tokens) | F after the case = F on the control's cold start | measured |
-|---|---|---|---|
-| EOS | yes | yes | finish stop, 2 tokens |
-| stop string `17` | yes | yes | finish stop, "17" absent |
-| max_tokens 37 | yes | yes | finish length, 37 tokens |
-| context exhaustion | yes | yes | prompt 1730 + 2358 output = 4088 of 4096, finish length |
-| cancel after 10 SSE events | yes | yes | 10 events |
-| tool-call end | yes | yes | finish tool_calls, 53 tokens |
-| slot reuse (5 requests, 2 slots) | yes | yes | |
-| prefix-cache snapshot (turn 2) | yes | yes | 1902 cached tokens |
-
-The ON engine's exit report: 2745 gated windows enqueued, 2722 released and run, 19 skipped by the host, 0 by the device stop state, 3 gate timeouts, 0 rerun. The control logged no launch-ahead line.
-
-**State (`state5`, `tools/aftershock/state_probe.py`, `--max-running 6 --prompt-cache 8`).** Isolation (six ~12K prompts, solo equals concurrent), retrieval (needles at 10/50/90% of ~100K tokens) and cancel pass on ON and on c072w. Reuse fails on both in the same way: 14,797 cached tokens, but the warm turn-2 answer differs from a cold server's. This is a pre-existing c072w behaviour, recorded the same way in AS-01, and launch-ahead does not cause it. ON released and ran 909 windows.
+**Termination (`term6`, `tools/aftershock/term_probe.py`, job `20261209-221937-as02-term6`, pass; supersedes `term5`).** Every case runs on its own fresh server for three engines, with the same request: ON (as02, `BASALT_QWEN4_LAUNCH_AHEAD=1`), OFF (as02, variable unset) and CTL (c072w). Flags: `--max-running 2 --max-context 4096 --prompt-cache 4 --fit-max-tokens`. After the case the server gets a follow-up request F_case. Each F_case is a different prompt that no server has seen, so a prefix snapshot cannot serve it; its cached tokens are recorded (0 on all four servers in every case). A separate REF server (c072w) answered every F_case cold before any case. Checks: ON and OFF case reply equal CTL's (text, tool calls, finish reason, completion tokens; for cancel the text of the first 10 stream events); F_case on ON, OFF and CTL equals REF's cold answer; the ON engine's own exit report shows gated windows run for that case (counts below); OFF and CTL logs contain no launch-ahead line.
+| case | ON = OFF = CTL | F_case = cold | measured | ON exit report for the server (case + its follow-up): enqueued / released / skipped by host / timeouts / rerun / device stops |
+|---|---|---|---|---|
+| EOS | yes | yes | finish stop, 2 tokens | 18 / 15 / 2 / 0 / 0 / 0 |
+| stop string `17` | yes | yes | finish stop, "17" absent, 41 tokens | 57 / 55 / 1 / 0 / 0 / 0 |
+| max_tokens 37 | yes | yes | finish length, 37 tokens | 51 / 49 / 0 / 1 / 0 / 0 |
+| context exhaustion | yes | yes | prompt 1730 + 2358 output = 4088 of 4096, finish length | 2372 / 2370 / 0 / 1 / 0 / 0 |
+| cancel after 10 SSE events | yes (first 10 events' text) | yes | 10 events, `end=cancelled` count equals CTL | 26 / 24 / 0 / 1 / 0 / 0 |
+| tool-call end | yes | yes | finish tool_calls, 53 tokens | 68 / 66 / 1 / 0 / 0 / 0 |
+| slot reuse (5 requests, 2 slots) | yes | yes | 75 tokens | 90 / 84 / 5 / 0 / 0 / 0 |
+| prefix-cache snapshot (turn 2) | yes | yes | 1902 cached tokens | 46 / 43 / 0 / 2 / 0 / 0 |
+Data: `docs/aftershock/as02_data/stage1/term6/term.json`. The earlier run `term5` used one server per arm, a follow-up F identical to the cold F0 (it could be served from a prefix snapshot, and its cached tokens were not recorded), one cumulative active counter, a cancel case compared by a constant string and a control-cleanliness check against c072w only. It passed too, and `term6` replaces it for those reasons.
+**What the termination cases do not exercise.** The device-side termination state never acted in any job: every report shows 0 device stops. `Verifier::set_stop_ids` has no caller in the serve layer, so the gate's stop-id loop never saw an id. The context case ends at 4088 of 4096 because `--fit-max-tokens` clamps the generation length to the context, so the host finishes before the gate's `pos_next + 1 > limit` branch is reached. Both branches are therefore untested code. They are also redundant: the host releases a window only after its own EOS, stop, tool-call, cancel, max-token and context checks pass, so the device state can only agree with a decision the host already took. They would matter only in a device-speculative variant (gate proceeds before the host decides), which was not built.
+**State (`state5`, `tools/aftershock/state_probe.py`, `--max-running 6 --prompt-cache 8`).** Isolation (six ~12K prompts, solo equals concurrent), retrieval (needles at 10/50/90% of ~100K tokens) and cancel pass on ON and on c072w. Reuse fails on both in the same way: 14,797 cached tokens, but the warm turn-2 answer differs from a cold server's. This is a pre-existing c072w behaviour, recorded the same way in AS-01. The grader of `state6` (job `20261209-221937-as02-state6`, pass; supersedes `state5`) no longer passes this check on a matching token count alone. It compares ON's warm answer and ON's cold answer with the control's, by sha256: warm `66de88daff11…` on both, cold `6db33d9a7e13…` on both. The live conversation-cache restore after many terminated requests therefore gives the same answer on ON as on c072w, which is the closest test here of in-place T==1 GDN state surviving termination. ON released 910 windows in `state6`. Data: `docs/aftershock/as02_data/stage1/state6/`.
 
 **Greedy equivalence and unprofiled throughput (`eq5`, `spec_probe2.py --modes spec0 --conc 1 --nreq 6 --max-tokens 384`, kinds text/code/reasoning/json/tool, 3 interleaved repeats).** The fixed-prompt greedy output (text + tool calls) of as02 OFF, OFF+ple_dev and ON equals c072w for all 5 kinds in all 3 repeats, and c072w reproduces itself.
 
