@@ -1,0 +1,226 @@
+From 6ad269b5f6d07f6067d8c37c55b9b07a83fb72dd Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 21:55:25 -0800
+Subject: [PATCH] qwen4exp verify: BASALT_QWEN4_QSA_TRACE=FILE, the verify
+ windows' QSA selections to a file (FOXFIRE AS-04 tiered KV research;
+ env-gated, no-op unset)
+
+---
+ .../decode/verify/batch_execution.cpp         |  2 +
+ .../qwen4exp/decode/verify/execution.cpp      |  2 +
+ .../qwen4exp/decode/verify/lifecycle.cpp      |  2 +
+ .../qwen4exp/decode/verify/qsa_trace.cpp      | 86 +++++++++++++++++++
+ .../qwen4exp/decode/verify/qsa_trace.hpp      | 15 ++++
+ .../qwen4exp/decode/verify/record_qsa.cpp     |  3 +
+ src/models/qwen4exp/qwen4exp.cmake            |  1 +
+ 7 files changed, 111 insertions(+)
+ create mode 100644 src/models/qwen4exp/decode/verify/qsa_trace.cpp
+ create mode 100644 src/models/qwen4exp/decode/verify/qsa_trace.hpp
+
+diff --git a/src/models/qwen4exp/decode/verify/batch_execution.cpp b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+index 1dd8cf21..93c2070a 100644
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -1,3 +1,4 @@
++#include "qsa_trace.hpp"
+ #include "common.hpp"
+ #include "expert_plan.hpp"
+ #include "diagnostics.hpp"
+@@ -236,6 +237,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+     const bool dm_ok = !dm || dm_end(err);
+     if (!window_intact(err) || !dm_ok) return false;
+     if (se != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(se); return false; }
++    qsa_trace_flush(1, R, -1);   // BASALT_QWEN4_QSA_TRACE (no-op unless set)
+     if (!basalt::core::cuda_drain_error("the batch window's end")) {
+         err = "verify batch: an error latched at the window's end";
+         return false;
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 8c216480..6bdd95f3 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -1,3 +1,4 @@
++#include "qsa_trace.hpp"
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/core/diag.hpp"
+ #include "common.hpp"
+@@ -419,6 +420,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+         return false;
+     }
+     if (se != cudaSuccess) { err = std::string("verify: ") + cudaGetErrorString(se); return false; }
++    qsa_trace_flush(0, T, pos0);   // BASALT_QWEN4_QSA_TRACE (no-op unless set)
+     if (!basalt::core::cuda_drain_error("the verify window's end")) {
+         err = "verify: an error latched at the window's end";
+         return false;
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index f2ab22df..6591875d 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -1,3 +1,4 @@
++#include "qsa_trace.hpp"
+ #include "basalt/core/device_copy.hpp"
+ #include "common.hpp"
+ #include "basalt/models/qwen4exp/shape.hpp"
+@@ -232,6 +233,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+     release_gpu_fn().store(&release_live_verifiers);
+     cudaGetDevice(&device_);   // a layer split's stage on another GPU: its streams, graphs and buffers live there
+     prepare_device();
++    qsa_trace_on();   // BASALT_QWEN4_QSA_TRACE: its mapped rows, before any window's graph capture
+     wt_ = &wt;
+     g_ = &g;
+     ss_ = &ss;
+diff --git a/src/models/qwen4exp/decode/verify/qsa_trace.cpp b/src/models/qwen4exp/decode/verify/qsa_trace.cpp
+new file mode 100644
+index 00000000..5cb931da
+--- /dev/null
++++ b/src/models/qwen4exp/decode/verify/qsa_trace.cpp
+@@ -0,0 +1,86 @@
++// src/models/qwen4exp/decode/verify/qsa_trace.cpp - BASALT_QWEN4_QSA_TRACE=FILE: the decode/verify QSA selections, for offline
++// study (FOXFIRE AFTERSHOCK AS-04 tiered sparse KV research).  Env-gated: unset, nothing is allocated, recorded or launched and
++// the engine runs as without it.  Set, every verify window's QSA layers copy their selection (the cells each row attends, as
++// the top-k wrote them, before KV streaming resolves them) and their rows' steps into mapped pinned memory - one captured D2H
++// copy per layer, beside the window's other nodes, reading what the attention reads and writing nothing the model reads -
++// and the window's end appends them to FILE after its stream sync.
++// Record: "QTR1", int32 tag (0 solo, 1 batch), int32 rows, int64 pos0 (solo: the window's first position; batch: -1),
++// int32 n_layers, then per layer: int32 layer, int32 cap, int32 step[rows], int32 sel[rows * cap].
++// BASALT_QWEN4_QSA_TRACE_MAX (default 4000) bounds the windows written.
++#include "qsa_trace.hpp"
++
++#include <cuda_runtime.h>
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++
++namespace basalt::core {
++namespace {
++constexpr int kLayers = 64, kRows = 64, kCap = 4352;
++struct Trace {
++    bool checked = false, on = false;
++    FILE* f = nullptr;
++    int32_t* sel = nullptr;    // [kLayers][kRows][kCap], mapped pinned
++    int32_t* step = nullptr;   // [kLayers][kRows]
++    int cap[kLayers] = {};     // the cap each layer recorded with (0: never recorded)
++    long windows = 0, max_windows = 4000;
++    std::mutex mu;
++};
++Trace& tr() { static Trace t; return t; }
++}  // namespace
++
++bool qsa_trace_on() {
++    Trace& t = tr();
++    std::lock_guard<std::mutex> g(t.mu);
++    if (t.checked) return t.on;
++    t.checked = true;
++    const char* path = std::getenv("BASALT_QWEN4_QSA_TRACE");
++    if (path == nullptr || *path == 0) return false;
++    if (const char* m = std::getenv("BASALT_QWEN4_QSA_TRACE_MAX")) t.max_windows = std::atol(m);
++    t.f = std::fopen(path, "wb");
++    if (t.f == nullptr) { std::fprintf(stderr, "qsa_trace: cannot open %s\n", path); return false; }
++    if (cudaHostAlloc((void**) &t.sel, (size_t) kLayers * kRows * kCap * 4, cudaHostAllocMapped) != cudaSuccess ||
++        cudaHostAlloc((void**) &t.step, (size_t) kLayers * kRows * 4, cudaHostAllocMapped) != cudaSuccess) {
++        (void) cudaGetLastError();
++        std::fprintf(stderr, "qsa_trace: pinned allocation failed\n");
++        return false;
++    }
++    t.on = true;
++    std::fprintf(stderr, "qsa_trace: on, writing %s (at most %ld windows)\n", path, t.max_windows);
++    return true;
++}
++
++void qsa_trace_rec(int64_t layer, const int32_t* sel, const int32_t* step, int rows, int64_t cap, cudaStream_t s) {
++    Trace& t = tr();
++    if (!t.on || layer < 0 || layer >= kLayers || rows < 1 || rows > kRows || cap < 1 || cap > kCap) return;
++    t.cap[layer] = (int) cap;
++    for (int r = 0; r < rows; ++r)
++        (void) cudaMemcpyAsync(t.sel + ((size_t) layer * kRows + r) * kCap, sel + (size_t) r * cap, (size_t) cap * 4, cudaMemcpyDeviceToHost, s);
++    (void) cudaMemcpyAsync(t.step + (size_t) layer * kRows, step, (size_t) rows * 4, cudaMemcpyDeviceToHost, s);
++}
++
++void qsa_trace_flush(int tag, int rows, int64_t pos0) {
++    Trace& t = tr();
++    if (!t.on || rows < 1 || rows > kRows) return;
++    std::lock_guard<std::mutex> g(t.mu);
++    if (t.windows >= t.max_windows) return;
++    ++t.windows;
++    int32_t n = 0;
++    for (int l = 0; l < kLayers; ++l) n += t.cap[l] > 0;
++    const int32_t hdr[3] = {tag, rows, 0};
++    std::fwrite("QTR1", 1, 4, t.f);
++    std::fwrite(hdr, 4, 2, t.f);
++    std::fwrite(&pos0, 8, 1, t.f);
++    std::fwrite(&n, 4, 1, t.f);
++    for (int l = 0; l < kLayers; ++l) {
++        if (t.cap[l] == 0) continue;
++        const int32_t lh[2] = {l, t.cap[l]};
++        std::fwrite(lh, 4, 2, t.f);
++        std::fwrite(t.step + (size_t) l * kRows, 4, (size_t) rows, t.f);
++        for (int r = 0; r < rows; ++r) std::fwrite(t.sel + ((size_t) l * kRows + r) * kCap, 4, (size_t) t.cap[l], t.f);
++    }
++    if (t.windows % 64 == 0) std::fflush(t.f);
++}
++}  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/verify/qsa_trace.hpp b/src/models/qwen4exp/decode/verify/qsa_trace.hpp
+new file mode 100644
+index 00000000..90311960
+--- /dev/null
++++ b/src/models/qwen4exp/decode/verify/qsa_trace.hpp
+@@ -0,0 +1,15 @@
++// src/models/qwen4exp/decode/verify/qsa_trace.hpp - BASALT_QWEN4_QSA_TRACE: the verify windows' QSA selections to a file
++// (see qsa_trace.cpp).  Env-gated; a no-op when unset.
++#pragma once
++#include <cuda_runtime.h>
++
++#include <cstdint>
++
++namespace basalt::core {
++/// Whether the trace is on (parsed and allocated once). Call before any graph capture.
++bool qsa_trace_on();
++/// One layer's selection rows [rows][cap] and their steps [rows], copied on `s` (capturable). No-op when off.
++void qsa_trace_rec(int64_t layer, const int32_t* sel, const int32_t* step, int rows, int64_t cap, cudaStream_t s);
++/// After the window's stream sync: append the recorded layers' rows. tag 0 solo, 1 batch. No-op when off.
++void qsa_trace_flush(int tag, int rows, int64_t pos0);
++}  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/verify/record_qsa.cpp b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+index 9081d12c..6906fb09 100644
+--- a/src/models/qwen4exp/decode/verify/record_qsa.cpp
++++ b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+@@ -19,6 +19,7 @@
+ #include "basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_mid.hpp"
++#include "qsa_trace.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+ 
+ namespace basalt::core {
+@@ -307,6 +308,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+             qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s, v_.sel_, cs);
+         }
+         stamp(l, 11);
++        qsa_trace_rec(l, v_.sel_, v_.step_, (int) n, v_.cap_, cs);   // BASALT_QWEN4_QSA_TRACE (no-op unless set)
+         // KV streaming: each streamed slot's selections resident in its own pool (device-side, in the graph)
+         if (v_.batch_stream_) kv_stream_resolve_seg(seg_tab, v_.sel_, v_.step_, v_.cap_, s, cs);
+         stamp(l, 12);
+@@ -333,6 +335,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+                        v_.sel_, cs);
+     }
+     stamp(l, 11);
++    qsa_trace_rec(l, v_.sel_, v_.step_, (int) n, v_.cap_, cs);   // BASALT_QWEN4_QSA_TRACE (no-op unless set)
+     // KV streaming: the n selections' blocks resident (device-side, inside the graph)
+     qsa_kv_resolve(st, *v_.g_, v_.sel_, v_.step_, n, v_.cap_, cs);
+     stamp(l, 12);
+diff --git a/src/models/qwen4exp/qwen4exp.cmake b/src/models/qwen4exp/qwen4exp.cmake
+index 46b15a1d..cfeafc72 100644
+--- a/src/models/qwen4exp/qwen4exp.cmake
++++ b/src/models/qwen4exp/qwen4exp.cmake
+@@ -92,6 +92,7 @@ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp sr
+   src/models/qwen4exp/decode/verify/cpu_warm.cpp
+   src/models/qwen4exp/decode/verify/diagnostics.cpp
+   src/models/qwen4exp/decode/verify/execution.cpp
++  src/models/qwen4exp/decode/verify/qsa_trace.cpp
+   src/models/qwen4exp/decode/verify/expert_execution.cpp
+   src/models/qwen4exp/decode/verify/expert_plan.cpp
+   src/models/qwen4exp/decode/verify/expert_resources.cpp
+-- 
+2.56.1
+
