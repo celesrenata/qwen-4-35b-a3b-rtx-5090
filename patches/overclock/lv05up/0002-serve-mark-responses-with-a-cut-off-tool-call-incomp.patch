@@ -1,0 +1,74 @@
+From 2d2ddaad3c9d45464643f0f4f6374ba34652adbe Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 01:08:26 -0800
+Subject: [PATCH 2/2] serve: mark responses with a cut-off tool call incomplete
+ (FOXFIRE LV-00)
+
+Upstream PR #2149 head 3d66c42b023c7a1a4cc41fc8274e4f1ca34545ab, cherry-picked unchanged; serve layer only, no engine change. serve/tests/test_responses.py: 33 passed.
+---
+ serve/api/responses.py        |  7 ++++---
+ serve/tests/test_responses.py | 23 +++++++++++++++++++++++
+ 2 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/serve/api/responses.py b/serve/api/responses.py
+index d7a62009..cd4810cf 100644
+--- a/serve/api/responses.py
++++ b/serve/api/responses.py
+@@ -639,7 +639,7 @@ class Assembler:
+         return item
+ 
+     def finish(self, done: dict) -> list[dict]:
+-        """Close open items, then response.completed (or .incomplete on length)."""
++        """Close open items, then complete the response or mark a cut-off reply incomplete."""
+         length = done.get("finish") == "length"
+         # an open call was cut off: incomplete whatever the finish
+         unfinished = self.item is not None and self.item["type"] in ("function_call", "custom_tool_call")
+@@ -665,9 +665,10 @@ class Assembler:
+             "input_tokens": prompt, "input_tokens_details": {"cached_tokens": min(done.get("reused") or 0, prompt)},
+             "output_tokens": n, "output_tokens_details": {"reasoning_tokens": done.get("reasoning_tokens", 0)},
+             "total_tokens": prompt + n}
+-        if length:
++        if length or unfinished:
+             self.response["status"] = "incomplete"
+-            self.response["incomplete_details"] = {"reason": "max_output_tokens"}
++            if length:
++                self.response["incomplete_details"] = {"reason": "max_output_tokens"}
+             return out + [self.event("response.incomplete", response=self.snapshot())]
+         self.response["status"] = "completed"
+         self.response["completed_at"] = int(time.time())
+diff --git a/serve/tests/test_responses.py b/serve/tests/test_responses.py
+index 30912beb..fb7dc662 100644
+--- a/serve/tests/test_responses.py
++++ b/serve/tests/test_responses.py
+@@ -586,5 +586,28 @@ class ToolRoundTrip(Server):
+                          ["multi_agent_v1.spawn_agent", "apply_patch"])
+ 
+ 
++class InterruptedToolCall(Server):
++    script = ("</think>\n\n<tool_call>\n<function=read_forecast>\n"
++              "<parameter=city>\nMon")
++
++    def test_eos_mid_tool_call_is_an_incomplete_response(self):
++        tools = [{"type": "function", "name": "read_forecast", "parameters": {
++            "type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"],
++        }}]
++        for stream in (False, True):
++            with self.subTest(stream=stream):
++                code, result = self.post({"input": "Get the forecast.", "tools": tools, "stream": stream})
++                self.assertEqual(code, 200, result)
++                if stream:
++                    self.assertEqual(result[-1]["type"], "response.incomplete")
++                    self.assertNotIn("response.completed", [event["type"] for event in result])
++                    result = result[-1]["response"]
++                self.assertEqual(result["status"], "incomplete")
++                self.assertIsNone(result["incomplete_details"])
++                call = next(item for item in result["output"] if item["type"] == "function_call")
++                self.assertEqual(call["status"], "incomplete")
++                self.assertEqual(call["name"], "read_forecast")
++
++
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.56.1
+

@@ -1,0 +1,179 @@
+From d55d27e9342ec1ff88f40cd4349fd85a454291a0 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 01:08:26 -0800
+Subject: [PATCH 1/2] serve: honor Responses allowed_tools choices (FOXFIRE
+ LV-00)
+
+Upstream PR #2148 head 2e5e25bbc398b0496d3f0e45322cf5c4ff2646e4, cherry-picked unchanged; serve layer only, no engine change. serve/tests/test_responses.py: 33 passed.
+---
+ docs/configuration/index.md   |  6 +++++
+ serve/api/responses.py        | 30 +++++++++++++++++++++
+ serve/handler.py              |  5 ++--
+ serve/tests/test_responses.py | 50 ++++++++++++++++++++++++++++++++++-
+ 4 files changed, 88 insertions(+), 3 deletions(-)
+
+diff --git a/docs/configuration/index.md b/docs/configuration/index.md
+index 0b0fc4bb..58a26ff4 100644
+--- a/docs/configuration/index.md
++++ b/docs/configuration/index.md
+@@ -97,6 +97,12 @@ Command line `--name`; the Where column says which config block takes it.
+ | `script` | server | string, repeatable | a short greeting | The mock engine's answers, in turn; the last one repeats. |
+ | `tokenizer` | server | directory | `pack/full/tokenizer` | The mock engine's tokenizer (a byte tokenizer if absent). |
+ 
++### Allowed tools in Responses requests
++
++`/v1/responses` accepts `tool_choice` with `type: "allowed_tools"` and `mode: "auto"` or `"required"`.
++List names and types of function or custom tools declared in the same request. For a tool in a
++namespace, supply its `namespace` alongside its `name`. The server offers only these tools to the model.
++
+ ## Model and GPUs
+ 
+ | Setting | Where | Type, values | Default | What it does |
+diff --git a/serve/api/responses.py b/serve/api/responses.py
+index c5279b05..d7a62009 100644
+--- a/serve/api/responses.py
++++ b/serve/api/responses.py
+@@ -355,6 +355,36 @@ def request_tools(req: dict):
+     return (stable_tool_order(tools, lambda t: t["name"]) if tools else None), names, skipped
+ 
+ 
++def allowed_tool_choice(choice, tools, names):
++    """Resolve a Responses allowlist against the tools this server can offer."""
++    if not isinstance(choice, dict) or choice.get("type") != "allowed_tools":
++        return tools, choice
++    mode = choice.get("mode")
++    if mode not in ("auto", "required"):
++        raise ResponsesError("allowed_tools mode must be auto or required", "tool_choice.mode")
++    entries = choice.get("tools")
++    if not isinstance(entries, list) or not entries:
++        raise ResponsesError("allowed_tools needs a non-empty list of tools", "tool_choice.tools")
++    selected = set()
++    for i, entry in enumerate(entries):
++        param = f"tool_choice.tools[{i}]"
++        if not isinstance(entry, dict):
++            raise ResponsesError("expected a tool object", param)
++        kind, name, namespace = entry.get("type"), entry.get("name"), entry.get("namespace")
++        if kind not in ("function", "custom") or not isinstance(name, str) or not name:
++            raise ResponsesError("expected a named function or custom tool", param)
++        if namespace is not None and (not isinstance(namespace, str) or not namespace):
++            raise ResponsesError("namespace must be a non-empty string", param + ".namespace")
++        flat = f"{namespace}.{name}" if namespace else name
++        if names.get(flat) != (namespace, name, kind):
++            raise ResponsesError("the allowed tool must match a tool declared in this request", param)
++        selected.add(flat)
++    filtered = [tool for tool in tools or [] if tool["name"] in selected]
++    if len(filtered) != len(selected):
++        raise ResponsesError("allowed tool names must be unambiguous", "tool_choice.tools")
++    return filtered, mode
++
++
+ def text_format(req: dict):
+     """`text.format` -> the chat path's response_format (None: plain text)."""
+     text = req.get("text")
+diff --git a/serve/handler.py b/serve/handler.py
+index 82443c7f..640ece6b 100644
+--- a/serve/handler.py
++++ b/serve/handler.py
+@@ -1227,8 +1227,9 @@ def make_handler(target: Service | Router):
+                 self.svc.foreign_compaction_noted = True
+                 print("[server] warning: /v1/responses skipped compaction history it cannot decode", flush=True)
+             tools, names, skipped = responses_api.request_tools(req)
++            tools, choice = responses_api.allowed_tool_choice(req.get("tool_choice"), tools, names)
+             try:
+-                tools, force = forced_call(req.get("tool_choice"), tools, self.svc.dialect.forced_opening)
++                tools, force = forced_call(choice, tools, self.svc.dialect.forced_opening)
+             except ValueError as e:
+                 raise ResponsesError(str(e), "tool_choice") from None
+             kw = responses_api.template_kwargs(req)
+@@ -1242,7 +1243,7 @@ def make_handler(target: Service | Router):
+                 raise ResponsesError(str(e).replace("response_format", "text.format"), "text.format") from None
+             try:
+                 req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
+-                    tools, req.get("tool_choice"), req.get("tools"), responses_api.text_format(req)))
++                    tools, choice, req.get("tools"), responses_api.text_format(req)))
+             except ValueError as e:
+                 raise ResponsesError(str(e), "grammar") from None
+             noted = self.svc.__dict__.setdefault("hosted_tools_noted", set())   # once per tool (bounded)
+diff --git a/serve/tests/test_responses.py b/serve/tests/test_responses.py
+index f8cd8630..30912beb 100644
+--- a/serve/tests/test_responses.py
++++ b/serve/tests/test_responses.py
+@@ -8,12 +8,13 @@ import io
+ import json
+ import sys
+ import unittest
++from unittest import mock
+ from pathlib import Path
+ 
+ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+ from serve.frontend import ChatTemplate  # noqa: E402
+ from serve.api.responses import (ENCRYPTED_PREFIX, ResponsesError, input_messages, request_tools,  # noqa: E402
+-                             template_kwargs, text_format)
++                             allowed_tool_choice, template_kwargs, text_format)
+ from serve.engine.mock import MockEngine  # noqa: E402
+ from serve.handler import serve  # noqa: E402
+ from serve.service import Service  # noqa: E402
+@@ -147,6 +148,17 @@ class Parsing(unittest.TestCase):
+         self.assertEqual(skipped, ["web_search"])
+         self.assertIsNone(request_tools({"tools": TOOLS, "tool_choice": "none"})[0])
+ 
++    def test_allowed_tools_distinguishes_local_tool_types_and_namespaces(self):
++        tools, names, _ = request_tools({"tools": [
++            {"type": "function", "name": "summarize"},
++            {"type": "namespace", "name": "notes", "tools": [{"type": "custom", "name": "summarize"}]},
++        ]})
++        filtered, mode = allowed_tool_choice({"type": "allowed_tools", "mode": "auto", "tools": [
++            {"type": "custom", "namespace": "notes", "name": "summarize"},
++        ]}, tools, names)
++        self.assertEqual([tool["name"] for tool in filtered], ["notes.summarize"])
++        self.assertEqual(mode, "auto")
++
+     def test_a_function_schema_that_is_not_an_object_is_refused(self):
+         for bad in ("x", ["a"], 5, True):
+             with self.assertRaises(ResponsesError) as e:
+@@ -474,6 +486,42 @@ class OverHttp(Server):
+         self.assertEqual(code, 200)
+         self.assertEqual(r["status"], "completed")
+ 
++    def test_allowed_tools_filters_the_prompt_and_the_grammar(self):
++        tools = [
++            {"type": "function", "name": "read_forecast", "description": "Read the forecast."},
++            {"type": "custom", "name": "describe_sky", "description": "Describe the sky."},
++        ]
++        for mode in ("auto", "required"):
++            with self.subTest(mode=mode), mock.patch.object(
++                self.svc, "grammar_for", wraps=self.svc.grammar_for
++            ) as grammar:
++                code, reply = self.post({"input": "What is the forecast?", "tools": tools, "tool_choice": {
++                    "type": "allowed_tools", "mode": mode, "tools": [{"type": "function", "name": "read_forecast"}],
++                }})
++                self.assertEqual(code, 200, reply)
++                self.assertEqual(reply["tool_choice"]["type"], "allowed_tools")
++                offered, choice, *_ = grammar.call_args.args
++                self.assertEqual([tool["name"] for tool in offered], ["read_forecast"])
++                self.assertEqual(choice, mode)
++                prompt = self.tok.decode(self.engine.last_prompt)
++                self.assertIn("read_forecast", prompt)
++                self.assertNotIn("describe_sky", prompt)
++
++    def test_allowed_tools_rejects_invalid_choices_before_generation(self):
++        for mode, entries, param in (
++            ("invalid", [], "tool_choice.mode"),
++            ("required", [], "tool_choice.tools"),
++            ("auto", [{"type": "function", "name": "not_declared"}], "tool_choice.tools[0]"),
++            ("auto", [{"type": "custom", "name": "read_forecast"}], "tool_choice.tools[0]"),
++        ):
++            with self.subTest(mode=mode, entries=entries):
++                code, reply = self.post({"input": "Weather?", "tools": [
++                    {"type": "function", "name": "read_forecast"},
++                ], "tool_choice": {"type": "allowed_tools", "mode": mode, "tools": entries}})
++                self.assertEqual(code, 400, reply)
++                self.assertEqual(reply["error"]["param"], param)
++        self.assertFalse(self.engine.last_prompt)
++
+ 
+ class ToolRoundTrip(Server):
+     script = [CALL, ANSWER]
+-- 
+2.56.1
+
