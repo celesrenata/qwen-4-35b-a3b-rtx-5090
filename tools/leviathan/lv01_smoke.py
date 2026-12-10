@@ -3,7 +3,9 @@
 Runs inside a gpuq job. Two servers on one engine (Basalt lv01-basin), arm F environment, greedy, --spec 0:
   resident   --kv nvfp4 (no --kv-resident)
   streamed   --kv nvfp4 --kv-resident 20480, BASALT_QWEN4_BASIN_STATS=1
-Requests: two ~25K-token prompts solo, then the same two at once (batch windows), then a short one.
+Requests: prompts 0,1 solo, then both at once (cached prefixes); prompts 2,3 cold at once (batch prefill + windows); a short one.
+Also: arm F (baseline engine) resident on prompt 0 must give the lv01 resident bytes (unset flags == arm F), and a start with
+BASALT_QWEN4_BASIN_FAIL_HOSTALLOC=1 must exit non-zero with the engine's "KV streaming: cannot pin" line and no crash.
 Verdict "pass" only when, from the engine's own output and the response bytes:
   - the streamed server logged the KV-streaming line (cells in VRAM, GiB pinned) and basin counter lines (the device ctl block, read by
     the engine) with calls > 0, hits > 0, misses > 0, lookups > misses and overflow 0
@@ -16,6 +18,7 @@ ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", requir
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18511)
 ap.add_argument("--resident-cells", type=int, default=20480); ap.add_argument("--max-context", type=int, default=65536)
 ap.add_argument("--lines", type=int, default=900); ap.add_argument("--extra", default="")
+ap.add_argument("--armf-engine", default=""); ap.add_argument("--armf-sha256", default="")
 a = ap.parse_args(); OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 U = f"http://127.0.0.1:{a.port}"
 def text(n, tag):
@@ -27,17 +30,23 @@ def chat(messages, max_tokens=96):
     c = d["choices"][0]["message"].get("content") or ""
     return {"text": c, "sha": hashlib.sha256(c.encode()).hexdigest(), "usage": d.get("usage", {})}
 class Server:
-    def __init__(self, tag, kv_resident, stats):
+    def __init__(self, tag, kv_resident, stats, engine=None, env_extra=None, expect_exit=False):
         d = OUT / tag; d.mkdir(exist_ok=True); (d / "home").mkdir(exist_ok=True)
-        cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.max_context),
+        cmd = [(engine or a.engine) + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.max_context),
                "--max-running", "2", "--spec", "0", "--kv", "nvfp4", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--prompt-cache", "2",
                "--conversation-cache-mib", "1024"] + (["--kv-resident", str(kv_resident)] if kv_resident else []) + shlex.split(a.extra)
         env = dict(os.environ, HOME=str(d / "home"))
         if stats: env["BASALT_QWEN4_BASIN_STATS"] = "1"
+        env.update(env_extra or {})
+        self.d = d
         self.f = open(d / "server.out", "w")
         (d / "cmd.txt").write_text(" ".join(shlex.quote(x) for x in cmd) + "\n")
         self.p = subprocess.Popen(cmd, stdout=self.f, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         t0 = time.monotonic()
+        if expect_exit:   # a start that must fail: wait for the exit, do not serve
+            try: self.rc = self.p.wait(timeout=900)
+            except subprocess.TimeoutExpired: self.rc = None; self.stop()
+            self.f.close(); return
         while time.monotonic() - t0 < 1500:
             if self.p.poll() is not None: raise SystemExit(f"{tag}: server exited rc={self.p.returncode}")
             try:
@@ -52,17 +61,22 @@ class Server:
             try: self.p.wait(timeout=90); break
             except subprocess.TimeoutExpired: continue
         self.f.close()
-P = [[{"role": "user", "content": text(a.lines, f"smoke{i}") + "\nWhich unit lists the most items on line 100? Explain briefly."}] for i in range(2)]
+P = [[{"role": "user", "content": text(a.lines, f"smoke{i}") + "\nWhich unit lists the most items on line 100? Explain briefly."}] for i in range(4)]
+def engine_log(tag):
+    d = OUT / tag
+    return (d / "server.out").read_text(errors="replace") + "".join(p.read_text(errors="replace") for p in sorted((d / "home").glob(".cache/basalt/*/engine.log")))
 res = {"engine": a.engine, "engine_sha256": hashlib.sha256(open(a.engine + "/bin/basalt", "rb").read()).hexdigest(), "resident_cells": a.resident_cells}
 def save(): (OUT / "smoke.json").write_text(json.dumps(res, indent=1))
+# prompts 0,1: solo, then both at once (their prefixes cached by then); prompts 2,3: cold, both at once (batch prefill + windows)
 s = Server("resident", 0, False)
 try: base = [chat(m) for m in P]
 finally: s.stop()
 res["resident"] = [{"sha": x["sha"], "usage": x["usage"], "text": x["text"][:200]} for x in base]; save()
 s = Server("streamed", a.resident_cells, True)
 try:
-    solo = [chat(m) for m in P]
-    with cf.ThreadPoolExecutor(2) as ex: conc = list(ex.map(chat, P))
+    solo = [chat(m) for m in P[:2]]
+    with cf.ThreadPoolExecutor(2) as ex: conc = list(ex.map(chat, P[:2]))
+    with cf.ThreadPoolExecutor(2) as ex: cold = list(ex.map(chat, P[2:]))
     chat([{"role": "user", "content": "Say hello."}], 8)   # a further sequence: the engine logs the previous one's counters when its map resets
 finally: s.stop()
 # the engine writes its own log under the server's HOME (server.out has only the wrapper's lines)
@@ -71,6 +85,24 @@ res["engine_logs"] = [str(p) for p in logs]
 log = (OUT / "streamed" / "server.out").read_text(errors="replace") + "".join(p.read_text(errors="replace") for p in logs)
 res["streamed_solo"] = [{"sha": x["sha"], "usage": x["usage"]} for x in solo]
 res["streamed_concurrent"] = [{"sha": x["sha"], "usage": x["usage"]} for x in conc]
+res["streamed_cold_concurrent"] = [{"sha": x["sha"], "usage": x["usage"]} for x in cold]
+save()
+# arm F (the baseline engine) resident on prompt 0: lv01 with no tiering flag must give the same bytes
+armf = None
+if a.armf_engine:
+    got = hashlib.sha256(open(a.armf_engine + "/bin/basalt", "rb").read()).hexdigest()
+    res["armf_sha256"] = got
+    if got == a.armf_sha256:
+        s = Server("armf", 0, False, engine=a.armf_engine)
+        try: armf = chat(P[0])
+        finally: s.stop()
+        res["armf"] = {"sha": armf["sha"], "usage": armf["usage"]}
+save()
+# host allocation failure: the first pinned K/V allocation fails; the start must exit non-zero with the engine's line, not crash
+hf = Server("hostalloc_fail", a.resident_cells, False, env_extra={"BASALT_QWEN4_BASIN_FAIL_HOSTALLOC": "1"}, expect_exit=True)
+hlog = engine_log("hostalloc_fail")
+res["hostalloc_fail"] = {"rc": hf.rc, "pin_line": (re.search(r"KV streaming: cannot pin [^\n]*", hlog) or [None])[0],
+                         "crash": bool(re.search(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access", hlog))}
 stream_line = re.search(r"KV streaming: (\d+) of (\d+) cells per QSA layer in VRAM, the K/V in ([\d.]+) GiB of pinned RAM", log)
 pat = r"basin: kv stream \([a-z ]+\) fmt=nvfp4 slots=\d+ calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)"
 cnt = [dict(calls=int(m[0]), lookups=int(m[1]), misses=int(m[2]), hits=int(m[3]), overflow=int(m[4])) for m in re.findall(pat, log)]
@@ -85,6 +117,12 @@ ok["counters"] = len(cnt) > 0 and tot["calls"] > 0 and tot["misses"] > 0 and tot
 ok["nonempty"] = all(x["text"].strip() for x in base)
 ok["solo_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base, solo))
 ok["concurrent_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base, conc))
+ok["cold_concurrent_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base[2:], cold))
+ok["armf_equal"] = armf is not None and armf["sha"] == base[0]["sha"]
+h = res["hostalloc_fail"]
+ok["hostalloc_fail_reported"] = h["rc"] not in (None, 0) and h["pin_line"] is not None and not h["crash"]
+# the prompts must exceed the hot set, else every block could stay resident and nothing would come from RAM
+ok["prompt_exceeds_hot_set"] = all(x["usage"].get("prompt_tokens", 0) > a.resident_cells for x in base)
 ok["batch_windows"] = "take turns" not in log and re.search(r"batch windows of up to \d+ sequences .*the slots' K/V streamed from RAM", log) is not None
 ok["two_row_window"] = "captured the batch window for 2 rows" in log   # the concurrent pair ran in one window
 res["ok"] = ok; res["verdict"] = "pass" if all(ok.values()) else "fail"; save()
