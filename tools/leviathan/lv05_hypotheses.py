@@ -76,7 +76,10 @@ result = {
         "(p90 {p90:.0f}-{p90b:.0f}%), so on average {lo:.0f}-{hi:.0f}% of the selected blocks of a layer row are swapped around the selection cutoff (no layer row of the {n} compared kept its FP32 selection), "
         "and a different attended block set moves the decode path at output token {toks} of the four named tasks (decisions between near-duplicate values: onyx vs onix code, DELETE vs PUT, prod vs dev). "
         "Storage layout, score accumulation, snapshots and the prompt path are excluded. The same mechanism flips tasks both ways: {lost} lost, {gained} gained, sign test p={p:.2f}; "
-        "FP32 output is reproducible run to run. The net {a} vs {b} is therefore not shown to be a systematic loss.").format(
+        "FP32 output is reproducible run to run. The L6 net {a} vs {b} is too small to show a systematic loss; the long-context probe (lv05_ctxprobe.py) does measure one with reasoning: {r32}/{rn} slots exact for FP32 against {r8}/{rn} for FP8 (FP32-only {rf} slots, FP8-only {rg}, McNemar p={rp:.4f}), and a null without reasoning ({n32}/{nn} against {n8}/{nn}).").format(
+        r32=ctx["reasoning_low"]["pooled"]["fp32_ok"], r8=ctx["reasoning_low"]["pooled"]["fp8_ok"], rn=ctx["reasoning_low"]["pooled"]["slots"], rf=ctx["reasoning_low"]["pooled"]["fp32_only_ok"],
+        rg=ctx["reasoning_low"]["pooled"]["fp8_only_ok"], rp=ctx["reasoning_low"]["pooled"]["mcnemar_exact_p"],
+        n32=ctx["no_reasoning"]["pooled"]["fp32_ok"], n8=ctx["no_reasoning"]["pooled"]["fp8_ok"], nn=ctx["no_reasoning"]["pooled"]["slots"],
         p50=100 * min(s_["score_error_rel_to_abs"]["p50"] for s_ in sm.values()), p50b=100 * max(s_["score_error_rel_to_abs"]["p50"] for s_ in sm.values()),
         p90=100 * min(s_["score_error_rel_to_abs"]["p90"] for s_ in sm.values()), p90b=100 * max(s_["score_error_rel_to_abs"]["p90"] for s_ in sm.values()),
         lo=100 * (1 - max(s_["selection_overlap"]["mean"] for s_ in sm.values())), hi=100 * (1 - min(s_["selection_overlap"]["mean"] for s_ in sm.values())),
@@ -88,7 +91,7 @@ result = {
     "hypotheses": H,
     "bf16_reference_check": {"job": "lv05-qref34k", "note": "the BF16 reference holds 417 short chat conversations; only one (8.5K to 32K tokens) is long enough for FP8 selection to differ, so lost/gained L6 prompts cannot be scored against BF16 (no BF16 run of them exists)",
                              "paired": {k: qp[k] for k in qp if k != "differing_conversations"}, "differing_conversation": qp["differing_conversations"]},
-    "ctx_probe": ctx.get("pooled") if ctx else None,
+    "ctx_probe": {k: ctx[k]["pooled"] for k in ("no_reasoning", "reasoning_low")} if ctx else None,
 }
 (D / "lv05_hypotheses.json").write_text(json.dumps(result, indent=1))
 print(json.dumps({h["id"]: h["verdict"] for h in H}, indent=1))
