@@ -209,7 +209,18 @@ def run(a):
                     if abs(c - target) < max(150, target // 200):
                         break
                     n = max(50, int(n * target / c))
-                prompts = [(s,) + build(n, s, a.ctx, a.decoys) for s in range(a.seed_start, a.seed_start + a.seeds)]
+                prompts = []
+                for sd in range(a.seed_start, a.seed_start + a.seeds):   # each seed's own count: prompts differ in length by a percent or two
+                    ns = n
+                    for _ in range(6):
+                        text, slots = build(ns, sd, a.ctx, a.decoys)
+                        c = count(text)
+                        if c + a.max_tokens + 64 <= a.ctx and abs(c - target) < max(300, target // 100):
+                            break
+                        ns = max(50, int(ns * (target - 100) / c))
+                    if c + a.max_tokens + 64 > a.ctx:
+                        raise SystemExit(f"seed {sd}: prompt {c} tokens does not fit {a.ctx} with {a.max_tokens} output tokens")
+                    prompts.append((sd, text, slots))
                 summary["haystack_lines"] = n
             for s, text, slots in prompts:
                 t1 = time.time()
