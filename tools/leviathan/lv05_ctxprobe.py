@@ -178,7 +178,7 @@ def run(a):
         return post("/v1/messages/count_tokens", {"model": "x", "max_tokens": 1, "messages": [{"role": "user", "content": text}]})["input_tokens"]
 
     target = a.target or int(a.ctx * 0.985) - 400
-    summary = {"ctx": a.ctx, "target_prompt_tokens": target, "decoys": a.decoys, "seeds": a.seeds, "reasoning": a.reasoning, "arms": {}}
+    summary = {"ctx": a.ctx, "target_prompt_tokens": target, "decoys": a.decoys, "seeds": a.seeds, "seed_start": a.seed_start, "reasoning": a.reasoning, "arms": {}}
     prompts = None
     for arm in a.arm:
         name, _, extra = arm.partition("=")
@@ -209,7 +209,7 @@ def run(a):
                     if abs(c - target) < max(150, target // 200):
                         break
                     n = max(50, int(n * target / c))
-                prompts = [(s,) + build(n, s, a.ctx, a.decoys) for s in range(a.seeds)]
+                prompts = [(s,) + build(n, s, a.ctx, a.decoys) for s in range(a.seed_start, a.seed_start + a.seeds)]
                 summary["haystack_lines"] = n
             for s, text, slots in prompts:
                 t1 = time.time()
@@ -243,13 +243,22 @@ def run(a):
 
 
 def analyze(a):
-    root = pathlib.Path(a.dir)
     res = {"contexts": {}, "evidence": {}}
     pool = {}
-    for cdir in sorted(p for p in root.iterdir() if p.is_dir()):
-        arms = {}
-        for ad in sorted(p for p in cdir.iterdir() if p.is_dir() and (p / "result.json").exists()):
-            arms[ad.name] = json.load(open(ad / "result.json"))
+    by_ctx = {}   # context name -> {arm -> merged result}; several run directories of the same contexts pool their (disjoint) seeds
+    for root in (pathlib.Path(x) for x in a.dir):
+        for cdir in sorted(p for p in root.iterdir() if p.is_dir()):
+            for ad in sorted(p for p in cdir.iterdir() if p.is_dir() and (p / "result.json").exists()):
+                r = json.load(open(ad / "result.json"))
+                m = by_ctx.setdefault(cdir.name, {}).get(ad.name)
+                if m is None:
+                    by_ctx[cdir.name][ad.name] = r
+                else:
+                    seen = {it["seed"] for it in m["items"]}
+                    m["items"] += [it for it in r["items"] if it["seed"] not in seen]
+    for cname in sorted(by_ctx):
+        arms = by_ctx[cname]
+        cdir = pathlib.Path(cname)
         if len(arms) < 2:
             continue
         a32, a8 = arms.get("fp32"), arms.get("fp8")
@@ -305,9 +314,9 @@ if __name__ == "__main__":
     r.add_argument("--engine", required=True); r.add_argument("--serve-py", required=True); r.add_argument("--pack", required=True); r.add_argument("--out", required=True)
     r.add_argument("--ctx", type=int, required=True); r.add_argument("--target", type=int, default=0); r.add_argument("--seeds", type=int, default=24)
     r.add_argument("--decoys", type=int, default=4); r.add_argument("--arm", action="append", required=True); r.add_argument("--port", type=int, default=18513)
-    r.add_argument("--max-tokens", type=int, default=96); r.add_argument("--reasoning", default="")
+    r.add_argument("--seed-start", type=int, default=0); r.add_argument("--max-tokens", type=int, default=96); r.add_argument("--reasoning", default="")
     sub.add_parser("selftest")
-    z = sub.add_parser("analyze"); z.add_argument("dir"); z.add_argument("--out")
+    z = sub.add_parser("analyze"); z.add_argument("dir", nargs="+"); z.add_argument("--out")
     a = ap.parse_args()
     if a.c == "selftest":
         selftest()
