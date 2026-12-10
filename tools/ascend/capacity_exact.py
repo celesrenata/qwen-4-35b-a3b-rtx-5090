@@ -13,7 +13,7 @@ ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", requir
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18451); ap.add_argument("--configs", default="spec0-fp32,dflash4-fp32")
 ap.add_argument("--gen", type=int, default=12000); ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--total", type=int, default=262144); ap.add_argument("--ctx", type=int, default=262144)
 ap.add_argument("--eos-ids", default="248046,248044", help="the engine's end-of-turn ids")
-ap.add_argument("--ban-eos", action="store_true", help="logit_bias -100 on the end-of-turn ids in every session request, so each runs to its length limit (the serve layer also ends replies on its own stop tokens, so --eos-ids alone does not)")
+ap.add_argument("--ban-eos", action="store_true", help="logit_bias -100 on the end-of-turn ids in every session request, so each runs to its length limit; the serve layer refuses logit_bias beside other slots on qwen4exp, so this only works for one session (the serve layer also ends replies on its own stop tokens, so --eos-ids alone does not)")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 P = a.total - a.gen   # default; a config name may carry -p<prefill chunk> and -t<total tokens>
