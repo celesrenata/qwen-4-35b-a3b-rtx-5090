@@ -1,0 +1,257 @@
+From 88116a2973ed7c859dce5c659f7bb4b9d7a3b65e Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 01:53:02 -0800
+Subject: [PATCH] feat: LV02 A1 per-slot adaptive DFlash2 depth
+ (BASALT_QWEN4_LV02_ADAPT=1): measured union table in DraftCost, marginal-rule
+ shares_adapt, kMaxSkip starvation bound. CPU test batch_plan_test
+ (lv02_adapt) run on host g++: all passed
+
+---
+ src/program/serve/batch_plan.hpp  | 75 ++++++++++++++++++++++++++++++-
+ src/program/serve/batch_round.cpp | 31 ++++++++++++-
+ tests/program/batch_plan_test.cpp | 48 ++++++++++++++++++++
+ 3 files changed, 151 insertions(+), 3 deletions(-)
+
+diff --git a/src/program/serve/batch_plan.hpp b/src/program/serve/batch_plan.hpp
+index 06ea92aa..b46ae10a 100644
+--- a/src/program/serve/batch_plan.hpp
++++ b/src/program/serve/batch_plan.hpp
+@@ -391,8 +391,26 @@ public:
+     }
+     double uniq(int rows) const {
+         if (e_ <= 0 || k_ <= 0) return 0.0;
+-        return (double) e_ * (1.0 - std::pow(1.0 - (double) k_ / (double) e_, (double) rows));
++        const double model = (double) e_ * (1.0 - std::pow(1.0 - (double) k_ / (double) e_, (double) rows));
++        if (utab_.empty()) return model;
++        // LV02 measured union table (rows -> distinct experts a layer, rows ascending): linear between points, below the first
++        // by the first point's ratio to the model, past the last by the last point's
++        const auto m = [&](double r) { return (double) e_ * (1.0 - std::pow(1.0 - (double) k_ / (double) e_, r)); };
++        if (rows <= utab_.front().first) return m(rows) > 0.0 ? utab_.front().second * m(rows) / m(utab_.front().first) : 0.0;
++        if (rows >= utab_.back().first) return utab_.back().second * model / m(utab_.back().first);
++        size_t i = 1;
++        while (utab_[i].first < rows) ++i;
++        const double x0 = utab_[i - 1].first, x1 = utab_[i].first;
++        return utab_[i - 1].second + (utab_[i].second - utab_[i - 1].second) * ((double) rows - x0) / (x1 - x0);
+     }
++    /// LV02 (BASALT_QWEN4_LV02_ADAPT): the measured distinct experts a layer by rows run (lv02_stats.py union-table), replacing the
++    /// independent-uniform U(R); points with rows < 1 or a union <= 0 are dropped, rows ascending.
++    void set_union_table(std::vector<std::pair<int, double>> t) {
++        t.erase(std::remove_if(t.begin(), t.end(), [](const auto& p) { return p.first < 1 || !(p.second > 0.0); }), t.end());
++        std::sort(t.begin(), t.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
++        utab_ = std::move(t);
++    }
++    bool has_union_table() const { return !utab_.empty(); }
+     /// A window of `rows` rows took `ms`.
+     void observe(int rows, double ms) {
+         if (rows < 1 || !(ms > 0.0) || !std::isfinite(ms)) return;
+@@ -444,6 +462,59 @@ public:
+         for (int m = 0; m < take; ++m) ++out[(size_t) marg[(size_t) m].second];
+         return out;
+     }
++    /// LV02 A1: as shares(), per slot (`ids`: each slot's number, for the starvation bound) by the marginal rule: a draft row is taken
++    /// while its chance of being accepted a marginal ms of the window (t(R+1) - t(R), with U the measured union) is at least the
++    /// tokens a ms of the round so far. A slot with a draft ready that took none for kMaxSkip rounds takes its first one, so no
++    /// slot's depth is starved by the others' chances. Verifies fewer or more drafts only; no token's routed experts change.
++    static constexpr int kMaxSkip = 8;
++    std::vector<int> shares_adapt(const std::vector<std::vector<double>>& joint, const std::vector<int>& ids, int most, int cap) {
++        const int n = (int) joint.size();
++        std::vector<int> out((size_t) n, 1);
++        ++rounds_;
++        std::vector<std::pair<double, int>> marg;
++        for (int i = 0; i < n; ++i)
++            for (int j = 0; j < (int) joint[(size_t) i].size() && j + 1 < most; ++j) marg.push_back({joint[(size_t) i][(size_t) j], i});
++        std::stable_sort(marg.begin(), marg.end(), [](const auto& x, const auto& y) { return x.first > y.first; });
++        const int room = std::max(0, std::min((int) marg.size(), cap - n));
++        std::vector<char> forced((size_t) n, 0);
++        double tok = n;
++        int taken = 0;
++        for (int i = 0; i < n && taken < room; ++i) {
++            const size_t id = (size_t) ids[(size_t) i];
++            if (id >= skipped_.size()) skipped_.resize(id + 1, 0);
++            if (skipped_[id] >= kMaxSkip && !joint[(size_t) i].empty() && most > 1) {
++                forced[(size_t) i] = 1;
++                ++out[(size_t) i];
++                tok += joint[(size_t) i][0];
++                ++taken;
++            }
++        }
++        std::vector<int> used((size_t) n, 0);
++        for (int i = 0; i < n; ++i) used[(size_t) i] = forced[(size_t) i] ? 1 : 0;
++        // before the fit holds, every fourth round takes a random share (so the fit sees several widths); then the marginal rule
++        const int explore = !ok_ && rounds_ % 4 == 0 && room > 0 ? (int) (rng() % (uint32_t) (room + 1)) : 0;
++        for (const auto& c : marg) {
++            if (taken >= room) break;
++            const int i = c.second, j = used[(size_t) i];
++            if (j >= (int) joint[(size_t) i].size()) continue;
++            if (ok_) {
++                const double dms = predict(n + taken + 1) - predict(n + taken);
++                const double mean = tok / (predict(n + taken) + draft_ms_);
++                if (!(joint[(size_t) i][(size_t) j] >= mean * dms)) break;
++            } else if (taken >= explore) {
++                break;
++            }
++            tok += joint[(size_t) i][(size_t) j];
++            ++used[(size_t) i];
++            ++out[(size_t) i];
++            ++taken;
++        }
++        for (int i = 0; i < n; ++i) {
++            const size_t id = (size_t) ids[(size_t) i];
++            skipped_[id] = out[(size_t) i] > 1 ? 0 : (joint[(size_t) i].empty() || most <= 1 ? 0 : skipped_[id] + 1);
++        }
++        return out;
++    }
+     std::string describe() const {
+         char b[160];
+         std::snprintf(b, sizeof b, "t(R) = %.3f + %.4f R + %.4f U(R) ms, drafter %.3f ms (%s, %lld windows)", p_[0], p_[1], p_[2],
+@@ -485,6 +556,8 @@ private:
+     }
+     static constexpr int64_t kMinWindows = 24;
+     int e_ = 0, k_ = 0;
++    std::vector<std::pair<int, double>> utab_;   ///< LV02 measured union table
++    std::vector<int> skipped_;                   ///< LV02 A1: a slot's rounds in a row a ready draft was not taken
+     double m_[3][3] = {}, v_[3] = {}, p_[3] = {}, w_ = 0.0;
+     double draft_ms_ = 0.0;
+     int64_t n_ = 0, nd_ = 0, rounds_ = 0;
+diff --git a/src/program/serve/batch_round.cpp b/src/program/serve/batch_round.cpp
+index 0d83a2e7..b6b4f025 100644
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -13,19 +13,41 @@
+ #include "basalt/platform/file.hpp"
+ #include "basalt/protocol.hpp"
+ 
++#include <cstdio>
+ #include <cstdlib>
+ #include <iterator>
+ 
+ namespace basalt::program::serve {
+ 
+ // A/B switch while the draft cost model is measured: BASALT_EXP_DRAFT_COST=1 prices a round's draft rows (DraftCost)
++// LV02 A1 (BASALT_QWEN4_LV02_ADAPT=1): the same priced rounds with a per-slot marginal rule and, with BASALT_QWEN4_LV02_ADAPT_UNION=<file>
++// ("rows union" a line, lv02_stats.py union-table), the measured expert union in place of U(R); it implies the DraftCost calibration
++static bool lv02_adapt_on() {
++    static const bool on = [] {
++        const char* v = std::getenv("BASALT_QWEN4_LV02_ADAPT");
++        return v != nullptr && v[0] == '1';
++    }();
++    return on;
++}
+ static bool draft_cost_on() {
+     static const bool on = [] {
+         const char* v = std::getenv("BASALT_EXP_DRAFT_COST");
+-        return v != nullptr && v[0] == '1';
++        return (v != nullptr && v[0] == '1') || lv02_adapt_on();
+     }();
+     return on;
+ }
++static std::vector<std::pair<int, double>> lv02_union_table() {
++    std::vector<std::pair<int, double>> t;
++    const char* f = std::getenv("BASALT_QWEN4_LV02_ADAPT_UNION");
++    if (f == nullptr || f[0] == 0) return t;
++    if (std::FILE* fp = std::fopen(f, "r")) {
++        int r;
++        double u;
++        while (std::fscanf(fp, "%d %lf", &r, &u) == 2) t.push_back({r, u});
++        std::fclose(fp);
++    }
++    return t;
++}
+ 
+ // LV02 stats (BASALT_QWEN4_LV02_STATS): one window's record until the round's end gives it the round's time
+ struct Lv02Win {
+@@ -772,7 +794,8 @@ bool Runtime::batch_round() {
+                 double all = 1.0;
+                 for (int k = 0; k < std::min(sl.n_dr, most - 1); ++k) joint[(size_t) i].push_back(all *= bpolicy->chance_rate(sl.dprob[k]));
+             }
+-            const std::vector<int> share = dcost.shares(joint, most, cap * n_local / std::max(1, total_act));
++            const int room = cap * n_local / std::max(1, total_act);
++            const std::vector<int> share = lv02_adapt_on() ? dcost.shares_adapt(joint, slots_in, most, room) : dcost.shares(joint, most, room);
+             per_slot_cap = most;
+             for (int i = 0; i < n_local; ++i) {
+                 wins[(size_t) i].confident = true;
+@@ -1089,6 +1112,10 @@ bool Runtime::batch_round() {
+     if (draft_cost_on()) {
+         const std::pair<int, int> ex = slot_session(act[0]).routed_experts();
+         dcost.set_experts(ex.first, ex.second);
++        if (lv02_adapt_on() && !dcost.has_union_table()) {
++            static const std::vector<std::pair<int, double>> table = lv02_union_table();
++            if (!table.empty()) dcost.set_union_table(table);
++        }
+     }
+     const bool spec = !measured || slot_session(act[0]).full_draft_windows() || spolicy.draft(n_act);
+     const int cap = spec ? slot_session(act[0]).round_rows(n_act) : std::min(batch_cap, n_act);
+diff --git a/tests/program/batch_plan_test.cpp b/tests/program/batch_plan_test.cpp
+index 7279ad15..2f4f249e 100644
+--- a/tests/program/batch_plan_test.cpp
++++ b/tests/program/batch_plan_test.cpp
+@@ -5,6 +5,8 @@
+ #include "basalt/model/prefill_yield.hpp"
+ 
+ #include <algorithm>
++#include <cmath>
++#include <cmath>
+ #include <cstdio>
+ #include <functional>
+ #include <vector>
+@@ -224,11 +226,57 @@ bool sound(const std::vector<int>& rows, const Groups& g, int cap) {
+         if (s != 1) return false;
+     return true;
+ }
++// LV02 A1 (shares_adapt): the measured union table, the marginal rule, and the bound on a slot's rounds without a draft.
++void lv02_adapt() {
++    using basalt::program::serve::DraftCost;
++    DraftCost c;
++    c.set_experts(256, 8);
++    const double model8 = c.uniq(8);
++    c.set_union_table({{4, 20.0}, {1, 8.0}, {16, 60.0}, {0, 3.0}});
++    check(c.has_union_table() && c.uniq(1) == 8.0 && c.uniq(4) == 20.0 && c.uniq(16) == 60.0, "union table points are returned as measured (unsorted input, rows < 1 dropped)");
++    check(std::fabs(c.uniq(10) - 40.0) < 1e-9, "union table interpolates linearly between points");
++    check(c.uniq(32) > 60.0 && c.uniq(32) < 256.0, "past the table the last ratio to the model carries on");
++    DraftCost m;
++    m.set_experts(256, 8);
++    check(std::fabs(m.uniq(8) - model8) < 1e-12 && !m.has_union_table(), "without a table U(R) is the independent-uniform model");
++    // a window costs 0.5 ms + 0.5 ms a row: with two slots a draft row pays above 0.67 chance
++    DraftCost d;
++    d.set_experts(256, 8);
++    for (int i = 0; i < 400; ++i) {
++        const int rows = 1 + i % 24;
++        d.observe(rows, 0.5 + 0.5 * rows);
++    }
++    d.observe_draft(1e-3);
++    check(d.ready(), "the calibration fits");
++    const std::vector<std::vector<double>> joint = {{0.9, 0.8, 0.7}, {0.2, 0.05, 0.01}};
++    const std::vector<int> ids = {3, 5};
++    const std::vector<int> s1 = d.shares_adapt(joint, ids, 8, 16);
++    check(s1[0] >= 3 && s1[1] == 1, "a slot of high chances takes its drafts, a slot of low chances none (marginal rule)");
++    int gap = 0, max_gap = 0, got = 0;
++    bool within = true;
++    for (int r = 0; r < 60; ++r) {
++        const std::vector<int> s = d.shares_adapt(joint, ids, 8, 16);
++        within = within && s[0] + s[1] <= 16;
++        if (s[1] > 1) {
++            ++got;
++            gap = 0;
++        } else {
++            max_gap = std::max(max_gap, ++gap);
++        }
++    }
++    check(within, "a round's rows stay within the cap");
++    check(got > 0 && max_gap <= DraftCost::kMaxSkip, "no slot goes more than kMaxSkip rounds with a ready draft untaken");
++    const std::vector<int> cap1 = d.shares_adapt(joint, ids, 8, 2);
++    check(cap1[0] == 1 && cap1[1] == 1, "no room beyond one row a slot gives no drafts");
++    const std::vector<int> none = d.shares_adapt({{}, {}}, {1, 2}, 8, 16);
++    check(none[0] == 1 && none[1] == 1, "slots without drafts keep their one row");
++}
+ }  // namespace
+ 
+ int run_batch_plan_test() {
+     prompt_windows();
+     prompt_yield();
++    lv02_adapt();
+     using basalt::program::serve::batch_groups;
+     using basalt::program::serve::batch_fair_shares;
+     using basalt::program::serve::batch_shares;
+-- 
+2.56.1
+
