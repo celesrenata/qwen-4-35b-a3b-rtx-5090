@@ -18,7 +18,7 @@ ENG={a.engine}
 {('export ' + a.env) if a.env else ''}
 [ "$(sha256sum $ENG/bin/basalt | cut -d" " -f1)" = {a.binsha} ] || {{ echo "engine hash differs" >&2; exit 2; }}
 OUT={a.out}/{a.run}/{a.tag}; rm -rf $OUT; mkdir -p $OUT; cd /root/integ
-$PY /root/integ/tools/integrated/inkcmp/inkbench_d.py --arm {a.tag} --out $OUT --work /root/integ/ink/work/work-qwen4.jsonl.gz --plan /root/integ/ink/work/plan.json --passes 6:full --boot-engine $ENG --pack {a.pack} --spec {a.spec} --drafter {a.drafter} {('--server-extra "' + a.extra + '"') if a.extra else ''}
+$PY /root/integ/tools/integrated/inkcmp/inkbench_d.py --arm {a.tag} --out $OUT --work /root/integ/ink/work/work-qwen4.jsonl.gz --plan /root/integ/ink/work/plan.json --passes 6:full --boot-engine $ENG --pack {a.pack} --spec {a.spec} --drafter {a.drafter} {('"--server-extra=' + a.extra + '"') if a.extra else ''}
 rc=$?
 sha256sum {a.pack} > $OUT/pack.sha256; echo $ENG > $OUT/engine.path; sha256sum $ENG/bin/basalt > $OUT/engine.sha256
 nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader >> $OUT/vram_after.txt
