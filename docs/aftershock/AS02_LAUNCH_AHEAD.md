@@ -1,0 +1,103 @@
+# AFTERSHOCK AS-02: graph launch-ahead (Basalt Qwen4-35B-A3B decode loop)
+
+Directive: `docs/aftershock/DIRECTIVE.md` (AS-02). Control: c072w, `/nix/store/gwhkwybh9kp07q4585b5fz79j5vg5lkg-basalt-qwen4-oc-c072w-0.7.2`, bin/basalt sha256 `9450ff8aceb5086230654e7d0724700e9d8cabdb9072bc9ac616744f052cd7e5`.
+
+## Stage 1: native single-session greedy decode (spec 0)
+
+### Verdict
+
+Not adopted. The mechanism is correct: every termination, equivalence and state check passes, and no extra queued iteration changed committed state. It does not recover unprofiled critical-path time. In steady state the engine's own decode rate is 319.65 tok/s with launch-ahead and 320.75 tok/s on c072w, which is inside run noise (the as02 OFF arm with `--exp ple_dev=1`, whose code path equals OFF on this pack, measured 322.3). The graph-level gap between decode graphs falls from about 180 us to 4 us under `nsys --cuda-graph-trace=graph`, but that saving appears only in the traced run. Unprofiled, the time the gap stood for is either not there or moves into the gated graph.
+
+### Engine under test
+
+- Engine worktree `/tmp/wt-as02`, branch `as02`, tip `3f2e2e7d` (commits `c44641a3`, `2576e34d` from FEAT-001, then `e15c8c69`, `06e50f21`, `10a666dd`, `3f2e2e7d` from this stage). Patches are in `.worktrees/as02/patches/overclock/as02/` (0001, 0002, 0004-0007; 0003 is an empty record commit and is left out), qwen worktree commit `1771277`.
+- Final build: flake attr `basalt-as02` → `/nix/store/zqpa7k8vlccplln66l1jwbxzzvhbd3pk-basalt-qwen4-as02-0.7.2`, bin/basalt sha256 `145c0001421eed74209f050678b25bd9cef7a7bf83499309f8c628be39cf8d6a` (built on gremlin-4 and imported to esnixi).
+- Opt-in: `BASALT_QWEN4_LAUNCH_AHEAD=1`. With the variable unset, as02 ran no launch-ahead window in any job (the graders check the engine's exit report), and its greedy output equals c072w.
+
+### Mechanism (as built)
+
+Each successor window is a graph of the form `[la_gate kernel] → IF conditional → [the whole 708-node one-row window]`, enqueued on the decode stream right behind window N, before N finishes. Two buffer sets (step/position/out staging and two gated executables) alternate, so the window the host is reading and the one queued behind it never share a word. The gate reads N's greedy token from N's device-mapped out word and writes it as the successor's input token. This is the device-resident token handoff. The gate then checks the device stop state (position + 1 within the context; a stop-id list, not yet wired to the serve layer) and spins on a host word. The host writes either `epoch` (go) or `epoch|skip`. The spin is bounded by `BASALT_QWEN4_LAUNCH_AHEAD_GATE_US`, default 3000 us, after which the gate skips. The gate sets the IF condition, so a skipped successor runs no body node and writes no state.
+
+Changes made during this stage (each was a defect the gpuq jobs exposed):
+1. Every refusal reason is logged once (`launch-ahead: refused (...)`). This showed that the first build never ran a gated window on this pack (`PLE host gather`).
+2. The pack's PLE table is IQ4_NL read from RAM and has no device decode (`basalt ple: device gather off`). The window's PLE rows therefore depend on the token through a host gather. Fix: at the release, the host has already read the token, so it computes the n-gram rows and gathers them into the mapped staging before writing `go`. The previous window has finished reading that staging, and the gated body is still waiting at the gate. When the device gather is available (`--exp ple_dev`), launch-ahead uses it and stages the previous two tokens instead.
+3. `bind_session` destroyed the gated graphs, so every request recaptured two 708-node graphs at its first decode window. This cost -1.7% aggregate tok/s in job eq4. Fix: each session's gated pair is kept while another session is bound, mirroring `solo_sets_` for the control graphs. Now there are 12 captures per server (6 slots × 2) instead of 72.
+
+### Ownership of committed and provisional state
+
+- Committed state: the GDN recurrent state and conv history (updated in place by a T == 1 window, `commit_in_window`), KV/QSA cells and indexer appends, `ple_prev`, `last_pos0_`, and the prefix-cache and conversation-cache snapshots.
+- Provisional: a successor window that is enqueued but not released. It owns nothing. It waits at the gate before any state node.
+- Rule: only the host releases a successor, inside `run_begin` of the window it decided to run. That is after it has read N's token and its own termination checks have passed (EOS, stop strings, tool-call end, cancel, max_tokens, context). A successor the host does not take is skipped (IF = 0) by `la_settle`. `la_settle` runs from `wait_commit`, `bind_session`, a run_begin mismatch, the head-row and logprob paths, the destructor and `release_gpu_waits`. No rollback copy exists and none is needed. A device-speculative variant, in which the gate proceeds before the host decides and the host discards afterwards, would need a per-window copy of the GDN state and was not built.
+- Gate timeout: if the host took longer than the gate's bound, the gate has already skipped. The host then sees verdict ≠ epoch and runs that window on the control path (`rerun`). This happens about 35 times per 12,000 windows in eq5, at request boundaries and grammar-heavy tool replies.
+
+### Results (final engine, job set `20261209-212532-as02-*`)
+
+All four verdicts are `pass`. Every verdict comes from measured fields, and each grader fails if the engine log reports zero launch-ahead windows released and run.
+
+**Termination (`term5`, `tools/aftershock/term_probe.py`).** The ON engine and the c072w control received the same request sequence (`--max-running 2 --max-context 4096 --prompt-cache 4 --fit-max-tokens`). After every case, a fixed follow-up request F was sent on the same server.
+
+| case | ON = control (text, tool calls, finish, tokens) | F after the case = F on the control's cold start | measured |
+|---|---|---|---|
+| EOS | yes | yes | finish stop, 2 tokens |
+| stop string `17` | yes | yes | finish stop, "17" absent |
+| max_tokens 37 | yes | yes | finish length, 37 tokens |
+| context exhaustion | yes | yes | prompt 1730 + 2358 output = 4088 of 4096, finish length |
+| cancel after 10 SSE events | yes | yes | 10 events |
+| tool-call end | yes | yes | finish tool_calls, 53 tokens |
+| slot reuse (5 requests, 2 slots) | yes | yes | |
+| prefix-cache snapshot (turn 2) | yes | yes | 1902 cached tokens |
+
+The ON engine's exit report: 2745 gated windows enqueued, 2722 released and run, 19 skipped by the host, 0 by the device stop state, 3 gate timeouts, 0 rerun. The control logged no launch-ahead line.
+
+**State (`state5`, `tools/aftershock/state_probe.py`, `--max-running 6 --prompt-cache 8`).** Isolation (six ~12K prompts, solo equals concurrent), retrieval (needles at 10/50/90% of ~100K tokens) and cancel pass on ON and on c072w. Reuse fails on both in the same way: 14,797 cached tokens, but the warm turn-2 answer differs from a cold server's. This is a pre-existing c072w behaviour, recorded the same way in AS-01, and launch-ahead does not cause it. ON released and ran 909 windows.
+
+**Greedy equivalence and unprofiled throughput (`eq5`, `spec_probe2.py --modes spec0 --conc 1 --nreq 6 --max-tokens 384`, kinds text/code/reasoning/json/tool, 3 interleaved repeats).** The fixed-prompt greedy output (text + tool calls) of as02 OFF, OFF+ple_dev and ON equals c072w for all 5 kinds in all 3 repeats, and c072w reproduces itself.
+
+| arm | client aggregate tok/s (median over runs of the 5-kind mean) | engine decode tok/s, all 84 requests (median) | first 8 requests | requests 9-28 |
+|---|---|---|---|---|
+| c072w | 276.1 | 319.45 | 316.2 | 320.75 |
+| as02 OFF | 275.8 | 319.05 | 314.85 | 320.4 |
+| as02 OFF + `--exp ple_dev=1` | 276.1 | 320.95 | 316.05 | 322.3 |
+| as02 ON | 271.9 | 317.45 | 307.45 | 319.65 |
+
+The first 8 requests include each of the 6 slots' one-time gated-graph capture. From request 9 on, ON is within noise of the control. ON counters per run: about 12,000 released, about 38 skipped by the host, 0 device stops, about 31 timeouts, about 35 reruns.
+
+**Graph-level profile (`nsys5`, `nsys_decode.py --graph-trace graph`, 4 × 256-token requests, `graph_gaps.py` and `tools/aftershock/as02_graph_span.py`, 2 repeats).**
+
+| arm | gap p50 us (graph end → next graph start) | launch part p50 | host part p50 | decode graph p50 us | traced decode span per token us |
+|---|---|---|---|---|---|
+| c072w | 183.1 / 178.7 | 158.0 / 157.0 | 23.7 / 21.1 | 2865.1 / 2863.9 | 4801 / 4810 |
+| as02 OFF | 188.2 / 179.6 | 161.4 / 156.8 | 24.5 / 22.0 | 2860.5 / 2860.8 | 4798 / 4794 |
+| as02 OFF + ple_dev | 186.4 / 175.9 | 160.4 / 154.6 | 24.7 / 20.8 | 2861.0 / 2860.6 | 4796 / 4791 |
+| as02 ON | 4.2 / 4.2 | 4.2 / 4.2 | 0 / 0 | 2893.6 / 2892.7 | 4641 / 4625 |
+
+Under the trace, ON removes the inter-graph gap. The gated graph runs about 30 us longer, because it now contains the gate's wait for the host's release, the host-side PLE gather and the conditional node. The traced decode span per token falls by 3.4%. The unprofiled steady-state rate does not move. Reading: CUPTI graph tracing inflates the `cudaGraphLaunch`-to-start latency that launch-ahead hides, so the about 180 us measured by OC-04 is mostly a property of the traced run. Unprofiled, the control's real launch latency is small enough that the gate wait and the conditional-graph overhead cancel it. This explanation is inferred from these numbers. No unprofiled launch-latency probe (cudaEvent timing around the launch) was run.
+
+### What later stages need to know
+
+- Stage 2 (batched native) and stage 3 (speculative) would reuse the same gate. On this evidence the single-session mechanism has no unprofiled gain to extend. A later stage should first measure an unprofiled launch-to-start number (events, not CUPTI) on the batched and DFlash2 graphs before building anything.
+- The partial graph-split comparison was not run. Plan item 6 calls for it only if the gate cannot work, and the gate works.
+- The `basalt-as02-tests` attribute was last built at FEAT-001 (`z5sf5rhp…`, 131/131). The changes in this stage touch only `la.cpp`, `capture.cpp` (`pick_ple_dev` when launch-ahead is on), `execution.cpp` (a log line and the PLE condition) and `bind_session`, and they were not rebuilt in the tests variant.
+
+### Job record
+
+| job id | engine (bin sha256) | verdict | note |
+|---|---|---|---|
+| 20261209-184437-as02-eq | idnd245n (dd0fa50b…) | pass (grader defect) | the grader checked only that the gated graph was captured; the engine report shows 0 windows released (refused: PLE host gather). The grader now requires released > 0 |
+| 20261209-184437-as02-term | idnd245n | unsuccessful | context case got HTTP 400 (prompt + max_tokens > context), prefix cache 0 cached, active = false (0 released) |
+| 20261209-184437-as02-state | idnd245n | unsuccessful | reuse fails (pre-existing on c072w too). Grader changed to compare against the control |
+| 20261209-184437-as02-nsys | idnd245n | pass | baseline gaps; ON identical to OFF (feature inactive) |
+| 20261209-190213-as02-term2 | 67bvn5a1 (688c3f92…) | unsuccessful | refusal log: PLE host gather; context case still 400 |
+| 20261209-191151-as02-{term3,eq3,state3,nsys3} | nhdw9rwm (cb0c613f…) | unsuccessful ×4 | device PLE gather unavailable on this pack; 0 released, and the graders failed correctly |
+| 20261209-201906-as02-term4 | h8z61w46 (129a0015…) | pass | first run with windows released (2722) |
+| 20261209-204821-as02-eq4 | h8z61w46 | pass | equivalence holds; ON −1.7% aggregate (per-request recapture) |
+| 20261209-204821-as02-state4 | h8z61w46 | pass | |
+| 20261209-204821-as02-nsys4 | h8z61w46 | pass | gap 4 us; ON span −3.3% |
+| 20261209-212532-as02-term5 | zqpa7k8v (145c0001…) | pass | final |
+| 20261209-212532-as02-eq5 | zqpa7k8v | pass | final |
+| 20261209-212532-as02-state5 | zqpa7k8v | pass | final |
+| 20261209-212532-as02-nsys5 | zqpa7k8v | pass | final |
+
+Result files for the final set (verdicts, `verdict.why`, `toks.json`, `gaps.json`, `term.json`, `state_*.json`, span per token) are in `docs/aftershock/as02_data/stage1/`. Raw outputs are on esnixi under `/var/lib/foxfire/aftershock/as02/{eq,term,state,nsys}` and `/var/lib/foxfire/gpuq/jobs/<id>/`. Job scripts: `tools/aftershock/jobs/job_as02_{eq,term,state,nsys}.sh`.
+
+Infrastructure note: gremlin-4's gcroot manifest (`~/gcroots-foxfire-infra/roots.tsv`) counts removed roots toward `MAX_GB`. To build, the two superseded as02 roots (`loop-181509`, `loop-185537`) were removed and their manifest rows deleted. The backup is `roots.tsv.bak-as02`.
