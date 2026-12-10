@@ -1,0 +1,97 @@
+From 10824342d74ec0fbf9d88dc620b2927342d84ec5 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 19:53:43 -0800
+Subject: [PATCH] mid_ceiling: the 2-slot ring in 16 KB half tiles (a CTA's
+ smem holds 99 KB) (FOXFIRE AS-03)
+
+---
+ src/models/qwen4exp/kernels/mid_chain.cu      | 30 ++++++++++---------
+ .../qwen4exp/kernels/mid_chain_parity.cpp     |  2 +-
+ 2 files changed, 17 insertions(+), 15 deletions(-)
+
+diff --git a/src/models/qwen4exp/kernels/mid_chain.cu b/src/models/qwen4exp/kernels/mid_chain.cu
+index e8c31593..2954f842 100644
+--- a/src/models/qwen4exp/kernels/mid_chain.cu
++++ b/src/models/qwen4exp/kernels/mid_chain.cu
+@@ -591,8 +591,9 @@ __device__ __forceinline__ unsigned ce_smem(const void* p) { return (unsigned) _
+ __device__ __forceinline__ void ce_wait(unsigned bar, unsigned ph) {
+     asm volatile("{\n.reg .pred p;\nCW_%=:\nmbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1;\n@!p bra CW_%=;\n}" ::"r"(bar), "r"(ph) : "memory");
+ }
+-// groups of 256 threads take tiles gi, gi+2, ... of the CTA's list (tile = blockIdx.x + 170 * i); NS slots each
+-template <int NS>
++// groups of 256 threads take tiles gi, gi+2, ... of the CTA's list (tile = blockIdx.x + 170 * i); NS slots of SB bytes each (a tile is
++// 32768 / SB consecutive chunks; a CTA's smem holds 99 KB, so 2 groups x NS x SB <= 64 KB here)
++template <int NS, int SB>
+ __global__ void __launch_bounds__(512, 1) k_ceil_ring(const uint8_t* wq, const uint8_t* wz, unsigned* sink) {
+     extern __shared__ __align__(128) char ce_sm[];
+     __shared__ __align__(8) uint64_t bar[2 * NS];
+@@ -603,28 +604,29 @@ __global__ void __launch_bounds__(512, 1) k_ceil_ring(const uint8_t* wq, const u
+     }
+     __syncthreads();
+     auto tile_ptr = [&](int t) { return t < 512 ? wq + (size_t) t * 32768 : wz + (size_t) (t - 512) * 32768; };
+-    auto issue = [&](int k, int slot) {
+-        const int t = blockIdx.x + 170 * k;
++    constexpr int R = 32768 / SB;
++    auto issue = [&](int c, int slot) {   // c: the group's chunk
++        const int t = blockIdx.x + 170 * (gi + 2 * (c / R));
+         uint64_t pol;
+         asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol));
+         const unsigned b = ce_smem(&bar[gi * NS + slot]);
+-        asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(b), "r"(32768) : "memory");
++        asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(b), "r"(SB) : "memory");
+         asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1], %2, [%3], %4;"
+-                     ::"r"(ce_smem(ce_sm + (size_t) (gi * NS + slot) * 32768)), "l"(tile_ptr(t)), "r"(32768), "r"(b), "l"(pol) : "memory");
++                     ::"r"(ce_smem(ce_sm + (size_t) (gi * NS + slot) * SB)), "l"(tile_ptr(t) + (size_t) (c % R) * SB), "r"(SB), "r"(b), "l"(pol) : "memory");
+     };
+     // this CTA's tiles: k = 0.. while blockIdx.x + 170 k < 768; group gi takes k = gi, gi + 2, ...
+     const int nk = (768 - (int) blockIdx.x + 169) / 170;
+-    const int mine = nk > gi ? (nk - gi + 1) / 2 : 0;
+-    if (lt == 0) for (int j = 0; j < NS && j < mine; ++j) issue(gi + 2 * j, j);
++    const int mine = (nk > gi ? (nk - gi + 1) / 2 : 0) * R;   // chunks
++    if (lt == 0) for (int j = 0; j < NS && j < mine; ++j) issue(j, j);
+     unsigned acc = 0;
+     for (int j = 0; j < mine; ++j) {
+         const int slot = j % NS;
+         ce_wait(ce_smem(&bar[gi * NS + slot]), (j / NS) & 1);
+-        const uint4* s4 = (const uint4*) (ce_sm + (size_t) (gi * NS + slot) * 32768);
++        const uint4* s4 = (const uint4*) (ce_sm + (size_t) (gi * NS + slot) * SB);
+         acc ^= s4[lt].x ^ s4[lt + 256].y;   // touch the tile as little as possible
+         asm volatile("bar.sync %0, 256;" ::"r"(1 + gi) : "memory");
+         asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+-        if (lt == 0 && j + NS < mine) issue(gi + 2 * (j + NS), slot);
++        if (lt == 0 && j + NS < mine) issue(j + NS, slot);
+     }
+     sink[blockIdx.x * 512 + tid] = acc;
+ }
+@@ -650,11 +652,11 @@ void mid_ceiling(int mode, const void* wq, const void* wz, unsigned* sink, void*
+     static bool attr[2] = {false, false};   // the smem attributes once (not inside a capture)
+     cudaError_t e = cudaSuccess;
+     if (mode == 0) {
+-        if (!attr[0]) { e = cudaFuncSetAttribute(k_ceil_ring<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * 32768); attr[0] = true; }
+-        k_ceil_ring<1><<<170, 512, 2 * 32768, s>>>(q, z, sink);
++        if (!attr[0]) { e = cudaFuncSetAttribute(k_ceil_ring<1, 32768>, cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * 32768); attr[0] = true; }
++        k_ceil_ring<1, 32768><<<170, 512, 2 * 32768, s>>>(q, z, sink);
+     } else if (mode == 1) {
+-        if (!attr[1]) { e = cudaFuncSetAttribute(k_ceil_ring<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 4 * 32768); attr[1] = true; }
+-        k_ceil_ring<2><<<170, 512, 4 * 32768, s>>>(q, z, sink);
++        if (!attr[1]) { e = cudaFuncSetAttribute(k_ceil_ring<2, 16384>, cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * 32768); attr[1] = true; }
++        k_ceil_ring<2, 16384><<<170, 512, 2 * 32768, s>>>(q, z, sink);
+     } else {
+         k_ceil_ld<<<170, 512, 0, s>>>(q, z, sink);
+     }
+diff --git a/tests/models/qwen4exp/kernels/mid_chain_parity.cpp b/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
+index 9ae7ca9f..11497eb0 100644
+--- a/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
++++ b/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
+@@ -288,7 +288,7 @@ static int a3b_bench(int ty) {
+             // ceilings: read-only streams of the same 768 tiles (32 KB each) of the pair's bytes, the grid and block of k_mid, no compute
+             uint32_t* sink = nullptr;
+             CK(cudaMalloc(&sink, 170 * 512 * 4));
+-            const char* cn[] = {"ceiling: bulk ring, 1 slot per group (k_mid's shape)", "ceiling: bulk ring, 2 slots per group", "ceiling: coalesced uint4 loads"};
++            const char* cn[] = {"ceiling: bulk ring, 1 slot per group (k_mid's shape)", "ceiling: bulk ring, 2 half-tile slots per group", "ceiling: coalesced uint4 loads"};
+             std::printf("ceilings (read-only, same bytes as the pair; cold, %d distinct layers):\n  T   %-52s us/layer   GB/s of the pair's bytes\n", NL, "");
+             for (int m = 0; m < 3; ++m) {   // one launch of each outside the capture: the first launch loads the kernel and sets its smem attribute
+                 K::mid_ceiling(m, ls[0].wq, ls[0].wz, sink, s);
+-- 
+2.56.1
+
