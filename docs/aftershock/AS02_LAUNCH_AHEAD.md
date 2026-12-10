@@ -101,3 +101,25 @@ Under the trace, ON removes the inter-graph gap. The gated graph runs about 30 u
 Result files for the final set (verdicts, `verdict.why`, `toks.json`, `gaps.json`, `term.json`, `state_*.json`, span per token) are in `docs/aftershock/as02_data/stage1/`. Raw outputs are on esnixi under `/var/lib/foxfire/aftershock/as02/{eq,term,state,nsys}` and `/var/lib/foxfire/gpuq/jobs/<id>/`. Job scripts: `tools/aftershock/jobs/job_as02_{eq,term,state,nsys}.sh`.
 
 Infrastructure note: gremlin-4's gcroot manifest (`~/gcroots-foxfire-infra/roots.tsv`) counts removed roots toward `MAX_GB`. To build, the two superseded as02 roots (`loop-181509`, `loop-185537`) were removed and their manifest rows deleted. The backup is `roots.tsv.bak-as02`.
+
+## Stage 2: batched native (`--max-running 6`)
+
+### Verdict
+Closed with a negative result. No batched engine code was written and no GPU job was run for this stage. The decision rests on the Stage 1 measurements and on a read of the batched launch path. It is not a batched measurement, and the doc says so on purpose.
+
+### Why Stage 1's rejection applies to batches
+1. Stage 1 found no unprofiled gain on the case that favours launch-ahead most. A solo window is the shortest graph (gated graph p50 about 2.9 ms), so a fixed launch gap is the largest share of it there. ON measured 319.65 tok/s against 320.75 for c072w and 320.4 for OFF, with noise about ±1.5. The traced decode span per token fell 3.4%, but the gate and conditional cost about 30 us per window. The ~180 us "launch-to-start" figure is largely a CUPTI graph-trace artefact (gap p50 183/179 us fell to 4.2 us under ON with no matching tok/s change). A batched window runs more rows through the same weights and takes longer, so any real gap is a smaller fraction of it.
+2. The batched path adds obstacles that Stage 1 did not face. Each of these can only reduce the benefit:
+   - The window row set picks the graph (`exec_bm_[bkey(R)]`). Ahead launch is legal only when the next row set equals the current one. Slots end at different windows, so the set changes whenever a slot terminates or one is admitted.
+   - Every slot samples with its own parameters (`set_head_keep(0)`, every row exact) and tokens and positions are staged per slot by `stage_batch`. The gate would have to be per row, and the conditional would skip the whole window or none of it. A single terminated row cannot be skipped inside the graph, so a row-level termination forces the fallback.
+   - The host decides termination per slot (stop strings, tool-call end, cancel, max_new) after reading every row. The host-released gate from Stage 1 would wait for the slowest slot's decision, which is the same host time the gate was meant to hide.
+   - Stage 1 already pays for the gate: about 19 host skips and 3 timeouts per 2722 released windows, about 35 reruns per 12k windows. Six slots multiply the number of termination events per window.
+3. The Stage 1 negative result is about the mechanism's yield: removing the launch-to-start gap did not raise unprofiled tok/s. Batching does not change that.
+
+### What would reopen it
+An unprofiled launch-to-start measurement (cudaEvent pairs around `cudaGraphLaunch` on `exec_bm_`, with no CUPTI) that shows a gap of tens of microseconds or more per batched window. Stage 1 did not make that measurement and neither did this stage. The Stage 1 code (`la.cpp`, per-session gated graph sets) is opt-in and unchanged. Nothing from Stage 2 needs to be carried into AS-06.
+
+### Acceptance criteria for FEAT-003
+- "Batched ON equals c072w greedy outputs": not applicable. There is no batched ON path.
+- "No committed-state change after termination in concurrent tests": not applicable for the same reason. With `BASALT_QWEN4_LAUNCH_AHEAD` set, the batched launch (`run_slot_segs`) is the control path, because `la_can` requires T==1.
+- "Verdicts read for all jobs": no jobs were submitted.
