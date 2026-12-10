@@ -53,6 +53,8 @@ Bench binary: `/nix/store/h18f7fraadmi2c37p55pb8xfyx00rbkc-basalt-qwen4-as03-ben
 | 20261209-183240-as03-base2 | unsuccessful | fail. Ceiling defect again (the first launch of the 2-slot kernel was invalid); the ncu CSV parser choked on ncu's `==WARNING==` lines. |
 | 20261209-191119-as03-base3 | unsuccessful | fail. The 2-slot ceiling asked for 128 KB of shared memory; an SM120 block has about 99 KB ("invalid argument" from `cudaFuncSetAttribute`). Fixed by using 2 slots of 16 KB (half tiles). |
 | 20261209-200330-as03-base4 | succeeded | pass (`verdict.why`: every check ok). Logs and summaries copied into `docs/aftershock/as03_data/base4/`. |
+| 20261209-205304-as03-cand | unsuccessful | fail. Every dump differed from the baseline, including c0 (MID_I8_CAND=0) and the unchanged-code pairs c1 vs c3, so the dump itself was nondeterministic. Cause (harness defect in the new `--a3b-i8-dump`): its `cudaMemset`/`cudaMemcpy` ran on the legacy default stream, which does not order against the non-blocking launch stream, so the clears raced the kernel. Also the ncu summary again looked for `.ncu-rep` instead of `.ncu-repz`. Fixed (as03b patch 0006, job script), all six binaries rebuilt. |
+| 20261209-221105-as03-cand2 | succeeded | pass (187 checks ok, 0 FAIL): baseline dump run twice is byte-identical, c0..c4 byte-identical to baseline for real and random weights (T=1..8, 8 layers, 58,064,896 bytes each). Data in `docs/aftershock/as03_data/cand2/`. |
 
 All numbers below are from `as03-base4` (and are repeatable: the three bench runs, one random-weight and two real-weight, agree within about 1 us). GPU state at job start: 2482 MHz SM, 14001 MHz memory, 58 C, 91 W. ncu ran with `--clock-control none --cache-control all` (caches flushed between replay passes).
 
@@ -131,5 +133,42 @@ The pair-only kernel reads 27.6 MB of DRAM for 25.17 MB of weights: the extra 2.
 Conclusion that decides the next step: the loop is limited by the lack of load/compute overlap (H8) with bank conflicts (H7) lengthening the compute that cannot overlap. Everything that concerns the load mechanism (H1 to H4, H6, H9, H10) is refuted or not applicable. Candidates planned: PAD (padded row stride via 16 per-row bulk copies, removes H7), HALF (column-half sub-slots so a group's next half loads while the first computes, addresses H8; bit-identical accumulation order, `acc` carried across halves), PFO (L2 prefetch of the CTA's own out tile after its last pair fill). The loop's bound is the ring ceiling (about 16.1 to 17.1 us), so the most the pair phase can give is about 3.5 to 4.5 us per layer.
 
 ## 7. Candidates, engine evaluation, recommendation
-
-Not yet done (steps 3 to 6 of the plan).
+### 7.1 Candidates (FEAT-002; all restricted to the int8-row type, selected by the compile-time bitmask `MID_I8_CAND`, default 0 = the old code)
+Hypotheses from section 6 that held: bank conflicts (H7) and no load/compute overlap with one slot per group (H8). The candidate set was therefore as planned; nothing was refuted so nothing was dropped.
+| attr | bits | mechanism |
+|---|---|---|
+| c0 | 0 | the new code with the feature off (must equal the baseline) |
+| c1 PAD | 1 | the 16-row tile is loaded as 16 per-row bulk copies into rows of 2064 B (odd number of 16 B units), so the 8 `g` rows of a quad group hit different banks |
+| c2 PAD+HALF | 3 | as c1, but a tile is two column halves (16 rows x 1024 B, stride 1040 B), one mbarrier each. A warp consumes half 0 (its chunk j=0), a group barrier follows, half 0 is refilled with the next tile's half 0 while half 1 is consumed; `acc` carries across the halves, so each warp's chunk order and the 8-warp `gred` tree are unchanged |
+| c3 PFO | 4 | L2 prefetch of the tile after the ring (one tile ahead) and of this CTA's out tile (32 KB) once the last pair fill is issued |
+| c4 | 7 | PAD+HALF+PFO |
+Sources: Basalt `/tmp/wt-as03` branch `as03k` commit `fec03247` (kernel) and `HEAD` (dump stream fix); patches `patches/overclock/as03k`, `as03-c1..c4` (one-line define), `as03b/0006`. Attrs `basalt-as03-c0..c4`. ncu reports 128 registers per thread (the launch-bound cap) for baseline and c2, `launch__occupancy_limit_registers` 1; spills were not separately read from ptxas.
+### 7.2 Parity
+`as03-cand2`: every candidate's raw output dump (qkv, z, hh, gate, beta, yrec, bo, yq for T=1..8, first 8 layers) is byte-identical to the baseline's, for the real tensors and for random weights. The baseline run twice is also identical, so the comparison can fail. Baseline dump sha256 (real) `9b33bf17c023be72564b0c501df2b1c84e4e950eeba00e9bb3230c0d2ff7c426`, (random) `3ed0e76f4508c53bf0bb143635b49c7eaadeb15e05b94fb0f52aa53ac7890aa1`.
+### 7.3 Bench (unprofiled, 48 cold real-tensor layers in a graph, us per layer, mean (min-max) of 3 interleaved runs; baseline 6 runs)
+| T | measure | base | c0 | c1 PAD | c2 PAD+HALF | c3 PFO | c4 |
+|---|---|---|---|---|---|---|---|
+| 1 | chain | 28.34 (27.95-28.98) | 28.57 | 27.70 | **27.14 (26.80-27.32)** | 29.49 | 30.52 |
+| 1 | pair only | 20.84 | 21.32 | 20.64 | 21.07 | 24.12 | 25.03 |
+| 3 | chain | 30.46 (29.70-31.88) | 30.31 | 27.30 | **27.47** | 30.84 | 30.65 |
+| 3 | pair only | 21.03 | 20.97 | 21.36 | 21.44 | 24.82 | 25.35 |
+| 8 | chain | 39.48 (39.15-39.98) | 39.47 | 37.96 | **36.88 (35.86-37.57)** | 42.13 | 40.33 |
+| 8 | pair only | 21.31 | 21.18 | 21.10 | 21.88 | 25.52 | 25.65 |
+GB/s of the pair's bytes (chain, T=1): base 888, c1 909, c2 927, c3 854, c4 825. c0 is equal to the baseline within noise, as intended.
+Results: c2 chain time is 4.2% (T=1), 9.8% (T=3), 6.6% (T=8) below the baseline mean, and its worst run is below the baseline's best run at T=1 and T=8. c1 gains less (2.3%, 10.4% at T=3, 3.9%). c3 (PFO) loses 4 to 20% in the pair phase (the prefetches compete with the demand loads): reject. c4 inherits that loss.
+The pair-only mode barely moves for c1/c2 (within +-3%), the gain shows up in the full chain. A reading consistent with the data, not proven: the pair phase is DRAM-bound at about 1.2 TB/s, so removing bank conflicts does not shorten it, but it shortens the SM's pair-phase tail and the following phases start sooner.
+### 7.4 ncu (T=1, cold, 6 launches median, `--cache-control all`): baseline vs c2
+| metric | chain base | chain c2 | pair base | pair c2 |
+|---|---|---|---|---|
+| shared-load bank-conflict wavefronts | 1,383,775 | 6,338 | 1,383,134 | 5,843 |
+| shared wavefronts | 1,916,460 | 600,758 | 1,695,656 | 380,023 |
+| stalled long_scoreboard % | 30.9 | 20.8 | 35.1 | 23.0 |
+| stalled mio_throttle % | 5.7 | 1.2 | 6.8 | 0.7 |
+| stalled barrier % | 17.9 | 20.8 | 19.2 | 27.1 |
+| instructions executed | 8.62 M | 10.18 M | 5.49 M | 6.82 M |
+| DRAM % of peak | 71.7 | 68.0 | 72.7 | 71.1 |
+| gpu time (us, profiled) | 30.08 | 31.57 | 22.42 | 22.91 |
+The bank conflicts are removed (99.6%) and the shared wavefronts drop to the 1/4 to 1/5, but the extra barrier and instructions cost. Caveat: under ncu (single cold kernel, caches flushed, one launch at a time) c2 is 2 to 5% slower than the baseline, while in the graph bench (back-to-back layers) it is faster. The two measurements disagree on the sign; the graph bench matches how the engine runs k_mid, so the decision rule uses it, but an engine-level measurement is required before this is believed.
+### 7.5 Decision (FEAT-002)
+Rule: adopt the best bit-identical candidate if it improves chain time by >= 2% beyond the baseline spread. c2 does at T=1, 3 and 8. **Decision: adopt-candidate-c2 (MID_I8_CAND=3)** for engine integration and measurement (FEAT-003). The projected gain is about 1.2 us/layer at T=1 (x30 GDN layers = about 36 us/token) to 3 us/layer at T=3, far below the 200 us estimate. It is a bench result, not an engine result.
+Upstream #2138/#2141 (wide-window weight reuse) were not studied for candidate selection in this step.
