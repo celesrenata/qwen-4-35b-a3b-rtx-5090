@@ -14,7 +14,7 @@ probe() { # TAG ENGINE MODE STATS_FILE_OR_EMPTY [ENV=VAL ...]
   ( t=$1; e=$2; m=$3; s=$4; shift 4; for kv in "$@"; do export "$kv"; done
     [ -n "$s" ] && export BASALT_QWEN4_LV02_STATS=$s
     $ST $SP --engine $e --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $D/$t --modes $m \
-      --kinds text,code,reasoning,json,tool --conc 1,2,4,6 --nreq 8 ) || true
+      --kinds text,code,reasoning,json,tool --conc 1,2,4,6 --nreq 8 $EQC ) || true
 }
 probe C0a $LV dflash8 $D/stats-C0a.jsonl
 probe C1 $LV dflash8 $D/stats-C1.jsonl BASALT_EXP_DRAFT_COST=1

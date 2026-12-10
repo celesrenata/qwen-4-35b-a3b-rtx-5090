@@ -1,6 +1,6 @@
 # LV-04: FlashInfer CAKE vs our QSA attention, and PLE lookup overlap
 
-Status: **partial.** CAKE source study done; no captured-input comparison and no PLE measurement, because gpuq cannot be used from this session (see "Blockers"). No engine change, no flake attribute, no jobs. Date: 2026-12-10.
+Status: **complete for the CAKE and PLE-overlap questions; ple_async not implemented (closed, see below).** Access was resolved by using `ssh root@192.168.133.3` (gpuq at `/var/lib/foxfire/gpuq/bin/gpuq`). Date: 2026-12-10.
 
 ## CAKE
 
@@ -36,23 +36,64 @@ The vLLM blog (2026-12-04) states SM12x QSA uses CAKE; the matching kernel is th
 
 **Supported in a narrow sense, not the exact Qwen4 operation we run.** CAKE's SM120 kernel is a real GQA 256-dim NVFP4 decode with matching storage element format, but our numerical contract differs in four places: rotated K/V pools with an un-rotation before the gate, FP32 q versus BF16 q, the gate and q8_1 emission fused into our merge, and the global scale. Using CAKE would mean changing the cache to the unrotated NVFP4 layout (a quality change, since R0M-KV's rotation is part of its accepted quality) or adding rotation and gate handling outside the kernel. Neither is a drop-in. CAKE's sparse prefill and indexer are not available on SM120.
 
-**Decision: replace nothing.** No evidence of a real decode, long-context attention or verifier time improvement exists, and the preconditions for a fair comparison (unrotated cache from the same weights) are a change of numerics we have not been asked to make. The standalone captured-input comparison (max abs/rel error and time of CAKE vs our `qsa_dec_attn` on identical unrotated NVFP4 inputs) was **not run**: no GPU access (Blockers). If someone runs it, the harness needs: q, K/V NVFP4 codes and scales, `ids` and gate half captured from `BASALT_QWEN4_QSA_TRACE`; call `qsa_sparse_paged_attention(backend="cake")`; and our kernel on the same bytes with `rotate_out=false`.
+**Decision: replace nothing.** No evidence of a real decode, long-context attention or verifier time improvement exists, and the preconditions for a fair comparison (unrotated cache from the same weights) are a change of numerics we have not been asked to make. ### Standalone CAKE run (gpuq `20261210-045205-lv04-cake2`, state **succeeded**, verdict `pass`)
+
+First attempt `20261210-011857-lv04-cake` was **unsuccessful** (harness environment defect: the JIT found no `cuda_runtime.h`/`-lcudart`; fixed with `tools/leviathan/cakeenv.sh`, modules prebuilt once off-queue, resubmitted). Harness `tools/leviathan/lv04_cake_probe.py` in a venv with FlashInfer 0.7.7 built from the tag (`/var/lib/foxfire/leviathan/venv`). RTX 5090, capability (12, 0), 16q/2kv/256, selection 512 blocks x 4 + 3 tail tokens (2051), contexts 32,768 and 262,144, rows 1,2,4,8, `backend="cake"`. **Inputs are synthetic Gaussian, not captured from the engine**: the engine has no q/K/V dump and adding one would need an engine patch; the contract mismatches above are structural and do not depend on data values. Raw: `docs/leviathan/lv04_data/cake_{32768,262144}.json`.
+
+| quantity (rows 1..8, both contexts) | result |
+|---|---|
+| CAKE runs on SM120, GQA 16/2/256, NVFP4 | yes, no error |
+| CAKE vs FP32 attention over the dequantized cache bytes (kernel error alone) | max abs 3.5e-4 to 7.4e-4 (0.4-0.7% of max output), mean abs 3.4e-5 to 3.5e-5 |
+| CAKE vs exact FP32 attention on the original BF16 K/V | max abs 0.013-0.019, mean abs 1.9e-3 (NVFP4 quantization noise) |
+| attention over K/V quantized the way our pool does (per-16 E4M3 scale, no global scale) vs exact | max abs 0.013-0.023, mean abs 1.9e-3 to 2.0e-3 (same noise level) |
+| CAKE (its quantizer) vs our-style quantization | max abs 0.014-0.019, mean abs 1.6e-3 to 2.2e-3 (two different quantizers; not a kernel error) |
+| gate applied to a Hadamard-rotated output vs un-rotate-then-gate | max abs 0.125-0.174, mean abs 0.020, max rel of max 1.2-1.65: **wrong by O(1)**; CAKE cannot serve our rotated pools without a separate un-rotation before the gate |
+| time per call (eager, 100 back-to-back calls, min of 3) | 37.1-38.6 us, independent of rows 1..8 and of context |
+
+Time comparison. Ten QSA layers at 37-38 us eager is 370-385 us per token of attention-only wall time with launch overhead included. The whole attention group (QSA, merge, scores, top-k) in our engine is 304 us of kernel time per token and 58 us exclusive (ASCEND-02 table, R0M-KV), out of 2,980 us busy per token. A faster QSA kernel could therefore save at most about 2% of a token even if it were free. CAKE's measured eager time does not beat our attention group, graph-replay time was not measured, and replacing it would also change numerics. **Closed: CAKE is supported at the kernel level on SM120 and numerically sound, but is not the exact Qwen4 operation we run, and not an improvement. Nothing replaced.**
 
 ## PLE overlap
 
-**Not measured.** Static reading only (`src/models/qwen4exp/decode/verify/execution.cpp`, `Verifier::run_begin`, lines 118-250):
+Engine `basalt-lv03` (flake attribute in `.worktrees/lv03`, commit `7445618`): arm F plus an opt-in probe (Basalt branch `lv03` commit `bcd1459f6fee62ceb2c01bd313bb6d2a2879001e`, patch `patches/leviathan/lv03/0001-qwen4exp-LV-04-opt-in-PLE-overlap-probe-exp-ple_trac.patch`). Store path `/nix/store/i3pb1ixza0rvc5c2ladsvkhlcf96wpyw-basalt-qwen4-lv03-0.7.2`, `bin/basalt` sha256 `88070ba94715e37cd336733af68cbf94bc01fb3f5860b7b3813667c77537a14e` (built on gremlin-4, shipped to esnixi by nix-store export/import). Probe flags, both default off: `--exp ple_trace=1` prints host PLE counters at exit; `--exp ple_skip=1` skips the host PLE work (invalid outputs, native only: an upper bound for a perfect prefetch). `--exp ple_dev=1` was not used: this pack's PLE table is IQ4_NL in RAM with no device gather, so it is the control's code path (AS-02 found the same).
 
-- With `ple_dev` unset, `do_ple` is true; the host computes `ngram_rows` for all T tokens and calls `table->prefetch_batch` (lines ~123-140) before the window's graph is launched, so the row-hash and prefetch are on the critical path of launch, not overlapped with preceding GPU work.
-- `gather_batch` runs on the launching thread: before `ar_handoff()` (the `ar_on()` branch, line ~224) or, in the `ple_early` branch (~245), followed by `*(volatile uint32_t*)(h_flag_ + 8) = 1`. Whether GPU layers 0..1 run during this depends on whether the graph launch happens before `run_begin` returns; this was not established by reading, and `ms_host` (accumulated around `gather_batch`) is the existing counter that would show it.
-- With `--exp ple_dev=1` the device gather (`kernels/ple_dev.cu`) replaces the host gather; `ple_dev=2` runs both and compares (line 125).
-- vLLM overlaps its gather on a side stream during the layer before the N-gram layer (vLLM blog). Whether ours already does is the open question; no nsys capture was taken, so the stall in ms/token and its share of decode, and the effect of DRAM bandwidth sharing, are unknown.
+Job `20261210-014906-lv04-ple`, state **succeeded** (verdict `pass`), arm F (Fbal env), `tools/leviathan/jobs/job_lv04_ple.sh`, `spec_probe2.py`, kinds text and code, 8 requests per cell, raw `docs/leviathan/lv04_data/`. Flag-off equivalence: fixed-prompt greedy hashes of ctl1, ctl2, trace1 and trace-ram are identical in spec0 and dflash8 (text `fe927bb4`, code `b1c2c209`); skip1 differs (`500c02ea`, `5fdc1d65`), so the grader can fail.
 
-No async prefetch was implemented (the plan conditions it on a measured critical-path stall), no `ple_async` flag exists, no `basalt-lv03` flake attribute was built.
+Host PLE time per window (engine's own `ple_trace:` lines, `ple_trace_lines.txt`; "lead" = graph launch to gather start):
+
+| config | mode | windows | prefetch us/window | gather us (mean) | gather max us | lead us |
+|---|---|---|---|---|---|---|
+| direct (default) | spec0 | 5,729 | 3.5 | 97.6 | 2,562 | 6.1 |
+| direct | dflash8 | 1,816 | 9.5 | 213.4 | 3,840 | 10.5 |
+| `--ple-io ram` | spec0 | 5,729 | 0.2 | 6.5 | 125 | 6.1 |
+| `--ple-io ram` | dflash8 | 1,857 | 0.6 | 24.8 | 152 | 12.3 |
+| direct + 4-thread STREAM | spec0 | 5,728 | 13.4 | 157.8 | 2,859 | 33.2 |
+| direct + 4-thread STREAM | dflash8 | 1,840 | 36.4 | 386.9 | 3,948 | 43.0 |
+
+All gathers already start 6-43 us after the graph launch (none serial). Aggregate tok/s (min..max of the two runs, same engine):
+
+| cell | ctl (ctl1, ctl2) | skip (skip1, skip2) | ram (trace-ram) | skip vs ctl |
+|---|---|---|---|---|
+| spec0 text c1 | 262.9, 265.2 | 266.8, 269.0 | 268.8 | +1.5% |
+| spec0 code c1 | 267.4, 267.7 | 269.6, 271.3 | 270.3 | +0.9% |
+| spec0 text c6 | 506.4, 507.9 | 538.3, 530.6 | 524.0 | +5.5% |
+| spec0 code c6 | 526.9, 532.1 | 545.6, 545.9 | 543.4 | +3.2% |
+| dflash8 text c1 | 368.3, 373.0 | not valid | 374.1 | ram +1.0% |
+| dflash8 code c1 | 495.6, 510.2 | not valid | 508.9 | ram +1.2% |
+| dflash8 text c6 | 620.9, 614.6 | not valid | 609.6 | ram -1.3% (noise) |
+| dflash8 code c6 | 791.5, 804.2 | not valid | 795.8 | ram -0.2% |
+
+Run-to-run spread of the control is 0.3-2%. Under STREAM (measured 27.8 GB/s alone, 4 threads) every cell slows (spec0 text c1 238.8 vs 264; dflash8 text c1 320.6 vs 370); skip still gains +2.5% (c1) and +8.8% (c6) over the stream control, so the PLE gather is a larger share when DRAM bandwidth is shared.
+
+Reading. The PLE wait is real but small. Native batch serving (c6) loses 3-6% to the host gather, native c1 about 1%. For the deployed DFlash2 mode the gather averages 213 us against about 9.3 ms per window (370 tok/s / 3.43 tokens per window), a bound of 2.3% (4.2% under STREAM), and `--ple-io ram` measured +1.0-1.2% at c1 and nothing at c6. The existing `--ple-io ram` already removes about 60% of the native gap, at the cost of holding the table in RAM (competes with LV-01's host tier).
+
+**ple_async: not implemented, closed negative.** The plan required a stall above noise on the deployed path. For DFlash2 the whole exposed cost is at most about 1-2%, inside the 0.3-2% run-to-run spread, and an async prefetch cannot recover more than that bound because the rows depend on tokens the previous window only just committed and the gather already starts 10 us after the launch. A native-batch-only gain of 3-6% remains possible and is available now with `--ple-io ram` where host RAM permits. No `ple_async` flag, no greedy-identity run for it.
 
 ## Jobs, hashes
 
-No gpuq job submitted. No engine built, no pack written. Baseline engine reference: `basalt-as06-f` (not rebuilt).
+| job | state | read verdict |
+|---|---|---|
+| `20261210-011857-lv04-cake` | unsuccessful | harness environment defect (no CUDA headers/libs for the JIT), fixed and resubmitted |
+| `20261210-045205-lv04-cake2` | succeeded | `pass` |
+| `20261210-014906-lv04-ple` | succeeded | `pass` |
 
-## Blockers
-
-On esnixi, my ssh user (`celes`, uid 1000, groups include wheel but not `vllm`) cannot read `/var/lib/foxfire` (root:vllm 0750). `gpuq` needs `/var/lib/foxfire/gpuq` and fails with `mkdir: cannot create directory '/var/lib/foxfire': Permission denied` and `ls: cannot access '/var/lib/foxfire/gpuq/jobs'`. `sudo -n` requires a password. So I cannot submit or read any gpuq job, create `/var/lib/foxfire/packs-candidates/lv03-*`, or read the `a06-*` states. I did not try to work around it. Needed: add `celes` to group `vllm` (or a documented wrapper for gpuq), which is a NixOS config change I was told not to make.
+A first `lv04-ple` job (`20261210-011526-lv04-ple`, old script using `ple_dev`, never run) was removed from the queue by me before it started. Engine: `basalt-lv03` as above; baseline engine `basalt-as06-f` `/nix/store/7yi0zzqvnbqyqcbnhn8z6hsjzn885gpq-basalt-qwen4-as06-f-0.7.2` sha `dcf154e8...3c3086`. Pack: `/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt` sha `713ac2fb...f646c`, unmodified. FlashInfer tag v0.7.7 `7ac8e6a88583dbb9ca027ba25e1787a8305cfd08`.

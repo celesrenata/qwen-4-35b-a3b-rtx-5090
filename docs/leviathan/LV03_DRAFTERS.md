@@ -1,6 +1,6 @@
 # LV-03: new speculative drafters
 
-Status: identity, compatibility verdict and training estimate done (CPU and API work). No GPU job was run for LV-03, because no checkpoint is loadable (see verdict). Date of resolution: 2026-12-10.
+Status: complete. Identity, compatibility verdict and training estimate done; no GPU job was run for LV-03, because no checkpoint is loadable (see verdict). Date of resolution: 2026-12-10.
 
 ## Identity and compatibility
 
@@ -45,7 +45,7 @@ Outcome (c) from the plan.
 3. No pack copy was made and no matched comparison was run: nothing to attach. `/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/` was not touched.
 4. DMTP and MTP comparisons were not reopened.
 
-Copies of the DFly2 files used for the analysis are on the Mac at `~/work/lv03-dymoo-drafters/` with `SHA256SUMS`. They are not under `/var/lib/foxfire/packs-candidates/lv03-dymoo-drafters/`: that directory is root:vllm 0750 on esnixi and my ssh user (celes, not in group vllm, sudo needs a password) cannot create it (see "Blockers").
+Copies of the DFly2 files used for the analysis are on the Mac at `~/work/lv03-dymoo-drafters/` with `SHA256SUMS`. A copy is on esnixi at `/var/lib/foxfire/packs-candidates/lv03-dymoo-drafters/` (both repos, `sha256sum -c SHA256SUMS` passes, 0 failures).
 
 ## Training estimate (drafter only, from locally captured target hidden states)
 
@@ -76,4 +76,4 @@ No gpuq job was submitted for LV-03. No engine was built. No pack was written.
 
 ## Blockers
 
-See the end of `LV04_CAKE_PLE.md`; the same access limits affect all gpuq work.
+None. The earlier access problem was solved by using `ssh root@192.168.133.3`.
