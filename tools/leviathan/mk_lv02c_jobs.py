@@ -28,7 +28,7 @@ ST=$SERVE_PY/bin/python3; VT=/var/lib/foxfire/leviathan/lv02c_verdict.py
 SP=/var/lib/foxfire/overclock/spec_probe2.py
 PD={a.profile_dir}
 D=$L/{a.tag}-bench; rm -rf $D; mkdir -p $D/cap; J=$GPUQ_JOB_DIR
-sha256sum $LV/bin/basalt $BN > $D/shas.txt
+sha256sum $LV/bin/basalt $BN $VT > $D/shas.txt
 # 1: the kernels on sampled plans (the measured multiplicity law), synthetic activations
 $BN --json $D/bench-synth.jsonl {rows} > $D/bench-synth.txt 2>&1; echo $? > $D/rc-synth
 # 2: the engine's own FFN inputs and routed ids, synthetic prompts only; every 12th window of five layers, kept on this host
@@ -59,17 +59,23 @@ ST=$SERVE_PY/bin/python3; VT=/var/lib/foxfire/leviathan/lv02c_verdict.py
 PD={a.profile_dir}
 CAP={a.reuse_cap}
 D=$L/{a.tag}-bench; rm -rf $D; mkdir -p $D; J=$GPUQ_JOB_DIR
-sha256sum $BN > $D/shas.txt
-$BN --json $D/bench-synth.jsonl {rows} > $D/bench-synth.txt 2>&1; echo $? > $D/rc-synth
-$BN --cap $CAP --json $D/bench-cap.jsonl > $D/bench-cap.txt 2>&1; echo $? > $D/rc-cap
+sha256sum $BN $VT > $D/shas.txt
+for r in 1 2; do   # two repeats of each sweep: the spread between them is the noise of the comparison
+  $BN --json $D/bench-synth-$r.jsonl {rows} > $D/bench-synth-$r.txt 2>&1; echo $? > $D/rc-synth-$r
+  $BN --cap $CAP --json $D/bench-cap-$r.jsonl > $D/bench-cap-$r.txt 2>&1; echo $? > $D/rc-cap-$r
+done
 {{
 ok=1; chkl() {{ "$@" && echo "ok: $*" || {{ echo "FAIL: $*"; ok=0; }}; }}
-[ "$(cat $D/rc-synth)" = 0 ] && echo "ok: synthetic sweep exit 0" || {{ echo "FAIL: synthetic sweep exit $(cat $D/rc-synth)"; ok=0; }}
-[ "$(cat $D/rc-cap)" = 0 ] && echo "ok: captured sweep exit 0" || {{ echo "FAIL: captured sweep exit $(cat $D/rc-cap)"; ok=0; }}
-n=$(grep -c '"kernel":"control_dp4a"' $D/bench-synth.jsonl); [ "$n" = {nrows} ] && echo "ok: $n synthetic geometries" || {{ echo "FAIL: $n synthetic geometries, expected {nrows}"; ok=0; }}
+for r in 1 2; do
+  [ "$(cat $D/rc-synth-$r)" = 0 ] && echo "ok: synthetic sweep $r exit 0" || {{ echo "FAIL: synthetic sweep $r exit $(cat $D/rc-synth-$r)"; ok=0; }}
+  [ "$(cat $D/rc-cap-$r)" = 0 ] && echo "ok: captured sweep $r exit 0" || {{ echo "FAIL: captured sweep $r exit $(cat $D/rc-cap-$r)"; ok=0; }}
+  n=$(grep -c '"kernel":"control_tile"' $D/bench-synth-$r.jsonl); [ "$n" = {nrows} ] && echo "ok: $n synthetic geometries (repeat $r)" || {{ echo "FAIL: $n synthetic geometries, expected {nrows}"; ok=0; }}
+done
 chkl $ST $VT capstat $CAP --min-records 60 --min-classes 6
-echo "== synthetic plans"; $ST $VT report $D/bench-synth.jsonl --mix $PD/stats-corpus.jsonl --out $D/rep-synth > $D/rep-synth.txt || ok=0; tail -3 $D/rep-synth.txt
-echo "== captured plans";  $ST $VT report $D/bench-cap.jsonl --mix $PD/stats-corpus.jsonl --out $D/rep-cap > $D/rep-cap.txt || ok=0; tail -3 $D/rep-cap.txt
+for r in 1 2; do
+  echo "== synthetic plans, repeat $r"; $ST $VT report $D/bench-synth-$r.jsonl --mix $PD/stats-corpus.jsonl --out $D/rep-synth-$r > $D/rep-synth-$r.txt || ok=0; tail -2 $D/rep-synth-$r.txt
+  echo "== captured plans, repeat $r";  $ST $VT report $D/bench-cap-$r.jsonl --mix $PD/stats-corpus.jsonl --out $D/rep-cap-$r > $D/rep-cap-$r.txt || ok=0; tail -2 $D/rep-cap-$r.txt
+done
 echo ok=$ok
 }} > $J/verdict.why 2>&1
 grep -q "^ok=1" $J/verdict.why && echo pass > $J/verdict || echo fail > $J/verdict
@@ -84,7 +90,7 @@ BN={a.tests}/bin/lv02_expert_bench
 L=/var/lib/foxfire/leviathan/lv02; mkdir -p $L
 ST=$SERVE_PY/bin/python3; VT=/var/lib/foxfire/leviathan/lv02c_verdict.py
 D=$L/{a.tag}-smoke; rm -rf $D; mkdir -p $D; J=$GPUQ_JOB_DIR
-sha256sum $BN > $D/shas.txt
+sha256sum $BN $VT > $D/shas.txt
 $BN --quick --json $D/bench.jsonl > $D/bench.txt 2>&1; echo $? > $D/rc
 {{
 ok=1
