@@ -2,6 +2,8 @@
 
 Result: **no change is promoted.** Verification is already grouped by expert, fixed depth 8 is the best measured depth, and no candidate expert kernel beats the deployed tile experts. Three opt-in instruments stay in the engine (stats, adaptive depth A1, capture), all off by default.
 
+**Engine diff base.** The LV-02 work is Basalt `59a09255..e7d42bac` on branch lv02 (the ten commits from `393cf5a5`; AS-06 arm F is `59a09255`, the control engine). `git diff as01..lv02` also carries AS-03/AS-04 commits (MID_I8_CAND, LANE1_VMM, AS-04 gates) that belong to AFTERSHOCK and are not LV-02 work. Review LV-02 against `59a09255`.
+**Default-path criterion.** "No change with all LV02 envs unset" is verified by output hash equality against arm F and by measured overhead (`lv02a-eq`, `lv02i-eq`), not by a graph node count: the engine has no node-count counter and none was added. The stats, A1 and capture code is behind null host pointers and an empty union table, so the default path is unchanged by construction; that part is a code argument, not a measurement.
 Detail documents: `LV02A_AUDIT.md` (window profile, scheduler audit, fixed-vs-adaptive table), `LV02C_RESULTS.md` and `LV02C_KERNEL_SOURCES.md` (kernels, licences).
 
 ## Engines and hashes (all imported to esnixi; every job gates on bin sha256)
@@ -17,28 +19,29 @@ Detail documents: `LV02A_AUDIT.md` (window profile, scheduler audit, fixed-vs-ad
 
 The `basalt-lv02` attribute at the final head (patches 0001-0010) builds: sched.py build on gremlin-4, 479 s, imported to esnixi, bin sha256 above; the integration jobs of section 3 and 6 ran on it. ctest -L cpu passed 136/136 on the tests attribute (store `awc7incm...`).
 
-## 1. Window profile (LV-02A data, job `20261210-013906-lv02a-profile`)
-185-task corpus at six workers, `--spec 8 --drafter dflash2`, control env Fbal, 4,339 windows, 100% carry engine counts; 185/185 tasks ok, wall 342.7 s (1,943 tasks/GPU-hour). Engine invariants held in every window: entries per layer = rows x k (top-8 of 256, 40 layers), histogram groups = unique experts, engine rows = scheduler rows.
+## 1. Window profile (LV-02A data, job `20261210-124010-lv02a2-profile`)
+**Correction (2026-12-10, after review 1).** The first profile (job `20261210-013906-lv02a-profile`, engine `edd90dc1...`) counted plan groups, not unique experts: the resident plan splits an expert with more than 8 entries (`kGroupMaxEntries`) into consecutive groups, and `lv02_plan_stats` counted each group. The GPU parity test, run for the first time in job `20261210-120631-lv02-parity` (unsuccessful: 548 of 1,000 windows mismatched, every one with an expert of 9+ entries, largest group capped at 8), found it; the engine's own invariant "histogram groups = unique" could not, because both sides came from the same count. Basalt `6137e78c` (patch 0011) merges runs of groups with one weight pointer. The numbers below are from the rerun on the fixed engine (job `20261210-124010-lv02a2-profile`, engine `7f9e617f...`, 185/185 ok, wall 337.7 s, all checks ok) and the parity rerun `20261210-130045-lv02-parity2`. Effect: at concurrency 6 the corpus union per layer is 85.9 (was 88.0), rows per expert 2.45 (2.39), MB per committed token 302 (309); the probe at concurrency 6 is 3.52 rows per expert (3.13). Experts with 9+ entries are 2.0% (corpus) and 2.3% (probe) of experts per layer, largest 34 and 48 entries. No conclusion changes: the ordering across concurrency and every negative stand.
+185-task corpus at six workers, `--spec 8 --drafter dflash2`, control env Fbal, 4,343 windows, 100% carry engine counts; 185/185 tasks ok, wall 337.7 s (1,972 tasks/GPU-hour). Engine invariants held in every window: entries per layer = rows x k (top-8 of 256, 40 layers), histogram groups = unique experts, engine rows = scheduler rows.
 
 | concurrency | windows | rows/window | rows per expert | unique experts per layer | measured / uniform model | idle block rows | MB unique weights per committed token | committed tokens per GPU ms |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 478 | 4.68 | 1.67 | 22.4 | 0.64 | 0.40 | 412 | 0.71 |
-| 2 | 178 | 9.62 | 1.84 | 41.8 | 0.63 | 0.46 | 392 | 1.13 |
-| 3 | 363 | 13.26 | 2.02 | 52.5 | 0.61 | 0.51 | 361 | 1.33 |
-| 4 | 72 | 15.28 | 2.14 | 57.1 | 0.59 | 0.53 | 348 | 1.31 |
-| 5 | 387 | 21.61 | 2.25 | 77.0 | 0.61 | 0.56 | 324 | 1.57 |
-| 6 | 2861 | 26.26 | 2.39 | 88.0 | 0.62 | 0.58 | 309 | 1.71 |
+| 1 | 482 | 4.66 | 1.67 | 22.3 | 0.64 | 0.40 | 412 | 0.72 |
+| 2 | 181 | 9.69 | 1.86 | 41.7 | 0.63 | 0.46 | 388 | 1.14 |
+| 3 | 366 | 13.18 | 2.04 | 51.7 | 0.60 | 0.51 | 357 | 1.33 |
+| 4 | 63 | 14.84 | 2.14 | 55.5 | 0.59 | 0.53 | 344 | 1.31 |
+| 5 | 392 | 21.73 | 2.29 | 76.0 | 0.60 | 0.56 | 319 | 1.57 |
+| 6 | 2859 | 26.26 | 2.45 | 85.9 | 0.60 | 0.59 | 302 | 1.73 |
 
-The five-kind probe at concurrency 6 gives 3.13 rows per expert and 2.31 tokens per GPU ms. Padded or trimmed rows: 0 (graphs are exact-R). Per-layer expert identities are not recorded, only counts. L2 hit rate comes from ncu on the expert bench (section 4), because ncu on the live server trips the 300 s engine-silence watchdog.
+The five-kind probe at concurrency 6 gives 3.52 rows per expert and 2.30 tokens per GPU ms. Padded or trimmed rows: 0 (graphs are exact-R). Per-layer expert identities are not recorded, only counts. L2 hit rate comes from ncu on the expert bench (section 4), because ncu on the live server trips the 300 s engine-silence watchdog.
 
 Instrumentation cost (job `20261210-013906-lv02a-eq`, 2 interleaved repeats, five kinds, concurrency 1, 2, 4, 6): stats on vs off median -0.41% and -0.87% aggregate tok/s (inside cell noise of about 2-4%); control vs lv02 with stats off -0.67%. Greedy hashes equal across control, off and on.
 
 ## 2. Scheduler audit (LV-02A): closed negative
 - Verification already groups rows by expert (resident `DmPlan`); no duplicate routing or sorting stage is needed or added.
-- `GroupPolicy` split no round: 0 of 4,339 corpus rounds and 0 of 5,145 probe rounds. The what-if finds 0 bytes to merge.
-- Removing slots from a round raises unique weight bytes per committed token (412 MB at one slot, 309 MB at six) and lowers committed tokens per GPU ms (0.71 vs 1.71), so any skip-based admission policy moves away from the measured optimum. The fairness bound N never applies because no slot is skipped.
-- Admission is not the limiter: concurrency 6 held in 2,861 of 4,339 windows.
-- Open, not attributed: the gap between windows. In the corpus at concurrency 6, `gap_ms` is 0.90 of each slot's time.
+- `GroupPolicy` split no round: 0 of 4,343 corpus rounds and 0 of 5,226 probe rounds (rerun; 0 of 4,339 and 0 of 5,145 in the first profile). The what-if finds 0 bytes to merge.
+- Removing slots from a round raises unique weight bytes per committed token (412 MB at one slot, 302 MB at six) and lowers committed tokens per GPU ms (0.72 vs 1.73), so any skip-based admission policy moves away from the measured optimum. The fairness bound N never applies because no slot is skipped.
+- Admission is not the limiter: concurrency 6 held in 2,859 of 4,343 windows.
+- Open, not attributed: the gap between windows. In the corpus at concurrency 6, `gap_ms` is 0.89 of each slot's time.
 
 ## 3. Adaptive depth (LV-02B): fixed depth 8 stays
 Implemented as opt-in `BASALT_QWEN4_LV02_ADAPT=1` (A1): DraftCost calibration, optionally with the measured union table (`BASALT_QWEN4_LV02_ADAPT_UNION=<file>`), best prefix of drafts, and a no-starvation bound of 8 skipped rounds. It chooses which drafts are verified and never changes routing.
@@ -112,11 +115,12 @@ Mapping to the LV-02 decisions (all low confidence at this sample size):
 | job | state | note |
 |---|---|---|
 | 20261210-013906-lv02a-eq | succeeded | hashes equal, overhead measured |
-| 20261210-013906-lv02a-profile | unsuccessful | only failing check was the harness floor of 5,000 corpus windows (a 185-task corpus yields 4,339). Re-graded read-only on the same file with the floor at 4,000: all 10 checks ok. Generator and job script now use 4,000. Data not rerun, to keep the dataset that LV-02B and LV-02C used |
+| 20261210-013906-lv02a-profile | unsuccessful | only failing check was the harness floor of 5,000 corpus windows (a 185-task corpus yields 4,339). Re-graded read-only on the same file with the floor at 4,000: all 10 checks ok. Generator and job script now use 4,000. Superseded: its engine counted plan groups as experts; rerun as 20261210-124010-lv02a2-profile on the fixed engine |
 | 20261210-013906-lv02a-ncu, 20261210-070250-lv02a-ncu2, 20261210-085332-lv02a-ncu3 | unsuccessful | ncu on the live server hits the server's 300 s engine-silence watchdog (HTTP 503); superseded by ncu on the bench (lv02c-ncu2-4). Not used for any number |
 | 20261210-020039-lv02b-{eq,screen,corpus} | blocked | ran `--after` the unsuccessful profile job; resubmitted as 20261210-045405 |
-| 20261210-045405-lv02b-{eq,screen,corpus} | succeeded | screen1, pass, winner none |
-| 20261210-060843-lv02b2-{eq,screen,corpus} | succeeded | screen2 with fixed A1, pass, winner none |
+| 20261210-045405-lv02b-{eq,screen} | succeeded | screen1, pass, winner none |
+| 20261210-060843-lv02b2-{eq,screen} | succeeded | screen2 with fixed A1, pass, winner none |
+| 20261210-045405-lv02b-corpus, 20261210-060843-lv02b2-corpus | **skipped, no measurement** | the screens found no winner, so these jobs ran nothing. They wrote verdict `pass` on that branch, so gpuq shows `succeeded`; that state says nothing about performance. Their verdict.why reads "no winner ... nothing to run". The generator and job scripts now write verdict `skipped` (gpuq: `unsuccessful`) and verdict.why `SKIPPED: ...`. The repeats these jobs would have run were done by `lv02i-corpus` |
 | 20261210-100652-lv02i-eq | succeeded | final engine: A1, C1, capture hashes equal control, stats invariants ok |
 | 20261210-100652-lv02i-corpus | succeeded | A1 vs control x3, 185/185 ok each; A1 1,935 vs 1,965 tasks/GPU-hour |
 | 20261210-085257-lv02c-smoke | succeeded | kernels v1 |
