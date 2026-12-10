@@ -63,7 +63,7 @@ ok=1
 [ -s $UN ] && echo "ok: union table $(wc -l < $UN) points" || { echo "FAIL: no union table"; ok=0; }
 for t in C0a C1 S4 S6 A1 C0b; do [ -s $D/$t/probe.json ] || { echo "FAIL: no probe $t"; ok=0; }; done
 $ST $TOOL arms C0a=$D/stats-C0a.jsonl C1=$D/stats-C1.jsonl S4=$D/stats-S4.jsonl S6=$D/stats-S6.jsonl A1=$D/stats-A1.jsonl C0b=$D/stats-C0b.jsonl \\
-   --control C0a C0b --min-windows 200 --json $D/arms.json > $D/arms.txt 2>&1 && echo "ok: arms table valid" || { echo "FAIL: arms table"; ok=0; }
+   --control C0a C0b --min-windows 200 --conc 1 2 4 6 --json $D/arms.json > $D/arms.txt 2>&1 && echo "ok: arms table valid" || { echo "FAIL: arms table"; ok=0; }
 $ST - > $D/winner.txt <<PY || ok=0
 import json
 print(json.load(open("$D/arms.json"))["winner"] or "none")
