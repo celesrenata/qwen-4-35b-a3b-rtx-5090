@@ -331,6 +331,9 @@ engineUp07R0dCpuTests = mk {
         src = ocU072Src; patches = ocDirs as03Eng; withTests = true; pname = "basalt-qwen4-as03-eng-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # AFTERSHOCK AS-06 arm F: as-hk (HAWKEYE + narrow verifier switch) + as04 memory switches + as03e (PAD+HALF) + #2123 (5caa025c)
+      asF = asHk ++ [ ./patches/overclock/as04 ./patches/overclock/as03e ./patches/overclock/as2123 ];
+      engineAsF = ocEngine "basalt-qwen4-as06-f" ocU072Src (ocDirs asF);
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -436,6 +439,7 @@ engineUp07R0dCpuTests = mk {
         basalt-as03-c3 = mkAs03Cand "3";
         basalt-as03-c4 = mkAs03Cand "4";
         basalt-as03-eng = engineAs03Eng;
+        basalt-as06-f = engineAsF;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
