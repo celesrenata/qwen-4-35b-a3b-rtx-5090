@@ -4,7 +4,7 @@
 HERE=/var/lib/foxfire/leviathan/lv01/jobs
 . $HERE/lv01.env
 STEPS=${LV01_STEPS:-parity,serve}   # which parts run; a skipped part makes the verdict "partial" (never "pass")
-LINES=${LV01_LINES:-1100}
+LINES=${LV01_LINES:-1800}   # ~31K-token prompts: more than the 20,480 hot cells, so batch windows must gather from RAM
 . /var/lib/foxfire/nw01/scripts/env_nw01.sh
 export BASALT_QWEN4_PROMPT_WHOLE=1 BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 BASALT_QWEN4_AS04_LANE1_WS=1 BASALT_QWEN4_AS04_LANE1_VMM=1 BASALT_QWEN4_AS04_SPEC_ROWS=1 BASALT_QWEN4_AS04_GRAPH_MIB=0
 KVP=/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt
@@ -14,7 +14,9 @@ got=$(sha256sum $LV01_ENGINE/bin/basalt | cut -d" " -f1)
 [ "$got" = "$LV01_ENGINE_SHA256" ] || { echo "engine hash mismatch: $got" | tee $O/hash.txt; exit 2; }
 echo "engine $LV01_ENGINE sha256 $got" | tee $O/hash.txt
 if [[ ,$STEPS, == *,sanitize,* ]]; then   # debugging: compute-sanitizer over chosen kv_stream_parity sections (LV01_SAN_ARGS); never part of a pass
-  compute-sanitizer --tool memcheck $LV01_TESTS/bin/kv_stream_parity $LV01_SAN_ARGS > $O/sanitizer.out 2>&1; echo "sanitizer exit $?"; head -60 $O/sanitizer.out
+  # the system (CUDA 13.5) compute-sanitizer aborts at start on esnixi (protobuf descriptor check, even on /bin/true); 13.3 starts
+  SAN=${LV01_SAN:-/nix/store/v1p0qx8lf90hhsacahl0842mk7rgy5mv-cuda13.3-cuda_sanitizer_api-13.3.75/bin/compute-sanitizer}
+  $SAN --tool memcheck --print-limit 20 $LV01_TESTS/bin/kv_stream_parity $LV01_SAN_ARGS > $O/sanitizer.out 2>&1; echo "sanitizer exit $?"; head -60 $O/sanitizer.out
 fi
 if [[ ,$STEPS, == *,parity,* ]]; then
 PAR=$(ls $LV01_TESTS/bin/kv_stream_parity $LV01_TESTS/tests/kv_stream_parity $LV01_TESTS/libexec/kv_stream_parity 2>/dev/null | head -1)
@@ -33,7 +35,7 @@ PY
 echo "parity verdict: $(cat $O/parity.verdict)"
 else echo skipped > $O/parity.verdict; echo "parity skipped (STEPS=$STEPS)"; fi
 if [[ ,$STEPS, == *,serve,* ]]; then
-$SERVE_PY/bin/python3 $HERE/lv01_smoke.py --engine $LV01_ENGINE --serve-py $SERVE_PY --pack $KVP --lines $LINES --out $O/serve > $O/serve.out 2>&1
+$SERVE_PY/bin/python3 $HERE/lv01_smoke.py --engine $LV01_ENGINE --armf-engine /nix/store/7yi0zzqvnbqyqcbnhn8z6hsjzn885gpq-basalt-qwen4-as06-f-0.7.2 --armf-sha256 dcf154e893d83193d1327252237d97392bad4ccd2055e0b9dd3a441086f3c619 --serve-py $SERVE_PY --pack $KVP --lines $LINES --out $O/serve > $O/serve.out 2>&1
 tail -45 $O/serve.out
 SV=$(tail -1 $O/serve.out | sed -n 's/^VERDICT //p')
 echo "serve verdict: $SV"
