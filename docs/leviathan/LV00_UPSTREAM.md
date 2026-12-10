@@ -81,3 +81,9 @@ fixed-prompt greedy response sha256 per mode and kind; a missing, errored or dif
 - Effect: none intended or measured on numerics; the two changes concern Responses API handling only.
 
 Note: the queue held a06-* jobs ahead of this job; none was cancelled.
+
+## Final patch-dir inventory (LV-05, 2026-12-10)
+All in `.worktrees/lv05/patches/overclock/`, stacked on `asF`:
+- `lv05up`: #2148 and #2149 (serve layer). The only acquisition; `basalt-lv05-up` is the final engine of LV-00 and LV-05. No `lv05samp` or `lv05tool` dir exists: #2155 did not reproduce (`LV05_QUALITY.md` section 3) and the tool-call fixes are the #2148/#2149 patches.
+- `lv05dbg`, `lv05dbgrnd`: debug-only FP8 score trace and rounding-only engines for the LV-05 root cause; not stacked in any default attribute.
+- Final check: gpuq `20261210-081848-lv05-final` succeeded/pass (greedy equivalence and state probe of `basalt-lv05-up` against `basalt-as06-f`).
