@@ -2,7 +2,7 @@
 
 Self-contained. Operation AFTERSHOCK, task AS-03. Target: Basalt (C++/CUDA inference engine) running Qwen4-35B-A3B on one RTX 5090 (SM120a, GB202). Engine baseline: c072w (Basalt 0.7.2, R0M-KV pack with int8-row dense projections). This file holds the baseline profile (step FEAT-001), then candidates and the engine result as later steps add them.
 
-Status: baseline profile done. Candidates not yet implemented.
+Status: complete. Baseline profile (section 4 to 6), candidates c1..c4 benched and byte-compared (section 7), upstream mapping (section 8), engine `as03e` (PAD+HALF) evaluated (section 9), recommendation in section 10: adopt, about 1% graph time, exact output.
 
 ## 1. What is being measured
 
@@ -20,7 +20,7 @@ All in the Basalt tree `/tmp/wt-as03` (branch `as03k`), exported as patches into
 
 - `mid_chain_parity --a3b-bench-i8`: the mid chain at Qwen4-35B-A3B widths, int8-row weights, 48 distinct layers (more than L2 holds, so cold), launches inside a CUDA graph, 20 reps. Modes: whole chain, pair only (`pair_only`), today's separate `dense_tc_pair` kernel, ceilings. The main() brace bug that stopped the earlier build (`i` not declared) is fixed.
 - `--weights DIR`: real int8-row tensors (`L<n>_qkv.bin`, `_gate.bin`, `_out.bin`: codes `[out][in]` then FP32 scale per row; `layers.txt` lists layer numbers). Each of the 48 bench layers uploads its own device copy of one of the real layers (cycling), so every layer's weights are cold.
-- `--a3b-i8-dump FILE`: raw bytes of every output buffer (qkv, z, hh, gate, beta, yrec, bo, yq) for T = 1..8 and the first 8 layers, outputs cleared before each launch. Used from step 4 to compare candidates bytewise. Not yet exercised in a job.
+- `--a3b-i8-dump FILE`: raw bytes of every output buffer (qkv, z, hh, gate, beta, yrec, bo, yq) for T = 1..8 and the first 8 layers, outputs cleared before each launch. Used in job `as03-cand2` to compare candidates bytewise (a stream-ordering defect found in `as03-cand` was fixed by as03b patch 0006).
 - `--bench-t T`, `--bench-modes MASK` (1 chain, 2 pair only, 4 dense_tc_pair, 8 dense_tc, 16 ceilings), `--bench-reps N`: restrict the run (used for ncu).
 - Ceilings (`mid_ceiling` in `mid_chain.cu`, read-only streams of the same 768 tiles of the pair's bytes, same grid and block as k_mid, no compute): (a) bulk-copy ring, 1 slot of 32 KB per group (k_mid's shape); (b) bulk-copy ring, 2 slots of 16 KB (half tiles) per group; (c) coalesced `ld.global.nc.v4` loads (no shared memory).
 - `tools/aftershock/as03_extract_tensors.py`: writes the real tensors from the pack's `dense_i8` section. Pack `Qwen4-35B-A3B-NVFP4.basalt` (kaushikvira-3d7ac372) on esnixi; extracted layers 0, 13, 26, 38 to `/var/lib/foxfire/aftershock/as03/tensors/` with sha256 per file in `SHA256SUMS.json`:
@@ -144,7 +144,7 @@ Hypotheses from section 6 that held: bank conflicts (H7) and no load/compute ove
 | c4 | 7 | PAD+HALF+PFO |
 Sources: Basalt `/tmp/wt-as03` branch `as03k` commit `fec03247` (kernel) and `HEAD` (dump stream fix); patches `patches/overclock/as03k`, `as03-c1..c4` (one-line define), `as03b/0006`. Attrs `basalt-as03-c0..c4`. ncu reports 128 registers per thread (the launch-bound cap) for baseline and c2, `launch__occupancy_limit_registers` 1; spills were not separately read from ptxas.
 ### 7.2 Parity
-`as03-cand2`: every candidate's raw output dump (qkv, z, hh, gate, beta, yrec, bo, yq for T=1..8, first 8 layers) is byte-identical to the baseline's, for the real tensors and for random weights. The baseline run twice is also identical, so the comparison can fail. Baseline dump sha256 (real) `9b33bf17c023be72564b0c501df2b1c84e4e950eeba00e9bb3230c0d2ff7c426`, (random) `3ed0e76f4508c53bf0bb143635b49c7eaadeb15e05b94fb0f52aa53ac7890aa1`.
+`as03-cand2`: every candidate's raw output dump (qkv, z, hh, gate, beta, yrec, bo, yq for T=1..8, first 8 layers) is byte-identical to the baseline's, for the real tensors and for random weights. The baseline run twice is also identical, so the comparison can fail. Scope: the dumps use fixed-seed synthetic activations and state with real weights from 4 layers cycled over the 8 dumped layers, so byte identity is shown for those inputs only. Real-activation evidence is the engine greedy equivalence (section 9, 256-token outputs, 5 kinds). Baseline dump sha256 (real) `9b33bf17c023be72564b0c501df2b1c84e4e950eeba00e9bb3230c0d2ff7c426`, (random) `3ed0e76f4508c53bf0bb143635b49c7eaadeb15e05b94fb0f52aa53ac7890aa1`.
 ### 7.3 Bench (unprofiled, 48 cold real-tensor layers in a graph, us per layer, mean (min-max) of 3 interleaved runs; baseline 6 runs)
 | T | measure | base | c0 | c1 PAD | c2 PAD+HALF | c3 PFO | c4 |
 |---|---|---|---|---|---|---|---|
@@ -155,6 +155,8 @@ Sources: Basalt `/tmp/wt-as03` branch `as03k` commit `fec03247` (kernel) and `HE
 | 8 | chain | 39.48 (39.15-39.98) | 39.47 | 37.96 | **36.88 (35.86-37.57)** | 42.13 | 40.33 |
 | 8 | pair only | 21.31 | 21.18 | 21.10 | 21.88 | 25.52 | 25.65 |
 GB/s of the pair's bytes (chain, T=1): base 888, c1 909, c2 927, c3 854, c4 825. c0 is equal to the baseline within noise, as intended.
+Choice of c2 over c1: the job's decision rule picks the lowest T=1 chain mean, which is c2 (27.14 vs 27.70 us). The 0.56 us gap is within run spread, c1 is ahead at T=3 (27.30 vs 27.47), and c2 is ahead at T=8 (36.88 vs 37.96). c1 is simpler (no second mbarrier, no extra group barrier; HALF adds about 25% instructions, section 7.4) and was never built into an engine. AS-06 should treat `MID_I8_CAND=1` as an untested alternative and run it in the engine if the 1% matters.
+
 Results: c2 chain time is 4.2% (T=1), 9.8% (T=3), 6.6% (T=8) below the baseline mean, and its worst run is below the baseline's best run at T=1 and T=8. c1 gains less (2.3%, 10.4% at T=3, 3.9%). c3 (PFO) loses 4 to 20% in the pair phase (the prefetches compete with the demand loads): reject. c4 inherits that loss.
 The pair-only mode barely moves for c1/c2 (within +-3%), the gain shows up in the full chain. A reading consistent with the data, not proven: the pair phase is DRAM-bound at about 1.2 TB/s, so removing bank conflicts does not shorten it, but it shortens the SM's pair-phase tail and the following phases start sooner.
 ### 7.4 ncu (T=1, cold, 6 launches median, `--cache-control all`): baseline vs c2
@@ -210,8 +212,8 @@ Data: `docs/aftershock/as03_data/eng/` (`perf.json`, verdicts, binary hashes; `e
 **Graph level (nsys `--cuda-graph-trace=graph`, 2 repeats each, 1024 tokens a capture), per token:**
 | mode | graph time/token c072w | as03e | change | graph p50 c072w | as03e |
 |---|---|---|---|---|---|
-| native spec0 (1.52 graphs/token) | 4351.5, 4349.2 us | 4304.4, 4304.8 us | **-46.8 us (-1.08%)** | 2862.8 / 2861.3 | 2831.9 / 2832.1 |
-| dflash8 (0.65 graphs/token) | 1883.4, 1883.0 us | 1867.2, 1862.7 us | **-18.5 us (-0.98%)** | 2897.6 / 2896.9 | 2872.7 / 2865.7 |
+| native spec0 (1.52 graphs/token) | 4351.5, 4349.2 us | 4304.4, 4304.8 us | **-45.8 us (-1.05%)** (means 4350.35 to 4304.58) | 2862.8 / 2861.3 | 2831.9 / 2832.1 |
+| dflash8 (0.65 graphs/token) | 1883.4, 1883.0 us | 1867.2, 1862.7 us | **-18.2 us (-0.97%)** (means 1883.20 to 1864.97) | 2897.6 / 2896.9 | 2872.7 / 2865.7 |
 Graph p50 falls by about 30 us per graph at T=1 (about 1 us per GDN layer, matching the bench's 1.2 us/layer).
 
 **Node-level k_mid time (nsys `--cuda-graph-trace=node`, per token, 30 k_mid launches/token at spec0):** c072w 900.7/905.0 us, as03e 944.9/960.5 us (avg per launch 30.1 vs 31.8 us); dflash8 233.9/236.1 vs 242.2/242.5. So with per-node tracing the kernel looks about 5% slower, as it did under ncu, while the whole graph is 1% faster. Per-node timing serializes and cold-starts each kernel, as the directive warned, so graph time and throughput are the decision measures. The kernel-alone slowdown is real in isolation (extra barrier and instructions, section 7.4); the engine gain comes from the shorter pair-phase tail overlapping the next phase, a reading consistent with the data, not proven by it.
@@ -230,4 +232,4 @@ Graph p50 falls by about 30 us per graph at T=1 (about 1 us per GDN layer, match
 Run-to-run spread within an engine is 1 to 6% for dflash8 c6 (code c6 c072w runs 791 to 856), so only the c1 and spec0 rows are above noise, and they are small.
 
 ## 10. Recommendation for AS-06
-**Adopt `as03e` (MID_I8_CAND=3) as a low-risk, small, exact gain.** Measured: identical greedy output vs c072w in all 20 mode/kind cells; graph time per token -47 us native (-1.1%) and -18 us under DFlash2 depth 8 (-1.0%); single-session throughput +0.4 to +2.0%; no measurable change at 6 sessions (within noise). The ~200 us estimate was not reached; the realised saving is about 47 us per native token and about 19 us per DFlash2 token. No extra flag: it is a compile-time default for int8-row pair loops only, with no change to weight representations or FP32 recurrent state. Caveats: the evidence is two nsys repeats and three throughput runs on one corpus; the c6 numbers cannot confirm or exclude a gain below about 1%. Combined evaluation in AS-06 should re-measure it with the matched agent corpus. The remaining pair-phase headroom (DRAM at 1.2 TB/s of 1.76 TB/s peak) is not addressed by this change; chain time still sits above the 16 to 17 us read-only ceiling.
+**Adopt `as03e` (MID_I8_CAND=3) as a low-risk, small, exact gain.** Measured: identical greedy output vs c072w in all 10 mode/kind cells (2 modes x 5 kinds, each compared over 2 repeats); graph time per token -46 us native (-1.05%) and -18 us under DFlash2 depth 8 (-0.97%); single-session throughput +0.4 to +2.0%; no measurable change at 6 sessions (within noise). The ~200 us estimate was not reached; the realised saving is about 46 us per native token and about 18 us per DFlash2 token. No extra flag: it is a compile-time default for int8-row pair loops only, with no change to weight representations or FP32 recurrent state. Caveats: the evidence is two nsys repeats and three throughput runs on one corpus; the c6 numbers cannot confirm or exclude a gain below about 1%. Combined evaluation in AS-06 should re-measure it with the matched agent corpus. The remaining pair-phase headroom (DRAM at 1.2 TB/s of 1.76 TB/s peak) is not addressed by this change; chain time still sits above the 16 to 17 us read-only ceiling.
