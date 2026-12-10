@@ -1,0 +1,39 @@
+From fd09922dcadb9b3c1b822b802546888884e1a7a2 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 18:46:40 -0800
+Subject: [PATCH] mid_ceiling: smem attribute once, launch errors reported
+ (FOXFIRE AS-03)
+
+---
+ src/models/qwen4exp/kernels/mid_chain.cu | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/qwen4exp/kernels/mid_chain.cu b/src/models/qwen4exp/kernels/mid_chain.cu
+index fa257fb6..e8c31593 100644
+--- a/src/models/qwen4exp/kernels/mid_chain.cu
++++ b/src/models/qwen4exp/kernels/mid_chain.cu
+@@ -647,15 +647,19 @@ void mid_ceiling(int mode, const void* wq, const void* wz, unsigned* sink, void*
+     const uint8_t* q = static_cast<const uint8_t*>(wq);
+     const uint8_t* z = static_cast<const uint8_t*>(wz);
+     cudaStream_t s = (cudaStream_t) stream;
++    static bool attr[2] = {false, false};   // the smem attributes once (not inside a capture)
++    cudaError_t e = cudaSuccess;
+     if (mode == 0) {
+-        cudaFuncSetAttribute(k_ceil_ring<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * 32768);
++        if (!attr[0]) { e = cudaFuncSetAttribute(k_ceil_ring<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * 32768); attr[0] = true; }
+         k_ceil_ring<1><<<170, 512, 2 * 32768, s>>>(q, z, sink);
+     } else if (mode == 1) {
+-        cudaFuncSetAttribute(k_ceil_ring<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 4 * 32768);
++        if (!attr[1]) { e = cudaFuncSetAttribute(k_ceil_ring<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 4 * 32768); attr[1] = true; }
+         k_ceil_ring<2><<<170, 512, 4 * 32768, s>>>(q, z, sink);
+     } else {
+         k_ceil_ld<<<170, 512, 0, s>>>(q, z, sink);
+     }
++    if (e == cudaSuccess) e = cudaGetLastError();
++    if (e != cudaSuccess) std::fprintf(stderr, "mid_ceiling mode %d: %s\n", mode, cudaGetErrorString(e));
+ }
+ #endif
+ namespace {
+-- 
+2.56.1
+
