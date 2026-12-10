@@ -1,0 +1,238 @@
+{
+ "summary": "The FP8 indexer changes outputs because it stores unscaled E4M3 pooled keys: the rounded values move the block scores by a median 4-9% of their value (p90 20-41%), so on average 17-24% of the selected blocks of a layer row are swapped around the selection cutoff (no layer row of the 1230 compared kept its FP32 selection), and a different attended block set moves the decode path at output token [0, 6] of the four named tasks (decisions between near-duplicate values: onyx vs onix code, DELETE vs PUT, prod vs dev). Storage layout, score accumulation, snapshots and the prompt path are excluded. The same mechanism flips tasks both ways: 10 lost, 8 gained, sign test p=0.81; FP32 output is reproducible run to run. The net 147 vs 145 is therefore not shown to be a systematic loss.",
+ "named_task_divergence": {
+  "needle-32-001": {
+   "prompt_tokens": 32959,
+   "first_diverging_output_token": 6,
+   "first_token_equal": true,
+   "fp32_stable_rep0_eq_rep1": true,
+   "solo_equals_corpus_fp32": true,
+   "solo_equals_corpus_fp8": true
+  },
+  "toolcall-128-017": {
+   "prompt_tokens": 136365,
+   "first_diverging_output_token": 6,
+   "first_token_equal": true,
+   "fp32_stable_rep0_eq_rep1": true,
+   "solo_equals_corpus_fp32": true,
+   "solo_equals_corpus_fp8": true
+  },
+  "toolcall-32-030": {
+   "prompt_tokens": 34728,
+   "first_diverging_output_token": 0,
+   "first_token_equal": false,
+   "fp32_stable_rep0_eq_rep1": true,
+   "solo_equals_corpus_fp32": true,
+   "solo_equals_corpus_fp8": true
+  },
+  "toolcall-32-098": {
+   "prompt_tokens": 34751,
+   "first_diverging_output_token": 6,
+   "first_token_equal": true,
+   "fp32_stable_rep0_eq_rep1": true,
+   "solo_equals_corpus_fp32": true,
+   "solo_equals_corpus_fp8": true
+  }
+ },
+ "hypotheses": [
+  {
+   "id": "H1",
+   "name": "key rounding (scale-free E4M3 pooled keys)",
+   "verdict": "CONFIRMED (root cause of the output change)",
+   "test": "lv05dbgrnd: FP32 storage and FP32 kernels, pooled keys replaced by their E4M3-rounded values (code then decode). If rounding alone causes the difference, it must equal real FP8 storage.",
+   "evidence": {
+    "tasks_lost_and_gained_run": 18,
+    "rounding_only_output_equals_fp8": 18,
+    "score_arrays_compared": 10920,
+    "score_arrays_bit_equal_rounding_only_vs_fp8": 10920,
+    "max_abs_score_difference": 0.0,
+    "selections_identical": 10920,
+    "fp32_vs_fp8_score_arrays_bit_equal": 0,
+    "per_layer_row_score_error": {
+     "needle-32-001": {
+      "rel_to_abs_p50": 0.04222575816868403,
+      "rel_to_abs_p90": 0.20089400328310672,
+      "sigma_z_rms": 0.14726290601695186
+     },
+     "toolcall-128-017": {
+      "rel_to_abs_p50": 0.05699104938564398,
+      "rel_to_abs_p90": 0.22757075597046278,
+      "sigma_z_rms": 0.2268519150456892
+     },
+     "toolcall-32-030": {
+      "rel_to_abs_p50": 0.08731856611063508,
+      "rel_to_abs_p90": 0.41132791446682054,
+      "sigma_z_rms": 0.11026499406458735
+     },
+     "toolcall-32-098": {
+      "rel_to_abs_p50": 0.05280995105561615,
+      "rel_to_abs_p90": 0.21947844915514733,
+      "sigma_z_rms": 0.21215996950793284
+     }
+    }
+   }
+  },
+  {
+   "id": "H2",
+   "name": "selection change at the cutoff",
+   "verdict": "CONFIRMED (the mechanism from rounded keys to different outputs)",
+   "test": "per layer and row, FP32 vs FP8 selected block sets from the engine's own selection trace (BASALT_QWEN4_QSA_TRACE) and block scores (lv05dbg score trace), up to the first decorrelated window",
+   "evidence": {
+    "tasks": {
+     "needle-32-001": {
+      "layer_rows": 120,
+      "paired_windows": 10,
+      "overlap_mean": 0.8138060871302047,
+      "overlap_min": 0.42217898832684825,
+      "share_layer_rows_identical": 0.0,
+      "symmetric_difference_blocks_median": 166.0,
+      "changed_blocks_within_3sigma_of_cutoff": 0.9781661291728406,
+      "all_blocks_within_3sigma_of_cutoff": 0.24305100513691705,
+      "dropped_block_rank_minus_K_median": -119.0,
+      "added_block_rank_minus_K_median": 236.0
+     },
+     "toolcall-128-017": {
+      "layer_rows": 560,
+      "paired_windows": 54,
+      "overlap_mean": 0.7559929195015208,
+      "overlap_min": 0.2198443579766537,
+      "share_layer_rows_identical": 0.0,
+      "symmetric_difference_blocks_median": 235.0,
+      "changed_blocks_within_3sigma_of_cutoff": 0.9797634316659541,
+      "all_blocks_within_3sigma_of_cutoff": 0.12682043563510217,
+      "dropped_block_rank_minus_K_median": -131.0,
+      "added_block_rank_minus_K_median": 353.0
+     },
+     "toolcall-32-030": {
+      "layer_rows": 70,
+      "paired_windows": 5,
+      "overlap_mean": 0.7689785965128989,
+      "overlap_min": 0.37816764132553604,
+      "share_layer_rows_identical": 0.0,
+      "symmetric_difference_blocks_median": 186.0,
+      "changed_blocks_within_3sigma_of_cutoff": 0.9891631547260686,
+      "all_blocks_within_3sigma_of_cutoff": 0.4296439501135279,
+      "dropped_block_rank_minus_K_median": -139.0,
+      "added_block_rank_minus_K_median": 449.0
+     },
+     "toolcall-32-098": {
+      "layer_rows": 480,
+      "paired_windows": 46,
+      "overlap_mean": 0.8293224019210008,
+      "overlap_min": 0.2723735408560311,
+      "share_layer_rows_identical": 0.0,
+      "symmetric_difference_blocks_median": 147.0,
+      "changed_blocks_within_3sigma_of_cutoff": 0.986889961252288,
+      "all_blocks_within_3sigma_of_cutoff": 0.24935464235731677,
+      "dropped_block_rank_minus_K_median": -104.0,
+      "added_block_rank_minus_K_median": 214.0
+     }
+    },
+    "note": "no layer-row of those compared kept its FP32 selection; the changed blocks sit at the cutoff (98-99% within 3 sigma of it, against 13-43% of all blocks), where the score density is high, so a score error of 0.11-0.23 std moves hundreds of blocks."
+   }
+  },
+  {
+   "id": "H3",
+   "name": "score accumulation (decode order, precision, kernel variant)",
+   "verdict": "EXCLUDED",
+   "test": "the FP32-storage rounding-only engine runs the FP32 score kernels, the FP8 engine the E4M3 kernel template. Equal scores float for float rule out any accumulation difference.",
+   "evidence": {
+    "layer_rows": 10920,
+    "bit_equal": 10920,
+    "max_abs_score_difference": 0.0,
+    "code": "qsa_fp8.cuh: the FP8 template decodes four codes to FP32 and feeds the same FP32 dot products in the same order (kernel body unchanged)"
+   }
+  },
+  {
+   "id": "H4",
+   "name": "pooled layout (one-byte rows, stride, spare row)",
+   "verdict": "EXCLUDED",
+   "test": "the rounding-only engine keeps the FP32 row layout (4 bytes a value, own stride and spare row); the FP8 engine uses 1-byte rows. Outputs and scores are identical.",
+   "evidence": {
+    "outputs_equal": "18/18",
+    "scores_bit_equal": "10920/10920"
+   }
+  },
+  {
+   "id": "H5",
+   "name": "snapshot / lifecycle (conversation snapshot, restore, parked reuse of FP8 rows)",
+   "verdict": "EXCLUDED for the L6 difference",
+   "test": "(a) L6 requests use fresh prompts: cached tokens summed over all 185 responses of each arm; (b) the rounding-only engine shares none of the FP8 coding/restore code yet reproduces FP8; (c) solo fresh-server runs reproduce the six-worker corpus output; (d) AS-01 state probe `as01-state2` (isolation, parking reuse, cancellation) passed on the FP8 engines (docs/aftershock/AS01_HAWKEYE.md).",
+   "evidence": {
+    "cached_tokens_in_responses": {
+     "as-hk-fp32-D8": 0,
+     "as-hk-fp8-D8": 0,
+     "as-int-fp8-D8": 0
+    },
+    "solo_run_equals_corpus_fp8": 4,
+    "of": 4,
+    "rounding_only_equals_fp8": 18
+   }
+  },
+  {
+   "id": "H6",
+   "name": "different prompt execution path (chunked prefill vs BASALT_QWEN4_PROMPT_WHOLE)",
+   "verdict": "EXCLUDED",
+   "test": "the four named tasks with BASALT_QWEN4_PROMPT_WHOLE=1 on the lv05dbg engine reproduce the corpus (chunked) output for FP32 and for FP8; both arms use the same prompt path in the corpus.",
+   "evidence": {
+    "pw_equals_corpus": {
+     "needle-32-001": {
+      "fp32_equals_corpus": true,
+      "fp8_equals_corpus": true,
+      "prompt_tokens": 32959
+     },
+     "toolcall-128-017": {
+      "fp32_equals_corpus": true,
+      "fp8_equals_corpus": true,
+      "prompt_tokens": 136365
+     },
+     "toolcall-32-030": {
+      "fp32_equals_corpus": true,
+      "fp8_equals_corpus": true,
+      "prompt_tokens": 34728
+     },
+     "toolcall-32-098": {
+      "fp32_equals_corpus": true,
+      "fp8_equals_corpus": true,
+      "prompt_tokens": 34751
+     }
+    }
+   }
+  }
+ ],
+ "bf16_reference_check": {
+  "job": "lv05-qref34k",
+  "note": "the BF16 reference holds 417 short chat conversations; only one (8.5K to 32K tokens) is long enough for FP8 selection to differ, so lost/gained L6 prompts cannot be scored against BF16 (no BF16 run of them exists)",
+  "paired": {
+   "conversations": 404,
+   "rows": 208101,
+   "rows_differing": 4011,
+   "conversations_with_differing_rows": 1,
+   "mean_target_logprob_fp32": -0.2939864723139244,
+   "mean_target_logprob_fp8": -0.293894761149634,
+   "delta_target_logprob_fp8_minus_fp32": 9.171116429043372e-05,
+   "delta_target_logprob_ci95": [
+    0.0,
+    0.00027713985117092295
+   ],
+   "top1_pct_fp32": 92.23646210253675,
+   "top1_pct_fp8": 92.23357888717497,
+   "delta_top1_pct_fp8_minus_fp32": -0.0028832153617714476,
+   "delta_top1_pct_ci95": [
+    -0.00871272197269887,
+    0.0
+   ]
+  },
+  "differing_conversation": [
+   {
+    "rows": 4034,
+    "rows_differ": 4011,
+    "mean_tlp_fp32": -0.2084039838869598,
+    "mean_tlp_fp8": -0.20367290183440623,
+    "top1_fp32": 3745,
+    "top1_fp8": 3739
+   }
+  ]
+ },
+ "ctx_probe": null
+}

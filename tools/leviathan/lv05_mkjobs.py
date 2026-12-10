@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LV-05: write the gpuq job scripts (tools/leviathan/jobs/job_<tag>.sh).  The tools run from /var/lib/foxfire/leviathan/lv05/tools on esnixi
 (copy tools/leviathan/lv05_*.py there first, as root@esnixi).
-  ctx   --tag T --ctxs CTX:SEEDS[,CTX:SEEDS...] [--decoys 4] [--reasoning ""] [--max-tokens 96]    the FP32 vs FP8 long-context probe on the AS-06 arm F engine
+  ctx   --tag T --ctxs CTX:SEEDS[:TARGET_PROMPT_TOKENS][,...] [--decoys 4] [--reasoning ""] [--max-tokens 96]    the FP32 vs FP8 long-context probe on the AS-06 arm F engine
   trace --tag T --dbg STORE --dbgsha HEX --rnd STORE --rndsha HEX                the four named tasks traced under FP32/FP8 plus the rounding-only
                                                                                  engine on all lost/gained tasks
   qref  --tag T --engine STORE --sha HEX                                         basalt-bench quality suite against the BF16 reference at 34000 context
@@ -36,8 +36,9 @@ d = pathlib.Path(__file__).resolve().parent / "jobs"; d.mkdir(exist_ok=True)
 if a.c == "ctx":
     runs = ""
     for item in a.ctxs.split(","):
-        ctx, seeds = item.split(":")
-        runs += (f'$SERVE_PY/bin/python3 $L/tools/lv05_ctxprobe.py run --engine $E --serve-py $SERVE_PY --pack $KVP --out $B/{ctx} --ctx {ctx} --seeds {seeds} '
+        ctx, seeds, *rest = item.split(":")
+        tgt = f" --target {rest[0]}" if rest else ""
+        runs += (f'$SERVE_PY/bin/python3 $L/tools/lv05_ctxprobe.py run --engine $E --serve-py $SERVE_PY --pack $KVP --out $B/{ctx} --ctx {ctx} --seeds {seeds}{tgt} '
                  f'--decoys {a.decoys} --arm fp32= --arm fp8=--indexer-fp8' + (f' --reasoning {a.reasoning}' if a.reasoning else '') + f' --max-tokens {a.max_tokens} --seed-start {a.seed_start}' + ' > $B/' + ctx + '.log 2>&1 || true\n')
     body = HEAD + f"""# LV-05 FP32 vs FP8 indexer long-context probe (near-duplicate decoys, lv05_ctxprobe.py) on the AS-06 arm F engine, FP8 at the original selection
 # budget (no BASALT_QSA_FP8_BUDGET_MULT).  Contexts {a.ctxs} (ctx:prompts, three graded slots a prompt), decoys {a.decoys}.  One server a (context, arm), same prompts.
