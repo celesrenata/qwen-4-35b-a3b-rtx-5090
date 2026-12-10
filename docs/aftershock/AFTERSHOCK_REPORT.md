@@ -1,6 +1,6 @@
 # Operation AFTERSHOCK: consolidated report (AS-01 to AS-06, plus the 2026-12-09 evening upstream delta)
 
-Status as of 2026-12-09, late evening. Target: Basalt (C++/CUDA engine) serving Qwen4-35B-A3B (NVFP4 pack, R0M-KV int8-row dense
+Status: campaign closed 2026-12-10 (final closeout authorization). Target: Basalt (C++/CUDA engine) serving Qwen4-35B-A3B (NVFP4 pack, R0M-KV int8-row dense
 projections) on one RTX 5090 (SM120a, 170 SMs, PCIe Gen4 x16) in host esnixi. Primary metric: validated tasks per GPU-hour on the
 matched agent corpus. All GPU work ran through the gpuq queue; every engine is identified by Nix store path and binary sha256; every
 verdict quoted here was read from the job's own measured fields.
@@ -14,15 +14,15 @@ Detailed reports (repo `qwen-4-35b-a3b-rtx-5090`, `docs/aftershock/`): `DIRECTIV
 | item | outcome | adopt for AS-06 combined arm? |
 |---|---|---|
 | AS-01 HAWKEYE FP8 indexer on 0.7.2 | ported; FP32 default bit-identical to c072w; FP8 opt-in neutral in throughput, keeps 262K retrieval, changes greedy text on 3 of 5 kinds, needed for capacity | yes (FP8 + narrow verifier) |
-| AS-02 graph launch-ahead | built and correct, no unprofiled gain at any stage; rejected | no |
-| AS-03 GDN projection rewrite | exact (byte-identical) pair-loop change, about −1% graph time per token, +1.4% single-session throughput | yes |
-| AS-04 DFlash2 max-context memory | four opt-in switches free 537 MiB; full residency (6 x 262,136, all 10,240 experts, DFlash2) reached only with `--vram-reserve-mib 128` | yes (switches); reserve 128 is an owner decision |
+| AS-02 graph launch-ahead | closed as a negative performance result; the 180–187 µs launch estimate was substantially inflated by profiling instrumentation | no (kept opt-in, off) |
+| AS-03 GDN projection rewrite | exact (byte-identical) pair-loop change, about −1% graph time per token, +1–4% single-session spec_probe2; no corpus gain in AS-06 | carried in the F stack |
+| AS-04 DFlash2 max-context memory | four opt-in switches free 537 MiB; full residency (6 x 262,136, all 10,240 experts, DFlash2) only with `--vram-reserve-mib 128` | 128 MiB authorized for experimental maximum-capacity testing only (`af-maxcap`); production reserve unchanged |
 | AS-04b tiered sparse KV (upstream #2107/#2126) | real traces + PCIe measured; not implemented (no remaining deficit; 3–6% critical-path cost where it would apply) | no |
-| AS-05 permanent deployment | declarative NixOS units live; queue runner resumes the primary immediately; OmniRoute combos on the true model id | done |
+| AS-05 permanent deployment | declarative NixOS units live and committed (`ff5de83`, `022b102`); profiles `c072w-d8` (default), `af-balanced`, `af-maxcap` (experimental), `integrated-d8`; queue runner resumes the primary immediately; OmniRoute combos on the true model id | done |
 | Upstream #2123 (commit settle before checkpoint restore) | real defect in our tree; fixed, equivalent, no cost | yes |
 | Upstream #2118 / #2150 | #2118 inert on our graphs; #2150's race absent in 0.7.2 | no |
 | Numerical reference (#2139) | published BF16 reference acquired, identity and tokenizer verified, first score of our pack | tool, not an arm |
-| AS-06 combined evaluation | not started (waiting on the AS-02 review loop decision) | — |
+| AS-06 combined evaluation | complete: no arm beats c072w on the corpus (−0.4 to −0.7%); F max keeps all experts at 6 x 262K | production unchanged |
 
 Deployed today: unchanged engine c072w (Basalt 0.7.2 + whole-prompt admission, R0M-KV, NVFP4 KV, FP32 indexer, DFlash2 depth 8),
 1,563 / 1,569 / 1,567 validated tasks per GPU-hour, now under declarative NixOS units.
@@ -83,7 +83,7 @@ appends, PLE history, prefix/conversation snapshots) is never touched by an unre
 | 3, DFlash2 | closed negative: ON 790.9 vs c072w 792.5 median tok/s; graph launch ~20 µs; the ~520 µs inter-window interval is host work (accept read, draft, commit) that the loop already overlaps. Speculative launch-ahead would need device-side drafting, a conditional graph per window size and rollback of speculative writes |
 
 Audit of upstream #2150 / #2123 / #2118 against launch-ahead: #2123 is a precondition for any speculative launch-ahead (see §8).
-Review state: the workflow's review loop ended after two passes with CHANGES_REQUESTED on documentation only (stale feature
+Closeout (owner, 2026-12-10): closed as a negative performance result; implementation and evidence preserved (merged into `overclock` `adcc1aab`), not enabled in any profile. The previously estimated graph launch overhead (180–187 µs, OC-04) was substantially inflated by profiling instrumentation: it came from the CUPTI graph trace, removing it changed nothing unprofiled, and an instrumentation-free probe measures 1–2 µs launch-to-start. The review loop's documentation findings were corrected at closeout.
 records, FEAT-003 marked complete with unmet criteria, one wrong sentence about cancel, an unexplained ~100 µs per iteration in the
 probe); the engine, the control path and the numbers were accepted. Recommendation unchanged: leave the variable unset; no AS-06 arm.
 
@@ -171,8 +171,11 @@ numeric changes. Not comparable to #2139's table (different pack) or to the wiki
 
 ## 10. AS-05: permanent deployment (done)
 
-- NixOS module `esnixi/foxfire.nix` (repo `nix-flakes-refactored`, committed locally as `ff5de83`; the one-line import in
-  `vllm-proxy.nix` is uncommitted because that file also carries unrelated staged changes). Units `foxfire-qwen4` (engine, declarative
+- NixOS module `esnixi/foxfire.nix` (repo `nix-flakes-refactored`, committed locally: `ff5de83` module, `022b102` the import in
+  `vllm-proxy.nix` together with the Inkling engine module it depends on, verified to evaluate on its own; other staged, unrelated
+  changes in that repo were left untouched). Profiles: `c072w-d8` (default, production), `af-balanced` (arm F, production reserve,
+  FP32 indexer), `af-maxcap` (arm F, FP8, 128 MiB reserve, 262,144 context: experimental maximum-capacity testing only until sustained
+  allocation stability is established), `integrated-d8` (rollback). Select with `my.foxfire.profile`. Units `foxfire-qwen4` (engine, declarative
   profiles `c072w-d8` default and `integrated-d8` rollback, `conflicts=inkling2-rtx`), `foxfire-front` (compatibility proxy),
   `foxfire-telemetry`, `foxfire-gpuq` (queue runner). Inkling stays installed, not started at boot.
 - Switched live at a job boundary (holding the GPU lock so no job was killed); survives reboot (boot default).
@@ -184,13 +187,59 @@ numeric changes. Not comparable to #2139's table (different pack) or to the wiki
   OmniRoute echoes the requested name back for the alias, so alias callers see `inkling-2-mini` in its response (the combos use the
   true id).
 
-## 11. AS-06: combined evaluation (not started)
+## 11. AS-06: combined evaluation (complete, 2026-12-10)
 
-Proposed arms on the matched corpus with real telemetry, each run independently, repeats for any winner:
-A c072w; B as-hk FP8 + narrow verifier; D as03e; E as04 switches (at reserve 700 and 128); F combined = B + D + E + #2123.
-(The launch-ahead arm C is dropped: AS-02 rejected.) Keep gate v1/v2 FAIL and the tool-permission enforcement; report committed-output
-equality where exact; add the paired BF16-reference check (§9) for D and F. Owner decisions pending: the AS-02 review-loop outcome
-(another documentation pass or end it), and whether reserve 128 is acceptable for production.
+All jobs from 20261210-001921 (corpus) and 20261210-002018 (`a06-eqstate`, `a06-cap`, `a06-qual`), every verdict `pass`. Engines and
+hashes in §2 plus arm F `/nix/store/7yi0zzqvnbqyqcbnhn8z6hsjzn885gpq-basalt-qwen4-as06-f-0.7.2`, sha256
+`dcf154e893d83193d1327252237d97392bad4ccd2055e0b9dd3a441086f3c619` (as-hk + as04 + as03e + #2123; #2118 excluded as inert). The corpus
+harness's production reserve is 1,024 MiB; E and Fmax override it. All arms DFlash2 depth 8 on the 185-task corpus, three repeats each,
+run back to back the same night (tonight's control sits ~1% under OVERCLOCK's 1,563–1,569, so every arm is compared with tonight's A).
+
+| arm | configuration | validated | tasks per GPU-hour r1 / r2 / r3 | committed tok/s | vs A (mean) |
+|---|---|---:|---|---:|---:|
+| A | c072w (deployed) | 147 | 1,549 / 1,549 / 1,547 | 211 | — |
+| B | HAWKEYE FP8 + narrow verifier | 145 | 1,529 / 1,545 / 1,545 | 200–202 | −0.6% |
+| D | AS-03 PAD+HALF | 147 | 1,550 / 1,547 / 1,532 | 209–211 | −0.4% (r1/r2 equal A, r3 low) |
+| E700 | AS-04 switches, reserve 700 | 147 | 1,534 / 1,541 / 1,539 | 209–210 | −0.7% |
+| E128 | AS-04 switches, reserve 128 | 147 | 1,544 / 1,538 / 1,535 | 209–211 | −0.6% |
+| F balanced | B's engine stack + D + E + #2123, FP32 indexer, reserve 1,024 | 147 | 1,538 / 1,543 / 1,540 | 210 | −0.5% |
+| F max | same, FP8 indexer, reserve 128 | 145 | 1,536 / 1,538 / 1,539 | 201 | −0.7% |
+
+Committed outputs: every FP32 arm (D, E700, E128, F balanced) generates the same greedy hashes as A in all 10 spec_probe2 cells
+(spec0 and dflash8, 5 kinds) and the same 147 validated task ids; the FP8 arms (B, F max) match on 2 of 5 kinds per mode and validate 145.
+spec_probe2 throughput (mean of kinds, tok/s, c1 / c6): A spec0 257.6 / 522.3, dflash8 509.5 / 834.6; F balanced 267.8 / 534.4,
+513.4 / 828.5; F max 269.2 / 532.7, 517.5 / 813.5; D 262.9 / 523.3, 511.2 / 835.0 — single-session and native gains of 1–4%, no
+gain at six DFlash2 sessions.
+
+Numerical fidelity (BF16 reference, suite estimator, assistant rows, 5,120 context): A, a repeat of A, D, E128, F balanced and F max all
+give KLD 0.084618 ± 0.004313, top-1 92.98%, PPL ratio 1.06195, and their per-row files are byte-identical to A's. At this context the
+reference cannot see the FP8 indexer (as in §9) and confirms that D, E and F leave the scored numerics unchanged.
+
+Capacity (six sessions x 262,136 tokens, attempts repeated until all six are exact):
+
+| configuration | exact attempt | decoding at once | min expert slots | pool waits | peak MiB |
+|---|---|---:|---:|---:|---:|
+| A, DFlash2 d8, reserve 1,024 | a2 | 6 | 8,625 (a1: 8,714) | 0 | 31,047 |
+| F balanced, d8, reserve 1,024 | a1 | 6 | 8,937 | 0 | 31,173 |
+| F max, d8, reserve 128 | a2 | 6 | **10,240** | 0 | 31,836 |
+| F max, d4, reserve 128 | a1 | 6 | **10,240** | 0 | 31,754 |
+| F max, native, reserve 128 | a2 | 6 | **10,240** | 0 | 31,110 |
+
+State (DFlash2): isolation, cancellation and retrieval pass for A, F balanced and F max; parked reuse hits 14,796–14,797 cached tokens
+on all three, and warm ≠ cold on all three including A (the known property, §3).
+
+FP8 corpus cases (requested before any FP8 default): the "two lost" tasks are a net of 10 lost and 8 gained against FP32; hk FP8 and
+INTEGRATED FP8 have identical per-task outcomes. Every loss is a long-context value-recall error (needle-32-001 passkey VQ69089 →
+TQ68196; toolcall-128-017 DELETE → PUT; toolcall-32-098 prod → dev; toolcall-32-030 raven-9933 → raven-3201; toolcall-32-056 and -073
+missed the note and answered in text), and FP32 makes the same kind of error on the 8 tasks FP8 gets right. 10 versus 8 discordant
+tasks is not a significant difference, but the pattern is the one an indexer cut that drops a needle block produces. The root cause
+(rounding, cutoff, accumulation, layout, lifecycle or prompt path) is assigned to LEVIATHAN LV-05.
+
+**Decision.** No candidate justifies replacing c072w on the corpus: every arm is within −0.4% to −0.7% of A, with D's best repeats equal
+to A. Production stays `c072w-d8`. F balanced is output-identical to A and gains capacity headroom (8,937 vs ~8,670 expert slots at six
+262K DFlash2 sessions) at a ~0.5% corpus cost; F max is the only configuration that keeps all 10,240 experts at six 262K sessions, and
+is selectable as the experimental `af-maxcap` profile only. FP8 is not recommended as a production default (above). The F engine stack is
+the baseline for LEVIATHAN. Gate v1 and v2 remain FAIL.
 
 ## 12. Known gaps and caveats
 
@@ -200,3 +249,8 @@ equality where exact; add the paired BF16-reference check (§9) for D and F. Own
 - AS-02: device-side stop state never exercised; no partial-graph-split comparison; stage 2 has no measurement.
 - Tiered-KV traces: one corpus kind (source code); idealized per-layer LRU; K/V body bytes only.
 - Capacity runs depend on retrying attempts because the serve layer's own stop tokens can end a session early.
+
+## 13. Campaign status
+
+AFTERSHOCK is closed. Deployed: `c072w-d8`, unchanged. Carried forward to LEVIATHAN as its baseline: the arm F stack (HAWKEYE port,
+narrow verifier switch, AS-04 switches, AS-03 PAD+HALF, #2123). Preserved verdicts: gate v1 FAIL, gate v2 FAIL.
