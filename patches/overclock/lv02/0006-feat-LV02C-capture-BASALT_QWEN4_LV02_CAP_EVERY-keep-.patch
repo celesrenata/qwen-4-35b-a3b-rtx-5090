@@ -1,0 +1,148 @@
+From 607bfd12cf37dfe2d143cb7152742f8f8329c728 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 07:01:17 -0800
+Subject: [PATCH] feat: LV02C capture BASALT_QWEN4_LV02_CAP_EVERY (keep every
+ n-th window, spreads a capture over a long run). Run: host g++ lv02_cap_test
+ on/off ok
+
+---
+ include/basalt/core/lv02_cap.hpp               | 13 ++++++++++---
+ .../basalt/models/qwen4exp/decode/verify.hpp   |  2 +-
+ .../qwen4exp/decode/verify/execution.cpp       |  2 +-
+ tests/core/lv02_cap_test.cpp                   | 18 ++++++++++--------
+ 4 files changed, 22 insertions(+), 13 deletions(-)
+
+diff --git a/include/basalt/core/lv02_cap.hpp b/include/basalt/core/lv02_cap.hpp
+index 91f40052..2049cb72 100644
+--- a/include/basalt/core/lv02_cap.hpp
++++ b/include/basalt/core/lv02_cap.hpp
+@@ -1,6 +1,7 @@
+ // include/basalt/core/lv02_cap.hpp - opt-in local capture of verification-window FFN inputs and routed ids (LEVIATHAN LV-02C).
+ // Env BASALT_QWEN4_LV02_CAP=<dir> (unset: nothing is allocated, no kernel is captured), BASALT_QWEN4_LV02_CAP_LAYERS=<l,l,...>
+-// (default 2,10,20,30,38), BASALT_QWEN4_LV02_CAP_MAX=<windows per layer> (default 64).  A kernel after the router copies the
++// (default 2,10,20,30,38), BASALT_QWEN4_LV02_CAP_MAX=<windows per layer> (default 64),
++// BASALT_QWEN4_LV02_CAP_EVERY=<n> (keep every n-th window of a layer, default 1; spreads a capture over a long run).  A kernel after the router copies the
+ // layer's FFN input rows and routed ids into mapped host memory; after the window's sync the host appends one record to
+ // <dir>/cap-L<layer>.bin: u32 magic 0x4332564C, i32 layer, n_tok, k, n_embd, ids[n_tok * k] (i32), x[n_tok * n_embd] (f32).
+ // The files stay on the host that wrote them and are meant for synthetic or corpus prompts only (the expert-kernel bench
+@@ -36,6 +37,10 @@ inline int max_windows() {
+     static const int m = [] { const char* v = std::getenv("BASALT_QWEN4_LV02_CAP_MAX"); const int n = v ? std::atoi(v) : 64; return n > 0 ? n : 64; }();
+     return m;
+ }
++inline int every() {
++    static const int m = [] { const char* v = std::getenv("BASALT_QWEN4_LV02_CAP_EVERY"); const int n = v ? std::atoi(v) : 1; return n > 0 ? n : 1; }();
++    return m;
++}
+ /// Index of `layer` in layers(), or -1.
+ inline int slot_of(int64_t layer) {
+     const std::vector<int>& l = layers();
+@@ -50,15 +55,17 @@ inline void clear(uint8_t* buf, size_t slot) {
+     for (size_t i = 0; i < layers().size(); ++i) std::memset(buf + i * slot, 0, 16);
+ }
+ /// After the window's sync: append every slot that holds a window to its file (at most max_windows() per layer).
+-inline void post(const uint8_t* buf, size_t slot, int max_tok, int k, int n_embd, std::vector<int>& written) {
++inline void post(const uint8_t* buf, size_t slot, int max_tok, int k, int n_embd, std::vector<int>& written, std::vector<int>& seen) {
+     if (buf == nullptr || dir() == nullptr) return;
+     const std::vector<int>& l = layers();
+     written.resize(l.size(), 0);
++    seen.resize(l.size(), 0);
+     for (size_t i = 0; i < l.size(); ++i) {
+         const uint8_t* s = buf + i * slot;
+         int32_t n = 0;
+         std::memcpy(&n, s, 4);
+-        if (n < 1 || n > max_tok || written[i] >= max_windows()) continue;
++        if (n < 1 || n > max_tok) continue;
++        if (seen[i]++ % every() != 0 || written[i] >= max_windows()) continue;
+         char path[1024];
+         std::snprintf(path, sizeof path, "%s/cap-L%02d.bin", dir(), l[i]);
+         FILE* f = std::fopen(path, "ab");
+diff --git a/include/basalt/models/qwen4exp/decode/verify.hpp b/include/basalt/models/qwen4exp/decode/verify.hpp
+index 6ba74e15..05ecf106 100644
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -660,7 +660,7 @@ private:
+     /// BASALT_QWEN4_LV02_CAP: per captured layer a mapped slot of core/lv02_cap.hpp (null: off, no kernel is captured)
+     uint8_t* h_cap_ = nullptr; uint8_t* m_cap_ = nullptr;
+     size_t cap_slot_ = 0;
+-    std::vector<int> cap_written_;
++    std::vector<int> cap_written_, cap_seen_;
+     bool device_plan_ = false;   // resident-only layers planned on the device
+     uint32_t* skip_ = nullptr;   // per group, the ring whose plan the device built (0: the host's)
+     unsigned long long* slot_off_d_ = nullptr;   // the slot offsets on the device
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index c09b0804..a7f18430 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -117,7 +117,7 @@ void Verifier::lv02_clear() {
+ void Verifier::lv02_post(int rows) {
+     if (h_cap_ != nullptr && g_ != nullptr && ss_ != nullptr) {
+         std::atomic_thread_fence(std::memory_order_seq_cst);
+-        basalt::core::lv02cap::post(h_cap_, cap_slot_, (int) max_t_, (int) ss_->k, (int) g_->n_embd, cap_written_);
++        basalt::core::lv02cap::post(h_cap_, cap_slot_, (int) max_t_, (int) ss_->k, (int) g_->n_embd, cap_written_, cap_seen_);
+     }
+     if (h_lv02_ == nullptr || g_ == nullptr || ss_ == nullptr) return;
+     std::atomic_thread_fence(std::memory_order_seq_cst);
+diff --git a/tests/core/lv02_cap_test.cpp b/tests/core/lv02_cap_test.cpp
+index 0d49e1eb..74309214 100644
+--- a/tests/core/lv02_cap_test.cpp
++++ b/tests/core/lv02_cap_test.cpp
+@@ -1,6 +1,6 @@
+ // tests/core/lv02_cap_test.cpp - the LV02 capture records (core/lv02_cap.hpp): off (no env) writes nothing; on, a posted slot
+ // becomes one record in cap-L<layer>.bin with the header, ids and rows the expert-kernel bench reads, a slot without a window
+-// (token count 0) writes nothing, and at most BASALT_QWEN4_LV02_CAP_MAX records a layer are kept.
++// (token count 0) writes nothing, every BASALT_QWEN4_LV02_CAP_EVERY-th window is kept, and at most BASALT_QWEN4_LV02_CAP_MAX records a layer.
+ //     lv02_cap_test [off]
+ #include "basalt/core/lv02_cap.hpp"
+ #include <cstdio>
+@@ -22,17 +22,18 @@ int main(int argc, char** argv) {
+         setenv("BASALT_QWEN4_LV02_CAP", d, 1);
+         setenv("BASALT_QWEN4_LV02_CAP_LAYERS", "3,7", 1);
+         setenv("BASALT_QWEN4_LV02_CAP_MAX", "2", 1);
++        setenv("BASALT_QWEN4_LV02_CAP_EVERY", "2", 1);
+     }
+     const int max_tok = 6, k = 8, n_embd = 16;
+     CHECK(cap::enabled() == !off);
+     const size_t slot = cap::slot_bytes(max_tok, k, n_embd);
+     CHECK(slot % 4 == 0 && slot == 16 + cap::ids_bytes(max_tok, k) + (size_t) max_tok * n_embd * 4);
+     std::vector<uint8_t> buf(slot * 2, 0xAB);
+-    std::vector<int> written;
++    std::vector<int> written, seen;
+     cap::clear(buf.data(), slot);
+     if (off) {
+         CHECK(cap::layers().size() == 5);   // the default list
+-        cap::post(buf.data(), slot, max_tok, k, n_embd, written);
++        cap::post(buf.data(), slot, max_tok, k, n_embd, written, seen);
+         CHECK(written.empty());
+         std::printf("lv02_cap_test off: %s\n", g_fail ? "FAIL" : "ok");
+         rmdir(d);
+@@ -47,11 +48,12 @@ int main(int argc, char** argv) {
+     float* x = reinterpret_cast<float*>(s0 + 16 + cap::ids_bytes(max_tok, k));
+     for (int i = 0; i < n * k; ++i) ids[i] = 100 + i;
+     for (int i = 0; i < n * n_embd; ++i) x[i] = 0.5f * (float) i;
+-    for (int round = 0; round < 3; ++round) {   // the third round is past the cap of 2
+-        cap::post(buf.data(), slot, max_tok, k, n_embd, written);
++    for (int round = 0; round < 5; ++round) {   // every second window is kept (rounds 0, 2), round 4 is past the cap of 2
++        cap::post(buf.data(), slot, max_tok, k, n_embd, written, seen);
+         std::memcpy(s0, &n, 4);
+     }
+     CHECK(written.size() == 2 && written[0] == 2 && written[1] == 0);
++    CHECK(seen[0] == 5 && seen[1] == 0);
+     const std::string f3 = std::string(d) + "/cap-L03.bin", f7 = std::string(d) + "/cap-L07.bin";
+     struct stat st;
+     CHECK(stat(f7.c_str(), &st) != 0);
+@@ -72,9 +74,9 @@ int main(int argc, char** argv) {
+     // a window larger than the slot is ignored
+     const int big = max_tok + 1;
+     std::memcpy(s0, &big, 4);
+-    std::vector<int> w2;
+-    cap::post(buf.data(), slot, max_tok, k, n_embd, w2);
+-    CHECK(w2.size() == 2 && w2[0] == 0);
++    std::vector<int> w2, s2;
++    cap::post(buf.data(), slot, max_tok, k, n_embd, w2, s2);
++    CHECK(w2.size() == 2 && w2[0] == 0 && s2[0] == 0);
+     std::remove(f3.c_str());
+     rmdir(d);
+     std::printf("lv02_cap_test: %s\n", g_fail ? "FAIL" : "ok");
+-- 
+2.56.1
+
