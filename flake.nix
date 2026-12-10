@@ -308,6 +308,8 @@ engineUp07R0dCpuTests = mk {
           cp "$f" $out/bin/
         '';
       });
+      # AFTERSHOCK upstream delta: as-hk + #2123 (5caa025c: a checkpoint restore settles the last commit) + #2118 (27988641: gqa_warmup before the drafter's capture)
+      engineAsUp1 = ocEngine "basalt-qwen4-as-up1" ocU072Src (ocDirs (asHk ++ [ ./patches/overclock/asup ]));
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -402,6 +404,7 @@ engineUp07R0dCpuTests = mk {
         basalt-oc-cwhn = engineOcCwhn;
         basalt-as-hk = engineAsHk;
         basalt-as-hk-tests = engineAsHkTests;
+        basalt-as-up1 = engineAsUp1;
         basalt-as03-bench = engineAs03Bench;
         basalt-as04 = engineAs04;
         basalt-as04-tests = engineAs04Tests;

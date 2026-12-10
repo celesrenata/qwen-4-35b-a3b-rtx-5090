@@ -1,0 +1,25 @@
+From c20be14369a68df76b5aac632816d1e369e41e8a Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 21:45:59 -0800
+Subject: [PATCH 2/2] qwen4exp dflash2: gqa_warmup() before the drafter's graph
+ capture (upstream #2118 27988641, adapted to 0.7.2)
+
+---
+ src/models/qwen4exp/decode/dflash2.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/models/qwen4exp/decode/dflash2.cpp b/src/models/qwen4exp/decode/dflash2.cpp
+index 1667ad1a..336566ea 100644
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -513,6 +513,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
+     std::vector<int32_t> tk((size_t) RB, c_.mask_id);
+     cudaMemcpy(tok_, tk.data(), (size_t) RB * 4, cudaMemcpyHostToDevice);
+     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: load failed on the device"; return false; }
++    kernels::gqa_warmup();   // opt HD=256 NTL=2 into extended dynamic SMEM before draft graph capture (upstream #2118, 27988641)
+     return true;
+ }
+ 
+-- 
+2.56.1
+
