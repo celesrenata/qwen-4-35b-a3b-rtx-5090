@@ -1,0 +1,54 @@
+From e15c8c69ff6078e86da06afd9976322f5ec3ce8d Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 18:55:31 -0800
+Subject: [PATCH 4/4] qwen4exp verify: launch-ahead logs each refusal reason
+ once (FOXFIRE AS-02)
+
+---
+ src/models/qwen4exp/decode/verify/la.cpp | 28 ++++++++++++++++--------
+ 1 file changed, 19 insertions(+), 9 deletions(-)
+
+diff --git a/src/models/qwen4exp/decode/verify/la.cpp b/src/models/qwen4exp/decode/verify/la.cpp
+index 7dd0bf63..72035485 100644
+--- a/src/models/qwen4exp/decode/verify/la.cpp
++++ b/src/models/qwen4exp/decode/verify/la.cpp
+@@ -144,17 +144,27 @@ bool Verifier::la_prepare(std::string& err) {
+     return la_capture(0, err) && (la_off_ || la_capture(1, err));
+ }
+ bool Verifier::la_can(int T, int64_t pos_next) const {
+-    if (!la_on_ || la_off_ || la_block_ || T != 1 || g_ == nullptr || ss_ == nullptr) return false;
+-    if (la_exec_[0] == nullptr || la_exec_[1] == nullptr) return false;
+-    if (lb_ != 0 || le_ != g_->n_layers || next_ != nullptr || !ar_on() || tail_on() || gs_split_ || prof_on_ || lazy_on() ||
+-        hs_two_ || hs_rows_ > 0 || last_batch_)
++    // each refusal reason is logged once (a refusal is the control path; the reason says which feature gate it is)
++    static unsigned why_seen = 0;
++    auto no = [&](unsigned bit, const char* why) {
++        if (!(why_seen & (1u << bit))) { why_seen |= 1u << bit; basalt::log::info("basalt verify", "launch-ahead: refused (%s)", why); }
+         return false;
+-    if (ss_->ple.ready() && ple_stage()) return false;   // the PLE rows are gathered on the host from the token
++    };
++    if (!la_on_ || la_off_ || la_block_ || g_ == nullptr || ss_ == nullptr) return false;
++    if (T != 1) return no(0, "window is not one row");
++    if (la_exec_[0] == nullptr || la_exec_[1] == nullptr) return no(1, "no gated graph");
++    if (lb_ != 0 || le_ != g_->n_layers) return no(2, "layer split");
++    if (next_ != nullptr) return no(3, "next_ set");
++    if (!ar_on()) return no(4, "not the zero-doorbell graph");
++    if (tail_on() || gs_split_ || prof_on_ || lazy_on() || hs_two_ || hs_rows_ > 0 || last_batch_) return no(5, "tail/gs_split/prof/lazy/two-stage head/head split/batch");
++    if (ss_->ple.ready() && ple_stage()) return no(6, "PLE host gather");
+     // greedy only: a sampled, biased or penalized request draws on the host after the window
+-    if ((!sampling_.greedy && sampling_.temperature > 0.0f) || sampling_.logit_bias != nullptr || hist_d_ != nullptr) return false;
+-    if (commit_deferred_ != 0 || early_ || taps_hook_ || post_launch_ || df_taps_event() != nullptr) return false;
+-    if (!commit_in_window()) return false;
+-    return pos_next + 1 <= (int64_t) ss_->qsa_states[ss_->qsa_primary()].max_cells;
++    if ((!sampling_.greedy && sampling_.temperature > 0.0f) || sampling_.logit_bias != nullptr || hist_d_ != nullptr) return no(7, "sampling, bias or penalties");
++    if (commit_deferred_ != 0) return no(8, "deferred commit");
++    if (early_ || taps_hook_ || post_launch_ || df_taps_event() != nullptr) return no(9, "early commit or hooks");
++    if (!commit_in_window()) return no(10, "commit is not in-window");
++    if (pos_next + 1 > (int64_t) ss_->qsa_states[ss_->qsa_primary()].max_cells) return no(11, "position does not fit");
++    return true;
+ }
+ // the successor of the window at pos_next - 1 (stream order: behind it), its tables staged now in buffer set `s`
+ bool Verifier::la_enqueue(int s, int64_t pos_next, std::string& err) {
+-- 
+2.56.1
+
