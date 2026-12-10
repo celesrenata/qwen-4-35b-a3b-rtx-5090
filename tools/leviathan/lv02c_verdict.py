@@ -14,7 +14,7 @@ The mix (windows by engine rows) comes from a stats JSONL (--mix, field erows) w
 import argparse, json, math, pathlib, sys
 MIN_GAIN = 0.05
 NARROW_MAX = 2
-CONTROL = "control_tile"   # the deployed call at this geometry; control_dp4a is a reference line, never a candidate
+CONTROL = "control_tile"   # the deployed call at this geometry; control_dp4a is a reference line, never a candidate; roofline_read is the memory floor (the unique blobs read, nothing else)
 def load(paths):
     rows = []
     for p in paths:
@@ -68,7 +68,7 @@ def validate(geoms, kernels):
         why.append("no bench lines")
     return why
 def decide(geoms, mix, kernels):
-    cands = [k for k in kernels if not k.startswith("control_")]
+    cands = [k for k in kernels if not k.startswith(("control_", "roofline_"))]
     out = {"per_geometry": {}, "kernels": {}}
     tot_ctl = tot_best = tot_best_noprep = 0.0
     for R, ks in geoms.items():
