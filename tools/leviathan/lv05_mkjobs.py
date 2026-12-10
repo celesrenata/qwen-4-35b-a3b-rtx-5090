@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LV-05: write the gpuq job scripts (tools/leviathan/jobs/job_<tag>.sh).  The tools run from /var/lib/foxfire/leviathan/lv05/tools on esnixi
 (copy tools/leviathan/lv05_*.py there first, as root@esnixi).
-  ctx   --tag T --ctxs CTX:SEEDS[,CTX:SEEDS...] [--decoys 4] [--reasoning ""]    the FP32 vs FP8 long-context probe on the AS-06 arm F engine
+  ctx   --tag T --ctxs CTX:SEEDS[,CTX:SEEDS...] [--decoys 4] [--reasoning ""] [--max-tokens 96]    the FP32 vs FP8 long-context probe on the AS-06 arm F engine
   trace --tag T --dbg STORE --dbgsha HEX --rnd STORE --rndsha HEX                the four named tasks traced under FP32/FP8 plus the rounding-only
                                                                                  engine on all lost/gained tasks
   qref  --tag T --engine STORE --sha HEX                                         basalt-bench quality suite against the BF16 reference at 34000 context
@@ -22,7 +22,7 @@ PY312=/nix/store/4dr4iyc0j48m4f899afvjrdg39fld7sp-python3-3.12.16-env/bin/python
 """
 
 ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="c", required=True)
-c = sub.add_parser("ctx"); c.add_argument("--tag", required=True); c.add_argument("--ctxs", required=True); c.add_argument("--decoys", default="4"); c.add_argument("--reasoning", default="")
+c = sub.add_parser("ctx"); c.add_argument("--tag", required=True); c.add_argument("--ctxs", required=True); c.add_argument("--decoys", default="4"); c.add_argument("--reasoning", default=""); c.add_argument("--max-tokens", default="96")
 t = sub.add_parser("trace"); t.add_argument("--tag", required=True)
 for k in ("dbg", "dbgsha", "rnd", "rndsha"):
     t.add_argument("--" + k, required=True)
@@ -35,7 +35,7 @@ if a.c == "ctx":
     for item in a.ctxs.split(","):
         ctx, seeds = item.split(":")
         runs += (f'$SERVE_PY/bin/python3 $L/tools/lv05_ctxprobe.py run --engine $E --serve-py $SERVE_PY --pack $KVP --out $B/{ctx} --ctx {ctx} --seeds {seeds} '
-                 f'--decoys {a.decoys} --arm fp32= --arm fp8=--indexer-fp8' + (f' --reasoning {a.reasoning}' if a.reasoning else '') + ' > $B/' + ctx + '.log 2>&1 || true\n')
+                 f'--decoys {a.decoys} --arm fp32= --arm fp8=--indexer-fp8' + (f' --reasoning {a.reasoning}' if a.reasoning else '') + f' --max-tokens {a.max_tokens}' + ' > $B/' + ctx + '.log 2>&1 || true\n')
     body = HEAD + f"""# LV-05 FP32 vs FP8 indexer long-context probe (near-duplicate decoys, lv05_ctxprobe.py) on the AS-06 arm F engine, FP8 at the original selection
 # budget (no BASALT_QSA_FP8_BUDGET_MULT).  Contexts {a.ctxs} (ctx:prompts, three graded slots a prompt), decoys {a.decoys}.  One server a (context, arm), same prompts.
 # Verdict: pass when the grader's selftest passes and the analysis finds both arms' own banner lines (indexer-fp8 present only on the FP8 arm) and every
