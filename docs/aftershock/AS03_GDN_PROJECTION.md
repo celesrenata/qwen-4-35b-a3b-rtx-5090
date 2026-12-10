@@ -171,4 +171,63 @@ The pair-only mode barely moves for c1/c2 (within +-3%), the gain shows up in th
 The bank conflicts are removed (99.6%) and the shared wavefronts drop to the 1/4 to 1/5, but the extra barrier and instructions cost. Caveat: under ncu (single cold kernel, caches flushed, one launch at a time) c2 is 2 to 5% slower than the baseline, while in the graph bench (back-to-back layers) it is faster. The two measurements disagree on the sign; the graph bench matches how the engine runs k_mid, so the decision rule uses it, but an engine-level measurement is required before this is believed.
 ### 7.5 Decision (FEAT-002)
 Rule: adopt the best bit-identical candidate if it improves chain time by >= 2% beyond the baseline spread. c2 does at T=1, 3 and 8. **Decision: adopt-candidate-c2 (MID_I8_CAND=3)** for engine integration and measurement (FEAT-003). The projected gain is about 1.2 us/layer at T=1 (x30 GDN layers = about 36 us/token) to 3 us/layer at T=3, far below the 200 us estimate. It is a bench result, not an engine result.
-Upstream #2138/#2141 (wide-window weight reuse) were not studied for candidate selection in this step.
+Upstream #2138/#2141 are studied in section 8.
+
+## 8. Upstream #2138 and #2141 (owner delta 2026-12-09): which techniques apply to the int8-row k_mid
+Sources read: jesdga95/basalt #2138 (merged, head `ae8c25fdd7ba4f1d661f34cce8871b1c40269a7c`), the files `dense_sk_q8.cu` (new, 395 lines) and the 11-line `dense_tc.cu` hook; #2141 (open, head `803060cb5ca3f74790cf11cdfa18f42857d00a84`), `hc_fused.cu` (+378 lines). Local refs `pr/2138`, `pr/2141` in `/Users/celes/work/basalt-up`. No model representation was changed and neither kernel was activated.
+
+**What they do.** #2138 adds `dense_sk_q8`, a wide-window path (more than 8 tokens, `ncols > kMaxCols`) for Q8_0 (type 8) `dense_tc` and `dense_tc_pair`. Each CTA owns a BM x BN tile of weight rows by tokens. A cp.async pipeline of at least 2 stages copies one 256-value super-block per row (8 Q8_0 blocks = 272 B, 16 B aligned, 17 units of 16 B, odd) and per token into shared memory, and `mma.sync.m16n8k32.s8.s8.s32` consumes it, so one weight tile load serves every token of the window. The super-block visit order and per-block float accumulation are chosen to reproduce `dense_tc`'s layout tree term for term, so every column is bitwise equal to the T=1 result. #2141 does the same for the HC8 weights in `hc_fused_read`: w_down weights and fp16 scales are held in registers and loaded before `pdl_wait` (constant weights ahead of the producer), tokens are swept in sub-tiles of 8 staged in shared memory, and the up projection is fused with the mix epilogue; the arithmetic order matches the existing tile kernels bit for bit.
+
+| technique | where | applies to int8-row `k_mid` at T=1..8? | applies at wide windows (9 rows, DFlash2 depth 8)? |
+|---|---|---|---|
+| Odd stride in 16 B units for the smem weight rows (272 B = 17 units) | #2138 | **Yes, and already done**: candidate PAD (2064 B rows = 129 units) removes the 8-way bank conflict (1.38 M conflict wavefronts to 6 k). Independent confirmation of H7. | Same. |
+| Weight tile reused by all tokens of the window through MMA N | #2138, #2141 | Already true: `k_mid` loads each weight tile once for T<=8 (`kMaxCols` = 8 columns per mma). Nothing to gain. | A 9th row cannot share the 8-column `gred` exchange of `k_mid` (sized by `kMaxCols`), so 9-row windows leave `k_mid`. The int8-row type already has its own wide path in `dense_tc.cu` (`wide_ok`, `launch_wide_one/pair`, restricted to `kNativeI8Row`). #2138's wide kernel is for Q8_0 only and does not replace it. |
+| Multi-stage cp.async pipeline (ST >= 2) | #2138 | Not applicable: `k_mid` already runs a 2-slot TMA bulk ring (`bulk_w2s` with mbarriers) of 32 KB tiles. cp.async would add per-thread issue cost; the SM120 block limit of about 99 KB leaves no room for a third 32 KB slot (a deeper ring needs 16 KB half tiles, which is what HALF does). | The wide int8-row path is a separate kernel; a cp.async stage count study there is outside this step (no measured bottleneck). |
+| Weights in registers / issued before `pdl_wait` | #2141 | Already done: `k_mid` issues the first `ns` tile fills before `pdl_wait` (`mid_chain.cu`, the fill loop ahead of `pdl_wait()`), so the first weight bytes are in flight while the producer finishes. | Not applicable to the shared-memory ring design. |
+| Tiling the token dimension in sub-tiles of 8 | #2141 | Not applicable (T<=8 is one sub-tile). | Already how the wide int8-row path handles N>8. |
+| Reproducing the layout tree for bitwise equality | #2138, #2141 | Same rule used here: per-warp chunk order and the 8-warp `gred` tree are unchanged by PAD/HALF, confirmed by byte-identical dumps. | n/a |
+
+**Conclusion.** The one technique that transfers to int8-row `k_mid` (padding smem rows to an odd number of 16 B units) was found independently from the ncu data and is in candidate c2. The others are either already present in `k_mid` (single weight read for all tokens, TMA ring, weights ahead of `pdl_wait`) or belong to wide windows, which `k_mid` does not serve. No new candidate was built from #2138/#2141 because none was both applicable and not already done. Representation changes to reach the Q8_0/HC8 kernels were out of scope and not made.
+
+## 9. Engine integration and evaluation (FEAT-003)
+**Engine.** Patch dir `patches/overclock/as03e` (the `as03k` kernel patch with `MID_I8_CAND` default 3 = PAD|HALF; applies cleanly with `git apply` on v0.7.2 `c696074a` + `c072`, `c072d`, `c072w`, no HAWKEYE). Flake attrs `basalt-as03-eng` (c072w dirs + as03e) and `basalt-as03-eng-tests` (ctest build, succeeded on gremlin-3). Worktree commit `ab0ca4d` on branch `as03`.
+| | store path | sha256 bin/basalt |
+|---|---|---|
+| control c072w | `/nix/store/gwhkwybh9kp07q4585b5fz79j5vg5lkg-basalt-qwen4-oc-c072w-0.7.2` | `9450ff8aceb5086230654e7d0724700e9d8cabdb9072bc9ac616744f052cd7e5` |
+| as03e engine | `/nix/store/fg0jwpvbc6bccfgvd0zpmlla176s4sws-basalt-qwen4-as03-eng-0.7.2` | `e2e03f19f2bcea38f5964f0b6eb6d347983122c64f07bb4918d1a0b408d6c73e` |
+| as03e tests build | `/nix/store/0j2qggnchy37f4xqmg4aw60y2qarz7gh-basalt-qwen4-as03-eng-tests-0.7.2` | not imported |
+
+**gpuq jobs (all verdicts read).**
+| job | state | verdict |
+|---|---|---|
+| 20261209-230609-as03-eq | succeeded | pass: for spec0 and dflash8, 5 kinds each, 2 repeats, the greedy output hash and completion token count of the as03e engine equal c072w's in every cell (e.g. text `b1c2c209a127` 256 tok, tool `935f5ab74272` 209 tok), and c072w is reproducible across repeats. All 10 throughput cells per mode ran without error. |
+| 20261209-230609-as03-perf | unsuccessful | harness defect: `kernels.csv` has two nsys preamble lines before the header, so the k_mid parse failed (`'Name'`); throughput and graph checks in it passed. Fixed the parser, resubmitted. |
+| 20261209-234150-as03-perf2 | succeeded | pass (40 checks, 0 FAIL): all runs loaded with `--max-context 149504 --vram-reserve-mib 1024 --health-loading 503`, all cells present, every capture has tokens, graphs and k_mid instances. |
+Data: `docs/aftershock/as03_data/eng/` (`perf.json`, verdicts, binary hashes; `eq/`).
+
+**Greedy equivalence:** identical to c072w (above). The kernel was already byte-identical on raw outputs in `as03-cand2`.
+
+**Graph level (nsys `--cuda-graph-trace=graph`, 2 repeats each, 1024 tokens a capture), per token:**
+| mode | graph time/token c072w | as03e | change | graph p50 c072w | as03e |
+|---|---|---|---|---|---|
+| native spec0 (1.52 graphs/token) | 4351.5, 4349.2 us | 4304.4, 4304.8 us | **-46.8 us (-1.08%)** | 2862.8 / 2861.3 | 2831.9 / 2832.1 |
+| dflash8 (0.65 graphs/token) | 1883.4, 1883.0 us | 1867.2, 1862.7 us | **-18.5 us (-0.98%)** | 2897.6 / 2896.9 | 2872.7 / 2865.7 |
+Graph p50 falls by about 30 us per graph at T=1 (about 1 us per GDN layer, matching the bench's 1.2 us/layer).
+
+**Node-level k_mid time (nsys `--cuda-graph-trace=node`, per token, 30 k_mid launches/token at spec0):** c072w 900.7/905.0 us, as03e 944.9/960.5 us (avg per launch 30.1 vs 31.8 us); dflash8 233.9/236.1 vs 242.2/242.5. So with per-node tracing the kernel looks about 5% slower, as it did under ncu, while the whole graph is 1% faster. Per-node timing serializes and cold-starts each kernel, as the directive warned, so graph time and throughput are the decision measures. The kernel-alone slowdown is real in isolation (extra barrier and instructions, section 7.4); the engine gain comes from the shorter pair-phase tail overlapping the next phase, a reading consistent with the data, not proven by it.
+
+**Unprofiled throughput (spec_probe2, deployed c072w flags, 3 interleaved runs each, median tok/s, 8 requests per cell):**
+| mode, kind, conc | c072w | as03e | change |
+|---|---|---|---|
+| spec0 text c1 | 259.0 | 262.7 | +1.43% |
+| spec0 code c1 | 263.5 | 267.2 | +1.40% |
+| spec0 text c6 | 518.5 | 521.2 | +0.52% |
+| spec0 code c6 | 527.3 | 529.2 | +0.36% |
+| dflash8 text c1 | 369.5 | 377.0 | +2.03% |
+| dflash8 code c1 | 502.3 | 504.8 | +0.50% |
+| dflash8 text c6 | 672.4 | 671.4 | -0.15% |
+| dflash8 code c6 | 844.0 | 845.1 | +0.13% |
+Run-to-run spread within an engine is 1 to 6% for dflash8 c6 (code c6 c072w runs 791 to 856), so only the c1 and spec0 rows are above noise, and they are small.
+
+## 10. Recommendation for AS-06
+**Adopt `as03e` (MID_I8_CAND=3) as a low-risk, small, exact gain.** Measured: identical greedy output vs c072w in all 20 mode/kind cells; graph time per token -47 us native (-1.1%) and -18 us under DFlash2 depth 8 (-1.0%); single-session throughput +0.4 to +2.0%; no measurable change at 6 sessions (within noise). The ~200 us estimate was not reached; the realised saving is about 47 us per native token and about 19 us per DFlash2 token. No extra flag: it is a compile-time default for int8-row pair loops only, with no change to weight representations or FP32 recurrent state. Caveats: the evidence is two nsys repeats and three throughput runs on one corpus; the c6 numbers cannot confirm or exclude a gain below about 1%. Combined evaluation in AS-06 should re-measure it with the matched agent corpus. The remaining pair-phase headroom (DRAM at 1.2 TB/s of 1.76 TB/s peak) is not addressed by this change; chain time still sits above the 16 to 17 us read-only ceiling.

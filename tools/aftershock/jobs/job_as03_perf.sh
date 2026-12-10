@@ -7,8 +7,8 @@
 export BASALT_QWEN4_PROMPT_WHOLE=1
 CW=/nix/store/gwhkwybh9kp07q4585b5fz79j5vg5lkg-basalt-qwen4-oc-c072w-0.7.2
 CW_SHA=9450ff8aceb5086230654e7d0724700e9d8cabdb9072bc9ac616744f052cd7e5
-EN=@ENG@
-EN_SHA=@ENG_SHA@
+EN=/nix/store/fg0jwpvbc6bccfgvd0zpmlla176s4sws-basalt-qwen4-as03-eng-0.7.2
+EN_SHA=e2e03f19f2bcea38f5964f0b6eb6d347983122c64f07bb4918d1a0b408d6c73e
 for p in "$CW $CW_SHA" "$EN $EN_SHA"; do set -- $p; [ "$(sha256sum $1/bin/basalt | cut -d" " -f1)" = "$2" ] || { echo hash $1 >&2; exit 2; }; done
 J=$GPUQ_JOB_DIR; bad=0
 echo "c072w $CW $CW_SHA; as03e $EN $EN_SHA" | tee $J/binary.txt
@@ -62,7 +62,7 @@ for sp in ("s0", "d8"):
                            "graph_us_per_token": g["graph_duration_us"]["p50"] * g["graphs_per_token"]})
             except Exception as e: need(False, f"graph {arm} {sp} r{r}: {e}")
             try:
-                s = json.load(open(f"{D}/n_{arm}_{sp}_r{r}/KV/summary.json")); rows = list(csv.DictReader(open(f"{D}/n_{arm}_{sp}_r{r}/KV/kernels.csv")))
+                s = json.load(open(f"{D}/n_{arm}_{sp}_r{r}/KV/summary.json")); ls = open(f"{D}/n_{arm}_{sp}_r{r}/KV/kernels.csv").read().splitlines(); rows = list(csv.DictReader(ls[[i for i, l in enumerate(ls) if l.startswith("Time (%)")][0]:]))
                 mid = [x for x in rows if "k_mid" in x["Name"]]; tot = sum(float(x["Total Time (ns)"]) for x in mid); inst = sum(int(x["Instances"]) for x in mid)
                 allk = sum(float(x["Total Time (ns)"]) for x in rows)
                 need(s["tokens_in_capture"] > 0 and inst > 0, f"node {arm} {sp} r{r}: {inst} k_mid instances over {s['tokens_in_capture']} tokens ({[x['Name'][:60] for x in mid][:2]})")
