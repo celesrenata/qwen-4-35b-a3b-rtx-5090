@@ -5,7 +5,7 @@ Jobs (submit all after the lv02a-profile job, whose stats give the measured unio
   eq     A1 (BASALT_QWEN4_LV02_ADAPT=1 + union table) and C1 against control: spec_probe2 greedy hashes equal per kind at concurrency 1 and, with --eq-conc,
          for fixed prompts sent 2, 4 and 6 at a time (graded where two control runs agree; lv02_stats.py equal-conc)
   screen arms C0a, C1, S4 (--spec 4), S6 (--spec 6), A1, C0b on the same engine, stats on, spec_probe2 conc 1,2,4,6; lv02_stats.py arms -> arms.json, winner.txt
-  corpus after screen: 185-task corpus at six workers, 3 repeats of control and of the screen's winner (nothing to run when there is none)
+  corpus after screen: 185-task corpus at six workers, 3 repeats of control and of the screen's winner (none when there is no winner: the job then writes verdict `skipped`, a non-pass state that gpuq reads as unsuccessful, and verdict.why starts with SKIPPED)
 Verdicts come from measured fields (lv02_stats.py equal/check/arms, pass.json counts), never unconditionally."""
 import argparse, pathlib
 ap = argparse.ArgumentParser()
@@ -86,7 +86,7 @@ exit 0
 CORPUS = PRE.replace("@N@", "corpus") + '''SD=$L/@TAG@-screen
 W=@WSRC@
 if [ -z "$W" ]; then echo "FAIL: no winner.txt from the screen job" > $J/verdict.why; echo fail > $J/verdict; exit 0; fi
-if [ "$W" = none ]; then echo "no winner: the screen found no arm beyond noise, nothing to run" > $J/verdict.why; echo pass > $J/verdict; exit 0; fi
+if [ "$W" = none ]; then echo "SKIPPED: the screen found no arm beyond noise, nothing was run (no measurement)" > $J/verdict.why; echo skipped > $J/verdict; exit 0; fi
 . /root/integ/tools/integrated/env.sh
 corpus() { # TAG ENGINE SPEC [ENV=VAL ...]
   ( t=$1; e=$2; sp=$3; shift 3; for kv in "$@"; do export "$kv"; done; cd /root/integ

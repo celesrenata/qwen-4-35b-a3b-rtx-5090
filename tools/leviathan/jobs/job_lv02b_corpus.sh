@@ -19,7 +19,7 @@ probe() { # TAG ENGINE MODE STATS_FILE_OR_EMPTY [ENV=VAL ...]
 SD=$L/lv02b-screen
 W=$(cat $SD/winner.txt 2>/dev/null)
 if [ -z "$W" ]; then echo "FAIL: no winner.txt from the screen job" > $J/verdict.why; echo fail > $J/verdict; exit 0; fi
-if [ "$W" = none ]; then echo "no winner: the screen found no arm beyond noise, nothing to run" > $J/verdict.why; echo pass > $J/verdict; exit 0; fi
+if [ "$W" = none ]; then echo "SKIPPED: the screen found no arm beyond noise, nothing was run (no measurement)" > $J/verdict.why; echo skipped > $J/verdict; exit 0; fi
 . /root/integ/tools/integrated/env.sh
 corpus() { # TAG ENGINE SPEC [ENV=VAL ...]
   ( t=$1; e=$2; sp=$3; shift 3; for kv in "$@"; do export "$kv"; done; cd /root/integ
