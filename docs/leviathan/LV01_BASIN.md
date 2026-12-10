@@ -28,3 +28,27 @@ Earlier attempts:
 - `20261210-062133-lv01-sanitize2` (CUDA 13.3 sanitizer) located the copy_seg_kernel bad reads; fixed in patch 0004.
 
 Not covered yet: DFlash2/speculative serve windows (the smoke runs --spec 0), transfer overhead timing, 512K/1M prefill staging cost, the slot-reuse and prompt-split map-reset audit beyond qsa_state_zero and conversation restore, and a host-only sizing test for the accounting.
+# FEAT-002: observability, geometry and the miss path
+## Basin summary line
+With `BASALT_QWEN4_BASIN_STATS=1` each streamed state's counters are read from the device's own ctl block (one synchronous read per state, at map reset for a new sequence and at release, never per layer per window), logged as before, and followed by a running summary over all states reported so far:
+`basin: layers=N misses=M lookups=K hit=P% h2d_bytes=B blocks/round=R overflow_states=O`
+`h2d_bytes` = misses x `kv_block_bytes` of one block (K+V, one layer, 4 cells; measured 2,304 B for NVFP4, from 576 B per cell). `blocks/round` = misses / resolve calls (one call per layer per window). The smoke grader requires the last summary line to equal the sum of the per-state lines.
+## Geometry: how many hot cells
+The resolve unit is fixed at one indexer block of 4 cells (the AFTERSHOCK B=4 winner). `--kv-resident N` is the hot cells per QSA layer per slot (floor 20,480 = 5,120 blocks); the per-layer map is unchanged. Hit rates replayed from the AFTERSHOCK traces (`/var/lib/foxfire/leviathan/lv01/geometry/`, B=4, LRU over every selected block, mean over QSA layers; the engine uses CLOCK, so treat these as estimates):
+| trace | context | N=20,480 cells (5,120 blk) hit / misses per layer-round | N=40,960 (10,240) | N=81,920 (20,480) |
+|---|---|---|---|---|
+| t1 d8 120K | 118,687 | 87.5% / 120 | 93.7% / 60 | 95.3% / 44 |
+| t2 native 120K | 118,433 | 92.7% / 38 | 95.6% / 23 | 96.1% / 20 |
+| t3 d8 250K | 248,668 | 77.6% / 255 | 86.8% / 151 | 91.4% / 97 |
+| t4 d8 6x40K | 39,134 | 89.7% / 30 | 92.3% / 23 | 92.3% / 23 |
+At 248K the transfer per round over 10 layers is 5.6 MB (N=20,480), 3.3 MB (40,960) and 2.1 MB (81,920) at 2,304 B per block. Each extra 20K hot cells costs 11.5 MB of VRAM per layer per slot at 576 B per cell. The capacity sweep should start at 40,960 and move to 20,480 only where VRAM requires it.
+## Miss path: mapped gather vs DMA (decision: keep the mapped gather)
+A cudaMemcpyAsync path needs the miss count on the host, which is a CPU sync per QSA layer (forbidden), and node addresses of a captured memcpy are fixed. `tools/leviathan/pcie_miss_bench.cu` (job `20261210-111927-lv01-pcie-miss`, state succeeded, verdict pass; bytes compared with the host source, `bad`=0) measured one layer's resolve of M blocks of 2,720 B (the bench's block size; the engine's NVFP4 block is 2,304 B), medians in microseconds, idle / with 4 memcpy threads and 2 random-read threads on the host:
+| M | mapped gather (a) | per-block DMA, GPU time (b1) | graph of M memcpy nodes, fixed addresses (b2) | compaction + host poll + DMA, wall (c) |
+|---|---|---|---|---|
+| 30 | 12.5 / 16.0 | 58 / 121 | 47 / 98 | 67 / 146 |
+| 60 | 16.9 / 26.2 | 117 / 249 | 94 / 186 | 125 / 257 |
+| 100 | 25.1 / 37.5 | 195 / 336 | 158 / 236 | 206 / 270 |
+The gather is 4.7-9.5x faster than DMA in every case, idle and loaded, and it is the only form that needs no host round trip. Inside a graph of 10 layers it costs 7.9-26.8 us per layer-round. No DMA mode was implemented. The bench's PCIe link read "Current Generation 1" from nvidia-smi at job start (idle power state); the gather numbers are from the running link.
+## Ordering contract
+Documented in `kv_stream.hpp` and checked by `kv_stream_parity` (append, resolve, attend, plus a rejected-tail overwrite bitwise against a resident pool): host copy written first (same kernel as the slot write), resolve after the append in stream order, committed length advances only after the window's stream sync, rejected cells overwritten by the next append and never selected, pinned memory freed only after a device drain, map reset on a new sequence.

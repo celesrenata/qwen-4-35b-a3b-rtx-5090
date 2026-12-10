@@ -114,6 +114,19 @@ res["counters"] = tot
 ok = {}
 ok["stream_line"] = stream_line is not None
 ok["counters"] = len(cnt) > 0 and tot["calls"] > 0 and tot["misses"] > 0 and tot["hits"] > 0 and tot["lookups"] > tot["misses"] and not tot["overflow"]
+# the summary line (running totals over the states reported so far, last one = whole run) must equal the sum of the per-state counter lines
+sm = re.findall(r"basin: layers=(\d+) misses=(\d+) lookups=(\d+) hit=([\d.]+)% h2d_bytes=(\d+) blocks/round=([\d.]+) overflow_states=(\d+)", log)
+res["summary_lines"] = len(sm)
+if sm:
+    L, M_, K_, H_, B_, R_, O_ = sm[-1]
+    L, M_, K_, B_ = int(L), int(M_), int(K_), int(B_)
+    res["summary_last"] = {"layers": L, "misses": M_, "lookups": K_, "hit_pct": float(H_), "h2d_bytes": B_, "blocks_per_round": float(R_)}
+    ok["summary_matches_counters"] = (len(sm) == len(cnt) and L == len(cnt) and M_ == tot["misses"] and K_ == tot["lookups"] and M_ > 0
+        and B_ % M_ == 0 and 512 <= B_ // M_ <= 8192 and abs(float(H_) - 100.0 * (K_ - M_) / K_) < 0.01
+        and abs(float(R_) - M_ / tot["calls"]) < 0.06)
+    res["summary_block_bytes"] = B_ // M_ if M_ else None
+else:
+    ok["summary_matches_counters"] = False
 ok["nonempty"] = all(x["text"].strip() for x in base)
 ok["solo_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base, solo))
 ok["concurrent_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base, conc))
