@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""LEVIATHAN LV-01 smoke: NVFP4 K/V streamed from pinned host RAM (--kv nvfp4 --kv-resident N) against the same engine fully resident.
+Runs inside a gpuq job. Two servers on one engine (Basalt lv01-basin), arm F environment, greedy, --spec 0:
+  resident   --kv nvfp4 (no --kv-resident)
+  streamed   --kv nvfp4 --kv-resident 20480, BASALT_QWEN4_BASIN_STATS=1
+Requests: two ~25K-token prompts solo, then the same two at once (batch windows), then a short one.
+Verdict "pass" only when, from the engine's own output and the response bytes:
+  - the streamed server logged the KV-streaming line (cells in VRAM, GiB pinned) and basin counter lines (the device ctl block, read by
+    the engine) with calls > 0, hits > 0, misses > 0, lookups > misses and overflow 0
+  - every streamed answer (solo and concurrent) is byte-equal to the resident answer of the same prompt, and the answers are non-empty
+  - the streamed log does not contain the slot-turns notice (batch windows were used)
+Prints the JSON and a last line "VERDICT pass|fail"; the caller writes the gpuq verdict from it."""
+import argparse, concurrent.futures as cf, hashlib, json, os, pathlib, re, shlex, signal, subprocess, time, urllib.request
+ap = argparse.ArgumentParser()
+ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True)
+ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18511)
+ap.add_argument("--resident-cells", type=int, default=20480); ap.add_argument("--max-context", type=int, default=65536)
+ap.add_argument("--lines", type=int, default=900); ap.add_argument("--extra", default="")
+a = ap.parse_args(); OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
+U = f"http://127.0.0.1:{a.port}"
+def text(n, tag):
+    return f"[{tag}] Report.\n" + "\n".join(f"Line {i}: unit {(i * 7 + len(tag)) % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(n))
+def chat(messages, max_tokens=96):
+    body = {"messages": messages, "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "none", "stream": False}
+    r = urllib.request.Request(U + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    d = json.load(urllib.request.urlopen(r, timeout=3600))
+    c = d["choices"][0]["message"].get("content") or ""
+    return {"text": c, "sha": hashlib.sha256(c.encode()).hexdigest(), "usage": d.get("usage", {})}
+class Server:
+    def __init__(self, tag, kv_resident, stats):
+        d = OUT / tag; d.mkdir(exist_ok=True); (d / "home").mkdir(exist_ok=True)
+        cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.max_context),
+               "--max-running", "2", "--spec", "0", "--kv", "nvfp4", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--prompt-cache", "2",
+               "--conversation-cache-mib", "1024"] + (["--kv-resident", str(kv_resident)] if kv_resident else []) + shlex.split(a.extra)
+        env = dict(os.environ, HOME=str(d / "home"))
+        if stats: env["BASALT_QWEN4_BASIN_STATS"] = "1"
+        self.f = open(d / "server.out", "w")
+        (d / "cmd.txt").write_text(" ".join(shlex.quote(x) for x in cmd) + "\n")
+        self.p = subprocess.Popen(cmd, stdout=self.f, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1500:
+            if self.p.poll() is not None: raise SystemExit(f"{tag}: server exited rc={self.p.returncode}")
+            try:
+                if json.load(urllib.request.urlopen(U + "/v1/models", timeout=3))["data"][0].get("status", {}).get("value") == "loaded": return
+            except Exception: pass
+            time.sleep(0.5)
+        raise SystemExit(f"{tag}: not loaded")
+    def stop(self):
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGKILL):
+            try: os.killpg(self.p.pid, s)
+            except ProcessLookupError: break
+            try: self.p.wait(timeout=90); break
+            except subprocess.TimeoutExpired: continue
+        self.f.close()
+P = [[{"role": "user", "content": text(a.lines, f"smoke{i}") + "\nWhich unit lists the most items on line 100? Explain briefly."}] for i in range(2)]
+res = {"engine": a.engine, "engine_sha256": hashlib.sha256(open(a.engine + "/bin/basalt", "rb").read()).hexdigest(), "resident_cells": a.resident_cells}
+def save(): (OUT / "smoke.json").write_text(json.dumps(res, indent=1))
+s = Server("resident", 0, False)
+try: base = [chat(m) for m in P]
+finally: s.stop()
+res["resident"] = [{"sha": x["sha"], "usage": x["usage"], "text": x["text"][:200]} for x in base]; save()
+s = Server("streamed", a.resident_cells, True)
+try:
+    solo = [chat(m) for m in P]
+    with cf.ThreadPoolExecutor(2) as ex: conc = list(ex.map(chat, P))
+    chat([{"role": "user", "content": "Say hello."}], 8)   # a further sequence: the engine logs the previous one's counters when its map resets
+finally: s.stop()
+log = (OUT / "streamed" / "server.out").read_text(errors="replace")
+res["streamed_solo"] = [{"sha": x["sha"], "usage": x["usage"]} for x in solo]
+res["streamed_concurrent"] = [{"sha": x["sha"], "usage": x["usage"]} for x in conc]
+stream_line = re.search(r"KV streaming: (\d+) of (\d+) cells per QSA layer in VRAM, the K/V in ([\d.]+) GiB of pinned RAM", log)
+pat = r"basin: kv stream \([a-z ]+\) fmt=nvfp4 slots=\d+ calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)"
+cnt = [dict(calls=int(m[0]), lookups=int(m[1]), misses=int(m[2]), hits=int(m[3]), overflow=int(m[4])) for m in re.findall(pat, log)]
+res["stream_line"] = stream_line.group(0) if stream_line else None
+res["counter_lines"] = len(cnt)
+tot = {k: sum(c[k] for c in cnt) for k in ("calls", "lookups", "misses", "hits")}
+tot["overflow"] = any(c["overflow"] for c in cnt)
+res["counters"] = tot
+ok = {}
+ok["stream_line"] = stream_line is not None
+ok["counters"] = len(cnt) > 0 and tot["calls"] > 0 and tot["misses"] > 0 and tot["hits"] > 0 and tot["lookups"] > tot["misses"] and not tot["overflow"]
+ok["nonempty"] = all(x["text"].strip() for x in base)
+ok["solo_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base, solo))
+ok["concurrent_equal"] = all(x["sha"] == y["sha"] for x, y in zip(base, conc))
+ok["batch_windows"] = "take turns" not in log and "slot turns" not in log
+res["ok"] = ok; res["verdict"] = "pass" if all(ok.values()) else "fail"; save()
+print(json.dumps(res, indent=1)); print("VERDICT", res["verdict"])
