@@ -1,0 +1,28 @@
+From 3d375534d34693b324d5b9a23fd4daf93861da7c Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 18:23:00 -0800
+Subject: [PATCH] mid_chain_parity: warm each ceiling kernel outside the graph
+ capture (FOXFIRE AS-03)
+
+---
+ tests/models/qwen4exp/kernels/mid_chain_parity.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/tests/models/qwen4exp/kernels/mid_chain_parity.cpp b/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
+index 89b28fcd..9ae7ca9f 100644
+--- a/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
++++ b/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
+@@ -290,6 +290,10 @@ static int a3b_bench(int ty) {
+             CK(cudaMalloc(&sink, 170 * 512 * 4));
+             const char* cn[] = {"ceiling: bulk ring, 1 slot per group (k_mid's shape)", "ceiling: bulk ring, 2 slots per group", "ceiling: coalesced uint4 loads"};
+             std::printf("ceilings (read-only, same bytes as the pair; cold, %d distinct layers):\n  T   %-52s us/layer   GB/s of the pair's bytes\n", NL, "");
++            for (int m = 0; m < 3; ++m) {   // one launch of each outside the capture: the first launch loads the kernel and sets its smem attribute
++                K::mid_ceiling(m, ls[0].wq, ls[0].wz, sink, s);
++                CK(cudaStreamSynchronize(s));
++            }
+             for (int m = 0; m < 3; ++m) {
+                 cudaGraph_t g; cudaGraphExec_t ge;
+                 CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+-- 
+2.56.1
+
