@@ -362,7 +362,7 @@ engineUp07R0dCpuTests = mk {
       # LEVIATHAN LV-02: arm F + the opt-in verification-window stats (BASALT_QWEN4_LV02_STATS) and what follows from them
       lv02Dirs = asF ++ [ ./patches/overclock/lv02 ];
       engineLv02 = ocEngine "basalt-qwen4-lv02" ocU072Src (ocDirs lv02Dirs);
-      # ctest -L cpu runs in the check phase; the output also ships lv02_expert_bench (LV02C, never run by the build)
+      # ctest -L cpu runs in the check phase; the output also ships lv02_expert_bench and lv02_stats_parity (GPU tests, never run by the build)
       engineLv02Tests = (mkCandidate {
         src = ocU072Src; patches = ocDirs lv02Dirs; withTests = true; pname = "basalt-qwen4-lv02-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
@@ -371,6 +371,9 @@ engineUp07R0dCpuTests = mk {
           f=$(find . -maxdepth 4 -type f -executable -name lv02_expert_bench | head -n 1)
           [ -n "$f" ] || { echo "lv02-tests: lv02_expert_bench was not built" >&2; exit 1; }
           cp "$f" $out/bin/
+          g=$(find . -maxdepth 4 -type f -executable -name lv02_stats_parity | head -n 1)
+          [ -n "$g" ] || { echo "lv02-tests: lv02_stats_parity was not built" >&2; exit 1; }
+          cp "$g" $out/bin/
         '';
       });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
