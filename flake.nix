@@ -379,10 +379,19 @@ engineUp07R0dCpuTests = mk {
       # LEVIATHAN LV-01 BASIN: arm F + opt-in full-history tiered KV (--kv nvfp4 --kv-resident N streams K/V from pinned host RAM)
       asLv01 = asF ++ [ ./patches/overclock/lv01 ];
       engineLv01 = ocEngine "basalt-qwen4-lv01" ocU072Src (ocDirs asLv01);
-      engineLv01Tests = mkCandidate {
+      engineLv01Tests = (mkCandidate {
         src = ocU072Src; patches = ocDirs asLv01; withTests = true; pname = "basalt-qwen4-lv01-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
-      };
+      }).overrideAttrs (old: {
+        # the GPU-labelled parity programs are built by withTests but not installed: keep them for the gpuq jobs (never run by the build)
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "lv01-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
