@@ -91,7 +91,6 @@ def calibrate(tag, off, Pc, n0=None):
 def session(i, tag, n_lines, pad):
     body = {"messages": [{"role": "user", "content": text(n_lines, tag, pad)}], "temperature": 0, "max_tokens": a.gen, "reasoning_effort": "none", "stream": True,
             "stream_options": {"include_usage": True}}
-    if S == 1: body["logit_bias"] = {x: -100 for x in a.eos_ids.split(",")}
     t0 = time.time(); stamps = []; usage = None; fin = None; err = None
     try:
         for raw in post("/v1/chat/completions", body):
