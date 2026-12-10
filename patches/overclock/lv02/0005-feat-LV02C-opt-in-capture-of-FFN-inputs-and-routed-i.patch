@@ -1,0 +1,1570 @@
+From b7b1b04f659de16d4a94c155fee79e6e8d7ab8f8 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 06:54:55 -0800
+Subject: [PATCH] feat: LV02C opt-in capture of FFN inputs and routed ids
+ (BASALT_QWEN4_LV02_CAP), expert-kernel bench lv02_expert_bench (W4A16 f16
+ mma, native FP4 block-scaled mma, fused persistent) vs the dp4a grouped
+ control. Run: host g++ lv02_cap_test (on/off) ok, bench syntax-checked on
+ host g++ (CUDA stubs), kernels and bench compiled with nvcc 13.3 sm_120a on
+ gremlin-2 (no spills); GPU run pending
+
+---
+ CMakeLists.txt                                |  15 +
+ include/basalt/core/lv02_cap.hpp              |  74 +++
+ .../basalt/models/qwen4exp/decode/verify.hpp  |   4 +
+ .../models/qwen4exp/kernels/native_router.hpp |   2 +
+ .../qwen4exp/decode/verify/execution.cpp      |   9 +
+ .../qwen4exp/decode/verify/lifecycle.cpp      |   6 +-
+ .../qwen4exp/decode/verify/record_layer.cpp   |  10 +
+ src/models/qwen4exp/kernels/native_router.cu  |  19 +
+ tests/core/lv02_cap_test.cpp                  |  82 +++
+ .../qwen4exp/kernels/lv02_expert_bench.cpp    | 579 ++++++++++++++++++
+ .../qwen4exp/kernels/lv02_expert_kernels.cu   | 539 ++++++++++++++++
+ .../qwen4exp/kernels/lv02_expert_kernels.hpp  |  46 ++
+ 12 files changed, 1384 insertions(+), 1 deletion(-)
+ create mode 100644 include/basalt/core/lv02_cap.hpp
+ create mode 100644 tests/core/lv02_cap_test.cpp
+ create mode 100644 tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
+ create mode 100644 tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
+ create mode 100644 tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 57e48067..94cc9cec 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1729,6 +1729,14 @@ target_include_directories(lv02_stats_parity PRIVATE ${_gpu_include_directories}
+ target_link_libraries(lv02_stats_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME lv02_stats_parity COMMAND lv02_stats_parity)
+ set_tests_properties(lv02_stats_parity PROPERTIES SKIP_RETURN_CODE 77)
++# LV02C: the expert kernels (W4A16 f16 mma, native FP4 block-scaled mma, fused persistent) against the engine's dp4a grouped
++# call and an FP64 reference at the verification geometries; the ctest line is the short self-test, the gpuq job runs the sweep
++add_executable(lv02_expert_bench tests/models/qwen4exp/kernels/lv02_expert_bench.cpp tests/models/qwen4exp/kernels/lv02_expert_kernels.cu)
++set_target_properties(lv02_expert_bench PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
++target_include_directories(lv02_expert_bench PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/qwen4exp/kernels)
++target_link_libraries(lv02_expert_bench PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
++basalt_gpu_test(NAME lv02_expert_bench COMMAND lv02_expert_bench --selftest)
++set_tests_properties(lv02_expert_bench PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 900)
+ # the overlapped windows kernels: the list copy of a stage snapshot against a CPU copy, and the flag raised behind a
+ # stream writes (GPU, synthetic, no model; --bench)
+ add_executable(pair_snapshot_parity tests/models/qwen4exp/kernels/pair_snapshot_parity.cpp)
+@@ -2217,6 +2225,13 @@ target_link_libraries(lv02_stats_test PRIVATE warnings Threads::Threads)
+ basalt_cpu_test(NAME lv02_stats_test COMMAND lv02_stats_test)
+ basalt_cpu_test(NAME lv02_stats_off_test COMMAND lv02_stats_test off)
+ set_tests_properties(lv02_stats_test lv02_stats_off_test PROPERTIES TIMEOUT 60)
++# the LV02C capture records (core/lv02_cap.hpp): off writes nothing, on one record a posted window, capped per layer (CPU only)
++add_executable(lv02_cap_test tests/core/lv02_cap_test.cpp)
++target_include_directories(lv02_cap_test PRIVATE include)
++target_link_libraries(lv02_cap_test PRIVATE warnings)
++basalt_cpu_test(NAME lv02_cap_test COMMAND lv02_cap_test)
++basalt_cpu_test(NAME lv02_cap_off_test COMMAND lv02_cap_test off)
++set_tests_properties(lv02_cap_test lv02_cap_off_test PROPERTIES TIMEOUT 60)
+ # the flight recorder: chrome_json's exact text and a Recorder end to end - dump, window, pruning (CPU only)
+ add_executable(trace_recorder_test tests/core/trace_recorder_test.cpp)
+ target_include_directories(trace_recorder_test PRIVATE include)
+diff --git a/include/basalt/core/lv02_cap.hpp b/include/basalt/core/lv02_cap.hpp
+new file mode 100644
+index 00000000..91f40052
+--- /dev/null
++++ b/include/basalt/core/lv02_cap.hpp
+@@ -0,0 +1,74 @@
++// include/basalt/core/lv02_cap.hpp - opt-in local capture of verification-window FFN inputs and routed ids (LEVIATHAN LV-02C).
++// Env BASALT_QWEN4_LV02_CAP=<dir> (unset: nothing is allocated, no kernel is captured), BASALT_QWEN4_LV02_CAP_LAYERS=<l,l,...>
++// (default 2,10,20,30,38), BASALT_QWEN4_LV02_CAP_MAX=<windows per layer> (default 64).  A kernel after the router copies the
++// layer's FFN input rows and routed ids into mapped host memory; after the window's sync the host appends one record to
++// <dir>/cap-L<layer>.bin: u32 magic 0x4332564C, i32 layer, n_tok, k, n_embd, ids[n_tok * k] (i32), x[n_tok * n_embd] (f32).
++// The files stay on the host that wrote them and are meant for synthetic or corpus prompts only (the expert-kernel bench
++// reads them); the engine never reads them back.  Header-only.
++#pragma once
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++namespace basalt::core::lv02cap {
++inline const char* dir() {
++    static const char* d = [] { const char* v = std::getenv("BASALT_QWEN4_LV02_CAP"); return (v == nullptr || v[0] == '\0') ? nullptr : v; }();
++    return d;
++}
++inline bool enabled() { return dir() != nullptr; }
++inline std::vector<int> layers() {
++    static const std::vector<int> l = [] {
++        std::vector<int> out;
++        const char* v = std::getenv("BASALT_QWEN4_LV02_CAP_LAYERS");
++        const std::string s = (v == nullptr || v[0] == '\0') ? "2,10,20,30,38" : v;
++        for (size_t i = 0; i < s.size();) {
++            out.push_back(std::atoi(s.c_str() + i));
++            while (i < s.size() && s[i] != ',') ++i;
++            if (i < s.size()) ++i;
++        }
++        return out;
++    }();
++    return l;
++}
++inline int max_windows() {
++    static const int m = [] { const char* v = std::getenv("BASALT_QWEN4_LV02_CAP_MAX"); const int n = v ? std::atoi(v) : 64; return n > 0 ? n : 64; }();
++    return m;
++}
++/// Index of `layer` in layers(), or -1.
++inline int slot_of(int64_t layer) {
++    const std::vector<int>& l = layers();
++    for (size_t i = 0; i < l.size(); ++i) if (l[i] == layer) return (int) i;
++    return -1;
++}
++/// Bytes of one layer's slot: 16 bytes of header (word 0: tokens, written last), the ids, the rows.
++inline size_t ids_bytes(int max_tok, int k) { return ((size_t) max_tok * (size_t) k * 4 + 15) / 16 * 16; }
++inline size_t slot_bytes(int max_tok, int k, int n_embd) { return 16 + ids_bytes(max_tok, k) + (size_t) max_tok * (size_t) n_embd * 4; }
++inline void clear(uint8_t* buf, size_t slot) {
++    if (buf == nullptr) return;
++    for (size_t i = 0; i < layers().size(); ++i) std::memset(buf + i * slot, 0, 16);
++}
++/// After the window's sync: append every slot that holds a window to its file (at most max_windows() per layer).
++inline void post(const uint8_t* buf, size_t slot, int max_tok, int k, int n_embd, std::vector<int>& written) {
++    if (buf == nullptr || dir() == nullptr) return;
++    const std::vector<int>& l = layers();
++    written.resize(l.size(), 0);
++    for (size_t i = 0; i < l.size(); ++i) {
++        const uint8_t* s = buf + i * slot;
++        int32_t n = 0;
++        std::memcpy(&n, s, 4);
++        if (n < 1 || n > max_tok || written[i] >= max_windows()) continue;
++        char path[1024];
++        std::snprintf(path, sizeof path, "%s/cap-L%02d.bin", dir(), l[i]);
++        FILE* f = std::fopen(path, "ab");
++        if (f == nullptr) continue;
++        const int32_t h[5] = {0x4332564C, l[i], n, k, n_embd};
++        std::fwrite(h, 4, 5, f);
++        std::fwrite(s + 16, 4, (size_t) n * (size_t) k, f);
++        std::fwrite(s + 16 + ids_bytes(max_tok, k), 4, (size_t) n * (size_t) n_embd, f);
++        std::fclose(f);
++        ++written[i];
++    }
++}
++}  // namespace basalt::core::lv02cap
+diff --git a/include/basalt/models/qwen4exp/decode/verify.hpp b/include/basalt/models/qwen4exp/decode/verify.hpp
+index 817c2991..6ba74e15 100644
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -657,6 +657,10 @@ private:
+     std::chrono::steady_clock::time_point lv02_t0_{};
+     void lv02_clear();
+     void lv02_post(int rows);
++    /// BASALT_QWEN4_LV02_CAP: per captured layer a mapped slot of core/lv02_cap.hpp (null: off, no kernel is captured)
++    uint8_t* h_cap_ = nullptr; uint8_t* m_cap_ = nullptr;
++    size_t cap_slot_ = 0;
++    std::vector<int> cap_written_;
+     bool device_plan_ = false;   // resident-only layers planned on the device
+     uint32_t* skip_ = nullptr;   // per group, the ring whose plan the device built (0: the host's)
+     unsigned long long* slot_off_d_ = nullptr;   // the slot offsets on the device
+diff --git a/include/basalt/models/qwen4exp/kernels/native_router.hpp b/include/basalt/models/qwen4exp/kernels/native_router.hpp
+index 2885cab9..f76ad949 100644
+--- a/include/basalt/models/qwen4exp/kernels/native_router.hpp
++++ b/include/basalt/models/qwen4exp/kernels/native_router.hpp
+@@ -38,6 +38,8 @@ void native_router_plan(const float* logits, int32_t* ids, float* weights, int n
+ /// LV02 stats (opt-in): the counts of one layer's plan (groups = unique experts, entries, entries-per-expert histogram
+ /// 1 / 2 / 3-4 / 5-8 / 9+, the largest group, a valid flag) written to out[0..8] (mapped host memory); reads the plan only.
+ void lv02_plan_stats(const int32_t* plan, long long capx, uint32_t* out, void* stream);
++/// LV02 capture (opt-in): n_tok FFN input rows (n_embd floats) and n_tok * k routed ids into one mapped slot of core/lv02_cap.hpp.
++void lv02_cap_copy(const float* x, const int32_t* ids, int n_tok, int k, int n_embd, int max_tok, void* out, void* stream);
+ /// Residency-biased routing (opt-in, changes the output): n_tok rows as native_router_multi, except that an
+ /// expert a GPU holds (any table of `held` has a slot for it) is picked as if its probability were exp(lambda) times
+ /// larger. Only the selection is biased: the weights are the router's own probabilities of the picked experts,
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 35b0fcb5..c09b0804 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -1,5 +1,6 @@
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/core/diag.hpp"
++#include "basalt/core/lv02_cap.hpp"
+ #include "basalt/core/lv02_stats.hpp"
+ #include "common.hpp"
+ #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+@@ -104,12 +105,20 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
+ // The window's staging and launch, and the flags that need no host service.
+ // LV02 stats: the window's device records zeroed before the launch, handed to the shared state after the sync
+ void Verifier::lv02_clear() {
++    if (h_cap_ != nullptr) {
++        basalt::core::lv02cap::clear(h_cap_, cap_slot_);
++        std::atomic_thread_fence(std::memory_order_seq_cst);
++    }
+     if (h_lv02_ == nullptr) return;
+     std::memset((void*) h_lv02_, 0, (size_t) basalt::core::lv02::kMaxLayers * basalt::core::lv02::kLayerWords * 4);
+     std::atomic_thread_fence(std::memory_order_seq_cst);
+     lv02_t0_ = std::chrono::steady_clock::now();
+ }
+ void Verifier::lv02_post(int rows) {
++    if (h_cap_ != nullptr && g_ != nullptr && ss_ != nullptr) {
++        std::atomic_thread_fence(std::memory_order_seq_cst);
++        basalt::core::lv02cap::post(h_cap_, cap_slot_, (int) max_t_, (int) ss_->k, (int) g_->n_embd, cap_written_);
++    }
+     if (h_lv02_ == nullptr || g_ == nullptr || ss_ == nullptr) return;
+     std::atomic_thread_fence(std::memory_order_seq_cst);
+     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lv02_t0_).count();
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index f3ed2eff..7974b870 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -1,4 +1,5 @@
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/core/lv02_cap.hpp"
+ #include "basalt/core/lv02_stats.hpp"
+ #include "common.hpp"
+ #include "basalt/models/qwen4exp/shape.hpp"
+@@ -116,7 +117,7 @@ Verifier::~Verifier() {
+     if (slot_off_d_) cudaFree(slot_off_d_);
+     if (arena_) cudaFree(arena_);
+     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
+-                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, h_lv02_};
++                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, h_lv02_, h_cap_};
+     for (void* h : hosts)
+         if (h) cudaFreeHost(h);
+ }
+@@ -298,6 +299,9 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+               mapped(64, (void**) &h_plan_err_, (void**) &m_plan_err_) &&
+               (!basalt::core::lv02::active() || g.dense() ||
+                mapped((uint64_t) basalt::core::lv02::kMaxLayers * basalt::core::lv02::kLayerWords * 4, (void**) &h_lv02_, (void**) &m_lv02_)) &&
++              (!basalt::core::lv02cap::enabled() || g.dense() ||
++               mapped((uint64_t) (cap_slot_ = basalt::core::lv02cap::slot_bytes((int) T, (int) K, (int) N)) * basalt::core::lv02cap::layers().size(),
++                      (void**) &h_cap_, (void**) &m_cap_)) &&
+               mapped(64, (void**) &h_head_from_, (void**) &m_head_from_) &&
+               mapped(64, (void**) &h_pprev_, (void**) &m_pprev_) &&
+               mapped(T * K * N * 4, (void**) &h_ymiss_, (void**) &m_ymiss_);
+diff --git a/src/models/qwen4exp/decode/verify/record_layer.cpp b/src/models/qwen4exp/decode/verify/record_layer.cpp
+index beeb9169..fbf575bc 100644
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -2,6 +2,7 @@
+ #include "record.hpp"
+ #include "expert_plan.hpp"
+ #include "basalt/core/load_progress.hpp"
++#include "basalt/core/lv02_cap.hpp"
+ #include "basalt/core/lv02_stats.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+ #include "basalt/models/qwen4exp/decode/native_head.hpp"
+@@ -469,6 +470,15 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+             lv02_plan_stats(v_.plan_, (long long) v_.max_t_ * K, v_.m_lv02_ + (size_t) l * basalt::core::lv02::kLayerWords, cs);
+         } catch (const std::exception& e) { err = "verify lv02 stats: " + std::string(e.what()); return false; }
+     }
++    if (v_.m_cap_ != nullptr && !dm && v_.ar_on()) {   // LV02 capture: this layer's FFN input rows and routed ids
++        const int slot = basalt::core::lv02cap::slot_of(l);
++        if (slot >= 0) {
++            PdlScope pcp(false);
++            try {
++                lv02_cap_copy(xm, v_.ids_, n, (int) K, (int) N, v_.max_t_, v_.m_cap_ + (size_t) slot * v_.cap_slot_, cs);
++            } catch (const std::exception& e) { err = "verify lv02 capture: " + std::string(e.what()); return false; }
++        }
++    }
+     stamp(l, 17);
+     {
+         const WeightRef *wgi = need(v, "ffn_gate_inp_shexp.weight", err), *wsg = need(v, "ffn_gate_shexp.weight", err),
+diff --git a/src/models/qwen4exp/kernels/native_router.cu b/src/models/qwen4exp/kernels/native_router.cu
+index 612be5fc..e13bacff 100644
+--- a/src/models/qwen4exp/kernels/native_router.cu
++++ b/src/models/qwen4exp/kernels/native_router.cu
+@@ -257,6 +257,18 @@ __global__ void lv02_plan_stats_kernel(const int32_t* __restrict__ plan, long lo
+     }
+     if (threadIdx.x < 5) out[2 + threadIdx.x] = s_hist[threadIdx.x];
+ }
++// LV02 capture (opt-in, BASALT_QWEN4_LV02_CAP): one layer's FFN input rows and routed ids into a mapped slot
++// (core/lv02_cap.hpp: header, ids, rows); word 0 of the header, the token count, is stored by thread 0 and read by the host
++// after the window's sync.  Reads only; the window's results do not change.
++__global__ void lv02_cap_kernel(const float* __restrict__ x, const int32_t* __restrict__ ids, int n_tok, int k, int n_embd,
++                                int max_tok, uint8_t* __restrict__ out) {
++    int32_t* oids = reinterpret_cast<int32_t*>(out + 16);
++    float* ox = reinterpret_cast<float*>(out + 16 + (((size_t) max_tok * (size_t) k * 4 + 15) / 16) * 16);
++    const size_t t = (size_t) blockIdx.x * blockDim.x + threadIdx.x, stride = (size_t) gridDim.x * blockDim.x;
++    for (size_t i = t; i < (size_t) n_tok * (size_t) k; i += stride) oids[i] = ids[i];
++    for (size_t i = t; i < (size_t) n_tok * (size_t) n_embd; i += stride) ox[i] = x[i];
++    if (t == 0) *reinterpret_cast<volatile int32_t*>(out) = n_tok;
++}
+ // The residency-biased router: the weights are `route`'s, the selection ranks the resident experts' probabilities times
+ // `boost`. One warp a token.  `logits` (the router kernel's output) is not __restrict__: nvcc may hoist a restrict
+ // const pointer's loads (ld.global.nc) above pdl_wait.
+@@ -442,6 +454,13 @@ void lv02_plan_stats(const int32_t* plan, long long capx, uint32_t* out, void* s
+     const auto error = cudaGetLastError();
+     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+ }
++void lv02_cap_copy(const float* x, const int32_t* ids, int n_tok, int k, int n_embd, int max_tok, void* out, void* stream) {
++    if (!stream || x == nullptr || ids == nullptr || out == nullptr || n_tok < 1 || n_tok > max_tok || k < 1 || n_embd < 1)
++        throw std::invalid_argument("lv02 capture requires a stream, rows, ids and a mapped slot");
++    lv02_cap_kernel<<<32, 256, 0, static_cast<cudaStream_t>(stream)>>>(x, ids, n_tok, k, n_embd, max_tok, static_cast<uint8_t*>(out));
++    const auto error = cudaGetLastError();
++    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
++}
+ void route_prior_top10(const float* logits, const ResidentTabs& held, float lambda, int32_t* ids, float* weights, int n_tok,
+                        unsigned long long* counts, void* stream) {
+     if (!stream || n_tok < 1 || !valid(logits, (size_t) n_tok * 512 * 4) || !valid(ids, (size_t) n_tok * 10 * 4) ||
+diff --git a/tests/core/lv02_cap_test.cpp b/tests/core/lv02_cap_test.cpp
+new file mode 100644
+index 00000000..0d49e1eb
+--- /dev/null
++++ b/tests/core/lv02_cap_test.cpp
+@@ -0,0 +1,82 @@
++// tests/core/lv02_cap_test.cpp - the LV02 capture records (core/lv02_cap.hpp): off (no env) writes nothing; on, a posted slot
++// becomes one record in cap-L<layer>.bin with the header, ids and rows the expert-kernel bench reads, a slot without a window
++// (token count 0) writes nothing, and at most BASALT_QWEN4_LV02_CAP_MAX records a layer are kept.
++//     lv02_cap_test [off]
++#include "basalt/core/lv02_cap.hpp"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <string>
++#include <vector>
++#include <sys/stat.h>
++#include <unistd.h>
++namespace cap = basalt::core::lv02cap;
++static int g_fail = 0;
++#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++g_fail; } } while (0)
++int main(int argc, char** argv) {
++    const bool off = argc > 1 && std::strcmp(argv[1], "off") == 0;
++    char tmpl[] = "/tmp/lv02_cap_test_XXXXXX";
++    const char* d = mkdtemp(tmpl);
++    if (!d) { std::printf("mkdtemp failed\n"); return 2; }
++    if (!off) {
++        setenv("BASALT_QWEN4_LV02_CAP", d, 1);
++        setenv("BASALT_QWEN4_LV02_CAP_LAYERS", "3,7", 1);
++        setenv("BASALT_QWEN4_LV02_CAP_MAX", "2", 1);
++    }
++    const int max_tok = 6, k = 8, n_embd = 16;
++    CHECK(cap::enabled() == !off);
++    const size_t slot = cap::slot_bytes(max_tok, k, n_embd);
++    CHECK(slot % 4 == 0 && slot == 16 + cap::ids_bytes(max_tok, k) + (size_t) max_tok * n_embd * 4);
++    std::vector<uint8_t> buf(slot * 2, 0xAB);
++    std::vector<int> written;
++    cap::clear(buf.data(), slot);
++    if (off) {
++        CHECK(cap::layers().size() == 5);   // the default list
++        cap::post(buf.data(), slot, max_tok, k, n_embd, written);
++        CHECK(written.empty());
++        std::printf("lv02_cap_test off: %s\n", g_fail ? "FAIL" : "ok");
++        rmdir(d);
++        return g_fail ? 1 : 0;
++    }
++    CHECK(cap::slot_of(3) == 0 && cap::slot_of(7) == 1 && cap::slot_of(4) == -1);
++    // slot 0 holds a 3-token window, slot 1 none
++    const int n = 3;
++    uint8_t* s0 = buf.data();
++    std::memcpy(s0, &n, 4);
++    int32_t* ids = reinterpret_cast<int32_t*>(s0 + 16);
++    float* x = reinterpret_cast<float*>(s0 + 16 + cap::ids_bytes(max_tok, k));
++    for (int i = 0; i < n * k; ++i) ids[i] = 100 + i;
++    for (int i = 0; i < n * n_embd; ++i) x[i] = 0.5f * (float) i;
++    for (int round = 0; round < 3; ++round) {   // the third round is past the cap of 2
++        cap::post(buf.data(), slot, max_tok, k, n_embd, written);
++        std::memcpy(s0, &n, 4);
++    }
++    CHECK(written.size() == 2 && written[0] == 2 && written[1] == 0);
++    const std::string f3 = std::string(d) + "/cap-L03.bin", f7 = std::string(d) + "/cap-L07.bin";
++    struct stat st;
++    CHECK(stat(f7.c_str(), &st) != 0);
++    CHECK(stat(f3.c_str(), &st) == 0);
++    const size_t rec = 20 + (size_t) n * k * 4 + (size_t) n * n_embd * 4;
++    CHECK((size_t) st.st_size == 2 * rec);
++    FILE* f = std::fopen(f3.c_str(), "rb");
++    int32_t h[5];
++    CHECK(f && std::fread(h, 4, 5, f) == 5);
++    CHECK((uint32_t) h[0] == 0x4332564Cu && h[1] == 3 && h[2] == n && h[3] == k && h[4] == n_embd);
++    std::vector<int32_t> rid((size_t) n * k);
++    std::vector<float> rx((size_t) n * n_embd);
++    CHECK(std::fread(rid.data(), 4, rid.size(), f) == rid.size());
++    CHECK(std::fread(rx.data(), 4, rx.size(), f) == rx.size());
++    for (int i = 0; i < n * k; ++i) CHECK(rid[i] == 100 + i);
++    for (int i = 0; i < n * n_embd; ++i) CHECK(rx[i] == 0.5f * (float) i);
++    if (f) std::fclose(f);
++    // a window larger than the slot is ignored
++    const int big = max_tok + 1;
++    std::memcpy(s0, &big, 4);
++    std::vector<int> w2;
++    cap::post(buf.data(), slot, max_tok, k, n_embd, w2);
++    CHECK(w2.size() == 2 && w2[0] == 0);
++    std::remove(f3.c_str());
++    rmdir(d);
++    std::printf("lv02_cap_test: %s\n", g_fail ? "FAIL" : "ok");
++    return g_fail ? 1 : 0;
++}
+diff --git a/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp b/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
+new file mode 100644
+index 00000000..bc64bcf6
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
+@@ -0,0 +1,579 @@
++// tests/models/qwen4exp/kernels/lv02_expert_bench.cpp - LV02C expert-kernel comparison at the DFlash2 verification geometries.
++//
++//     build/lv02_expert_bench [--cap DIR] [--json FILE] [--layers N] [--reps N] [--rows 1,2,6,...] [--union FILE] [--quick]
++//
++// Control: native_expert_grouped (dp4a, q8_1 activations), the engine's grouped call.  Candidates: lv02_expert_kernels.cu
++// (W4A16 on f16 mma, native FP4 block-scaled mma with one or two activation terms, 1 or 2 row tiles a block, and the two
++// persistent fused kernels).  Dimensions are Qwen4-35B-A3B's: n_embd 2048, expert n_ff 512, top-8 of 256 experts, NVFP4
++// blobs with their 16-byte FP32 tail (checked against native_expert_layout).
++//
++// Geometry.  A window of R rows has the groups of its plan (one per unique expert, entries = the rows that picked it).  Without
++// --cap the plan is sampled: each row picks 8 distinct experts from a popularity law p_e ~ (e + 1)^-alpha, alpha fitted per R so
++// that the mean unique experts per window equals the measured union (FEAT-001 table, job 20261210-013906-lv02a-profile).
++// With --cap DIR the plans and the activations are the engine's own captures (BASALT_QWEN4_LV02_CAP: FFN input rows and
++// routed ids of the deployed zero-doorbell path, synthetic prompts only); the expert weights stay synthetic.
++// Rows R = 1, 2 are the native narrow geometry, R >= 6 the wide speculative one: reported separately.
++//
++// Every geometry: correctness of all candidates against an FP64 CPU reference of the exact (unquantized-activation) math
++// on a sample of the entries and against the control on every entry, then us / call and GB/s (unique expert blobs
++// read / time) from a CUDA graph of N layers (different experts each, so the 96 MB L2 does not hold them).  `us_prep`
++// adds the activation preparation (the q8_1 quantization for the control, the f16 / FP4 forms for the candidates).
++// One JSON line per (geometry, kernel); exit 0 when every kernel ran, wrote every entry row and the control's own error vs
++// the reference is sane (a harness check), 3 otherwise.  The verdict on the candidates is made from the JSON.
++#include "basalt/kernels/iq_kernels.hpp"
++#include "lv02_expert_kernels.hpp"
++#include <cuda_runtime.h>
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <numeric>
++#include <random>
++#include <set>
++#include <string>
++#include <vector>
++namespace K = basalt::kernels;
++namespace {
++constexpr int NE = lv02::kNE, FF = lv02::kFF, NEXP = 256, TOPK = 8;
++int g_bad = 0;
++void ck(cudaError_t e, const char* what) {
++    if (e != cudaSuccess) {
++        std::fprintf(stderr, "CUDA error in %s: %s\n", what, cudaGetErrorString(e));
++        std::exit(2);
++    }
++}
++template<class T> T* dmal(size_t n) {
++    T* p = nullptr;
++    ck(cudaMalloc(&p, n * sizeof(T) + 256), "cudaMalloc");
++    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "cudaMemset");
++    return p;
++}
++template<class T> void up(T* d, const std::vector<T>& h) { ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "upload"); }
++// ---------------------------------------------------------------------------------------------------- blobs
++struct Rng {   // xorshift64*
++    uint64_t s;
++    explicit Rng(uint64_t seed) : s(seed * 0x9E3779B97F4A7C15ull + 0x1234567ull) {}
++    uint64_t next() { s ^= s >> 12; s ^= s << 25; s ^= s >> 27; return s * 0x2545F4914F6CDD1Dull; }
++    float uni() { return (float) (next() >> 40) * (1.0f / 16777216.0f); }
++};
++uint8_t scale_byte(int prof, Rng& r) {   // the profiles of dec_moe_parity: 0 small blocks, 1 the packs' (hundreds), 2 odd bytes mixed in
++    const uint64_t u = r.next();
++    if (prof == 0) return (uint8_t) (((1 + u % 4) << 3) | ((u >> 8) & 7));
++    const uint8_t v = (uint8_t) (((6 + u % 9) << 3) | ((u >> 8) & 7));
++    if (prof == 1) return v;
++    switch ((u >> 16) % 8) {
++        case 0: return 0x7F;
++        case 1: return (uint8_t) (v | 0x80);
++        case 2: return 0xFF;
++        case 3: return 0x00;
++        case 4: return (uint8_t) ((u >> 8) & 7);
++        default: return v;
++    }
++}
++void make_blob(uint8_t* p, int prof, Rng& r) {
++    const size_t q = lv02::kBlobBytes - 16;
++    for (size_t i = 0; i + 8 <= q; i += 8) { const uint64_t v = r.next(); std::memcpy(p + i, &v, 8); }
++    for (size_t o = 0; o < q; o += 36)
++        for (int j = 0; j < 4; ++j) p[o + j] = scale_byte(prof, r);
++    const float lo = prof == 0 ? 0.5f : 2e-5f, hi = prof == 0 ? 2.0f : 2e-4f;
++    float t[4];
++    for (int j = 0; j < 3; ++j) t[j] = lo * std::exp(r.uni() * std::log(hi / lo));
++    t[3] = 0.0f;
++    std::memcpy(p + q, t, 16);
++}
++// ------------------------------------------------------------------------------------------ CPU reference (FP64)
++float ue4m3_ggml(uint32_t x) {   // the engine's nvfp4_scale_dev: half of the UE4M3 value, 0x7F and 0 as 0, bit 7 ignored
++    const uint32_t v = x & 0x7F, e = v >> 3, m = v & 7;
++    if (v == 0x7F) return 0.0f;
++    return e == 0 ? (float) m * (1.0f / 1024.0f) : std::ldexp(1.0f + (float) m / 8.0f, (int) e - 7 - 1);
++}
++const int kKv[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};   // kvalues_fp4: E2M1 doubled
++void decode_rows(const uint8_t* rows, int nrows, int ncols, std::vector<float>& w) {
++    const size_t rb = (size_t) ncols / 64 * 36;
++    w.assign((size_t) nrows * ncols, 0.0f);
++    for (int r = 0; r < nrows; ++r)
++        for (int b = 0; b < ncols / 64; ++b) {
++            const uint8_t* blk = rows + r * rb + (size_t) b * 36;
++            for (int sb = 0; sb < 4; ++sb) {
++                const float sc = ue4m3_ggml(blk[sb]);
++                for (int j = 0; j < 8; ++j) {
++                    const uint8_t byte = blk[4 + 8 * sb + j];
++                    float* o = &w[(size_t) r * ncols + 64 * b + 16 * sb];
++                    o[j] = kKv[byte & 15] * sc;
++                    o[j + 8] = kKv[byte >> 4] * sc;
++                }
++            }
++        }
++}
++struct Ref {   // one expert's decoded weights
++    std::vector<float> g, u, d;
++    float sg = 0, su = 0, sd = 0;
++};
++void decode_expert(const uint8_t* blob, Ref& R) {
++    decode_rows(blob, FF, NE, R.g);
++    decode_rows(blob + lv02::kUpOff, FF, NE, R.u);
++    decode_rows(blob + lv02::kDownOff, NE, FF, R.d);
++    float t[4];
++    std::memcpy(t, blob + lv02::kBlobBytes - 16, 16);
++    R.sg = t[0]; R.su = t[1]; R.sd = t[2];
++}
++void ref_entry(const Ref& R, const float* x, double* out) {
++    std::vector<double> h(FF);
++    for (int o = 0; o < FF; ++o) {
++        double a = 0, b = 0;
++        const float *wg = &R.g[(size_t) o * NE], *wu = &R.u[(size_t) o * NE];
++        for (int k = 0; k < NE; ++k) { a += (double) wg[k] * x[k]; b += (double) wu[k] * x[k]; }
++        a *= R.sg; b *= R.su;
++        h[o] = a / (1.0 + std::exp(-a)) * b;
++    }
++    for (int r = 0; r < NE; ++r) {
++        double a = 0;
++        const float* wd = &R.d[(size_t) r * FF];
++        for (int k = 0; k < FF; ++k) a += (double) wd[k] * h[k];
++        out[r] = a * R.sd;
++    }
++}
++// ------------------------------------------------------------------------------------------------------- plans
++struct PlanHost {
++    int R = 0, layer = 0;
++    std::vector<int> expert;            // per group: expert id
++    std::vector<int32_t> start, tok, dst;
++    std::vector<float> x;               // R * NE
++    int groups() const { return (int) expert.size(); }
++    int entries() const { return (int) tok.size(); }
++};
++// the measured mean unique experts a window of `rows` rows reads (corpus profile, FEAT-001); piecewise linear
++std::vector<std::pair<double, double>> g_union = {{1, 8}, {2, 14}, {4.68, 22.38}, {9.62, 41.77}, {13.26, 52.45}, {15.28, 57.1},
++                                                  {21.61, 77.0}, {26.26, 88.0}, {32, 104}, {48, 134}, {64, 160}};
++double union_target(double rows) {
++    if (rows <= g_union.front().first) return g_union.front().second;
++    for (size_t i = 1; i < g_union.size(); ++i)
++        if (rows <= g_union[i].first) {
++            const auto &a = g_union[i - 1], &b = g_union[i];
++            return a.second + (b.second - a.second) * (rows - a.first) / (b.first - a.first);
++        }
++    return g_union.back().second;
++}
++std::vector<double> g_alpha_cache(65, -1.0);
++std::vector<int> sample_window(int R, double alpha, Rng& rng, std::vector<std::vector<int>>& rows_out) {
++    std::vector<double> w(NEXP);
++    for (int e = 0; e < NEXP; ++e) w[e] = std::pow(e + 1.0, -alpha);
++    rows_out.assign(R, {});
++    std::set<int> uni;
++    for (int r = 0; r < R; ++r) {
++        std::vector<std::pair<double, int>> key;
++        for (int e = 0; e < NEXP; ++e) {
++            const double u = std::max(1e-12, (double) rng.uni());
++            key.push_back({std::log(w[e]) - std::log(-std::log(u)), e});   // Gumbel top-k
++        }
++        std::partial_sort(key.begin(), key.begin() + TOPK, key.end(), [](auto& a, auto& b) { return a.first > b.first; });
++        for (int j = 0; j < TOPK; ++j) { rows_out[r].push_back(key[j].second); uni.insert(key[j].second); }
++    }
++    return std::vector<int>(uni.begin(), uni.end());
++}
++double fit_alpha(int R) {
++    if (g_alpha_cache[R] >= 0) return g_alpha_cache[R];
++    const double target = union_target(R);
++    double lo = 0.0, hi = 6.0;
++    for (int it = 0; it < 18; ++it) {
++        const double mid = 0.5 * (lo + hi);
++        Rng rng(7 + it);
++        double s = 0;
++        std::vector<std::vector<int>> rows;
++        for (int t = 0; t < 40; ++t) s += (double) sample_window(R, mid, rng, rows).size();
++        if (s / 40 > target) lo = mid; else hi = mid;
++    }
++    return g_alpha_cache[R] = 0.5 * (lo + hi);
++}
++PlanHost synth_plan(int R, int layer, Rng& rng, const std::vector<int>& perm) {
++    PlanHost p;
++    p.R = R; p.layer = layer;
++    std::vector<std::vector<int>> rows;
++    const std::vector<int> uni = sample_window(R, fit_alpha(R), rng, rows);
++    std::map<int, std::vector<int>> by;
++    for (int r = 0; r < R; ++r) for (int e : rows[r]) by[perm[e]].push_back(r);   // the popularity order is permuted per layer
++    for (auto& [e, rs] : by) {
++        p.expert.push_back(e);
++        p.start.push_back((int) p.tok.size());
++        for (int r : rs) p.tok.push_back(r);
++    }
++    p.start.push_back((int) p.tok.size());
++    p.dst.resize(p.tok.size());
++    std::iota(p.dst.begin(), p.dst.end(), 0);
++    for (size_t i = p.dst.size(); i > 1; --i) std::swap(p.dst[i - 1], p.dst[rng.next() % i]);
++    // activations: normal with a few outlier channels (as LLM FFN inputs have)
++    p.x.resize((size_t) R * NE);
++    std::mt19937 g((uint32_t) rng.next());
++    std::normal_distribution<float> nd(0.f, 1.f);
++    std::vector<float> chan(NE, 1.0f);
++    for (int c = 0; c < NE; ++c) if (g() % 256 == 0) chan[c] = 12.0f + (float) (g() % 20);
++    for (int r = 0; r < R; ++r) for (int c = 0; c < NE; ++c) p.x[(size_t) r * NE + c] = nd(g) * chan[c];
++    return p;
++}
++PlanHost cap_plan(int R, int layer, int k, const int32_t* ids, const float* x) {
++    PlanHost p;
++    p.R = R; p.layer = layer;
++    std::map<int, std::vector<int>> by;
++    for (int r = 0; r < R; ++r) for (int j = 0; j < k; ++j) by[ids[r * k + j]].push_back(r);
++    for (auto& [e, rs] : by) {
++        p.expert.push_back(e);
++        p.start.push_back((int) p.tok.size());
++        for (int r : rs) p.tok.push_back(r);
++    }
++    p.start.push_back((int) p.tok.size());
++    p.dst.resize(p.tok.size());
++    std::iota(p.dst.begin(), p.dst.end(), 0);
++    Rng rng(R * 131 + layer);
++    for (size_t i = p.dst.size(); i > 1; --i) std::swap(p.dst[i - 1], p.dst[rng.next() % i]);
++    p.x.assign(x, x + (size_t) R * NE);
++    return p;
++}
++// engine captures (BASALT_QWEN4_LV02_CAP): records {u32 magic 'LV2C', i32 layer, n_tok, k, n_embd, ids[n_tok*k], x[n_tok*n_embd]}
++struct CapRec { int layer = 0, n_tok = 0, k = 0; std::vector<int32_t> ids; std::vector<float> x; };
++std::vector<CapRec> read_caps(const std::string& dir) {
++    std::vector<CapRec> out;
++    for (int l = 0; l < 64; ++l) {
++        char path[512];
++        std::snprintf(path, sizeof path, "%s/cap-L%02d.bin", dir.c_str(), l);
++        FILE* f = std::fopen(path, "rb");
++        if (!f) continue;
++        for (;;) {
++            int32_t h[5];
++            if (std::fread(h, 4, 5, f) != 5) break;
++            if ((uint32_t) h[0] != 0x4332564Cu || h[2] < 1 || h[2] > 64 || h[3] != TOPK || h[4] != NE) break;
++            CapRec c;
++            c.layer = h[1]; c.n_tok = h[2]; c.k = h[3];
++            c.ids.resize((size_t) c.n_tok * c.k);
++            c.x.resize((size_t) c.n_tok * NE);
++            if (std::fread(c.ids.data(), 4, c.ids.size(), f) != c.ids.size()) break;
++            if (std::fread(c.x.data(), 4, c.x.size(), f) != c.x.size()) break;
++            bool ok = true;
++            for (int32_t e : c.ids) ok = ok && e >= 0 && e < NEXP;
++            for (float v : c.x) ok = ok && std::isfinite(v);
++            if (ok) out.push_back(std::move(c));
++        }
++        std::fclose(f);
++    }
++    return out;
++}
++// ---------------------------------------------------------------------------------------------- device side of a plan
++struct DevPlan {
++    PlanHost h;
++    unsigned long long* ptr = nullptr;
++    int32_t *start = nullptr, *n = nullptr, *dst = nullptr, *tok = nullptr;
++    float* x = nullptr;
++    uint8_t* xq = nullptr;
++    uint8_t* scr_c = nullptr;   // control scratch
++    uint8_t* scr_v = nullptr;   // candidates' scratch
++    float* out = nullptr;
++    int64_t cap_groups = 0, cap_entries = 0;
++    size_t unique_bytes = 0;
++};
++struct Ctx {
++    std::vector<uint8_t*> blobs;   // per layer: NEXP blobs, slot-strided
++    size_t slot = 0;
++    int nl = 0;
++    K::NativeExpertLayout L;
++};
++DevPlan upload_plan(const PlanHost& h, const Ctx& c, cudaStream_t s) {
++    DevPlan d;
++    d.h = h;
++    d.cap_entries = (int64_t) h.R * TOPK;
++    d.cap_groups = std::min<int64_t>(d.cap_entries, NEXP);
++    std::vector<unsigned long long> p;
++    for (int e : h.expert) p.push_back((unsigned long long) (c.blobs[(size_t) h.layer % c.blobs.size()] + c.slot * (size_t) e));
++    d.ptr = dmal<unsigned long long>(d.cap_groups);
++    d.start = dmal<int32_t>(d.cap_entries + 1);
++    d.n = dmal<int32_t>(1);
++    d.dst = dmal<int32_t>(d.cap_entries);
++    d.tok = dmal<int32_t>(d.cap_entries);
++    up(d.ptr, p);
++    up(d.start, h.start);
++    const int ng = h.groups();
++    ck(cudaMemcpy(d.n, &ng, 4, cudaMemcpyHostToDevice), "n");
++    up(d.dst, h.dst);
++    up(d.tok, h.tok);
++    d.x = dmal<float>((size_t) h.R * NE);
++    ck(cudaMemcpy(d.x, h.x.data(), h.x.size() * 4, cudaMemcpyHostToDevice), "x");
++    d.xq = dmal<uint8_t>((size_t) h.R * (NE / 32) * 36);
++    K::quantize_q8_1_rows(d.x, h.R, NE, d.xq, s);
++    d.scr_c = dmal<uint8_t>(K::native_expert_scratch_bytes(d.cap_entries, FF));
++    d.scr_v = dmal<uint8_t>(lv02::scratch_bytes(h.R, d.cap_entries));
++    d.out = dmal<float>((size_t) d.cap_entries * NE);
++    d.unique_bytes = (size_t) ng * lv02::kBlobBytes;
++    ck(cudaStreamSynchronize(s), "plan sync");
++    return d;
++}
++void free_plan(DevPlan& d) {
++    cudaFree(d.ptr); cudaFree(d.start); cudaFree(d.n); cudaFree(d.dst); cudaFree(d.tok); cudaFree(d.x); cudaFree(d.xq);
++    cudaFree(d.scr_c); cudaFree(d.scr_v); cudaFree(d.out);
++}
++lv02::Plan vplan(const DevPlan& d) { return {d.ptr, d.start, d.n, d.dst, d.tok, d.cap_groups, d.cap_entries}; }
++void call_control(const Ctx& c, DevPlan& d, cudaStream_t s, bool prep) {
++    if (prep) K::quantize_q8_1_rows(d.x, d.h.R, NE, d.xq, s);
++    K::native_expert_grouped(c.L, d.ptr, d.start, d.n, d.dst, d.tok, d.cap_groups, d.cap_entries, d.xq, d.scr_c, d.out, s);
++}
++// ------------------------------------------------------------------------------------------------------ measurement
++struct Err { double rel_ref = 0, max_over_rms = 0, rel_ctl = 0; bool finite = true; };
++std::vector<float> fetch(const DevPlan& d) {
++    std::vector<float> o((size_t) d.cap_entries * NE);
++    ck(cudaMemcpy(o.data(), d.out, o.size() * 4, cudaMemcpyDeviceToHost), "fetch");
++    return o;
++}
++// rows of entries `ents` (their dst rows) of y against ref (rows in the same order) and of every entry against ctl
++Err errors(const DevPlan& d, const std::vector<float>& y, const std::vector<int>& ents, const std::vector<double>& ref,
++           double ref_rms, const std::vector<float>* ctl) {
++    Err e;
++    double num = 0, den = 0, mx = 0;
++    for (size_t i = 0; i < ents.size(); ++i) {
++        const float* r = &y[(size_t) d.h.dst[ents[i]] * NE];
++        for (int k = 0; k < NE; ++k) {
++            const double df = (double) r[k] - ref[i * NE + k];
++            num += df * df; den += ref[i * NE + k] * ref[i * NE + k];
++            mx = std::max(mx, std::fabs(df));
++        }
++    }
++    e.rel_ref = den > 0 ? std::sqrt(num / den) : 0;
++    e.max_over_rms = ref_rms > 0 ? mx / ref_rms : 0;
++    for (int en = 0; en < d.h.entries(); ++en) {
++        const float* r = &y[(size_t) d.h.dst[en] * NE];
++        for (int k = 0; k < NE; ++k) {
++            if (!std::isfinite(r[k])) e.finite = false;
++        }
++    }
++    if (ctl) {
++        double a = 0, b = 0;
++        for (int en = 0; en < d.h.entries(); ++en) {
++            const float *r = &y[(size_t) d.h.dst[en] * NE], *c = &(*ctl)[(size_t) d.h.dst[en] * NE];
++            for (int k = 0; k < NE; ++k) { const double df = (double) r[k] - c[k]; a += df * df; b += (double) c[k] * c[k]; }
++        }
++        e.rel_ctl = b > 0 ? std::sqrt(a / b) : 0;
++    }
++    return e;
++}
++template<class F> double time_graph(std::vector<DevPlan>& plans, cudaStream_t s, int reps, F call) {
++    cudaGraph_t g;
++    cudaGraphExec_t ge;
++    ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal), "capture");
++    for (auto& p : plans) call(p);
++    ck(cudaStreamEndCapture(s, &g), "end capture");
++    ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
++    for (int i = 0; i < 3; ++i) ck(cudaGraphLaunch(ge, s), "warm");
++    ck(cudaStreamSynchronize(s), "warm sync");
++    cudaEvent_t a, b;
++    cudaEventCreate(&a);
++    cudaEventCreate(&b);
++    cudaEventRecord(a, s);
++    for (int i = 0; i < reps; ++i) ck(cudaGraphLaunch(ge, s), "launch");
++    cudaEventRecord(b, s);
++    ck(cudaEventSynchronize(b), "time sync");
++    float ms = 0;
++    cudaEventElapsedTime(&ms, a, b);
++    cudaGraphExecDestroy(ge);
++    cudaGraphDestroy(g);
++    cudaEventDestroy(a);
++    cudaEventDestroy(b);
++    return 1000.0 * ms / ((double) reps * plans.size());
++}
++double read_bandwidth_gbs(cudaStream_t s) {   // achievable device read bandwidth (cudaMemcpy D2D moves 2 x bytes)
++    const size_t n = (size_t) 2 << 30;
++    void *a = nullptr, *b = nullptr;
++    ck(cudaMalloc(&a, n), "bw a");
++    ck(cudaMalloc(&b, n), "bw b");
++    cudaEvent_t e0, e1;
++    cudaEventCreate(&e0);
++    cudaEventCreate(&e1);
++    cudaMemcpyAsync(b, a, n, cudaMemcpyDeviceToDevice, s);
++    cudaEventRecord(e0, s);
++    for (int i = 0; i < 4; ++i) cudaMemcpyAsync(b, a, n, cudaMemcpyDeviceToDevice, s);
++    cudaEventRecord(e1, s);
++    cudaEventSynchronize(e1);
++    float ms = 0;
++    cudaEventElapsedTime(&ms, e0, e1);
++    cudaFree(a); cudaFree(b);
++    return 4.0 * 2.0 * (double) n / (ms * 1e-3) / 1e9;   // read + write
++}
++std::vector<int> parse_ints(const char* s) {
++    std::vector<int> v;
++    for (const char* p = s; *p;) { v.push_back(std::atoi(p)); while (*p && *p != ',') ++p; if (*p == ',') ++p; }
++    return v;
++}
++}  // namespace
++int main(int argc, char** argv) {
++    std::string cap_dir, json_path;
++    int nl = 12, reps = 20;
++    bool quick = false, selftest = false;
++    std::vector<int> rows = {1, 2, 6, 8, 12, 16, 24, 32, 48, 64};
++    for (int i = 1; i < argc; ++i) {
++        const std::string a = argv[i];
++        auto val = [&]() { return i + 1 < argc ? argv[++i] : (const char*) ""; };
++        if (a == "--cap") cap_dir = val();
++        else if (a == "--json") json_path = val();
++        else if (a == "--layers") nl = std::atoi(val());
++        else if (a == "--reps") reps = std::atoi(val());
++        else if (a == "--rows") rows = parse_ints(val());
++        else if (a == "--quick") quick = true;
++        else if (a == "--selftest") selftest = true;
++        else if (a == "--union") {
++            FILE* f = std::fopen(val(), "r");
++            if (f) {
++                std::vector<std::pair<double, double>> t;
++                double r, u;
++                while (std::fscanf(f, "%lf %lf", &r, &u) == 2) t.push_back({r, u});
++                std::fclose(f);
++                if (t.size() >= 2) g_union = t;
++            }
++        } else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
++    }
++    if (quick) { nl = 4; reps = 5; rows = {1, 8, 24}; }
++    if (selftest) { nl = 2; reps = 2; rows = {1, 4}; }
++    int nd = 0;
++    if (cudaGetDeviceCount(&nd) != cudaSuccess || nd < 1) {
++        cudaGetLastError();
++        std::printf("lv02_expert_bench: no CUDA device, skipped\n");
++        return 77;
++    }
++    cudaStream_t s;
++    cudaStreamCreate(&s);
++    cudaDeviceProp prop;
++    cudaGetDeviceProperties(&prop, 0);
++    Ctx c;
++    c.nl = nl;
++    c.L = K::native_expert_layout(40, 40, NE, FF);
++    if (c.L.bytes != lv02::kBlobBytes || c.L.up_off != lv02::kUpOff || c.L.down_off != lv02::kDownOff) {
++        std::fprintf(stderr, "layout mismatch: bytes %zu up_off %zu down_off %zu\n", c.L.bytes, c.L.up_off, c.L.down_off);
++        return 2;
++    }
++    c.slot = (lv02::kBlobBytes + 255) & ~(size_t) 255;
++    lv02::prepare();
++    std::printf("lv02_expert_bench: %s, %d SMs, n_embd %d n_ff %d experts %d top-%d, blob %zu bytes, %d layers of blobs%s\n",
++                prop.name, prop.multiProcessorCount, NE, FF, NEXP, TOPK, lv02::kBlobBytes, nl, cap_dir.empty() ? "" : ", captured plans");
++    const double bw = read_bandwidth_gbs(s);
++    std::printf("device copy bandwidth (read + write): %.0f GB/s\n", bw);
++    std::vector<std::vector<uint8_t>> host_blobs;   // layer 0 kept for the CPU reference
++    for (int l = 0; l < nl; ++l) {
++        std::vector<uint8_t> b(c.slot * NEXP);
++        for (int e = 0; e < NEXP; ++e) { Rng r((uint64_t) l * 1000 + e); make_blob(b.data() + c.slot * e, e % 3, r); }
++        uint8_t* d = nullptr;
++        ck(cudaMalloc(&d, b.size()), "blobs");
++        ck(cudaMemcpy(d, b.data(), b.size(), cudaMemcpyHostToDevice), "blobs up");
++        c.blobs.push_back(d);
++        if (l == 0) host_blobs.push_back(std::move(b));
++    }
++    std::vector<CapRec> caps;
++    if (!cap_dir.empty()) {
++        caps = read_caps(cap_dir);
++        std::printf("captures: %zu windows read from %s\n", caps.size(), cap_dir.c_str());
++        if (caps.empty()) { std::fprintf(stderr, "no usable capture records\n"); return 3; }
++        std::set<int> have;
++        for (auto& r : caps) have.insert(r.n_tok);
++        rows.assign(have.begin(), have.end());
++    }
++    FILE* jf = json_path.empty() ? nullptr : std::fopen(json_path.c_str(), "w");
++    const auto& vars = lv02::variants();
++    for (int R : rows) {
++        if (R < 1 || R > 64) continue;
++        std::vector<PlanHost> hp;
++        if (!cap_dir.empty()) {
++            std::vector<const CapRec*> pick;
++            for (auto& r : caps) if (r.n_tok == R) pick.push_back(&r);
++            if (pick.size() < 2) continue;
++            std::mt19937 g(R);
++            std::shuffle(pick.begin(), pick.end(), g);
++            for (int l = 0; l < nl; ++l) { const CapRec* r = pick[(size_t) l % pick.size()]; hp.push_back(cap_plan(R, l, r->k, r->ids.data(), r->x.data())); }
++        } else {
++            Rng rng(R * 7919 + 1);
++            for (int l = 0; l < nl; ++l) {
++                std::vector<int> perm(NEXP);
++                std::iota(perm.begin(), perm.end(), 0);
++                for (int i = NEXP; i > 1; --i) std::swap(perm[i - 1], perm[rng.next() % i]);
++                hp.push_back(synth_plan(R, l, rng, perm));
++            }
++        }
++        std::vector<DevPlan> plans;
++        for (auto& h : hp) plans.push_back(upload_plan(h, c, s));
++        double mean_groups = 0, mean_entries = 0, bytes = 0;
++        for (auto& p : plans) { mean_groups += p.h.groups(); mean_entries += p.h.entries(); bytes += (double) p.unique_bytes; }
++        mean_groups /= nl; mean_entries /= nl; bytes /= nl;
++        const double mult = mean_entries / mean_groups;
++        const char* geom = R <= 2 ? "narrow" : "wide";
++        std::printf("\n== R=%d (%s)  groups %.1f  entries %.1f  rows/expert %.2f  unique weight MB %.1f\n", R, geom, mean_groups,
++                    mean_entries, mult, bytes / 1e6);
++        // reference on layer 0: a sample of the entries (every group's first entry, then more, at most 48 entries)
++        DevPlan& p0 = plans[0];
++        std::vector<int> ents;
++        for (int g = 0; g < p0.h.groups() && (int) ents.size() < 48; ++g) ents.push_back(p0.h.start[g]);
++        for (int e = 0; e < p0.h.entries() && (int) ents.size() < 48; ++e) if (std::find(ents.begin(), ents.end(), e) == ents.end()) ents.push_back(e);
++        std::vector<double> ref(ents.size() * NE);
++        {
++            std::map<int, Ref> cache;
++            for (size_t i = 0; i < ents.size(); ++i) {
++                int g = (int) (std::upper_bound(p0.h.start.begin(), p0.h.start.end(), ents[i]) - p0.h.start.begin()) - 1;
++                const int ex = p0.h.expert[g];
++                if (!cache.count(ex)) { if (cache.size() > 8) cache.clear(); decode_expert(host_blobs[0].data() + c.slot * ex, cache[ex]); }
++                ref_entry(cache[ex], &p0.h.x[(size_t) p0.h.tok[ents[i]] * NE], &ref[i * NE]);
++            }
++        }
++        double ss = 0;
++        for (double v : ref) ss += v * v;
++        const double ref_rms = std::sqrt(ss / ref.size());
++        // control
++        std::vector<float> yc;
++        Err ec;
++        {
++            ck(cudaMemset(p0.out, 0xFF, (size_t) p0.cap_entries * NE * 4), "poison");
++            call_control(c, p0, s, true);
++            ck(cudaStreamSynchronize(s), "control");
++            yc = fetch(p0);
++            ec = errors(p0, yc, ents, ref, ref_rms, nullptr);
++        }
++        const bool ctl_sane = ec.finite && ec.rel_ref < 0.05;
++        if (!ctl_sane) { std::printf("HARNESS: control error vs the reference %.3e finite=%d: the reference or the layout is wrong\n", ec.rel_ref, (int) ec.finite); ++g_bad; }
++        const double us_c = time_graph(plans, s, reps, [&](DevPlan& p) { call_control(c, p, s, false); });
++        const double us_cp = time_graph(plans, s, reps, [&](DevPlan& p) { call_control(c, p, s, true); });
++        const auto line = [&](const char* name, double us, double usp, const Err& e, bool ok) {
++            const double gbs = bytes / (us * 1e-6) / 1e9;
++            std::printf("  %-16s %8.1f us  (+prep %8.1f)  %7.1f GB/s  err vs ref %.2e (max/rms %.2e)  vs ctl %.2e  %s\n", name, us, usp, gbs,
++                        e.rel_ref, e.max_over_rms, e.rel_ctl, ok ? "ok" : "ERR-WORSE");
++            if (jf)
++                std::fprintf(jf,
++                             "{\"R\":%d,\"geom\":\"%s\",\"kernel\":\"%s\",\"us\":%.3f,\"us_prep\":%.3f,\"gbs\":%.2f,\"groups\":%.2f,\"entries\":%.2f,"
++                             "\"rows_per_expert\":%.3f,\"bytes\":%.0f,\"rel_ref\":%.4e,\"max_over_rms\":%.4e,\"rel_ctl\":%.4e,\"finite\":%d,\"num_ok\":%d,"
++                             "\"ctl_sane\":%d,\"bw_copy_gbs\":%.1f,\"mode\":\"%s\"}\n",
++                             R, geom, name, us, usp, gbs, mean_groups, mean_entries, mult, bytes, e.rel_ref, e.max_over_rms, e.rel_ctl, (int) e.finite,
++                             (int) ok, (int) ctl_sane, bw, cap_dir.empty() ? "synthetic" : "captured");
++        };
++        line("control_dp4a", us_c, us_cp, ec, ctl_sane);
++        for (const auto& v : vars) {
++            ck(cudaMemset(p0.out, 0xFF, (size_t) p0.cap_entries * NE * 4), "poison");
++            lv02::run(v, vplan(p0), p0.x, R, p0.scr_v, p0.out, s, true);
++            ck(cudaStreamSynchronize(s), v.name);
++            const std::vector<float> y = fetch(p0);
++            Err e = errors(p0, y, ents, ref, ref_rms, &yc);
++            // every entry row must have been written: the poison is NaN
++            bool all = true;
++            for (int en = 0; en < p0.h.entries() && all; ++en) all = std::isfinite(y[(size_t) p0.h.dst[en] * NE]);
++            // a second prepared-activation run must reproduce the first (the fused kernel's barrier and the scratch reuse)
++            ck(cudaMemset(p0.out, 0xFF, (size_t) p0.cap_entries * NE * 4), "poison");
++            lv02::run(v, vplan(p0), p0.x, R, p0.scr_v, p0.out, s, false);
++            ck(cudaStreamSynchronize(s), v.name);
++            const std::vector<float> y2 = fetch(p0);
++            const bool repeat = std::memcmp(y.data(), y2.data(), y.size() * 4) == 0;
++            if (!repeat) { std::printf("  note: %s differs between two identical runs (nondeterministic or racy)\n", v.name); ++g_bad; }
++            if (!all) { std::printf("  HARNESS: %s left entry rows unwritten\n", v.name); ++g_bad; }
++            const bool ok = e.finite && all && repeat && e.rel_ref <= 1.25 * ec.rel_ref + 1e-4;
++            for (auto& p : plans) lv02::run(v, vplan(p), p.x, R, p.scr_v, p.out, s, true);   // every plan's activations prepared once
++            ck(cudaStreamSynchronize(s), v.name);
++            const double us = time_graph(plans, s, reps, [&](DevPlan& p) { lv02::run(v, vplan(p), p.x, R, p.scr_v, p.out, s, false); });
++            const double usp = time_graph(plans, s, reps, [&](DevPlan& p) { lv02::run(v, vplan(p), p.x, R, p.scr_v, p.out, s, true); });
++            line(v.name, us, usp, e, ok);
++        }
++        for (auto& p : plans) free_plan(p);
++    }
++    if (jf) std::fclose(jf);
++    std::printf("\nlv02_expert_bench: %s (%d harness problems)\n", g_bad ? "HARNESS FAILURES" : "all kernels ran", g_bad);
++    return g_bad ? 3 : 0;
++}
+diff --git a/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu b/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
+new file mode 100644
+index 00000000..bd5a3ce5
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
+@@ -0,0 +1,539 @@
++// tests/models/qwen4exp/kernels/lv02_expert_kernels.cu - LV02C candidate expert kernels, see lv02_expert_kernels.hpp.
++//
++// Own implementations.  Format knowledge comes from this repository: the NVFP4 blob (36-byte blocks of 64 values: four UE4M3
++// sub-block scales, then 32 code bytes; code byte j of a 16-value sub-block holds value j in its low nibble and value j + 8
++// in its high nibble) and the operand conventions of the block-scaled mma in src/prefill/moe_fp4.cu.  Must be built for the
++// a-variant of the architecture (mma.kind::mxf4nvf4 and the E2M1 / E4M3 conversions).
++//
++// Operand mapping (weights are the M side, a group's entries the N side, 8 a tile, k in steps of one 64-value block):
++//   FP4 : A regs a0 = row g word 1+t, a1 = row g+8 word 1+t, a2 = row g word 5+t, a3 = row g+8 word 5+t (g = lane / 4,
++//         t = lane % 4, word w = the 4 bytes at 4 w of the 36-byte block); scale register = the block's first word of row
++//         ((lane & 1) << 3) | (lane >> 2) with 0x7F bytes zeroed; B regs the entry g's code words 4 t and 16 + 4 t, scale
++//         register the entry's four sub-block scale bytes.  Both operands use the same (stream-order) k permutation, so the
++//         product is the plain dot product.
++//   F16 : one E2M1 code byte j of a word gives f16x2 (value j, value j + 8); the activation row is stored per 16-value
++//         sub-block as 8 words f16x2 (x[i], x[i + 8]), so a thread's B words (x[4h + i], x[4h + i + 8]) are one 16-byte load.
++#include "lv02_expert_kernels.hpp"
++#include <cuda_fp16.h>
++#include <cuda_fp8.h>
++#include <cmath>
++#include <stdexcept>
++#include <string>
++namespace lv02 {
++namespace {
++using u32 = uint32_t;
++constexpr int kActStride = 4096;   // bytes of one token's prepared activation (f16: 2048 halves; FP4 T2: 2 x (1024 codes + 128 scales))
++constexpr int kSteps = kNE / 64;   // k steps of gate/up
++constexpr int kDSteps = kFF / 64;  // k steps of down
++constexpr int kTiles = kFF / 16;   // 16-row tiles of the gate (and of the up) rows
++constexpr int kBarBytes = 256;
++
++struct KArgs {
++    const unsigned long long* grp_ptr;
++    const int32_t *start, *n_groups, *dst, *tok;
++    const uint8_t* act;
++    const float* gs;
++    float* h;
++    float* out;
++};
++
++__device__ __forceinline__ u32 ldw(const uint8_t* p) { return *reinterpret_cast<const u32*>(p); }
++// scale bytes: bit 7 ignored, 0x7F (NaN in the hardware format) as 0, as the engine's decode does
++__device__ __forceinline__ u32 scale_mask(u32 v) {
++    v &= 0x7f7f7f7fu;
++    return v & ~__vcmpeq4(v, 0x7f7f7f7fu);
++}
++__device__ __forceinline__ void mma_fp4(float (&c)[4], u32 a0, u32 a1, u32 a2, u32 a3, u32 b0, u32 b1, u32 sfa, u32 sfb) {
++    constexpr unsigned short kId = 0;
++    asm volatile("mma.sync.aligned.kind::mxf4nvf4.block_scale.scale_vec::4X.m16n8k64.row.col.f32.e2m1.e2m1.f32.ue4m3 "
++                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3}, {%10}, {%11,%12}, {%13}, {%14,%15};\n"
++                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
++                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "r"(sfa), "h"(kId), "h"(kId), "r"(sfb), "h"(kId),
++                   "h"(kId));
++}
++__device__ __forceinline__ void mma_f16(float (&c)[4], u32 a0, u32 a1, u32 a2, u32 a3, u32 b0, u32 b1) {
++    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 {%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
++                 : "+f"(c[0]), "+f"(c[1]), "+f"(c[2]), "+f"(c[3])
++                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
++}
++// the four bytes of a word as four f16 pairs of E2M1 codes (byte j: low nibble first), exact
++__device__ __forceinline__ void e2m1x8_f16x2(u32 w, u32 (&d)[4]) {
++    asm("{ .reg .b8 b0, b1, b2, b3; mov.b32 {b0, b1, b2, b3}, %4;\n"
++        " cvt.rn.f16x2.e2m1x2 %0, b0; cvt.rn.f16x2.e2m1x2 %1, b1; cvt.rn.f16x2.e2m1x2 %2, b2; cvt.rn.f16x2.e2m1x2 %3, b3; }"
++        : "=r"(d[0]), "=r"(d[1]), "=r"(d[2]), "=r"(d[3]) : "r"(w));
++}
++// a UE4M3 byte as an f16 pair (both halves), exact
++__device__ __forceinline__ u32 e4m3_splat(u32 b) {
++    u32 r;
++    const unsigned short s = (unsigned short) (b | (b << 8));
++    asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(r) : "h"(s));
++    return r;
++}
++__device__ __forceinline__ u32 hmul2(u32 a, u32 b) {
++    u32 r;
++    asm("mul.rn.f16x2 %0, %1, %2;" : "=r"(r) : "r"(a), "r"(b));
++    return r;
++}
++// One weight row pair's (g, g + 8) f16 fragments for one 64-value block, applied to one entry tile: acc += W * x on four
++// mma.m16n8k16.  wa / wb: the thread's two code words (values of sub-blocks t/2 and 2 + t/2), sw: the row's scale word.
++__device__ __forceinline__ void f16_block(float (&acc)[4], u32 wa, u32 wb, u32 wa8, u32 wb8, u32 sw, u32 sw8, int tig,
++                                          const uint4& q0, const uint4& q1) {
++    const int sh = 8 * (tig >> 1);
++    const u32 sa = e4m3_splat((sw >> sh) & 0xffu), sb = e4m3_splat((sw >> (sh + 16)) & 0xffu);
++    const u32 sa8 = e4m3_splat((sw8 >> sh) & 0xffu), sb8 = e4m3_splat((sw8 >> (sh + 16)) & 0xffu);
++    u32 da[4], db[4], da8[4], db8[4];
++    e2m1x8_f16x2(wa, da);
++    e2m1x8_f16x2(wb, db);
++    e2m1x8_f16x2(wa8, da8);
++    e2m1x8_f16x2(wb8, db8);
++    mma_f16(acc, hmul2(da[0], sa), hmul2(da8[0], sa8), hmul2(da[1], sa), hmul2(da8[1], sa8), q0.x, q0.y);
++    mma_f16(acc, hmul2(da[2], sa), hmul2(da8[2], sa8), hmul2(da[3], sa), hmul2(da8[3], sa8), q0.z, q0.w);
++    mma_f16(acc, hmul2(db[0], sb), hmul2(db8[0], sb8), hmul2(db[1], sb), hmul2(db8[1], sb8), q1.x, q1.y);
++    mma_f16(acc, hmul2(db[2], sb), hmul2(db8[2], sb8), hmul2(db[3], sb), hmul2(db8[3], sb8), q1.z, q1.w);
++}
++// ---------------------------------------------------------------------------------------------------- quantizers
++__device__ __forceinline__ float e2m1_mag(unsigned c) {
++    const unsigned m = c & 7u;
++    if (m < 2u) return 0.5f * (float) m;
++    return ((m & 1u) ? 1.5f : 1.0f) * (float) (1u << ((m >> 1) - 1u));
++}
++__device__ __forceinline__ float ue4m3_val(uint8_t b) {
++    const __half_raw h = __nv_cvt_fp8_to_halfraw((__nv_fp8_storage_t) b, __NV_E4M3);
++    return __half2float(__half(h));
++}
++// the smallest UE4M3 byte whose value is >= s (0 for s <= 0): the block's largest value never clips
++__device__ __forceinline__ uint8_t ue4m3_up(float s) {
++    if (!(s > 0.0f)) return 0;
++    uint8_t b = (uint8_t) __nv_cvt_float_to_fp8(s, __NV_SATFINITE, __NV_E4M3);
++    if (ue4m3_val(b) < s && b < 0x7E) ++b;
++    return b;
++}
++// 16 values times inv as E2M1 codes: value j in the low nibble of byte j, value j + 8 in the high one
++__device__ __forceinline__ void e2m1_block(const float* x, float inv, u32* w) {
++    w[0] = w[1] = 0;
++#pragma unroll
++    for (int j = 0; j < 8; ++j) {
++        unsigned short c;
++        asm("{ .reg .b8 t; cvt.rn.satfinite.e2m1x2.f32 t, %2, %1; cvt.u16.u8 %0, t; }"
++            : "=h"(c) : "f"(x[j] * inv), "f"(x[j + 8] * inv));
++        w[j >> 2] |= (u32) (c & 0xff) << (8 * (j & 3));
++    }
++}
++// x -= the block's dequantized codes (scale sd); returns the largest residual magnitude
++__device__ __forceinline__ float e2m1_residual(float* x, const u32* w, float sd) {
++    float m = 0.0f;
++#pragma unroll
++    for (int j = 0; j < 16; ++j) {
++        const unsigned c = (w[(j & 7) >> 2] >> (8 * (j & 3) + (j >= 8 ? 4 : 0))) & 15u;
++        const float d = e2m1_mag(c) * sd;
++        x[j] -= (c & 8u) ? -d : d;
++        m = fmaxf(m, fabsf(x[j]));
++    }
++    return m;
++}
++__device__ __forceinline__ float warp_max(float v) {
++#pragma unroll
++    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
++    return v;
++}
++// One sub-block of 16 values (v, modified by the residual steps) into TERMS FP4 terms: codes to code(term), scale byte to
++// scl(term).  g: the row's scale (amax / (6 * 448)).
++template<int TERMS, class CodeFn, class SclFn>
++__device__ __forceinline__ void fp4_subblock(float (&v)[16], float g, CodeFn code, SclFn scl) {
++    float m = 0.0f;
++#pragma unroll
++    for (int j = 0; j < 16; ++j) m = fmaxf(m, fabsf(v[j]));
++#pragma unroll
++    for (int t = 0; t < TERMS; ++t) {
++        const uint8_t sb = g > 0.0f ? ue4m3_up(m / (6.0f * g)) : (uint8_t) 0;
++        const float sd = ue4m3_val(sb) * g;
++        float inv = sd > 0.0f ? 1.0f / sd : 0.0f;
++        if (!isfinite(inv)) inv = 0.0f;
++        u32 w[2];
++        e2m1_block(v, inv, w);
++        code(t, w);
++        scl(t, sb);
++        if (t + 1 < TERMS) m = e2m1_residual(v, w, sd);
++    }
++}
++__device__ __forceinline__ void load16(const float* p, float (&v)[16]) {
++#pragma unroll
++    for (int q = 0; q < 4; ++q) {
++        const float4 t = reinterpret_cast<const float4*>(p)[q];
++        v[4 * q] = t.x; v[4 * q + 1] = t.y; v[4 * q + 2] = t.z; v[4 * q + 3] = t.w;
++    }
++}
++// the pair-interleaved f16 form of a sub-block: word i = (v[i], v[i + 8]) / scale
++__device__ __forceinline__ void store_f16_pairs(uint8_t* dst, const float (&v)[16], float inv) {
++    u32 w[8];
++#pragma unroll
++    for (int i = 0; i < 8; ++i) {
++        const __half2 h = __floats2half2_rn(v[i] * inv, v[i + 8] * inv);
++        w[i] = *reinterpret_cast<const u32*>(&h);
++    }
++    *reinterpret_cast<uint4*>(dst) = make_uint4(w[0], w[1], w[2], w[3]);
++    *reinterpret_cast<uint4*>(dst + 16) = make_uint4(w[4], w[5], w[6], w[7]);
++}
++__device__ __forceinline__ float pow2_scale(float amax) {   // 2^(ceil(log2 amax) - 10): |x| / scale <= 1024
++    return amax > 0.0f ? ldexpf(1.0f, (int) ceilf(log2f(amax)) - 10) : 1.0f;
++}
++// A token row (n_tok rows of 2048 floats): one warp a row.  mode 0: f16 pairs (4096 bytes) and the power-of-two scale;
++// mode 1 / 2: T FP4 terms (codes 1024 bytes then 128 scale bytes, a term) and the row scale g.
++template<int MODE>
++__global__ void __launch_bounds__(128) prep_kernel(const float* __restrict__ x, uint8_t* __restrict__ act, float* __restrict__ gs,
++                                                   int n_tok) {
++    const int lane = threadIdx.x & 31, tok = blockIdx.x * 4 + (threadIdx.x >> 5);
++    if (tok >= n_tok) return;
++    const float* xr = x + (size_t) tok * kNE;
++    uint8_t* ar = act + (size_t) tok * kActStride;
++    float v[4][16];
++    float amax = 0.0f;
++#pragma unroll
++    for (int i = 0; i < 4; ++i) {
++        load16(xr + 16 * (lane + 32 * i), v[i]);
++#pragma unroll
++        for (int j = 0; j < 16; ++j) amax = fmaxf(amax, fabsf(v[i][j]));
++    }
++    amax = warp_max(amax);
++    if (MODE == 0) {
++        const float gx = pow2_scale(amax), inv = 1.0f / gx;
++#pragma unroll
++        for (int i = 0; i < 4; ++i) store_f16_pairs(ar + 32 * (lane + 32 * i), v[i], inv);
++        if (lane == 0) gs[tok] = gx;
++    } else {
++        constexpr int T = MODE;
++        const float g = amax * (1.0f / (6.0f * 448.0f));
++#pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            const int b = lane + 32 * i;
++            fp4_subblock<T>(v[i], g,
++                            [&](int t, const u32* w) { *reinterpret_cast<uint2*>(ar + t * 1152 + 8 * b) = make_uint2(w[0], w[1]); },
++                            [&](int t, uint8_t sb) { ar[t * 1152 + 1024 + b] = sb; });
++        }
++        if (lane == 0) gs[tok] = g;
++    }
++}
++// ------------------------------------------------------------------------------------------------ gate/up + SwiGLU
++// Block (tile, group): 4 warps split k (warp w takes steps w, w + 4, ...), each block computes MT 16-row tiles of the gate
++// rows and the same rows of the up rows for the group's entries (chunks of 8), reduces across the warps through shared
++// memory and writes h = silu(s_g g) * (s_u u) per entry and output row to the scratch.
++template<int MODE, int MT>
++__device__ __forceinline__ void gu_phase(int tile, int g, const KArgs& a, float* red) {
++    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, gq = lane >> 2, tig = lane & 3;
++    const int sfa_row = ((lane & 1) << 3) | (lane >> 2);
++    const uint8_t* blob = reinterpret_cast<const uint8_t*>(a.grp_ptr[g]);
++    const float* tail = reinterpret_cast<const float*>(blob + kBlobBytes - 16);
++    const float s_g = tail[0], s_u = tail[1];
++    const int e0 = a.start[g], cnt = a.start[g + 1] - e0;
++    for (int c = 0; c * 8 < cnt; ++c) {
++        const int ecol = c * 8 + gq;
++        const bool live = ecol < cnt;
++        const uint8_t* ap = a.act + (size_t) (live ? a.tok[e0 + ecol] : 0) * kActStride;
++        float accg[MT][4], accu[MT][4];
++#pragma unroll
++        for (int m = 0; m < MT; ++m)
++#pragma unroll
++            for (int j = 0; j < 4; ++j) accg[m][j] = accu[m][j] = 0.0f;
++#pragma unroll 2
++        for (int kk = warp; kk < kSteps; kk += 4) {
++            u32 b0[2] = {0, 0}, b1[2] = {0, 0}, sb[2] = {0, 0};
++            uint4 q0 = make_uint4(0, 0, 0, 0), q1 = q0;
++            if (MODE == 0) {
++                if (live) {
++                    q0 = *reinterpret_cast<const uint4*>(ap + 128 * kk + 16 * tig);
++                    q1 = *reinterpret_cast<const uint4*>(ap + 128 * kk + 64 + 16 * tig);
++                }
++            } else if (live) {
++#pragma unroll
++                for (int t = 0; t < MODE; ++t) {
++                    b0[t] = ldw(ap + t * 1152 + 32 * kk + 4 * tig);
++                    b1[t] = ldw(ap + t * 1152 + 32 * kk + 16 + 4 * tig);
++                    sb[t] = ldw(ap + t * 1152 + 1024 + 4 * kk);
++                }
++            }
++#pragma unroll
++            for (int m = 0; m < MT; ++m) {
++                const size_t r0 = (size_t) (tile * MT + m) * 16;
++                const uint8_t* wg = blob + (r0 + gq) * kGuRow + 36 * kk;
++                const uint8_t* wg8 = wg + 8 * kGuRow;
++                const uint8_t* wu = wg + kUpOff;
++                const uint8_t* wu8 = wg8 + kUpOff;
++                if (MODE == 0) {
++                    f16_block(accg[m], ldw(wg + 4 + 4 * tig), ldw(wg + 20 + 4 * tig), ldw(wg8 + 4 + 4 * tig),
++                              ldw(wg8 + 20 + 4 * tig), scale_mask(ldw(wg)), scale_mask(ldw(wg8)), tig, q0, q1);
++                    f16_block(accu[m], ldw(wu + 4 + 4 * tig), ldw(wu + 20 + 4 * tig), ldw(wu8 + 4 + 4 * tig),
++                              ldw(wu8 + 20 + 4 * tig), scale_mask(ldw(wu)), scale_mask(ldw(wu8)), tig, q0, q1);
++                } else {
++                    const uint8_t* sr = blob + (r0 + sfa_row) * kGuRow + 36 * kk;
++                    const u32 sg = scale_mask(ldw(sr)), su = scale_mask(ldw(sr + kUpOff));
++                    const u32 g0 = ldw(wg + 4 + 4 * tig), g1 = ldw(wg8 + 4 + 4 * tig), g2 = ldw(wg + 20 + 4 * tig),
++                              g3 = ldw(wg8 + 20 + 4 * tig);
++                    const u32 u0 = ldw(wu + 4 + 4 * tig), u1 = ldw(wu8 + 4 + 4 * tig), u2 = ldw(wu + 20 + 4 * tig),
++                              u3 = ldw(wu8 + 20 + 4 * tig);
++#pragma unroll
++                    for (int t = 0; t < MODE; ++t) {
++                        mma_fp4(accg[m], g0, g1, g2, g3, b0[t], b1[t], sg, sb[t]);
++                        mma_fp4(accu[m], u0, u1, u2, u3, b0[t], b1[t], su, sb[t]);
++                    }
++                }
++            }
++        }
++        __syncthreads();
++#pragma unroll
++        for (int m = 0; m < MT; ++m) {
++            float* rg = red + ((warp * MT + m) * 2) * 128;
++            float* ru = rg + 128;
++            rg[gq * 8 + 2 * tig] = accg[m][0];
++            rg[gq * 8 + 2 * tig + 1] = accg[m][1];
++            rg[(gq + 8) * 8 + 2 * tig] = accg[m][2];
++            rg[(gq + 8) * 8 + 2 * tig + 1] = accg[m][3];
++            ru[gq * 8 + 2 * tig] = accu[m][0];
++            ru[gq * 8 + 2 * tig + 1] = accu[m][1];
++            ru[(gq + 8) * 8 + 2 * tig] = accu[m][2];
++            ru[(gq + 8) * 8 + 2 * tig + 1] = accu[m][3];
++        }
++        __syncthreads();
++        for (int it = tid; it < MT * 128; it += 128) {
++            const int m = it >> 7, rem = it & 127, row = rem & 15, col = rem >> 4;
++            const int ent = c * 8 + col;
++            if (ent >= cnt) continue;
++            float sg = 0.0f, su = 0.0f;
++#pragma unroll
++            for (int w = 0; w < 4; ++w) {
++                sg += red[((w * MT + m) * 2) * 128 + row * 8 + col];
++                su += red[((w * MT + m) * 2 + 1) * 128 + row * 8 + col];
++            }
++            const float gt = a.gs[a.tok[e0 + ent]];
++            const float gv = sg * gt * s_g, uv = su * gt * s_u;
++            a.h[(size_t) (e0 + ent) * kFF + (size_t) (tile * MT + m) * 16 + row] = gv / (1.0f + expf(-gv)) * uv;
++        }
++    }
++}
++// ------------------------------------------------------------------------------------------------------------ down
++// Block (blk, group): 4 warps, each MD 16-row tiles of the down rows over all 8 k steps; the block first prepares the
++// group's entries' h rows (the f16 pairs or the FP4 terms) in shared memory, chunks of 8 entries.
++template<int MODE> struct DownSm {
++    static constexpr int kT = MODE == 0 ? 1 : MODE;
++    static constexpr int kPitch = MODE == 0 ? 1040 : 272;      // bytes of an entry's codes / halves (a term)
++    static constexpr int kSclPitch = 36;                         // bytes of an entry's scale bytes (a term)
++    static constexpr int kCodes = 8 * kT * kPitch;               // f16: 8 entries x 1040
++    static constexpr int kScl = MODE == 0 ? 0 : 8 * kT * kSclPitch;
++    static constexpr int kBytes = kCodes + kScl + 32;            // + 8 floats of row scale
++};
++template<int MODE, int MD>
++__device__ __forceinline__ void down_phase(int blk, int g, const KArgs& a, uint8_t* sm) {
++    using S = DownSm<MODE>;
++    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, gq = lane >> 2, tig = lane & 3;
++    const int sfa_row = ((lane & 1) << 3) | (lane >> 2);
++    const uint8_t* blob = reinterpret_cast<const uint8_t*>(a.grp_ptr[g]);
++    const float s_d = reinterpret_cast<const float*>(blob + kBlobBytes - 16)[2];
++    const int e0 = a.start[g], cnt = a.start[g + 1] - e0;
++    uint8_t* codes = sm;
++    uint8_t* scl = sm + S::kCodes;
++    float* gxs = reinterpret_cast<float*>(sm + S::kCodes + S::kScl);
++    for (int c = 0; c * 8 < cnt; ++c) {
++        __syncthreads();
++        // the entries' h rows: warp w takes entries w and w + 4, lane the 16 values of sub-block lane
++        for (int ei = warp; ei < 8; ei += 4) {
++            const int ent = c * 8 + ei;
++            float v[16];
++            if (ent < cnt) load16(a.h + (size_t) (e0 + ent) * kFF + 16 * lane, v);
++            else
++#pragma unroll
++                for (int j = 0; j < 16; ++j) v[j] = 0.0f;
++            float amax = 0.0f;
++#pragma unroll
++            for (int j = 0; j < 16; ++j) amax = fmaxf(amax, fabsf(v[j]));
++            amax = warp_max(amax);
++            if (MODE == 0) {
++                const float gx = pow2_scale(amax);
++                store_f16_pairs(codes + ei * S::kPitch + 32 * lane, v, 1.0f / gx);
++                if (lane == 0) gxs[ei] = gx;
++            } else {
++                const float gg = amax * (1.0f / (6.0f * 448.0f));
++                fp4_subblock<S::kT>(v, gg,
++                                    [&](int t, const u32* w) {
++                                        *reinterpret_cast<uint2*>(codes + (ei * S::kT + t) * S::kPitch + 8 * lane) =
++                                            make_uint2(w[0], w[1]);
++                                    },
++                                    [&](int t, uint8_t sb) { scl[(ei * S::kT + t) * S::kSclPitch + lane] = sb; });
++                if (lane == 0) gxs[ei] = gg;
++            }
++        }
++        __syncthreads();
++        float acc[MD][4];
++#pragma unroll
++        for (int m = 0; m < MD; ++m)
++#pragma unroll
++            for (int j = 0; j < 4; ++j) acc[m][j] = 0.0f;
++#pragma unroll
++        for (int kk = 0; kk < kDSteps; ++kk) {
++            u32 b0[2] = {0, 0}, b1[2] = {0, 0}, sb[2] = {0, 0};
++            uint4 q0 = make_uint4(0, 0, 0, 0), q1 = q0;
++            if (MODE == 0) {
++                q0 = *reinterpret_cast<const uint4*>(codes + gq * S::kPitch + 128 * kk + 16 * tig);
++                q1 = *reinterpret_cast<const uint4*>(codes + gq * S::kPitch + 128 * kk + 64 + 16 * tig);
++            } else {
++#pragma unroll
++                for (int t = 0; t < MODE; ++t) {
++                    b0[t] = *reinterpret_cast<const u32*>(codes + (gq * S::kT + t) * S::kPitch + 32 * kk + 4 * tig);
++                    b1[t] = *reinterpret_cast<const u32*>(codes + (gq * S::kT + t) * S::kPitch + 32 * kk + 16 + 4 * tig);
++                    sb[t] = *reinterpret_cast<const u32*>(scl + (gq * S::kT + t) * S::kSclPitch + 4 * kk);
++                }
++            }
++#pragma unroll
++            for (int m = 0; m < MD; ++m) {
++                const size_t r0 = (size_t) ((blk * 4 + warp) * MD + m) * 16;
++                const uint8_t* wd = blob + kDownOff + (r0 + gq) * kDRow + 36 * kk;
++                const uint8_t* wd8 = wd + 8 * kDRow;
++                if (MODE == 0) {
++                    f16_block(acc[m], ldw(wd + 4 + 4 * tig), ldw(wd + 20 + 4 * tig), ldw(wd8 + 4 + 4 * tig),
++                              ldw(wd8 + 20 + 4 * tig), scale_mask(ldw(wd)), scale_mask(ldw(wd8)), tig, q0, q1);
++                } else {
++                    const u32 sa = scale_mask(ldw(blob + kDownOff + (r0 + sfa_row) * kDRow + 36 * kk));
++                    const u32 a0 = ldw(wd + 4 + 4 * tig), a1 = ldw(wd8 + 4 + 4 * tig), a2 = ldw(wd + 20 + 4 * tig),
++                              a3 = ldw(wd8 + 20 + 4 * tig);
++#pragma unroll
++                    for (int t = 0; t < MODE; ++t) mma_fp4(acc[m], a0, a1, a2, a3, b0[t], b1[t], sa, sb[t]);
++                }
++            }
++        }
++#pragma unroll
++        for (int m = 0; m < MD; ++m) {
++            const size_t r0 = (size_t) ((blk * 4 + warp) * MD + m) * 16;
++#pragma unroll
++            for (int j = 0; j < 2; ++j) {
++                const int ei = 2 * tig + j, ent = c * 8 + ei;
++                if (ent >= cnt) continue;
++                float* o = a.out + (size_t) a.dst[e0 + ent] * kNE + r0;
++                o[gq] = acc[m][j] * gxs[ei] * s_d;
++                o[gq + 8] = acc[m][2 + j] * gxs[ei] * s_d;
++            }
++        }
++    }
++}
++template<int MODE, int MT>
++__global__ void __launch_bounds__(128) gu_kernel(KArgs a) {
++    if ((int) blockIdx.y >= *a.n_groups) return;
++    __shared__ __align__(16) float red[4 * MT * 2 * 128];
++    gu_phase<MODE, MT>(blockIdx.x, blockIdx.y, a, red);
++}
++template<int MODE, int MD>
++__global__ void __launch_bounds__(128) down_kernel(KArgs a) {
++    if ((int) blockIdx.y >= *a.n_groups) return;
++    __shared__ __align__(16) uint8_t sm[DownSm<MODE>::kBytes];
++    down_phase<MODE, MD>(blockIdx.x, blockIdx.y, a, sm);
++}
++// the fused kernel's grid barrier: self-resetting generation barrier, bar[0] arrivals, bar[1] generation; every block of the
++// grid must be resident (the launch is sized from the occupancy)
++__device__ __forceinline__ void grid_barrier(unsigned* bar) {
++    __threadfence();
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        const unsigned gen = *reinterpret_cast<volatile unsigned*>(bar + 1);
++        __threadfence();
++        if (atomicAdd(bar, 1u) == gridDim.x - 1) {
++            *reinterpret_cast<volatile unsigned*>(bar) = 0u;
++            __threadfence();
++            atomicAdd(bar + 1, 1u);
++        } else {
++            while (*reinterpret_cast<volatile unsigned*>(bar + 1) == gen) {}
++        }
++        __threadfence();
++    }
++    __syncthreads();
++}
++template<int MODE, int M> struct FusedSm {
++    static constexpr int kBytes = (4 * M * 2 * 128 * 4 > DownSm<MODE>::kBytes) ? 4 * M * 2 * 128 * 4 : DownSm<MODE>::kBytes;
++};
++template<int MODE, int M>
++__global__ void __launch_bounds__(128) fused_kernel(KArgs a, unsigned* bar) {
++    __shared__ __align__(16) uint8_t sm[FusedSm<MODE, M>::kBytes];
++    const int nt = kTiles / M, ng = *a.n_groups;
++    for (int w = blockIdx.x; w < ng * nt; w += gridDim.x) {
++        __syncthreads();
++        gu_phase<MODE, M>(w % nt, w / nt, a, reinterpret_cast<float*>(sm));
++    }
++    grid_barrier(bar);
++    for (int w = blockIdx.x; w < ng * nt; w += gridDim.x) {
++        __syncthreads();
++        down_phase<MODE, M>(w % nt, w / nt, a, sm);
++    }
++}
++// ------------------------------------------------------------------------------------------------------------- host
++void check(const char* what) {
++    const cudaError_t e = cudaGetLastError();
++    if (e != cudaSuccess) throw std::runtime_error(std::string("lv02 ") + what + ": " + cudaGetErrorString(e));
++}
++int g_sms = 0;
++int g_bpsm[3][3] = {};   // fused kernel blocks an SM, [mode][mt]
++template<int MODE, int M> int fused_bpsm() {
++    int n = 0;
++    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&n, fused_kernel<MODE, M>, 128, 0);
++    return n;
++}
++size_t act_bytes(int64_t n_tok) { return (size_t) n_tok * kActStride; }
++}  // namespace
++const std::vector<Variant>& variants() {
++    static const std::vector<Variant> v = {
++        {"f16_m1", 0, 1, false},    {"f16_m2", 0, 2, false},    {"fp4t1_m1", 1, 1, false}, {"fp4t2_m1", 2, 1, false},
++        {"fp4t2_m2", 2, 2, false},  {"fused_f16_m2", 0, 2, true}, {"fused_fp4t2_m2", 2, 2, true},
++    };
++    return v;
++}
++size_t scratch_bytes(int64_t n_tok, int64_t cap_entries) {
++    return kBarBytes + act_bytes(n_tok) + ((size_t) n_tok * 4 + 255) / 256 * 256 + (size_t) cap_entries * kFF * 4;
++}
++void prepare() {
++    int dev = 0;
++    cudaGetDevice(&dev);
++    cudaDeviceGetAttribute(&g_sms, cudaDevAttrMultiProcessorCount, dev);
++    g_bpsm[0][1] = fused_bpsm<0, 1>();
++    g_bpsm[0][2] = fused_bpsm<0, 2>();
++    g_bpsm[2][1] = fused_bpsm<2, 1>();
++    g_bpsm[2][2] = fused_bpsm<2, 2>();
++    g_bpsm[1][1] = fused_bpsm<1, 1>();
++    g_bpsm[1][2] = fused_bpsm<1, 2>();
++}
++template<int MODE, int MT>
++static void launch(const Variant& v, const Plan& p, const KArgs& a, unsigned* bar, cudaStream_t s) {
++    if (v.fused) {
++        const int bpsm = g_bpsm[MODE][MT];
++        if (bpsm < 1 || g_sms < 1) throw std::runtime_error("lv02: prepare() was not called");
++        const int work = (int) p.cap_groups * (kTiles / MT);
++        const int grid = std::min(work, g_sms * bpsm);
++        fused_kernel<MODE, MT><<<grid, 128, 0, s>>>(a, bar);
++        check("fused kernel");
++    } else {
++        gu_kernel<MODE, MT><<<dim3(kTiles / MT, (unsigned) p.cap_groups), 128, 0, s>>>(a);
++        check("gate/up kernel");
++        down_kernel<MODE, MT><<<dim3(kTiles / MT, (unsigned) p.cap_groups), 128, 0, s>>>(a);
++        check("down kernel");
++    }
++}
++void run(const Variant& v, const Plan& p, const float* x, int n_tok, void* scratch, float* out, cudaStream_t s, bool prep) {
++    uint8_t* base = static_cast<uint8_t*>(scratch);
++    unsigned* bar = reinterpret_cast<unsigned*>(base);
++    uint8_t* act = base + kBarBytes;
++    float* gs = reinterpret_cast<float*>(act + act_bytes(n_tok));
++    float* h = reinterpret_cast<float*>(reinterpret_cast<uint8_t*>(gs) + ((size_t) n_tok * 4 + 255) / 256 * 256);
++    if (prep) {
++        const unsigned grid = (unsigned) ((n_tok + 3) / 4);
++        if (v.mode == 0) prep_kernel<0><<<grid, 128, 0, s>>>(x, act, gs, n_tok);
++        else if (v.mode == 1) prep_kernel<1><<<grid, 128, 0, s>>>(x, act, gs, n_tok);
++        else prep_kernel<2><<<grid, 128, 0, s>>>(x, act, gs, n_tok);
++        check("prep kernel");
++    }
++    const KArgs a = {p.grp_ptr, p.grp_start, p.n_groups, p.ent_dst, p.ent_tok, act, gs, h, out};
++    const int m = v.mode * 4 + v.mt;
++    switch (m) {
++        case 0 * 4 + 1: launch<0, 1>(v, p, a, bar, s); break;
++        case 0 * 4 + 2: launch<0, 2>(v, p, a, bar, s); break;
++        case 1 * 4 + 1: launch<1, 1>(v, p, a, bar, s); break;
++        case 1 * 4 + 2: launch<1, 2>(v, p, a, bar, s); break;
++        case 2 * 4 + 1: launch<2, 1>(v, p, a, bar, s); break;
++        case 2 * 4 + 2: launch<2, 2>(v, p, a, bar, s); break;
++        default: throw std::runtime_error("lv02: unknown variant");
++    }
++}
++}  // namespace lv02
+diff --git a/tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp b/tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp
+new file mode 100644
+index 00000000..66085016
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp
+@@ -0,0 +1,46 @@
++// tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp - LV02C candidate expert kernels (bench only, not in the engine).
++//
++// The control is native_expert_grouped (dp4a on q8_1 activations).  The candidates take the same plan (group g's blob at
++// grp_ptr[g], entries grp_start[g] .. grp_start[g+1] read token ent_tok[e]'s FFN input row and write row ent_dst[e] of out)
++// and the same NVFP4 blobs (gate rows | up rows | down rows | 16-byte FP32 tail {s_gate, s_up, s_down, 0}), at the
++// Qwen4-35B-A3B geometry n_embd 2048, n_ff 512.  Own implementations; techniques are described in
++// docs/leviathan/LV02C_KERNEL_SOURCES.md.
++//
++//   F16   W4A16: weights E2M1 x UE4M3 scale as exact f16, activations f16 (one power-of-two scale a token), f32 accumulate
++//         on mma.m16n8k16.f32.f16.f16.f32; weights are the M side, the group's entries (8 a tile) the N side
++//   FP4   native block-scaled mma.kind::mxf4nvf4 m16n8k64 on E2M1 weights and E2M1 activations (UE4M3 scale a 16 values, a
++//         token scale); T1 one FP4 term, T2 two terms (the FP4 rounding and the FP4 rounding of the residual, ~8 bits)
++//   Mn    n 16-row tiles a block (gate and up tiles of the same output rows, so SwiGLU is in the epilogue)
++//   FUSED one persistent kernel: gate/up + SwiGLU, a grid barrier, the down projection (no second launch)
++#pragma once
++#include <cuda_runtime.h>
++#include <cstddef>
++#include <cstdint>
++#include <vector>
++namespace lv02 {
++constexpr int kNE = 2048;   ///< n_embd
++constexpr int kFF = 512;    ///< expert n_ff
++constexpr size_t kGuRow = kNE / 64 * 36, kDRow = kFF / 64 * 36;   ///< bytes of a gate/up row and of a down row
++constexpr size_t kUpOff = (size_t) kFF * kGuRow, kDownOff = 2 * kUpOff;
++constexpr size_t kBlobBytes = kDownOff + (size_t) kNE * kDRow + 16;   ///< = NativeExpertLayout::bytes at 2048 x 512
++struct Variant {
++    const char* name;
++    int mode;    ///< 0 f16, 1 FP4 one term, 2 FP4 two terms
++    int mt;      ///< 16-row tiles a block (1 or 2)
++    bool fused;
++};
++const std::vector<Variant>& variants();
++struct Plan {
++    const unsigned long long* grp_ptr = nullptr;
++    const int32_t *grp_start = nullptr, *n_groups = nullptr, *ent_dst = nullptr, *ent_tok = nullptr;
++    int64_t cap_groups = 0, cap_entries = 0;
++};
++/// Device bytes of scratch for `n_tok` token rows and `cap_entries` entries.
++size_t scratch_bytes(int64_t n_tok, int64_t cap_entries);
++/// Occupancy of the persistent kernels (call once before any stream capture).
++void prepare();
++/// Activation preparation (the token rows' f16 / FP4 form), the gate/up + SwiGLU kernel and the down kernel (or the one
++/// fused kernel).  `x`: n_tok * 2048 floats.  `prep` false skips the preparation launch (it ran before).
++void run(const Variant& v, const Plan& p, const float* x, int n_tok, void* scratch, float* out,
++         cudaStream_t s, bool prep);
++}  // namespace lv02
+-- 
+2.56.1
+

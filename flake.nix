@@ -362,10 +362,17 @@ engineUp07R0dCpuTests = mk {
       # LEVIATHAN LV-02: arm F + the opt-in verification-window stats (BASALT_QWEN4_LV02_STATS) and what follows from them
       lv02Dirs = asF ++ [ ./patches/overclock/lv02 ];
       engineLv02 = ocEngine "basalt-qwen4-lv02" ocU072Src (ocDirs lv02Dirs);
-      engineLv02Tests = mkCandidate {
+      # ctest -L cpu runs in the check phase; the output also ships lv02_expert_bench (LV02C, never run by the build)
+      engineLv02Tests = (mkCandidate {
         src = ocU072Src; patches = ocDirs lv02Dirs; withTests = true; pname = "basalt-qwen4-lv02-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
-      };
+      }).overrideAttrs (old: {
+        installPhase = old.installPhase + ''
+          f=$(find . -maxdepth 4 -type f -executable -name lv02_expert_bench | head -n 1)
+          [ -n "$f" ] || { echo "lv02-tests: lv02_expert_bench was not built" >&2; exit 1; }
+          cp "$f" $out/bin/
+        '';
+      });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
