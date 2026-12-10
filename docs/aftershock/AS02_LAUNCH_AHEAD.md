@@ -77,7 +77,7 @@ Under the trace, ON removes the inter-graph gap. The gated graph runs about 30 u
 
 - Stage 2 (batched native) and stage 3 (speculative) would reuse the same gate. On this evidence the single-session mechanism has no unprofiled gain to extend. A later stage should first measure an unprofiled launch-to-start number (events, not CUPTI) on the batched and DFlash2 graphs before building anything.
 - The partial graph-split comparison was not run. Plan item 6 calls for it only if the gate cannot work, and the gate works.
-- The `basalt-as02-tests` attribute was last built at FEAT-001 (`z5sf5rhp…`, 131/131). The changes in this stage touch only `la.cpp`, `capture.cpp` (`pick_ple_dev` when launch-ahead is on), `execution.cpp` (a log line and the PLE condition) and `bind_session`, and they were not rebuilt in the tests variant.
+- The `basalt-as02-tests` attribute was rebuilt at the final patch set (qwen worktree commit `1771277`) during AS-02 convergence: `/nix/store/wg3gjcq690dappgs0fqx8z6cml5f0xm7-basalt-qwen4-as02-tests-0.7.2` built on gremlin-4 in 622 s (the build's check phase runs the unit tests). `basalt-as02` rebuilt to the same store path `zqpa7k8v`.
 
 ### Job record
 
