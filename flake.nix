@@ -359,6 +359,13 @@ engineUp07R0dCpuTests = mk {
         src = ocU072Src; patches = ocDirs lv05Up; withTests = true; pname = "basalt-qwen4-lv05-up-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       };
+      # LEVIATHAN LV-02: arm F + the opt-in verification-window stats (BASALT_QWEN4_LV02_STATS) and what follows from them
+      lv02Dirs = asF ++ [ ./patches/overclock/lv02 ];
+      engineLv02 = ocEngine "basalt-qwen4-lv02" ocU072Src (ocDirs lv02Dirs);
+      engineLv02Tests = mkCandidate {
+        src = ocU072Src; patches = ocDirs lv02Dirs; withTests = true; pname = "basalt-qwen4-lv02-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      };
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -473,6 +480,8 @@ engineUp07R0dCpuTests = mk {
         basalt-lv05-dbgrnd = engineLv05DbgRnd;
         basalt-as06-f-tests = engineAsFTests;
         basalt-lv05-up-tests = engineLv05UpTests;
+        basalt-lv02 = engineLv02;
+        basalt-lv02-tests = engineLv02Tests;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
