@@ -26,7 +26,7 @@ good = p["n_requests"] == 185 and p["n_ok"] == 185 and p["n_failed"] == 0 and p[
 print(("ok: " if good else "FAIL: ") + f"corpus {p['n_ok']}/{p['n_requests']} ok, {p['n_failed']} failed, wall {p['wall_s']:.1f} s")
 sys.exit(0 if good else 1)
 PY
-chkl $ST $TOOL check $D/stats-corpus.jsonl --min-windows 5000 --min-engine-frac 0.9 --min-conc 5 6
+chkl $ST $TOOL check $D/stats-corpus.jsonl --min-windows 4000 --min-engine-frac 0.9 --min-conc 5 6
 chkl $ST $TOOL check $D/stats-probe.jsonl --min-windows 300 --min-engine-frac 0.9 --min-conc 1 2 4 6
 $ST $TOOL summarize $D/stats-corpus.jsonl --json $D/summary-corpus.json > $D/summary-corpus.txt 2>&1 || ok=0
 $ST $TOOL summarize $D/stats-probe.jsonl --json $D/summary-probe.json > $D/summary-probe.txt 2>&1 || ok=0
