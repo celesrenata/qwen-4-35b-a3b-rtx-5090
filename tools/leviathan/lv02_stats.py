@@ -215,11 +215,13 @@ def whatif(recs: list[dict], experts: int = 256, max_skip: int = 8) -> dict:
             "bytes_all_mb": round(all_bytes / 1e6, 2), "bytes_split_rounds_mb": round(split_bytes / 1e6, 2),
             "bytes_if_merged_mb": round(merged_bytes / 1e6, 2), "bytes_saved_share": round(saved / all_bytes, 4) if all_bytes else None,
             "bytes_saved_per_committed_token_mb": round(saved / 1e6 / committed, 4) if committed else None, "max_skip": max_skip}
-def arm_rates(recs: list[dict]) -> dict:
+def arm_rates(recs: list[dict], conc: list[int] | None = None) -> dict:
     """Committed tokens per GPU ms by concurrency, from window records: sum(committed) / sum(window_ms + draft_ms) (a group's verification window and its drafter pass),
     and the mean over the concurrencies present (each weighs the same)."""
     by = defaultdict(lambda: [0.0, 0.0, 0])
     for r in recs:
+        if conc and r["concurrency"] not in conc:
+            continue
         c = by[r["concurrency"]]
         c[0] += sum(r["committed"])
         c[1] += r["window_ms"] + max(0.0, r.get("draft_ms", 0.0))
@@ -227,11 +229,11 @@ def arm_rates(recs: list[dict]) -> dict:
     per = {str(k): round(v[0] / v[1], 5) for k, v in sorted(by.items()) if v[1] > 0}
     return {"per_concurrency": per, "mean": round(sum(per.values()) / len(per), 5) if per else None,
             "windows": sum(v[2] for v in by.values()), "committed": sum(v[0] for v in by.values())}
-def arms_table(arms: dict[str, list[dict]], control: list[str], min_windows: int = 200, floor: float = 0.01) -> dict:
+def arms_table(arms: dict[str, list[dict]], control: list[str], min_windows: int = 200, floor: float = 0.01, conc: list[int] | None = None) -> dict:
     """Fixed-vs-adaptive table. `control` names the repeats of the control arm: their spread is the noise (|a-b| / mean of the repeats' means, at least `floor`).
     An arm wins when its mean committed tokens per GPU ms beats the control mean by more than twice the noise and no concurrency cell is more than 2*noise
-    below the control's cell. The winner is the best such arm, or None. Arms with fewer than min_windows windows are reported invalid and cannot win."""
-    rates = {k: arm_rates(v) for k, v in arms.items()}
+    below the control's cell (`conc`: only these concurrencies, e.g. the probe's 1 2 4 6 without the ramp's odd ones). The winner is the best such arm, or None. Arms with fewer than min_windows windows are reported invalid and cannot win."""
+    rates = {k: arm_rates(v, conc) for k, v in arms.items()}
     cm = [rates[c]["mean"] for c in control if c in rates and rates[c]["mean"]]
     base = sum(cm) / len(cm) if cm else None
     noise = max(floor, (max(cm) - min(cm)) / base) if len(cm) >= 2 and base else floor
@@ -315,7 +317,7 @@ def main(argv=None) -> int:
     u = sub.add_parser("union-table"); u.add_argument("files", nargs="+"); u.add_argument("--min-n", type=int, default=5); u.add_argument("--out")
     w = sub.add_parser("whatif"); w.add_argument("files", nargs="+"); w.add_argument("--experts", type=int, default=256); w.add_argument("--json")
     m = sub.add_parser("arms"); m.add_argument("arm", nargs="+", help="NAME=stats.jsonl"); m.add_argument("--control", nargs="+", required=True)
-    m.add_argument("--min-windows", type=int, default=200); m.add_argument("--json")
+    m.add_argument("--min-windows", type=int, default=200); m.add_argument("--json"); m.add_argument("--conc", type=int, nargs="*", default=[])
     q = sub.add_parser("equal-conc"); q.add_argument("--ctl", nargs="+", required=True); q.add_argument("--arm", nargs="+", required=True)
     q.add_argument("--mode", default="dflash8"); q.add_argument("--min-graded", type=float, default=0.5)
     a = ap.parse_args(argv)
@@ -329,7 +331,7 @@ def main(argv=None) -> int:
         for x in a.arm:
             n, _, f = x.partition("=")
             arms[n] = load([f]) if pathlib.Path(f).exists() else []
-        r = arms_table(arms, a.control, a.min_windows)
+        r = arms_table(arms, a.control, a.min_windows, conc=a.conc or None)
         print(json.dumps(r, indent=1))
         if a.json:
             pathlib.Path(a.json).write_text(json.dumps(r, indent=1))

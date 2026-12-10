@@ -217,3 +217,7 @@ def test_equal_conc_fails_when_nothing_graded(tmp_path):
 def test_union_table_is_non_decreasing():
     recs = [rec(i, T=4, uniq_per_layer=30) for i in range(5)] + [rec(10 + i, T=8, uniq_per_layer=20) for i in range(5)]
     assert ls.union_table(recs) == [(4, 30.0), (8, 30.0)]
+
+def test_arm_rates_conc_filter():
+    recs = [rec(0, conc=1, committed=(2,), window_ms=9.0), rec(1, conc=3, committed=(9,), window_ms=9.0)]
+    assert ls.arm_rates(recs, [1])["per_concurrency"] == {"1": 0.2}
