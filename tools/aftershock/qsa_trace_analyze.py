@@ -10,6 +10,7 @@ For each QSA layer and block size B (cells), with a hot window of the last W cel
 Batch traces: rows are grouped per slot by their step sequence (a slot's rows are consecutive positions); each slot is analysed
 as its own stream. Output: JSON on stdout (and --out)."""
 import argparse, collections, json, struct, sys
+import numpy as np
 ap = argparse.ArgumentParser()
 ap.add_argument("trace", nargs="+"); ap.add_argument("--blocks", default="4,16,64"); ap.add_argument("--hot", default="4096,16384")
 ap.add_argument("--cache", default="0,512,2048,8192", help="LRU cache sizes in blocks per layer and stream")
@@ -27,8 +28,8 @@ def windows(path):
         layers = {}
         for _ in range(n):
             l, cap = struct.unpack("<ii", f.read(8))
-            step = list(struct.unpack(f"<{rows}i", f.read(4 * rows)))
-            sel = [struct.unpack(f"<{cap}i", f.read(4 * cap)) for _ in range(rows)]
+            step = np.frombuffer(f.read(4 * rows), dtype="<i4").tolist()
+            sel = np.frombuffer(f.read(4 * rows * cap), dtype="<i4").reshape(rows, cap)
             layers[l] = (step, sel)
         yield tag, rows, pos0, layers
 
@@ -54,18 +55,20 @@ for path in a.trace:
             for gi, g in enumerate(groups):
                 key = (l, gi if tag == 1 else 0)
                 n_kv = max(step[r] for r in g) + 1; meta["max_step"] = max(meta["max_step"], n_kv)
-                cells = [[c for c in sel[r] if c >= 0] for r in g]
+                M = sel[g]; valid = M >= 0
                 for B in blocks:
                     for W in hots:
                         cold_lo = n_kv - W
-                        row_sets = [{c // B for c in cs if c < cold_lo} for cs in cells]
-                        union = set().union(*row_sets) if row_sets else set()
+                        cold = valid & (M < cold_lo)
+                        blk = np.where(cold, M // B, -1)
+                        rowsum = sum(int(np.unique(r[r >= 0]).size) for r in blk)
+                        union = set(np.unique(blk[blk >= 0]).tolist())
                         k = (l, B, W)
                         agg[k]["rounds"] += 1
-                        agg[k]["sel_cells"] += sum(len(cs) for cs in cells)
-                        agg[k]["cold_cells"] += sum(sum(1 for c in cs if c < cold_lo) for cs in cells)
+                        agg[k]["sel_cells"] += int(valid.sum())
+                        agg[k]["cold_cells"] += int(cold.sum())
                         agg[k]["rows"] += len(g)
-                        agg[k]["cold_blocks_rowsum"] += sum(len(s) for s in row_sets)
+                        agg[k]["cold_blocks_rowsum"] += rowsum
                         agg[k]["cold_blocks_union"] += len(union)
                         agg[k]["n_kv"] += n_kv
                         for C in caches:
