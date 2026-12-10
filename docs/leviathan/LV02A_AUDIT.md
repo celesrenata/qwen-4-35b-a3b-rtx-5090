@@ -33,3 +33,17 @@ Findings:
 Token routing is fixed, so reordering tokens cannot change a union. The only freedom left is which ready slots join a round. Every round already verifies all ready slots in one group. Removing slots from a round raises unique weight bytes per committed token (412 MB at one slot against 309 MB at six) and lowers committed tokens per GPU ms (0.71 against 1.71). Any skip policy (fairness bound N rounds) therefore moves away from the measured optimum. Admission is not the limiter either: the corpus ran at concurrency 6 in 2861 of 4339 windows.
 
 Result: LV-02A closes negative. No admission or grouping change is implemented.
+
+# LV-02B fixed vs adaptive depth (screens, same binary per screen)
+
+Metric: committed tokens per GPU ms (sum committed / sum(window_ms + draft_ms)), mean over concurrency 1, 2, 4, 6, spec_probe2 five kinds, stats on. Noise is the spread between the two control repeats. An arm wins only if it beats control by more than twice the noise with no cell worse than twice the noise.
+
+| arm | screen1 (job 20261210-045405-lv02b-screen) | screen2 (job 20261210-060843-lv02b2-screen) |
+|---|---|---|
+| C0 control `--spec 8` (mean of C0a, C0b) | 1.611 (noise 2.3%) | 1.571 (noise 2.6%) |
+| C1 `BASALT_EXP_DRAFT_COST=1` | +0.25% | +2.0% |
+| S6 `--spec 6` | -0.7% | +1.75% |
+| S4 `--spec 4` | -3.4% | -3.2% |
+| A1 `BASALT_QWEN4_LV02_ADAPT=1` + measured union | -8.8% (greedy-stop defect) | +1.3% (fixed, engine 6cb7dc36...) |
+
+Neither screen has a winner, so no corpus repeats ran. A1 and C1 give the same greedy hashes as control at concurrency 1, 2, 4 and 6 (jobs 20261210-045405-lv02b-eq and 20261210-060843-lv02b2-eq). Depth 8 full windows stay. A1 stays opt-in.
