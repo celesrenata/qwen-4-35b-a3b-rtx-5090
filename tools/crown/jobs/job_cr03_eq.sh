@@ -22,7 +22,7 @@ for p in "$CR03_BASE $CR03_BASE_SHA256" "$CR03_ENGINE $CR03_ENGINE_SHA256"; do
 done
 probe() {  # NAME ENGINE EXTRA
   $SERVE_PY/bin/python3 /var/lib/foxfire/crown/base/jobs/spec_probe2.py --engine $2 --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/$1 \
-    --modes spec0,dflash8 --kinds text,code,reasoning,json,tool --conc 1 --nreq 1 --extra "$3" > $O/$1.log 2>&1 || true
+    --modes spec0,dflash8 --kinds text,code,reasoning,json,tool --conc 1 --nreq 1 --extra="$3" > $O/$1.log 2>&1 || true
 }
 probe ctl32 $CR03_BASE ""
 probe new32 $CR03_ENGINE ""
