@@ -80,7 +80,9 @@ for config in a.configs.split(","):
         rec["banner"] = banner[:2]
         want = arms.expected_tokens(name)
         got, cmdt = arms.banner_tokens(banner), arms.cmd_tokens(cmd)
-        engine_line = [l for l in lines if re.search(r"indexer-repr \w+: pooled key row \d+ B", l)]
+        # the engine's own startup lines go to its log file under the run's HOME, the server's banner to server.out
+        elog = [l.rstrip() for lf in sorted((d / "home").glob(".cache/basalt/*/engine.log")) for l in open(lf, errors="replace")]
+        engine_line = [l for l in lines + elog if re.search(r"indexer-repr \w+: pooled key row \d+ B", l)]
         rec["engine_indexer_line"] = engine_line[:1]
         rec["elastic_line"] = [l for l in lines if "elastic KV:" in l][:1]
         tag = f"{config}/{name}"
@@ -98,7 +100,11 @@ for config in a.configs.split(","):
         n_ok = sum(g["ok"] for it in rec["items"] for g in it["slots"])
         n = sum(len(it["slots"]) for it in rec["items"])
         rec["slots_ok"] = [n_ok, n]
-        if n != 3 * a.seeds or (STRICT[config] and n_ok != n): bad.append(f"{tag}: answered {n_ok} of {n} slots (want {3 * a.seeds}{', all right' if STRICT[config] else ''})")
+        # a near-duplicate decoy picked instead of the target is the model's confusion (the FP32 default does it too); anything else (no code, garbage, a
+        # code that is in the prompt nowhere) is what a broken row layout, scale or stride produces
+        kinds = sorted({g["kind"] for it in rec["items"] for g in it["slots"] if g["kind"] not in ("ok", "decoy")})
+        rec["slot_kinds_other"] = kinds
+        if n != 3 * a.seeds or (STRICT[config] and kinds): bad.append(f"{tag}: answered {n_ok} of {n} slots (want {3 * a.seeds}; kinds other than ok/decoy: {kinds})")
         (d / "result.json").write_text(json.dumps(rec, indent=1))
         runs.append({"config": config, "arm": name, "boot_s": rec.get("boot_s"), "slots_ok": rec["slots_ok"], "engine_line": engine_line[:1], "elastic": rec["elastic_line"]})
         print(json.dumps(runs[-1]), flush=True)
