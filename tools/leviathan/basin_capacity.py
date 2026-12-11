@@ -307,6 +307,7 @@ cn["engine_summary_last"] = bs[-1] if bs else None
 res["counters"] = cn
 tr = [l for l in txt.splitlines() if "expert cache" in l and "->" in l]
 res["slot_transitions"] = sorted(set(re.findall(r"expert cache (\d+) -> (\d+) slots", txt)))
+res["pool_waits"] = [l[:260] for l in txt.splitlines() if "waits for slot" in l]
 res["min_expert_slots"] = min([int(y) for x, y in res["slot_transitions"]] + [int(res.get("boot", {}).get("expert_slots_boot") or EXPERTS)])
 res["engine_lines_alloc"] = [l[:260] for l in txt.splitlines() if re.search(r"elastic KV|VRAM free|per slot|slot sessions|indexer|KV streaming|scratch|workspace|window up to|pinned|lends cache", l)][:80]
 tiered = a.kv_resident > 0
@@ -314,7 +315,7 @@ if a.probe_only: finish(0, "probe", res.get("boot_gate_failures"))
 if not loaded: finish(0, "boot_failed", {"rc": res["server_rc"], "problem_lines": [l[:300] for l in txt.splitlines() if re.search(r"cannot|failed|refus|not enough|memory|rror:", l)][-12:]})
 if res.get("boot_gate") == "failed": finish(4, "boot_gate_failed", res["boot_gate_failures"])
 checks = {"all_exact": res.get("exact") == [True] * S, "overlap_all_sessions": res.get("max_sessions_decoding_at_once") == S and (res.get("overlap_window_s") or 0) > 0,
-          "experts_10240": res["min_expert_slots"] == EXPERTS, "no_crash": not res["crash"], "no_session_errors": not res.get("session_errors")}
+          "experts_10240": res["min_expert_slots"] == EXPERTS, "no_pool_waits": res["pool_waits"] == [], "no_crash": not res["crash"], "no_session_errors": not res.get("session_errors")}
 if tiered:
     checks.update({"counters_reported": cn["states_reported"] >= S and cn["lookups"] > cn["misses"] > 0, "overflow_zero": cn["overflow_states"] == 0,
                    "streaming_line_hot_lt_total": bool(res["boot"]["hot_cells"] and res["boot"]["hot_cells"] < res["boot"]["total_cells"]),
