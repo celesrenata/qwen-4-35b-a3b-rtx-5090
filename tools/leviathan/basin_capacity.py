@@ -348,8 +348,14 @@ elif tiered:
                    "host_pinned_engine_matches_formula": res["boot"]["host_pinned_kv_gib_engine"] is not None and abs(res["boot"]["host_pinned_kv_gib_engine"] * S - pre["host_pinned_kv_gib"]) <= 0.02 * S + 0.02})
 if a.expect_bypass:   # the engine's own decision line said it fits and the resident start says it is the bypass; nothing streamed
     checks.update({"bypass_line": bm is not None and int(bm.group(3)) >= int(bm.group(4)),
-                   "nothing_streamed_after_bypass": bm is not None and "KV streaming:" not in after and STATE.search(after) is None})
+                   "nothing_streamed_after_bypass": bm is not None and "KV streaming:" not in after and STATE.search(after) is None,
+                   "resident_check_kept": re.search(r"basin: bypass check: (\d+) of (\d+) cells fit beside every expert[^\n]*the resident start stays", after) is not None})
 elif a.kv_resident > 0 and not a.force_tier:   # automatic decision expected to keep the tier
-    checks.update({"decided_tier": bool(dec) and "the tier stays on" in dec.group(5), "no_bypass_line": bm is None})
+    # kept from the start, or bypassed and then undone by the resident start's own check: the start that served is the tiered one
+    und = re.search(r"basin: bypass undone: the resident start found (\d+) of (\d+) cells fit beside every expert", txt)
+    res["bypass_undone"] = und.group(0) if und else None
+    last_res, last_tier = txt.rfind("basin: fully resident bypass:"), txt.rfind("basin: bypass undone:")
+    checks.update({"decided_tier": (bool(dec) and "the tier stays on" in dec.group(5)) or (und is not None and int(und.group(1)) < int(und.group(2))),
+                   "served_tiered": last_res < 0 or last_tier > last_res})
 res["checks"] = checks
 finish(0, "pass" if all(checks.values()) else "unsuccessful", [k for k, v in checks.items() if not v])
