@@ -1,0 +1,180 @@
+From 7ffec1fd45e95639fe1a052bb05137078892ac58 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 05:28:53 -0800
+Subject: [PATCH 5/5] qwen4exp: CR-03 a coded pointer with the process format
+ unset means plain E4M3; no coded restores in the host-transfer test build
+
+qsa_key_format_coded(): the legacy callers hand over pooled_fp8 and never set the format. Every coded-state consumer and writer dispatch uses it.
+conversation_transfer_test (the validation test built with host transfers, no card) failed in the nix check of the previous build: the coded
+fixtures' restore recodes the spare row with a kernel. The coded loop now runs in the validation build only.
+Ran: nvcc 13.5 -c -arch=sm_120a on qsa_select_wide.cu, native_qsa_indexer.cu, pipeline.cpp, conversation_snapshot.cpp, conversation_state.cpp and the two
+conversation tests (gremlin-3): clean. Previous nix build: 132/133 CPU tests passed, conversation_transfer_test failed (this change).
+---
+ include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp  | 5 ++++-
+ src/models/qwen4exp/conversation/conversation_snapshot.cpp | 6 +++---
+ src/models/qwen4exp/conversation/conversation_state.cpp    | 2 +-
+ src/models/qwen4exp/decode/verify/pipeline.cpp             | 2 +-
+ src/models/qwen4exp/kernels/native_qsa_indexer.cu          | 2 +-
+ src/models/qwen4exp/kernels/native_qsa_indexer_body.inc    | 4 ++--
+ src/models/qwen4exp/kernels/qsa_select_wide.cu             | 6 +++---
+ tests/core/conversation_validation_test.cpp                | 5 ++++-
+ 8 files changed, 19 insertions(+), 13 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp b/include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp
+index 6348627a2..63c7df386 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp
+@@ -85,8 +85,11 @@ inline QsaKeyFmt& qsa_key_format_ref() {
+ }
+ inline QsaKeyFmt qsa_key_format() { return qsa_key_format_ref(); }
+ inline void qsa_set_key_format(QsaKeyFmt f) { qsa_key_format_ref() = f; }
++/// the format a state with coded rows holds them in: the process's, and plain E4M3 (the meaning a coded pointer has always had) when the
++/// process format was never set - the callers that predate --indexer-repr hand over `pooled_fp8` and nothing else
++inline QsaKeyFmt qsa_key_format_coded() { return qsa_key_format() == QsaKeyFmt::F32 ? QsaKeyFmt::E4M3 : qsa_key_format(); }
+ /// the format a pooled-keys pointer of a layer is read in: FP32 when the layer has no coded rows
+-inline QsaKeyFmt qsa_key_format_of(const void* coded_keys) { return coded_keys != nullptr ? qsa_key_format() : QsaKeyFmt::F32; }
++inline QsaKeyFmt qsa_key_format_of(const void* coded_keys) { return coded_keys != nullptr ? qsa_key_format_coded() : QsaKeyFmt::F32; }
+ static_assert(qsa_key_row_bytes(QsaKeyFmt::F32, 128) == 512 && qsa_key_row_bytes(QsaKeyFmt::E4M3, 128) == 128 &&
+                   qsa_key_row_bytes(QsaKeyFmt::E4M3R, 128) == 132 && qsa_key_row_bytes(QsaKeyFmt::E4M3G2, 128) == 136 &&
+                   qsa_key_row_bytes(QsaKeyFmt::E4M3G4, 128) == 144 && qsa_key_row_bytes(QsaKeyFmt::E4M3G8, 128) == 160 &&
+diff --git a/src/models/qwen4exp/conversation/conversation_snapshot.cpp b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+index 01050954e..73f088a31 100644
+--- a/src/models/qwen4exp/conversation/conversation_snapshot.cpp
++++ b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+@@ -62,14 +62,14 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
+     // E4M3 codes (unchanged), 64 + 128 * (ordinal - 1) for the scaled / 16-bit formats whose rows carry their scales.  A
+     // state of another storage must not eat them any more than a rotated KV would: a snapshot of one format never
+     // restores into a state of another, and the id is the state's own (an FP32 layer of a coded start is id 0).
+-    const int idx_fp8 = st.idx_fp8 ? basalt::kernels::qsa_key_snapshot_id(basalt::kernels::qsa_key_format()) : 0;
++    const int idx_fp8 = st.idx_fp8 ? basalt::kernels::qsa_key_snapshot_id(basalt::kernels::qsa_key_format_coded()) : 0;
+     l = {(st.kv_k8v5 ? 5 : st.kv_hybrid ? 3 : st.kv_fp4 ? 4 : qsa_kv_format(st)) + rotated + idx_fp8,
+          cells, pooled, s.page_size, 0, 0, 0, 0, 0};
+     using conversation_detail::product;
+     if (!product(l.data, {(uint64_t) cells, (uint64_t) g.n_head_kv, per}) ||
+         !product(l.scales, {(uint64_t) cells, (uint64_t) g.n_head_kv,
+                            int8_keys && !st.kv_q4 ? (uint64_t) (g.head_dim / 64) * 2 : 0}) ||
+-        !product(l.pooled, {(uint64_t) pooled, st.idx_fp8 ? (uint64_t) basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) g.idx_key_dim)
++        !product(l.pooled, {(uint64_t) pooled, st.idx_fp8 ? (uint64_t) basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format_coded(), (int) g.idx_key_dim)
+                                                           : (uint64_t) g.idx_key_dim * sizeof(float), 1})) {
+         error = "conversation snapshot: K/V byte count overflow";
+         return false;
+@@ -265,7 +265,7 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
+         // Recopy the partial page and the indexer's moving spare row. Completed
+         // pages/rows strictly before the first rewritten token remain identical.
+         const size_t keep = i == 4 ? (index ? size_t(unchanged_tokens / basalt::kernels::qsa_real_shapes().idx_block) *
+-                                            (st.idx_fp8 ? basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) g.idx_key_dim)
++                                            (st.idx_fp8 ? basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format_coded(), (int) g.idx_key_dim)
+                                                         : (size_t) g.idx_key_dim * 4) : 0)
+                                   : l.cells ? (sizes[i] / size_t(l.cells)) * size_t(whole_cells) : 0;
+         if (keep > dst[i]->size()) { error = "conversation snapshot: missing reusable prefix"; return false; }
+diff --git a/src/models/qwen4exp/conversation/conversation_state.cpp b/src/models/qwen4exp/conversation/conversation_state.cpp
+index 2acc8c2c5..93a66314c 100644
+--- a/src/models/qwen4exp/conversation/conversation_state.cpp
++++ b/src/models/qwen4exp/conversation/conversation_state.cpp
+@@ -67,7 +67,7 @@ bool checkpoint_targets(const SessionState& ss, const ModelGeometry& g, size_t t
+             st.max_cells < 0 || tokens > (uint64_t) st.max_cells ||
+             (tokens && tokens / (uint64_t) block >= (uint64_t) std::max<int64_t>(0, st.idx_pooled_rows)) ||
+             !product(pooled_bytes, {tokens / (uint64_t) block + 1,
+-                                    st.idx_fp8 ? (uint64_t) basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) g.idx_key_dim)
++                                    st.idx_fp8 ? (uint64_t) basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format_coded(), (int) g.idx_key_dim)
+                                                : (uint64_t) g.idx_key_dim * sizeof(float), 1}))
+             return fail(error, "invalid indexer running-state target");
+     }
+diff --git a/src/models/qwen4exp/decode/verify/pipeline.cpp b/src/models/qwen4exp/decode/verify/pipeline.cpp
+index 93f8b9790..032d40e55 100644
+--- a/src/models/qwen4exp/decode/verify/pipeline.cpp
++++ b/src/models/qwen4exp/decode/verify/pipeline.cpp
+@@ -108,7 +108,7 @@ bool Verifier::pl_qsa_copy(bool save, std::string& err) {
+         // the pooled rows' words follow the storage: a coded row is its codes then its scales, qsa_key_row_bytes() bytes
+         // (a multiple of 4 for every format, so the byte count is whole words) and moves as one span: a rolled-back row
+         // cannot keep a scale from a different write
+-        const int64_t rw = st.idx_fp8 ? (int64_t) (basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) ID) / 4) : ID;
++        const int64_t rw = st.idx_fp8 ? (int64_t) (basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format_coded(), (int) ID) / 4) : ID;
+         if (rows > 0 && st.idx_pooled_stride == (st.idx_fp8 ? rw * 4 : ID)) {
+             if (st.idx_fp8) add(st.idx_pooled_fp8 + (size_t) b0 * rw * 4, mine, (int) (rows * rw));
+             else add(st.idx_pooled + (size_t) b0 * ID, mine, (int) (rows * ID));
+diff --git a/src/models/qwen4exp/kernels/native_qsa_indexer.cu b/src/models/qwen4exp/kernels/native_qsa_indexer.cu
+index 0f48d9d73..beb976210 100644
+--- a/src/models/qwen4exp/kernels/native_qsa_indexer.cu
++++ b/src/models/qwen4exp/kernels/native_qsa_indexer.cu
+@@ -115,7 +115,7 @@ void native_qsa_indexer_spare_codes(const float* dead, uint8_t* pooled_fp8_row,
+         basalt::log::error("basalt", "native_qsa_indexer_spare_codes: bad arguments");
+         std::exit(1);   // the kernels' own "unsupported geometry" convention
+     }
+-    const QsaKeyFmt kf = qsa_key_format();
++    const QsaKeyFmt kf = qsa_key_format_coded();   // a row is being coded: the process format, plain E4M3 when it was never set
+     if (kf == QsaKeyFmt::E4M3 || kf == QsaKeyFmt::F32) {   // plain codes (the FP32 row never reaches here)
+         indexer_spare_codes_kernel<<<(unsigned) ((idx_dim + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
+             dead, pooled_fp8_row, (int) idx_dim);
+diff --git a/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc b/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
+index 980b61c6c..e5957b41a 100644
+--- a/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
++++ b/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
+@@ -341,7 +341,7 @@ void native_qsa_indexer_commit_layers(const QsaCommitLayers& a, const QsaShapes&
+     const RopeTab rt = rope_table_for(scaling);
+     const cudaStream_t st = static_cast<cudaStream_t>(stream);
+     const bool tab = rt.cos != nullptr;
+-    QSA_KEYFMT_DISPATCH(a.pooled_fp8 ? qsa_key_format() : QsaKeyFmt::F32, KF, {
++    QSA_KEYFMT_DISPATCH(a.pooled_fp8 ? qsa_key_format_coded() : QsaKeyFmt::F32, KF, {
+         if (tab)
+             commit_layers<true, KF><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
+                 k.corr_high, k.ext_factor, k.attn_factor, mrope_table(), rt);
+@@ -363,7 +363,7 @@ void native_qsa_indexer_commit_seg(const QsaSegCommit& a, const QsaShapes& s, co
+     const cudaStream_t st = static_cast<cudaStream_t>(stream);
+     const dim3 grid((unsigned) a.n_layers, (unsigned) a.n_seg);
+     const bool tab = rt.cos != nullptr;
+-    QSA_KEYFMT_DISPATCH(a.pooled_fp8 ? qsa_key_format() : QsaKeyFmt::F32, KF, {
++    QSA_KEYFMT_DISPATCH(a.pooled_fp8 ? qsa_key_format_coded() : QsaKeyFmt::F32, KF, {
+         if (tab)
+             commit_seg<true, KF><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
+                                                            k.ext_factor, k.attn_factor, mrope_table(), rt);
+diff --git a/src/models/qwen4exp/kernels/qsa_select_wide.cu b/src/models/qwen4exp/kernels/qsa_select_wide.cu
+index 148ec9091..5362d5691 100644
+--- a/src/models/qwen4exp/kernels/qsa_select_wide.cu
++++ b/src/models/qwen4exp/kernels/qsa_select_wide.cu
+@@ -91,7 +91,7 @@ __global__ void __launch_bounds__(WARPS * 32) block_scores_seg_wide_kernel(QsaSe
+ 
+ [[noreturn]] void wide_refuse() {
+     basalt::log::error("basalt", "the 256-wide indexer head runs the fp32 and e4m3 key formats only (--indexer-repr %s)",
+-                       qsa_key_name(qsa_key_format()));
++                       qsa_key_name(qsa_key_format_coded()));
+     std::exit(1);
+ }
+ }  // namespace
+@@ -107,7 +107,7 @@ void qsa_block_scores_wide(const float* pooled, int64_t pooled_stride, const flo
+     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
+     const dim3 grid((unsigned) ((reach + WARPS - 1) / WARPS), (unsigned) nq);
+     const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+-    if (pooled_fp8 != nullptr && qsa_key_format() != QsaKeyFmt::E4M3) wide_refuse();
++    if (pooled_fp8 != nullptr && qsa_key_format_coded() != QsaKeyFmt::E4M3) wide_refuse();
+     if (pooled_fp8 != nullptr)
+         block_scores_wide_kernel<QsaKeyFmt::E4M3><<<grid, WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx,
+                                                                                        steps, max_blocks, scores);
+@@ -128,7 +128,7 @@ void qsa_block_scores_seg_wide(const QsaSegTable& t, const float* q_idx, const i
+     }
+     // 256 CTAs wide like the 128-wide kernel: each strides over the query's blocks
+     const dim3 grid(256, (unsigned) nq);
+-    if (pooled_fp8 != nullptr && qsa_key_format() != QsaKeyFmt::E4M3) wide_refuse();
++    if (pooled_fp8 != nullptr && qsa_key_format_coded() != QsaKeyFmt::E4M3) wide_refuse();
+     if (pooled_fp8 != nullptr)
+         block_scores_seg_wide_kernel<QsaKeyFmt::E4M3><<<grid, WARPS * 32, 0, (cudaStream_t) stream>>>(t, q_idx, steps, (int) nq,
+                                                                                            max_blocks, scores);
+diff --git a/tests/core/conversation_validation_test.cpp b/tests/core/conversation_validation_test.cpp
+index 3fad1078c..0bbed5ea7 100644
+--- a/tests/core/conversation_validation_test.cpp
++++ b/tests/core/conversation_validation_test.cpp
+@@ -250,10 +250,13 @@ void fixture(int format, int experts, bool zero_qsa, bool ple, basalt::kernels::
+ int main() {
+     for (int format : {0,1,2}) for (int experts : {256,512})
+         for (bool zero_qsa : {false,true}) for (bool ple : {false,true}) fixture(format,experts,zero_qsa,ple);
+-    // every coded pooled-key format (CROWN CR-03): the same validation over images whose pooled rows are qsa_key_row_bytes() long
++#if !defined(CONVERSATION_TEST_TRANSFERS)
++    // every coded pooled-key format (CROWN CR-03): the same validation over images whose pooled rows are qsa_key_row_bytes() long.
++    // Not in the host-transfer build: restoring a coded image recodes the spare row with a kernel (a card), which that build has none of.
+     for (int fi = 1; fi < basalt::kernels::kQsaKeyFmtCount; ++fi)
+         for (int format : {0,1,2}) for (bool zero_qsa : {false,true}) for (bool ple : {false,true})
+             fixture(format,256,zero_qsa,ple,(basalt::kernels::QsaKeyFmt) fi);
+     basalt::kernels::qsa_set_key_format(basalt::kernels::QsaKeyFmt::F32);
++#endif
+     std::printf("conversation_validation_test: %d host-only checks passed\n", checks);
+ }
