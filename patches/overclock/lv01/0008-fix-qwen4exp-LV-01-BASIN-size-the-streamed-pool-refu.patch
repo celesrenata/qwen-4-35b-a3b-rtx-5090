@@ -1,0 +1,73 @@
+From 8fce9709b42c9a36b8880290d8d6561613c78866 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 01:17:07 -0800
+Subject: [PATCH] fix: qwen4exp LV-01 BASIN: size the streamed-pool refusal by
+ one slot's window (o.spec rows with slots, the verifier width without), not
+ the verifier's total batch rows; the batch window resolves per segment. gpuq
+ 20261211-004235-lv01-c-dflash (c04/c09/c12, 2-4 slots) and d20-4x256k were
+ refused at start with 16/32-row widths although each slot's resolve sees at
+ most 8 rows. Build/GPU rerun pending
+
+---
+ .../qwen4exp/decode/verify/batch_sessions.cpp       |  4 ----
+ src/models/qwen4exp/decode/verify/lifecycle.cpp     |  4 ----
+ src/models/qwen4exp/serve/verify.cpp                | 13 +++++++++++++
+ 3 files changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/src/models/qwen4exp/decode/verify/batch_sessions.cpp b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+index 5e203e76..e90b6447 100644
+--- a/src/models/qwen4exp/decode/verify/batch_sessions.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+@@ -122,10 +122,6 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string&
+                 err = "verify: a streamed slot holds too few pages for the resolve; raise --kv-resident";
+                 return false;
+             }
+-            {
+-                const std::string why_kv = qsa_kv_stream_refusal(st, *g_, max_t_);   // LV-01: the widest window one slot can run
+-                if (!why_kv.empty()) { err = "verify: " + why_kv; return false; }
+-            }
+             batch_stream_ = batch_stream_ || ((st.kv_int8 || st.kv_k8v5 || st.kv_q4) && st.kv_mode == 1);
+         }
+     }
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index 14da3490..f2ab22df 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -258,10 +258,6 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+         err = "verify: " + why + " (the verify window reproduces the default native decode path)";
+         return false;
+     }
+-    if (ss.qsa_states != nullptr) {   // LV-01: refuse a streamed pool the widest window can overflow (all layers share one pool size)
+-        const std::string why_kv = qsa_kv_stream_refusal(ss.qsa_states[ss.qsa_primary()], g, max_t_);
+-        if (!why_kv.empty()) { err = "verify: " + why_kv; return false; }
+-    }
+     if (!basalt::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != g.n_expert_used || g.ssm_state_size != 128 ||
+         g.ssm_d_conv != 4) {
+         err = "verify: geometry differs from the artifact's";
+diff --git a/src/models/qwen4exp/serve/verify.cpp b/src/models/qwen4exp/serve/verify.cpp
+index dd39c806..a9369356 100644
+--- a/src/models/qwen4exp/serve/verify.cpp
++++ b/src/models/qwen4exp/serve/verify.cpp
+@@ -164,6 +164,19 @@ int QfnEngine::init_verify() {
+         if (xpe->valid()) ver.add_peer(xpe.get());
+     ver.set_cpu_warm(drive.d.pool, drive.d.src);
+     basalt::models::qwen4exp::as04::memlog("before the verifier");
++    {   // LV-01 BASIN: one resolve covers one slot's window (a solo window, or its segment of a batch window), at most o.spec rows
++        // with slots and the verifier's width without; refuse a streamed pool that window could overflow, before anything runs
++        const int64_t rows = std::max<int64_t>(1, bslot_ss.empty() ? std::max(o.spec, basalt::models::qwen4exp::window_rows(o)) : o.spec);
++        std::string why_kv;
++        if (ss.qsa_states != nullptr) why_kv = basalt::core::qsa_kv_stream_refusal(ss.qsa_states[ss.qsa_primary()], g, rows);
++        for (size_t k = 0; why_kv.empty() && k < bslot_ss.size(); ++k)
++            for (auto& u : bslot_ss[k])
++                if (why_kv.empty() && u->qsa_states != nullptr) why_kv = basalt::core::qsa_kv_stream_refusal(u->qsa_states[u->qsa_primary()], g, rows);
++        if (!why_kv.empty()) {
++            basalt::log::error("basalt serve", "error: verify: %s", why_kv.c_str());
++            return 1;
++        }
++    }
+     if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, basalt::models::qwen4exp::window_rows(o), err) ||
+         (mtp_on && !mtp.bind(wt, multi_gpu ? &mtp_head : &native_head, ver.final_R_all(), err)) ||
+         (df_on && !dflash2.bind(&native_head, n_vocab, err)) ||
+-- 
+2.56.1
+
