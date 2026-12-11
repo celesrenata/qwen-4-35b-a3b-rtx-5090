@@ -9,7 +9,7 @@ def mb(x): return "-" if not x else f"{x/2**20:.0f}"
 print("| gpuq job | att | config | spec | hot cells/layer/slot | status | exact (prompt+completion = target) | decoding at once | min experts | pool waits | peak VRAM MiB | host pinned K/V GiB (all sessions) | MemAvailable min GiB | PCIe rx MB/s mean (overlap) | hit % | H2D MiB total | miss blocks/layer-round | decode tok/s, all sessions |")
 print("|" + "---|" * 18)
 for x in d:
-    if x["api"] != "raw" and x["status"] not in ("infeasible_by_accounting",): continue   # chat-harness attempts are listed separately (they could not fill the context)
+    if "-124430-" in x["dir"] or "-124629-" in x["dir"]: continue   # first sweep (logit_bias / 'count' prompt harness defects): listed separately
     ex = x["exact"]; exs = "-" if ex is None else (f"{sum(ex)}/{len(ex)}")
     tot = x["total"]; occ = x["occ"] or []
     print(f"| {jid(x)} | {x['att']} | {x['S']}x{ctx(x['ctx'])} | {x['spec']} | {x['N'] or 'resident'} | {x['status']} | {exs} @ {tot} | {x['dec'] if x['dec'] is not None else '-'}/{x['S']} | {x['minexp'] or '-'} | {x['pool_waits']} | {x['peak'] or '-'} | "
