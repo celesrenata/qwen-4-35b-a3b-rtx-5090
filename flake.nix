@@ -408,6 +408,7 @@ engineUp07R0dCpuTests = mk {
       crownUp = crownBase ++ [
         ./patches/crown/up2252-monitor ./patches/crown/up2219-fifo-cancel ./patches/crown/up2253-worker-sync
         ./patches/crown/up2251-grammar ./patches/crown/up2177-draft-vocab ./patches/crown/up2194-draft-vocab-24k
+        ./patches/crown/up2230-midchain-staging ./patches/crown/up2232-gdn-fork
       ];
       engineCrownBase = ocEngine "basalt-qwen4-crown-base" ocU072Src (ocDirs crownBase);
       engineCrownBaseTests = (mkCandidate {
@@ -438,7 +439,7 @@ engineUp07R0dCpuTests = mk {
         preferLocalBuild = true;
         # the GPU-labelled parity programs are built by withTests but not installed: keep them for the gpuq jobs (never run by the build)
         installPhase = old.installPhase + ''
-          for t in kv_stream_parity kv_nvfp4_parity; do
+          for t in kv_stream_parity kv_nvfp4_parity mid_chain_parity dec_moe_parity; do
             f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
             if [ -z "$f" ]; then echo "crown-up-tests: $t was not built" >&2; exit 1; fi
             cp "$f" $out/bin/$t
