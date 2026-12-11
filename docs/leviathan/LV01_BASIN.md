@@ -61,7 +61,8 @@ Engine `basalt-lv01` /nix/store/piky12bpnx9jf40x4vqcjcdvvwzqgv7a-basalt-qwen4-lv
 |---|---|---|---|
 | c01a resident vs host-backed identity, 100K | pass | pass | byte-equal; hit 90.36% / 91.67% |
 | c01b identity, 250K | pass | pass | byte-equal; hit 86.53% / 87.63% |
-| c02 forced rejection (`BASALT_QWEN4_BASIN_ACCEPT_CAP=0`) | not_applicable (no drafte| c02 forced rejection (`BASALT_QWEN4_BASIN_ACCEPT_CAP=0`) | not_applicable (no drceptance | not_applicable | pass | cap3: 78 of 113 windows partial; natural: 19 partial, 52 full |
+| c02 forced rejection (`BASALT_QWEN4_BASIN_ACCEPT_CAP=0`) | not_applicable (no drafts in native decode) | pass | 382 of 382 windows rejected every draft (1,454 offered, 0 accepted); byte-equal to resident; hit 98.81%, overflow 0 |
+| c03 partial acceptance (`BASALT_QWEN4_BASIN_ACCEPT_CAP=3` and natural) | not_applicable | pass | cap3: 78 of 113 windows partial; natural: 19 partial, 52 full |
 | c04 snapshot save/restore | pass | pass | 36,232 cached tokens restored; equal |
 | c05 prefix reuse | pass | pass | 59,941 cached; equal |
 | c06 cancellation | pass | pass | `end=cancelled` logged; follow-ups equal |
@@ -107,7 +108,7 @@ Boot probes `20261210-123716-lv01d-probe2` (succeeded, pass; the first try `2026
 
 All 15 probes booted with 10,240 expert slots.
 ## Capacity harness
-`tools/leviathan/basin_capacity.py` (derived from `tools/ascend/capacity_exact.py`, which is unchanged), wrappers `tools/leviathan/jobs/job_lv01d.sh` + `job_lv01d_<name>.sh` (made by `mk_lv01d_jobs.py`), table `basin_report.py`. One fresh server per attempt, at most 3 attempts per job, engine hash-gated, arm F environment, `--kv nvfp4 --indexer-fp8 --vram-reserve-mib 128 --prefill 16384 --eos-ids 248319`. Each session is a raw `/v1/completions` continuation of a numbered report calibrated with the engine's `/tokenize` so that prompt = target - gen exactly, `max_tokens` = gen. A run passes only if every session's stream usage chunk gives prompt + completion = max_context - 8 with finish `length` (and the serve layer's `/metrics` record agrees where it still l`tools/leviathan/basin_capacity.py` (derived from `tools/ascend/capacity_exact.py` token intervals) equals the session count, the engine never logs fewer than 10,240 expert slots (boot `expert cache auto ... -> N slots` and every `expert cache A -> B slots`), no `waits for slot` line, no crash line, and for tiered runs per-state device counter lines exist with lookups > misses > 0, overflow 0, `KV streaming: N of M cells` with N < M, and the engine's pinned GiB matches the formula. Decode tok/s = tokens streamed by all sessions inside the window where all are decoding, divided by its length. PCIe from `nvidia-smi dmon -s t` in that window; host from /proc/meminfo and the server group's RSS. H2D MiB = misses x 2,304 B over the whole run (prefill included).
+`tools/leviathan/basin_capacity.py` (derived from `tools/ascend/capacity_exact.py`, which is unchanged), wrappers `tools/leviathan/jobs/job_lv01d.sh` + `job_lv01d_<name>.sh` (made by `mk_lv01d_jobs.py`), table `basin_report.py`. One fresh server per attempt, at most 3 attempts per job, engine hash-gated, arm F environment, `--kv nvfp4 --indexer-fp8 --vram-reserve-mib 128 --prefill 16384 --eos-ids 248319`. Each session is a raw `/v1/completions` continuation of a numbered report calibrated with the engine's `/tokenize` so that prompt = target - gen exactly, `max_tokens` = gen. A run passes only if every session's stream usage chunk gives prompt + completion = max_context - 8 with finish `length` (and the serve layer's `/metrics` record agrees where it still lists the request), the number of sessions decoding at once (maximum overlap of the sessions' first-to-last streamed token intervals) equals the session count, the engine never logs fewer than 10,240 expert slots (boot `expert cache auto ... -> N slots` and every `expert cache A -> B slots`), no `waits for slot` line, no crash line, and for tiered runs per-state device counter lines exist with lookups > misses > 0, overflow 0, `KV streaming: N of M cells` with N < M, and the engine's pinned GiB matches the formula. Decode tok/s = tokens streamed by all sessions inside the window where all are decoding, divided by its length. PCIe from `nvidia-smi dmon -s t` in that window; host from /proc/meminfo and the server group's RSS. H2D MiB = misses x 2,304 B over the whole run (prefill included).
 
 Harness defects found on the way (all graded unsuccessful, not counted): `logit_bias` refused by the serve layer even with one slot (first sweep `20261210-124430-*`, `20261210-124629-*`); greedy chat replies to the "count" instruction end on `<|im_end|>` after 17-3,893 tokens (`20261210-165204-lv01d-instr` succeeded/pass established this: "count" 292 / 3,893 tokens finish stop, "ok" 12,000/12,000 length; second sweep `20261210-172207-*` chat rows); `/metrics` lists only the newest 12 requests, so with > 12 sessions finishing together records were missing (`20261210-182521-lv01d-n06-16x256k`, 16/16 exact but unsuccessful; rerun `20261210-201529-lv01d-n06-16x256k` pass).
 
@@ -127,7 +128,7 @@ Summary (passing attempt per configuration; tok/s is the aggregate decode rate w
 | 16x256K | `20261210-201529-lv01d-n06-16x256k` 1,342.3, 29,053, 79.3, 4,030 | `20261210-201416-lv01d-d06-16x256k` 1,746.2, 30,369, 77.2, 7,600 | 22.5 | - |
 | 24x256K | `20261210-182521-lv01d-n07-24x256k` 1,466.0, 27,949, 79.3, 4,327 | `20261210-210218-lv01d-d07-24x256k` 1,870.8, 30,477, 77.3, 8,124 | 33.75 | - |
 | 28x256K | - | `20261210-215924-lv01d-d19-28x256k` 1,888.6, 31,765, 77.3, 8,392 | 39.38 | - |
-| 32x256K | `20261210-172207-lv01d-n08-32x256k` (a3) 1,575.5, 30,229, 79.4, 4,601 | boot gate: 9,729 expert slots (`20261210-210218-lv01d-d08-32x256k`) | 45.0 | - |
+| 32x256K | `20261210-182521-lv01d-n08-32x256k` 1,575.5, 30,229, 79.4, 4,601 | boot gate: 9,729 expert slots (`20261210-210218-lv01d-d08-32x256k`) | 45.0 | - |
 | 36x256K | `20261210-210218-lv01d-n15-36x256k` 1,698.6, 31,161, 79.4, 5,024 | refused by accounting (`20261210-210218-lv01d-d15-36x256k`) | 50.6 | - |
 | 48x256K | refused by accounting (`20261210-172207-lv01d-n14-48x256k`) | - | 67.5 | - |
 | 8x512K | `20261210-172207-lv01d-n10-8x512k` 776.4, 28,174, 74.2, 2,953 | `20261210-201415-lv01d-d10-8x512k` 1,205.6, 29,025, 72.2, 5,855 | 22.5 | - |
@@ -231,3 +232,72 @@ vLLM HiSparse (Apache-2.0), llama.cpp qsa-ram-kv branch (MIT), sglang PR 37771 (
 | 20261210-201416-lv01d-rd3-res-6x256k | a3 | 6x256K | dflash8 | resident | unsuccessful | 6/6 @ 262136 | 6/6 | 8783 | 0 | 32069 | 0 | 93.02 | 380.2 | - | - | - | 1154.05 |
 
 First sweep (harness defects, not results): `20261210-124430-lv01d-{n01-1x512k,n02-1x1m,n03-2x512k,n04-8x256k,r01-res-1x512k,r02-res-2x512k,r03-res-6x256k}` and `20261210-124629-lv01d-{n05-12x256k,n06-16x256k,n07-24x256k,n08-32x256k,n09-4x512k,n10-8x512k,n11-2x1m,n12-4x1m,n13-8x1m,r04-res-1x1m,r05-res-8x256k}`: all unsuccessful except n04 (a2 pass), r03 (pass) and r04 (a2 pass); defects logit_bias refusal (single session) and chat replies ending early.
+
+## Integration check (2026-12-11, FEAT-001..004 together)
+- Patches: `patches/overclock/lv01/0001..0006` in the flake worktree have the same `git patch-id --stable` as the six commits `065bc043..b3112588` of Basalt branch `lv01-basin`.
+- Build: `sched.py build .worktrees/lv01 basalt-lv01 basalt-lv01-tests`. Engine `/nix/store/piky12bpnx9jf40x4vqcjcdvvwzqgv7a-basalt-qwen4-lv01-0.7.2` (gremlin-3, cached, 10.7 s), bin/basalt sha256 0beb13a937bc6a671bc36858d991df96fb28aa7cc6a27e7b042d43736fc87ebe, the engine every FEAT-003/004 job ran. Tests `/nix/store/j33lfiflp2wjmsgbfc4wl15075h84jwb-basalt-qwen4-lv01-tests-0.7.2` (gremlin-3, 810 s, CPU ctest in the check phase passed); its kv_stream_parity is byte-identical (sha256 a941781b...) to the one in the earlier ncv046ab tests closure. gremlin-4 refused the first engine attempt at its 40 GC-root cap; no roots were removed.
+- Smoke on that pair: gpuq `20261211-001349-lv01-smoke3` succeeded, verdict pass (101 s). kv_stream_parity exit 0 with 0 failures in every section (single, segment, 8-row union, rejected tail, ring save/restore for NVFP4). Serve: 40 per-state counter lines, 3,060,460 lookups, 169,370 misses (94.47% hit), overflow 0, the last basin summary equal to their sum; solo, warm and cold concurrent answers byte-equal to resident; resident output byte-equal to arm F (engine sha256 dcf154e8..., checked by the harness); FAIL_HOSTALLOC=1 exits 1 with the engine's 'cannot pin' line, no crash.
+- Doc fixes: the c02/c03 rows and the capacity harness pass rule had been garbled in the commit; rebuilt from the jobs' case.json and basin_capacity.py. The 32x256K native summary cited the unsuccessful `20261210-172207-lv01d-n08-32x256k` a3; the passing run is `20261210-182521-lv01d-n08-32x256k` a1.
+
+gpuq state and verdict read on esnixi for every LV-01C and LV-01D job this document cites:
+
+| gpuq job | state | verdict |
+|---|---|---|
+| `20261210-120057-lv01-c-dev1` | unsuccessful | fail |
+| `20261210-120401-lv01-c-dev2` | unsuccessful | partial |
+| `20261210-120606-lv01-c-dev3` | unsuccessful | fail |
+| `20261210-120931-lv01-c-dev4` | unsuccessful | partial |
+| `20261210-121216-lv01-c-dflash` | succeeded | pass |
+| `20261210-121216-lv01-c-native` | succeeded | pass |
+| `20261210-123158-lv01d-probe` | unsuccessful | fail |
+| `20261210-123716-lv01d-probe2` | succeeded | pass |
+| `20261210-124430-lv01d-r03-res-6x256k` | succeeded | pass |
+| `20261210-165204-lv01d-instr` | succeeded | pass |
+| `20261210-172207-lv01d-n01-1x512k` | succeeded | pass |
+| `20261210-172207-lv01d-n02-1x1m` | succeeded | pass |
+| `20261210-172207-lv01d-n03-2x512k` | succeeded | pass |
+| `20261210-172207-lv01d-n04-8x256k` | unsuccessful | fail |
+| `20261210-172207-lv01d-n05-12x256k` | unsuccessful | fail |
+| `20261210-172207-lv01d-n06-16x256k` | unsuccessful | fail |
+| `20261210-172207-lv01d-n07-24x256k` | unsuccessful | fail |
+| `20261210-172207-lv01d-n08-32x256k` | unsuccessful | fail |
+| `20261210-172207-lv01d-n09-4x512k` | succeeded | pass |
+| `20261210-172207-lv01d-n10-8x512k` | succeeded | pass |
+| `20261210-172207-lv01d-n11-2x1m` | succeeded | pass |
+| `20261210-172207-lv01d-n14-48x256k` | unsuccessful | infeasible |
+| `20261210-172207-lv01d-r01-res-1x512k` | succeeded | pass |
+| `20261210-172207-lv01d-r02-res-2x512k` | succeeded | pass |
+| `20261210-172207-lv01d-r03-res-6x256k` | unsuccessful | fail |
+| `20261210-172207-lv01d-r05-res-8x256k` | failed | fail |
+| `20261210-172208-lv01d-n12-4x1m` | succeeded | pass |
+| `20261210-172208-lv01d-n13-8x1m` | succeeded | pass |
+| `20261210-172208-lv01d-r04-res-1x1m` | succeeded | pass |
+| `20261210-182521-lv01d-n04-8x256k` | succeeded | pass |
+| `20261210-182521-lv01d-n05-12x256k` | succeeded | pass |
+| `20261210-182521-lv01d-n06-16x256k` | unsuccessful | fail |
+| `20261210-182521-lv01d-n07-24x256k` | succeeded | pass |
+| `20261210-182521-lv01d-n08-32x256k` | succeeded | pass |
+| `20261210-201415-lv01d-d01-1x512k` | succeeded | pass |
+| `20261210-201415-lv01d-d02-1x1m` | succeeded | pass |
+| `20261210-201415-lv01d-d03-2x512k` | succeeded | pass |
+| `20261210-201415-lv01d-d04-8x256k` | succeeded | pass |
+| `20261210-201415-lv01d-d05-12x256k` | succeeded | pass |
+| `20261210-201415-lv01d-d09-4x512k` | succeeded | pass |
+| `20261210-201415-lv01d-d10-8x512k` | succeeded | pass |
+| `20261210-201415-lv01d-d11-2x1m` | succeeded | pass |
+| `20261210-201415-lv01d-d12-4x1m` | succeeded | pass |
+| `20261210-201415-lv01d-d13-8x1m` | succeeded | pass |
+| `20261210-201416-lv01d-d06-16x256k` | succeeded | pass |
+| `20261210-201416-lv01d-rd3-res-6x256k` | unsuccessful | fail |
+| `20261210-201529-lv01d-n06-16x256k` | succeeded | pass |
+| `20261210-210218-lv01d-d07-24x256k` | succeeded | pass |
+| `20261210-210218-lv01d-d08-32x256k` | unsuccessful | fail |
+| `20261210-210218-lv01d-d15-36x256k` | unsuccessful | infeasible |
+| `20261210-210218-lv01d-d16-16x512k` | succeeded | pass |
+| `20261210-210218-lv01d-d17-20x512k` | succeeded | pass |
+| `20261210-210218-lv01d-d18-12x1m` | succeeded | pass |
+| `20261210-210218-lv01d-n15-36x256k` | succeeded | pass |
+| `20261210-210218-lv01d-n16-16x512k` | succeeded | pass |
+| `20261210-210218-lv01d-n17-20x512k` | succeeded | pass |
+| `20261210-210218-lv01d-n18-12x1m` | succeeded | pass |
+| `20261210-215924-lv01d-d19-28x256k` | succeeded | pass |
