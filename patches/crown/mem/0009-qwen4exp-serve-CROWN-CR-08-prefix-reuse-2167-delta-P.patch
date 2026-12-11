@@ -1,0 +1,851 @@
+From 3c513e39a5bb9733190485aac9b9b2db90d89ab4 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 15:50:08 -0800
+Subject: [PATCH 9/9] qwen4exp serve: CROWN CR-08 prefix reuse (#2167 delta,
+ PrefixKey, shared host K/V chunks)
+
+- prefix_anchor: kRespellMax dropped (the walk is linear and stops at the first differing byte); Request::respell_prompt also
+  offers the live chain's checkpoints as respell sources (#2167); the log line says checkpoint, held ids, respelled tokens.
+- PrefixKey (model, tokenizer, kv_repr, rope, cvec, images, state_at) on SavedConversation, stamped by ConversationCache::put,
+  checked by ConversationCache::best(..., &key); the engine builds it in SessionRuntime (Runtime::prefix_key).
+- HostKvPool::share takes writable_from (a chunk holding a byte of a still-written block is not shared) and reports
+  shared chunks / copied bytes; HostKvPool::unshare is the write guard (private chunk, bytes kept or zeroed);
+  qsa_kv_host_share / qsa_kv_host_unshare; slot_copy_cells (checkpoint fork) shares host chunks below the cut and copies the
+  boundary, restore paths and prefill_chunk unshare first; one 'host K/V share:' engine line per reuse. Without the pool the copy
+  path is unchanged.
+
+Checks run on the Mac (CPU-only, g++ -std=c++20): host_kv_pool_test PASS (share, writable_from boundary, unshare keep and
+discard, write-guard refusal, refcount reclamation, short-RAM unshare); prefix_anchor_test 57 ok incl. a respell over 393,216
+held ids and a fork resumed from a checkpoint after a respelled reply; conversation_cache_test 15494 checks incl. a PrefixKey
+mismatch per field. The CUDA parts (qfn_slots, layer, conversation_snapshot) build on the gremlins in the next step.
+---
+ CMakeLists.txt                                |  2 +-
+ include/basalt/core/conversation_cache.hpp    | 43 +++++++++-
+ .../qwen4exp/decode/conversation_snapshot.hpp |  4 +-
+ .../models/qwen4exp/decode/host_kv_pool.hpp   | 84 +++++++++++++++++--
+ .../basalt/models/qwen4exp/decode/layer.hpp   |  9 ++
+ .../conversation/conversation_snapshot.cpp    |  3 +-
+ src/models/qwen4exp/decode/layer.cpp          | 14 ++++
+ src/models/qwen4exp/serve/qfn_engine.hpp      |  3 +
+ src/models/qwen4exp/serve/qfn_session.cpp     |  2 +
+ src/models/qwen4exp/serve/qfn_slots.cpp       | 65 +++++++++++++-
+ src/program/serve/prefix_anchor.hpp           |  9 +-
+ src/program/serve/request_restore.cpp         | 19 +++--
+ src/program/serve/session_engine.cpp          | 13 +++
+ src/program/serve/state.hpp                   |  4 +
+ tests/core/conversation_cache_test.cpp        | 48 +++++++++++
+ tests/models/qwen4exp/host_kv_pool_test.cpp   | 57 +++++++++++++
+ tests/program/prefix_anchor_test.cpp          | 64 ++++++++++++--
+ 17 files changed, 413 insertions(+), 30 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c3d5f62d2..2c92d3198 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2479,7 +2479,7 @@ if(BUILD_TESTING)
+     tests/program/batch_plan_test.cpp
+     tests/program/media_cache_test.cpp)
+   target_include_directories(program_header_tests PRIVATE src include)
+-  target_link_libraries(program_header_tests PRIVATE warnings)
++  target_link_libraries(program_header_tests PRIVATE warnings platform)
+   basalt_cpu_test(NAME program_header_tests COMMAND program_header_tests)
+   # header-only kernel bit/rule tests (CPU)
+   add_executable(kernels_header_tests
+diff --git a/include/basalt/core/conversation_cache.hpp b/include/basalt/core/conversation_cache.hpp
+index b9ab16506..44bb1f813 100644
+--- a/include/basalt/core/conversation_cache.hpp
++++ b/include/basalt/core/conversation_cache.hpp
+@@ -245,6 +245,38 @@ struct ConversationImageKey {
+     bool operator==(const ConversationImageKey&) const = default;
+ };
+ 
++/// CROWN CR-08: what must agree before one conversation's K/V and running state stand for another's prefix.  A textual match
++/// with a different key never shares KV.  `have` is what a parked image or checkpoint was taken under, `want` what the request
++/// runs under.
++struct PrefixKey {
++    uint64_t model = 0;       ///< the model identity (weights file and architecture)
++    uint64_t tokenizer = 0;   ///< the tokenizer (vocabulary) the ids belong to
++    uint64_t kv_repr = 0;     ///< the K/V representation: code format, indexer storage, hot-window independence
++    uint64_t rope = 0;        ///< rope scaling and position base
++    bool cvec = true;         ///< the control-vector state
++    std::vector<ConversationImageKey> images;   ///< the pictures below the matched length (start and hash)
++    int64_t state_at = -1;    ///< the length the running state (recurrent, indexer spare row) was captured at; -1: not asked
++    bool operator==(const PrefixKey&) const = default;
++};
++/// The first field of `want` that `have` was not taken under (the build's own fields: model, tokenizer, K/V representation,
++/// rope, control vector), or nullptr.  An unset key (model 0) is the legacy image: nothing to compare.
++inline const char* prefix_key_build_mismatch(const PrefixKey& have, const PrefixKey& want) {
++    if (have.model == 0 || want.model == 0) return nullptr;
++    if (have.model != want.model) return "model";
++    if (have.tokenizer != want.tokenizer) return "tokenizer";
++    if (have.kv_repr != want.kv_repr) return "kv_repr";
++    if (have.rope != want.rope) return "rope";
++    if (have.cvec != want.cvec) return "cvec";
++    return nullptr;
++}
++/// As above plus the picture keys and the capture length: the whole check a share needs.
++inline const char* prefix_key_mismatch(const PrefixKey& have, const PrefixKey& want) {
++    if (const char* f = prefix_key_build_mismatch(have, want)) return f;
++    if (have.images != want.images) return "images";
++    if (want.state_at >= 0 && have.state_at != want.state_at) return "state_at";
++    return nullptr;
++}
++
+ struct ConversationCheckpoint {
+     /// What took the checkpoint: the end of a prompt, a fixed stride inside a long one, or the end of the system prompt.
+     enum Source : uint8_t { kTurnEnd = 0, kPeriodic = 1, kRoot = 2 };
+@@ -372,6 +404,7 @@ struct SavedConversation {
+     std::vector<ConversationCheckpoint> checkpoints;
+     std::vector<ConversationKv> kv; // main layers followed by the draft layer
+     bool cvec = true;
++    PrefixKey key;   ///< what it was taken under (ConversationCache::put stamps it); unset: a legacy image
+     /// an idle batch slot's conversation moved out of VRAM (ConversationCache::put_slot): outside the byte budget
+     bool from_slot = false;
+     bool recycle_segments = false; // an untiered park with an interchangeable fresh-capture layout
+@@ -535,13 +568,15 @@ public:
+     }
+ 
+     template<class Token>
+-    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec) const {
++    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec,
++               const PrefixKey* want = nullptr) const {
+         Match best;
+         // Ties prefer the most recently parked branch. The caller prefers its
+         // already-active state when that offers the same prefix length.
+         for (size_t i = entries_.size(); i-- > 0;) {
+             const auto& e = entries_[i];
+             if (e.cvec != cvec) continue;
++            if (want != nullptr && prefix_key_build_mismatch(e.key, *want) != nullptr) continue;   // another build's K/V: never shared
+             auto consider = [&](const ConversationCheckpoint& c, bool live) {
+                 const int64_t n = conversation_prefix(c, prompt, images);
+                 if (n > best.tokens) best = {i, n, live};
+@@ -635,6 +670,7 @@ public:
+     /// distinct conversations within `budget_` so serial multi-session workflows (e.g. planner/worker hand-offs with
+     /// `max-running=1`) keep waiting conversations parked; the longest parked leaves first (to disk when spilling).
+     void put_slot(SavedConversation&& image, size_t keep, size_t recycle_limit = 0) {
++        if (image.key.model == 0) { image.key = stamp_; image.key.cvec = image.cvec; }
+         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec, recycle_limit);
+         const size_t limit = keep == 0 ? 0 : (enabled() ? std::max(keep, slots_) : keep);
+         const size_t n = image.bytes();
+@@ -735,7 +771,11 @@ public:
+         return freed;
+     }
+ 
++    /// The key every image put from now on is taken under (the engine's own build; a put image that has one keeps it).
++    void set_stamp(PrefixKey k) { stamp_ = std::move(k); }
++    const PrefixKey& stamp() const { return stamp_; }
+     bool put(SavedConversation&& image, size_t held = 0) {
++        if (image.key.model == 0) { image.key = stamp_; image.key.cvec = image.cvec; }
+         const size_t n = image.bytes();
+         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
+         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
+@@ -748,6 +788,7 @@ public:
+     }
+ 
+ private:
++    PrefixKey stamp_;
+     size_t budgeted_bytes() const { return bytes_ - slot_bytes_ + reuse_.bytes(); }
+     std::shared_ptr<std::atomic<size_t>> prefault_reserved_;
+     // the bookkeeping of an entry that has left `entries_`
+diff --git a/include/basalt/models/qwen4exp/decode/conversation_snapshot.hpp b/include/basalt/models/qwen4exp/decode/conversation_snapshot.hpp
+index a82d61fe3..e71047d94 100644
+--- a/include/basalt/models/qwen4exp/decode/conversation_snapshot.hpp
++++ b/include/basalt/models/qwen4exp/decode/conversation_snapshot.hpp
+@@ -56,8 +56,10 @@ bool conversation_kv_restore(ConversationKvRead& kv, const std::vector<Conversat
+                              const ModelGeometry& g, int64_t upto, std::string& error);
+ // The K/V up to `upto` of `from` into `to` (the same layout) without a host copy: what a save of `from` and a
+ // restore of it into `to` leave there.
++// `host_done`: the host arrays (K and V) were shared through the pool (qsa_kv_host_share): only the GPU-side rows (the
++// indexer's pooled keys) are copied, and the hot map is reset as ever.
+ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, int64_t upto,
+-                          bool include_index, std::string& error);
++                          bool include_index, std::string& error, bool host_done = false);
+ // Diagnostic read-back after a synchronized restore. Uses 64 KiB of stack
+ // workspace, compares authoritative bytes and resident draft-ring pages, and
+ // fingerprints the authoritative payload only. Never changes model state.
+diff --git a/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp b/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+index 59885f51f..625acdba2 100644
+--- a/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
++++ b/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+@@ -51,6 +51,11 @@ public:
+ std::unique_ptr<HostKvBackend> host_kv_vmm_backend();
+ std::unique_ptr<HostKvBackend> host_kv_pinned_backend();
+ enum class HostCommit { ok, short_ram, error };
++/// What a share did (CR-08): chunks mapped under the destination without a copy, bytes copied for the boundary.
++struct HostKvShare {
++    int64_t shared_chunks = 0;   ///< chunk mappings added (all arrays)
++    uint64_t copied_bytes = 0;   ///< bytes copied into the destination's own chunks
++};
+ /// A range as its owner holds it: stale once the range is closed (the generation moved on).
+ struct HostKvRange {
+     int id = -1;
+@@ -223,7 +228,11 @@ public:
+     /// CR-08: maps the source's whole chunks below `prefix_blocks` blocks under the destination too (refcounted, no copy),
+     /// and copies the rest of the prefix (the boundary chunk's part) into the destination's own chunks.  The ranges must
+     /// have the same layout.  `dst` is committed to at least `prefix_blocks`.  The caller has drained the device.
+-    HostCommit share(HostKvRange src, HostKvRange dst, int64_t prefix_blocks, std::string* err = nullptr) {
++    /// Blocks from `writable_from` on may still be written by their owner (the partly filled last block of a prefix): a chunk
++    /// is shared only when it ends at or below that block's first byte (-1: `prefix_blocks`, every block of the prefix is
++    /// final).  `out` gets what the share did.
++    HostCommit share(HostKvRange src, HostKvRange dst, int64_t prefix_blocks, std::string* err = nullptr,
++                     int64_t writable_from = -1, HostKvShare* out = nullptr) {
+         std::lock_guard<std::mutex> l(mu_);
+         const auto fail = [&](const char* why) { if (err) *err = why; ++stats_.failed_commits; return HostCommit::error; };
+         if (!live(src) || !live(dst) || src.id == dst.id) return fail("host KV pool: share needs two live ranges");
+@@ -235,12 +244,14 @@ public:
+             if (s.arrays[i].block_bytes != d.arrays[i].block_bytes) return fail("host KV pool: share across layouts");
+         prefix_blocks = std::min(std::min(prefix_blocks, s.blocks), d.ceiling);
+         if (prefix_blocks <= 0) return HostCommit::ok;
++        const int64_t final_blocks = writable_from < 0 ? prefix_blocks : std::min(writable_from, prefix_blocks);
++        HostKvShare done_share;
+         const uint64_t cb = be_->chunk_bytes();
+         for (size_t i = 0; i < s.arrays.size(); ++i) {
+             Array& sa = s.arrays[i];
+             Array& da = d.arrays[i];
+             const uint64_t pre = (uint64_t) prefix_blocks * sa.block_bytes;
+-            const size_t whole_chunks = (size_t) (pre / cb);
++            const size_t whole_chunks = std::min<size_t>((size_t) ((uint64_t) final_blocks * sa.block_bytes / cb), sa.chunks.size());
+             for (size_t c = 0; c < whole_chunks; ++c) {
+                 if (c < da.chunks.size() && da.chunks[c] == sa.chunks[c]) continue;
+                 uint8_t* at = d.va + da.offset + c * cb;
+@@ -256,6 +267,7 @@ public:
+                     return fail("host KV pool: mapping a shared chunk failed");
+                 }
+                 ++phys_[sa.chunks[c]].refs;
++                ++done_share.shared_chunks;
+                 if (c < da.chunks.size()) da.chunks[c] = sa.chunks[c];
+                 else da.chunks.push_back(sa.chunks[c]);
+             }
+@@ -270,14 +282,74 @@ public:
+             const Array& sa = s.arrays[i];
+             const Array& da = d.arrays[i];
+             const uint64_t pre = (uint64_t) prefix_blocks * sa.block_bytes;
+-            const uint64_t from = pre / cb * cb;
+-            if (pre > from) std::memcpy(d.va + da.offset + from, s.va + sa.offset + from, (size_t) (pre - from));
++            const uint64_t from = (uint64_t) final_blocks * sa.block_bytes / cb * cb;
++            if (pre > from) {
++                std::memcpy(d.va + da.offset + from, s.va + sa.offset + from, (size_t) (pre - from));
++                done_share.copied_bytes += pre - from;
++            }
+         }
+-        int64_t shared = prefix_blocks;
+-        for (const Array& a : d.arrays) shared = std::min<int64_t>(shared, (int64_t) ((uint64_t) prefix_blocks * a.block_bytes / cb * cb / a.block_bytes));
++        int64_t shared = final_blocks;
++        for (const Array& a : d.arrays) shared = std::min<int64_t>(shared, (int64_t) ((uint64_t) final_blocks * a.block_bytes / cb * cb / a.block_bytes));
+         d.shared_below = std::max(d.shared_below, shared);
++        if (out) *out = done_share;
+         return HostCommit::ok;
+     }
++    /// Gives the range chunks of its own wherever it shares one that holds block `from_block` or later (the write guard of
++    /// an append or a restore below a shared boundary).  `keep` copies the bytes into the new chunk; false starts it zeroed
++    /// (the caller overwrites the range).  Returns the chunks made private (-1: the pool cannot back them, nothing changed
++    /// for the chunk that failed).  The caller has drained the device.
++    int64_t unshare(HostKvRange r, int64_t from_block, bool keep, std::string* err = nullptr) {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!live(r)) { if (err) *err = "host KV pool: a stale range"; return -1; }
++        if (be_->whole()) return 0;
++        Range& g = ranges_[(size_t) r.id];
++        const uint64_t cb = be_->chunk_bytes();
++        int64_t made = 0;
++        std::vector<uint8_t> hold;
++        for (Array& a : g.arrays) {
++            for (size_t c = (size_t) ((uint64_t) std::max<int64_t>(from_block, 0) * a.block_bytes / cb); c < a.chunks.size(); ++c) {
++                const auto it = phys_.find(a.chunks[c]);
++                if (it == phys_.end() || it->second.refs <= 1) continue;
++                if (committed_ + cb > budget_) { ++stats_.short_commits; if (err) *err = "host KV pool: short of host RAM for a private chunk"; return -1; }
++                uint8_t* at = g.va + a.offset + c * cb;
++                const uint64_t old = a.chunks[c];
++                if (keep) hold.assign(at, at + cb);
++                bool oom = false;
++                const uint64_t h = be_->create(cb, oom);
++                if (h == 0) { ++stats_.failed_commits; if (err) *err = "host KV pool: no private chunk"; return -1; }
++                be_->unmap(at, cb);
++                if (!be_->map(at, cb, h)) {
++                    be_->destroy(h);
++                    be_->map(at, cb, old);   // back as it was
++                    ++stats_.failed_commits;
++                    if (err) *err = "host KV pool: mapping a private chunk failed";
++                    return -1;
++                }
++                if (keep) std::memcpy(at, hold.data(), (size_t) cb);
++                else std::memset(at, 0, (size_t) cb);
++                --it->second.refs;
++                phys_[h] = Phys{cb, 1};
++                committed_ += cb;
++                peak_ = std::max(peak_, committed_);
++                a.chunks[c] = h;
++                ++made;
++            }
++        }
++        g.shared_below = std::min(g.shared_below, std::max<int64_t>(from_block, 0));
++        return made;
++    }
++    /// Chunks of `r` that another range maps too (all arrays).
++    int64_t shared_chunks(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!live(r)) return 0;
++        int64_t n = 0;
++        for (const Array& a : ranges_[(size_t) r.id].arrays)
++            for (const uint64_t h : a.chunks) {
++                const auto it = phys_.find(h);
++                if (it != phys_.end() && it->second.refs > 1) ++n;
++            }
++        return n;
++    }
+     /// Whether a write to block `block` of `r` lands only in chunks no other range maps (false: a write below a shared
+     /// boundary, which is a bug the caller reports).
+     bool write_guard(HostKvRange r, int64_t block) const {
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index 4c868b3ea..f34094f0f 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -331,6 +331,15 @@ HostCommit qsa_kv_host_commit(QsaState* const* states, size_t n, int64_t cells,
+ void qsa_kv_host_trim(QsaState& st, int64_t cells);
+ /// The cells of `st`'s host copy that are backed (its ceiling without a pool range).
+ int64_t qsa_kv_host_cells(const QsaState& st);
++/// CROWN CR-08: `dst` maps the whole host chunks of `src`'s first `cells` cells (refcounted, no copy) and copies the rest of
++/// that prefix (the chunk that holds the cut, and any block still being filled).  Both states hold pool ranges of one layout;
++/// `dst` backs at least `cells` already.  The caller has drained the device.  Not ok: nothing was shared (the whole backend,
++/// a range of another layout, no memory for the boundary chunk), and the caller copies the cells as it did without the pool.
++HostCommit qsa_kv_host_share(const QsaState& src, QsaState& dst, int64_t cells, HostKvShare* out, std::string& err);
++/// The write guard of an append or a restore: `st` gets private chunks wherever it shares one that holds a cell at or after
++/// `from_cell` (`keep`: the bytes are carried over, else the chunk starts zeroed because the caller overwrites it).  Returns
++/// the chunks made private, 0 for a state that shares nothing there, -1 when the pool cannot back them.
++int64_t qsa_kv_host_unshare(QsaState& st, int64_t from_cell, bool keep, std::string& err);
+ /// CROWN CR-07 ledger: the hot cells (per layer) and the K/V pool bytes of a streamed state (kv_mode 1; 0 for any other), and the
+ /// bytes one hot cell costs (the pool's block bytes over the page size).
+ int64_t qsa_kv_hot_cells(const QsaState& st, const ModelGeometry& g);
+diff --git a/src/models/qwen4exp/conversation/conversation_snapshot.cpp b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+index 1e970a675..50ccf37de 100644
+--- a/src/models/qwen4exp/conversation/conversation_snapshot.cpp
++++ b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+@@ -440,7 +440,7 @@ bool conversation_kv_restore(ConversationKvRead& kv, const std::vector<Conversat
+ }
+ 
+ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, int64_t upto, bool index,
+-                          std::string& error) {
++                          std::string& error, bool host_done) {
+     Layout a{}, b{};
+     if (!layout(from, g, upto, index, a, error) || !valid(from, a, upto, error) || !backed(from, a, error) ||
+         !layout(to, g, upto, index, b, error) || !valid(to, b, upto, error) || !backed(to, b, error))
+@@ -455,6 +455,7 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
+     const auto dst = pools(to);
+     const std::array<size_t,5> sizes = {a.data, a.value_data, a.scales, a.value_scales, a.pooled};
+     for (size_t i = 0; i < sizes.size(); ++i) {
++        if (host_done && i < 4) continue;   // K, V and their scales are the shared host chunks
+         if (sizes[i] && !dst[i]) { error = "conversation snapshot: missing target state buffer"; return false; }
+         size_t page = 0, from_stride = 0, to_stride = 0;
+         page_span(from, a, sizes[i], i, page, from_stride);
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 39d02b4c1..d56b675fa 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -609,6 +609,20 @@ int64_t qsa_kv_host_cells(const QsaState& st) {
+     return std::min<int64_t>(g_host_pool->committed_blocks(st.host_range) * page, st.max_cells);
+ }
+ 
++HostCommit qsa_kv_host_share(const QsaState& src, QsaState& dst, int64_t cells, HostKvShare* out, std::string& err) {
++    if (g_host_pool == nullptr || !src.host_range.valid() || !dst.host_range.valid() || cells <= 0) {
++        err = "host KV pool: no pool ranges to share";
++        return HostCommit::error;
++    }
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    // blocks from cells / page on may still be written (the partly filled one): no chunk that holds a byte of them is shared
++    return g_host_pool->share(src.host_range, dst.host_range, (cells + page - 1) / page, &err, cells / page, out);
++}
++int64_t qsa_kv_host_unshare(QsaState& st, int64_t from_cell, bool keep, std::string& err) {
++    if (g_host_pool == nullptr || !st.host_range.valid()) return 0;
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    return g_host_pool->unshare(st.host_range, std::max<int64_t>(from_cell, 0) / page, keep, &err);
++}
+ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells) {
+     const QsaShapes s = qsa_shapes(g);
+     const KvPlan p = kv_plan(s, max_cells, ring_cells);
+diff --git a/src/models/qwen4exp/serve/qfn_engine.hpp b/src/models/qwen4exp/serve/qfn_engine.hpp
+index 4c4c5c90d..c4b705d51 100644
+--- a/src/models/qwen4exp/serve/qfn_engine.hpp
++++ b/src/models/qwen4exp/serve/qfn_engine.hpp
+@@ -654,6 +654,9 @@ private:
+     basalt::model::Result slot_kv_back(int b, int64_t positions);
+     basalt::model::Result slot_host_back(int b, int64_t positions);
+     void slot_kv_trim(int b, int64_t positions);
++    /// CROWN CR-08 write guard: slot b's host K/V gets private chunks wherever it shares them at or after cell `from` (see
++    /// qsa_kv_host_unshare); `keep` carries the bytes over.  False: the pool cannot back them.
++    bool slot_host_unshare(int b, int64_t from, bool keep, std::string& e);
+     void room_take();
+     uint64_t slot_room_wanted(int b, int64_t positions);
+     uint64_t read_room_wanted(int64_t tokens);   ///< qfn_read.cpp: what a read of `tokens` lacks for buffers of its own
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index ccb77bd9b..5730e47b4 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -118,6 +118,8 @@ Result QfnSession::decode_window(const basalt::model::DecodeRequest& r) {
+     if (e_.turns) return {Status::Error, "qwen4exp: the slot's solo windows could not start (no room for their graphs?)"};
+     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
+     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
++    // CROWN CR-08 write guard: a read that starts below a boundary this slot shares with a fork gets private chunks first
++    if (!e_.slot_host_unshare(b_, r.pos, true, err)) return {Status::Refused, err};
+     if (!e_.slot_windows(&self, &r, 1, err)) return {Status::Error, err};
+     if (r.row_tokens != nullptr) std::copy(e_.win_out, e_.win_out + r.n_tokens, r.row_tokens);
+     if (r.next_token != nullptr) *r.next_token = e_.win_out[r.n_tokens - 1];
+diff --git a/src/models/qwen4exp/serve/qfn_slots.cpp b/src/models/qwen4exp/serve/qfn_slots.cpp
+index 07f43c8a5..15349de19 100644
+--- a/src/models/qwen4exp/serve/qfn_slots.cpp
++++ b/src/models/qwen4exp/serve/qfn_slots.cpp
+@@ -123,6 +123,29 @@ Result QfnEngine::slot_host_back(int b, int64_t positions) {
+     basalt::log::info("basalt serve", "host K/V: slot %d cannot back %lld positions: %s", b, (long long) need, e.c_str());
+     return {c == basalt::core::HostCommit::short_ram ? Status::Refused : Status::Error, e};
+ }
++// CROWN CR-08: the write guard.  A slot's host K/V that shares chunks with another slot (a fork's prefix) is never written
++// below the shared boundary: a restore writes the whole prefix (private chunks first, no bytes kept), a read that starts
++// before it (a rewind) keeps the bytes it does not overwrite.
++bool QfnEngine::slot_host_unshare(int b, int64_t from, bool keep, std::string& e) {
++    basalt::core::HostKvPool* pool = basalt::core::qsa_kv_host_pool();
++    if (pool == nullptr) return true;
++    std::vector<basalt::core::QsaState*> sts;
++    for (int k = 0; k <= (int) stages.size(); ++k) slot_host_states(stage_state((size_t) k, b), sts);
++    int64_t made = 0;
++    bool any = false;
++    for (basalt::core::QsaState* st : sts) any = any || pool->shared_chunks(st->host_range) > 0;
++    if (!any) return true;
++    cudaDeviceSynchronize();
++    for (basalt::core::QsaState* st : sts) {
++        const int64_t m = basalt::core::qsa_kv_host_unshare(*st, from, keep, e);
++        if (m < 0) return false;
++        made += m;
++    }
++    if (made > 0)
++        basalt::log::info("basalt serve", "host K/V: slot %d writes from cell %lld: %lld shared chunks made private (%s)", b,
++                          (long long) from, (long long) made, keep ? "bytes kept" : "overwritten");
++    return true;
++}
+ // CROWN CR-07: the ledger, every quantity read from its own source (see KvLedger)
+ basalt::models::qwen4exp::serve::KvLedger QfnEngine::kv_ledger(bool full) {
+     KvLedger x;
+@@ -514,6 +537,7 @@ bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::Conver
+     size_t layers = 0;
+     for (size_t k = 0; k <= stages.size(); ++k) layers += (size_t) stage_state(k, b).qsa_alloc;
+     if (kv.size() != layers + (draft_cells() ? 1 : 0)) { e = "cells of another layout"; return false; }
++    if (!slot_host_unshare(b, 0, false, e)) return false;   // the image overwrites the whole prefix: no chunk another slot maps
+     if (const Result r = slot_kv_back(b, positions); !r.ok()) {   // the cells come in where the slot backs them
+         e = r.message;
+         return false;
+@@ -556,14 +580,46 @@ bool QfnEngine::slot_copy_cells(int from, int to, int64_t positions, std::string
+         return false;
+     }
+     if (draft_cells() && !mtp.copy_store(from, to, positions, e, true)) return false;
++    // CROWN CR-08: with the host pool the target maps the source's whole host chunks below `positions` (no copy), the chunk
++    // that holds the cut is copied, and the rest (the indexer's rows, the hot map's reset) is as before.  Without the pool,
++    // or when the pool cannot share (the whole backend, no memory for the boundary chunk), the cells are copied as ever.
++    basalt::core::HostKvPool* pool = basalt::core::qsa_kv_host_pool();
++    basalt::core::HostKvShare total;
++    int64_t shared_layers = 0, layers = 0;
++    uint64_t pool0 = pool != nullptr ? pool->committed_bytes() : 0;
++    if (pool != nullptr && !slot_host_unshare(to, 0, false, e)) return false;
+     for (size_t k = 0; k <= stages.size(); ++k) {
+         const basalt::core::SessionState& s = stage_state(k, from);
+-        const basalt::core::SessionState& t = stage_state(k, to);
++        basalt::core::SessionState& t = stage_state(k, to);
+         if (s.qsa_alloc != t.qsa_alloc) { e = "cells of another layout"; return false; }
+         const basalt::core::OnDevice on(k == 0 ? 0 : stages[k - 1]->dev);
+-        for (int64_t j = 0; j < t.qsa_alloc; ++j)
+-            if (!basalt::core::conversation_kv_copy(s.qsa_states[s.qsa_ord0 + j], t.qsa_states[t.qsa_ord0 + j], g, positions, true, e))
+-                return false;
++        for (int64_t j = 0; j < t.qsa_alloc; ++j) {
++            const basalt::core::QsaState& ss = s.qsa_states[s.qsa_ord0 + j];
++            basalt::core::QsaState& tt = t.qsa_states[t.qsa_ord0 + j];
++            bool host_done = false;
++            if (pool != nullptr && ss.host_range.valid() && tt.host_range.valid()) {
++                basalt::core::HostKvShare one;
++                std::string se;
++                if (basalt::core::qsa_kv_host_share(ss, tt, positions, &one, se) == basalt::core::HostCommit::ok) {
++                    host_done = true;
++                    ++shared_layers;
++                    total.shared_chunks += one.shared_chunks;
++                    total.copied_bytes += one.copied_bytes;
++                } else {
++                    basalt::log::warn("basalt serve", "host K/V: slot %d does not share slot %d's cells (%s); copying them", to, from, se.c_str());
++                }
++            }
++            ++layers;
++            if (!basalt::core::conversation_kv_copy(ss, tt, g, positions, true, e, host_done)) return false;
++        }
++    }
++    if (shared_layers > 0) {
++        const basalt::core::HostKvLedger x = pool->ledger();
++        basalt::log::info("basalt serve", "host K/V share: slot %d reuses %lld positions of slot %d's checkpoint: %lld of %lld layers shared, "
++                          "%lld chunk mappings without a copy, %.2f MiB of boundary copied, pool %+.1f MiB (%.1f of %.0f MiB committed, %lld chunks shared)",
++                          to, (long long) positions, from, (long long) shared_layers, (long long) layers, (long long) total.shared_chunks,
++                          total.copied_bytes / 1048576.0, ((double) pool->committed_bytes() - (double) pool0) / 1048576.0,
++                          x.committed_bytes / 1048576.0, x.budget_bytes / 1048576.0, (long long) x.shared_chunks);
+     }
+     if (!cards_idle("copying cells", e)) return false;
+     if (df_on) dflash2.forget_before(to, positions);
+@@ -601,6 +657,7 @@ bool QfnEngine::slot_restore_cells_read(int b, const std::vector<basalt::core::C
+     basalt::core::SessionState& u = slot_state(b);
+     const size_t layers = (size_t) u.qsa_alloc + (draft_cells() ? 1 : 0);
+     if (shapes.size() != layers || kv.layers() != layers) { e = "cells of another layout"; return false; }
++    if (!slot_host_unshare(b, 0, false, e)) return false;
+     if (const Result r = slot_kv_back(b, positions); !r.ok()) {
+         e = r.message;
+         return false;
+diff --git a/src/program/serve/prefix_anchor.hpp b/src/program/serve/prefix_anchor.hpp
+index cf5c5fc42..216628a27 100644
+--- a/src/program/serve/prefix_anchor.hpp
++++ b/src/program/serve/prefix_anchor.hpp
+@@ -28,18 +28,17 @@ inline bool respell_before_media(const HeldMeet& meet, int64_t media_start) {
+     return meet.respelled() && (media_start < 0 || meet.resume <= media_start);
+ }
+ 
+-/// The held ids past the common prefix that may be respelled: a reply's worth.
+-constexpr int64_t kRespellMax = 1 << 17;
+-
+ /// `bytes(id)` is the raw bytes a token stands for (empty when it has none). An exact prefix meets a prompt only when it is
+ /// shorter than it: the prompt's last token always starts the first window. With `respell` false only an exact
+-/// prefix meets the prompt.
++/// prefix meets the prompt. The held ids past the first respelled reply are walked to their end, however many (#2167): every
++/// later turn of a chat continues the respelled ids, so that span grows with the conversation, not with one reply; the walk
++/// is linear and stops at the first byte that differs.
+ template <class Bytes>
+ HeldMeet meet_held(const int32_t* prompt, int64_t n, const int32_t* held, int64_t h, bool respell, Bytes bytes) {
+     if (h < 1 || n < 1) return {};
+     const int64_t k = std::mismatch(held, held + std::min(h, n), prompt).first - held;
+     if (k == h) return h < n ? HeldMeet{h, h, true} : HeldMeet{};
+-    if (!respell || k == 0 || h - k > kRespellMax) return {};
++    if (!respell || k == 0) return {};
+     int64_t i = k, j = k;
+     std::string want;
+     while (i < h) {
+diff --git a/src/program/serve/request_restore.cpp b/src/program/serve/request_restore.cpp
+index 692faafb7..140c82637 100644
+--- a/src/program/serve/request_restore.cpp
++++ b/src/program/serve/request_restore.cpp
+@@ -26,16 +26,23 @@ void Request::respell_prompt() {
+     const std::vector<int32_t>* best = nullptr;
+     HeldMeet meet;
+     int from_slot = -1;
+-    const auto offer = [&](const std::vector<int32_t>& held, int slot) {
++    bool from_check = false;
++    const auto offer = [&](const std::vector<int32_t>& held, int slot, bool check = false) {
+         if ((int64_t) held.size() <= meet.held) return;
+         const HeldMeet m = meet_held(ids32.data(), n, held.data(), (int64_t) held.size(), true, bytes);
+         if (m.held > 0) {
+             best = &held;
+             meet = m;
+             from_slot = slot;
++            from_check = check;
+         }
+     };
+     if (runtime_.live_ok && runtime_.live_imgs.empty()) offer(runtime_.live, own_slot);
++    // the live chain's checkpoints (#2167): a prompt that leaves the conversation at an earlier turn (a client's fork that
++    // shares its history up to there) meets one of them, not the live end
++    if (runtime_.live_ok)
++        for (const ConvCheckpoint& c : runtime_.checks)
++            if (c.imgs.empty()) offer(c.ids, own_slot, true);
+     if (!in_slot && runtime_.slots_share_cells())
+         for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
+             const BSlot& sl = runtime_.bs[(size_t) b];
+@@ -52,8 +59,9 @@ void Request::respell_prompt() {
+     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
+     runtime_.cur = ids;
+     basalt::log::info("basalt serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "
+-                      "(%+lld tokens)", from_slot < 0 ? "the live conversation" : ("slot " + std::to_string(from_slot)).c_str(),
+-                      (long long) from, (long long) (grown - n));
++                      "(%+lld tokens; %lld held ids, %lld respelled prompt tokens)", (std::string(from_check ? "a checkpoint of " : "") +
++                      (from_slot < 0 ? "the live conversation" : "slot " + std::to_string(from_slot))).c_str(),
++                      (long long) from, (long long) (grown - n), (long long) meet.held, (long long) (meet.resume - from));
+     n = grown;
+ }
+ 
+@@ -178,7 +186,8 @@ Flow Request::restore() {
+     slot_tokens = from.tokens;
+     slot_ck = from.at;
+     slot_chain = from.chain;
+-    parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
++    const basalt::core::PrefixKey key = runtime_.prefix_key(want_cvec);   // another build's or another state's K/V never matches
++    parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, &key);
+ 
+     in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
+     in_live = parked.live;
+@@ -313,7 +322,7 @@ Flow Request::restore() {
+             in_live = true;
+         }
+         if (!incoming) {   // not read: the RAM tier's match, when the shed left one
+-            const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
++            const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, &key);
+             if (again.tokens > std::max(resume, slot_tokens)) {
+                 incoming_lent = runtime_.conversations->shares_start_only(again);
+                 runtime_.conversations->note_hit(again.index);
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index a853eebe3..4e6d1de3c 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -28,6 +28,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cerrno>
++#include <filesystem>
+ #include <iterator>
+ #include <limits>
+ #include <sstream>
+@@ -73,6 +74,18 @@ public:
+         }
+         conversations.emplace((size_t) o.conversation_cache_mib << 20, (size_t) o.conversation_cache_slots,
+                               o.conversation_cache_eviction == CommonOptions::ConversationEviction::Value);
++        {   // CROWN CR-08: the key a parked image is shared under; the K/V cell layout itself is checked by the image's geometry
++            const auto h = [](const std::string& t) { return basalt::core::conversation_store_hash(t.data(), t.size(), 1); };
++            std::error_code ec;
++            const auto sz = std::filesystem::file_size(o.model, ec);
++            basalt::core::PrefixKey k;
++            k.model = h("model " + model_.desc().arch + " " + o.model + " " + std::to_string(ec ? 0ull : (unsigned long long) sz)) | 1;
++            k.tokenizer = h("vocab " + std::to_string((long long) n_vocab) + " " + model_.desc().arch) | 1;
++            k.kv_repr = h("kv " + o.kv) | 1;
++            k.rope = h("rope " + basalt::model::rope_flag_words(o.rope)) | 1;
++            prefix_base = k;
++            conversations->set_stamp(prefix_key(true));
++        }
+         if (o.conversation_cache_mib > 0 && o.conversation_cache_eviction == CommonOptions::ConversationEviction::Value)
+             basalt::log::info("basalt serve", "conversation cache: value eviction, the least expected prefill saved per MiB kept leaves first");
+         if (o.conversation_cache_disk_mib > 0) {
+diff --git a/src/program/serve/state.hpp b/src/program/serve/state.hpp
+index caefdce33..1f01ae66e 100644
+--- a/src/program/serve/state.hpp
++++ b/src/program/serve/state.hpp
+@@ -303,6 +303,10 @@ public:
+     uint64_t check_clock{};
+     bool cvec_cached{};
+     std::optional<basalt::core::ConversationCache> conversations;
++    /// CROWN CR-08: what this engine's K/V and running state are taken under (stamped on every parked image); `prefix_key`
++    /// is the key a request with control-vector state `cvec` matches parked images against.
++    basalt::core::PrefixKey prefix_base;
++    basalt::core::PrefixKey prefix_key(bool cvec) const { basalt::core::PrefixKey k = prefix_base; k.cvec = cvec; return k; }
+     // Only the serve thread handles the live model and the recycle pool. The worker publishes storage in its job.
+     std::shared_ptr<basalt::core::ConversationPrefault> park_prefault_;
+     std::atomic<std::shared_ptr<basalt::core::ConversationPrefault>> park_prefault_job_;
+diff --git a/tests/core/conversation_cache_test.cpp b/tests/core/conversation_cache_test.cpp
+index 4e5978309..3bcd67458 100644
+--- a/tests/core/conversation_cache_test.cpp
++++ b/tests/core/conversation_cache_test.cpp
+@@ -5,6 +5,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
++#include <string>
+ #include <vector>
+ 
+ using namespace basalt::core;
+@@ -1102,6 +1103,53 @@ int run_conversation_cache_test() {
+         std::vector<int32_t> dense{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 99};
+         check(cache.best(dense, {}, true).tokens == 16, "slot value: the dense old slot survived");
+     }
++    {   // CROWN CR-08 PrefixKey: a mismatch in any field never shares KV
++        PrefixKey base;
++        base.model = 11; base.tokenizer = 12; base.kv_repr = 13; base.rope = 14; base.cvec = true;
++        base.images = {{5, 77}};
++        base.state_at = 64;
++        check(prefix_key_mismatch(base, base) == nullptr, "equal keys share");
++        const auto differs = [&](const char* field, auto&& change) {
++            PrefixKey other = base;
++            change(other);
++            const char* got = prefix_key_mismatch(base, other);
++            const bool ok = got != nullptr && std::string(got) == field;
++            if (!ok) std::fprintf(stderr, "PrefixKey field %s: got %s\n", field, got ? got : "(match)");
++            check(ok, field);
++        };
++        differs("model", [](PrefixKey& k) { k.model = 99; });
++        differs("tokenizer", [](PrefixKey& k) { k.tokenizer = 99; });
++        differs("kv_repr", [](PrefixKey& k) { k.kv_repr = 99; });
++        differs("rope", [](PrefixKey& k) { k.rope = 99; });
++        differs("cvec", [](PrefixKey& k) { k.cvec = false; });
++        differs("images", [](PrefixKey& k) { k.images = {{5, 78}}; });
++        differs("images", [](PrefixKey& k) { k.images = {{6, 77}}; });
++        differs("images", [](PrefixKey& k) { k.images.clear(); });
++        differs("state_at", [](PrefixKey& k) { k.state_at = 63; });
++        PrefixKey unset;
++        check(prefix_key_mismatch(unset, base) == nullptr || std::string(prefix_key_mismatch(unset, base)) == "images",
++              "an unset (legacy) key defers to the image and length checks");
++        // the cache: an image taken under another build is never matched, one under the same build is
++        ConversationCache cache(1 << 20, 4);
++        PrefixKey build = base;
++        build.images.clear();
++        build.state_at = -1;
++        cache.set_stamp(build);
++        cache.put(image({1, 2, 3, 4, 5}));
++        const std::vector<int32_t> prompt{1, 2, 3, 4, 5, 6, 7};
++        PrefixKey want = build;
++        check(cache.best(prompt, {}, true, &want).tokens == 5, "the same build's image matches");
++        for (int f = 0; f < 5; ++f) {
++            PrefixKey w = build;
++            if (f == 0) w.model = 99;
++            if (f == 1) w.tokenizer = 99;
++            if (f == 2) w.kv_repr = 99;
++            if (f == 3) w.rope = 99;
++            if (f == 4) w.cvec = false;
++            check(cache.best(prompt, {}, f == 4 ? false : true, &w).tokens == 0, "another build's or state's image never matches");
++        }
++        check(cache.best(prompt, {}, true).tokens == 5, "no key asked: the legacy match");
++    }
+     std::printf("conversation_cache_test: %d checks passed\n", checks);
+     return 0;
+ }
+diff --git a/tests/models/qwen4exp/host_kv_pool_test.cpp b/tests/models/qwen4exp/host_kv_pool_test.cpp
+index e6df2c38f..9ecd7afb6 100644
+--- a/tests/models/qwen4exp/host_kv_pool_test.cpp
++++ b/tests/models/qwen4exp/host_kv_pool_test.cpp
+@@ -3,6 +3,7 @@
+ #include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
+ #include <sys/mman.h>
+ #include <cstdio>
++#include <cstring>
+ #include <map>
+ #include <set>
+ #include <vector>
+@@ -146,6 +147,62 @@ int main() {
+         p.close(d);
+         check(f.live == 0 && f.maps.empty(), "every chunk freed with its last mapping");
+     }
++    {   // a partly filled last block that straddles a chunk edge keeps that chunk out of the share (writable_from)
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange s = p.open(10000, 4, kNvfp4, 0, 1, 0, err), d = p.open(10000, 4, kNvfp4, 0, 2, 0, err);
++        check(p.commit({s}, 200) == HostCommit::ok, "source commits 200 blocks");
++        uint8_t* sb = p.base(s);
++        for (uint64_t i = 0; i < 200 * 1152; ++i) { sb[i] = (uint8_t) (i * 5 + 1); sb[p.offset(s, 1) + i] = (uint8_t) (i * 3 + 2); }
++        basalt::core::HostKvShare st;
++        // block 56 spans bytes 64,512..65,664: chunk 0 ends inside it; 57 blocks are the prefix, block 56 is still written
++        check(p.share(s, d, 57, &err, 56, &st) == HostCommit::ok, "share 57 blocks with block 56 writable");
++        check(st.shared_chunks == 0 && p.ledger().shared_chunks == 0, "no chunk is shared: chunk 0 holds the start of a writable block");
++        check(st.copied_bytes == 2 * 57 * 1152 && p.write_guard(d, 56) && p.write_guard(d, 0), "the prefix is copied and the destination's own");
++        bool same = true;
++        uint8_t* db = p.base(d);
++        for (uint64_t i = 0; i < 57 * 1152; ++i) same = same && db[i] == (uint8_t) (i * 5 + 1) && db[p.offset(d, 1) + i] == (uint8_t) (i * 3 + 2);
++        check(same, "the copied prefix is the source's bytes");
++        p.close(d);
++        const HostKvRange e = p.open(10000, 4, kNvfp4, 0, 3, 0, err);
++        check(p.share(s, e, 200, &err, 150, &st) == HostCommit::ok && st.shared_chunks == 2 * (150 * 1152 / kChunk),
++              "share 200 blocks, 150 final: the chunks below block 150 are shared");
++        check(!p.write_guard(e, 0) && !p.write_guard(s, 0), "a write below the shared boundary is refused on both sides");
++        check(p.shared_chunks(e) == st.shared_chunks, "shared_chunks counts what the range maps with others");
++        // write guard on append: a write below the boundary gets private chunks first
++        db = p.base(e);
++        // the fake backend does not alias memory: put the shared chunks' bytes where the driver's mapping would show them
++        for (size_t a = 0; a < 2; ++a) std::memcpy(db + p.offset(e, a), sb + p.offset(s, a), 2 * kChunk);
++        check(p.unshare(e, 0, true, &err) == st.shared_chunks && p.write_guard(e, 0) && p.write_guard(s, 0) && p.shared_chunks(e) == 0,
++              "unshare gives the destination private chunks; both sides may write");
++        same = true;
++        for (uint64_t i = 0; i < 200 * 1152; ++i) same = same && db[i] == (uint8_t) (i * 5 + 1) && db[p.offset(e, 1) + i] == (uint8_t) (i * 3 + 2);
++        check(same, "unshare keeps the bytes");
++        db[0] = 99;
++        check(sb[0] == (uint8_t) 1 && p.write_guard(e, 0), "a write into the unshared destination is allowed and leaves the source alone");
++        check(p.unshare(e, 0, true, &err) == 0, "nothing shared: unshare is a no-op");
++        p.close(e);
++        const HostKvRange g = p.open(10000, 4, kNvfp4, 0, 4, 0, err);
++        check(p.share(s, g, 200, &err, 150, &st) == HostCommit::ok, "share again");
++        check(p.unshare(g, 0, false, &err) == st.shared_chunks && p.base(g)[0] == 0, "unshare without keep starts the chunk zeroed");
++        check(f.live > 0 && p.ledger().shared_chunks == 0, "reclaimed: no chunk under two ranges");
++        p.close(g);
++        p.close(s);
++        check(f.live == 0 && f.maps.empty() && p.ledger().committed_bytes == 0, "refcounts reach zero: every chunk freed");
++    }
++    {   // a private chunk the pool cannot back leaves the share in place
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 12 * kChunk);
++        const HostKvRange s = p.open(10000, 4, kNvfp4, 0, 1, 0, err), d = p.open(10000, 4, kNvfp4, 0, 2, 0, err);
++        check(p.commit({s}, 200) == HostCommit::ok, "source commits (8 chunks)");
++        check(p.share(s, d, 200, &err, 150) == HostCommit::ok, "share");
++        std::string why;
++        check(p.commit({s}, 5000, &why) == HostCommit::short_ram, "the budget is used up");
++        check(p.unshare(d, 0, true, &why) == -1 && !why.empty() && p.shared_chunks(d) > 0, "unshare short of RAM fails and changes nothing");
++        p.close(s);
++        p.close(d);
++        check(f.live == 0, "everything freed");
++    }
+     {   // mixed ceilings on one budget: 16 x 262,144 + 4 x 1,048,576 cells, each slot a group of two layers
+         Fake f;
+         HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 1ull << 30);
+diff --git a/tests/program/prefix_anchor_test.cpp b/tests/program/prefix_anchor_test.cpp
+index a0a0b2047..60b58500d 100644
+--- a/tests/program/prefix_anchor_test.cpp
++++ b/tests/program/prefix_anchor_test.cpp
+@@ -1,6 +1,7 @@
+ // tests/program/prefix_anchor_test.cpp - a held conversation met against a prompt: the model's own pieces stand for
+ // the bytes the prompt spells (header-only, CPU).
+ #include "program/serve/prefix_anchor.hpp"
++#include "basalt/core/conversation_cache.hpp"
+ 
+ #include <climits>
+ #include <cstdio>
+@@ -111,13 +112,64 @@ int run_prefix_anchor_test() {
+         // a marker at the end of held still leaves room for the prompt's last token
+         check(meet({10, 11, 3, 12}, {10, 11, 1, 2, 12}).held == 0, "a trailing marker at the prompt's end does not meet");
+     }
+-    {   // a reply of 1<<17 + 1 pieces is another conversation, not a reply sent back
+-        Ids held = {10, 11}, prompt = {10, 11};
+-        for (int i = 0; i < (1 << 17) + 1; ++i) held.push_back(5);
+-        for (int i = 0; i < (1 << 17) + 1; ++i) prompt.push_back(5);
+-        prompt[2] = 3;
++    {   // a reply respelled early in a long chat: every later turn continues the respelled ids, so the span from the
++        // first respelled reply to the held end grows with the chat (here past 2^17 tokens, the old cap) and still meets
++        Ids held = {10, 11, 1, 2}, prompt = {10, 11, 3};
++        for (int i = 0; i < (1 << 17) + 1; ++i) held.push_back(6);
++        for (int i = 0; i < (1 << 17) + 1; ++i) prompt.push_back(6);
+         prompt.push_back(4);
+-        check(meet(prompt, held).held == 0, "more than a reply's worth past the shared start: as it is");
++        const HeldMeet m = meet(prompt, held);
++        check(m.held == (int64_t) held.size() && m.resume == (int64_t) prompt.size() - 1 && m.respelled(),
++              "a respelled reply more than 2^17 tokens back still meets");
++        Ids other = prompt;
++        other[other.size() - 2] = 1;
++        check(meet(other, held).held == 0, "other bytes at the end of a long respelled span: as it is");
++        // 3 x 2^17 held ids past the first difference, and a respelled reply in the middle of them
++        Ids big = {10, 11, 1, 2}, bigp = {10, 11, 3};
++        for (int i = 0; i < 3 * (1 << 17); ++i) { big.push_back(i % 5 == 0 ? 1 : 6); bigp.push_back(i % 5 == 0 ? 1 : 6); }
++        bigp.push_back(4);
++        const HeldMeet mb = meet(bigp, big);
++        check(mb.held == (int64_t) big.size() && mb.respelled(), "393,216 held ids past the first difference meet");
++        check(big.size() > 131072, "the held conversation is longer than the old 131,072 limit");
++    }
++    {   // a fork of a chat with a respelled reply: the prompt shares the chat up to an earlier turn end, then asks
++        // something else. The live ids go on past the fork and do not meet; the turn-end checkpoint does, and once
++        // respelled the prompt reaches it by ids (13 is a turn marker, no bytes)
++        const Ids live = {10, 11, 1, 2, 13, 6, 13, 1, 1};
++        basalt::core::ConversationCheckpoint turn;
++        turn.ids = {10, 11, 1, 2, 13, 6};
++        const Ids prompt = {10, 11, 3, 13, 6, 13, 2, 4};
++        check(meet(prompt, live).held == 0, "a fork: the live ids past the fork do not meet");
++        check(basalt::core::conversation_prefix(turn, prompt, {}) == 0, "unrespelled, the fork misses the turn checkpoint");
++        const HeldMeet m = meet(prompt, turn.ids);
++        check(m.held == 6 && m.resume == 5 && m.respelled(), "the turn checkpoint before the fork meets it");
++        Ids out;
++        splice_held(turn.ids.data(), m, prompt.data(), (int64_t) prompt.size(), out);
++        check(basalt::core::conversation_prefix(turn, out, {}) == 6, "respelled, the fork resumes at the turn checkpoint");
++        check(out == Ids({10, 11, 1, 2, 13, 6, 13, 2, 4}), "the fork's own tail follows the held ids");
++    }
++    {   // a fork far past 2^17 ids: the checkpoint at a turn end holds 140,000 ids, the live end 150,000; the fork asks at the checkpoint
++        Ids turn = {10, 11, 1, 2}, prompt = {10, 11, 3};
++        for (int i = 0; i < 140000; ++i) turn.push_back(6);
++        for (int i = 0; i < 140000; ++i) prompt.push_back(6);
++        Ids live = turn;
++        for (int i = 0; i < 10000; ++i) live.push_back(5);
++        prompt.push_back(7);
++        prompt.push_back(4);
++        check(meet(prompt, live).held == 0, "past 2^17: the live end beyond the fork does not meet");
++        const HeldMeet m = meet(prompt, turn);
++        check(m.held == (int64_t) turn.size() && m.respelled(), "past 2^17: the checkpoint meets");
++        basalt::core::ConversationCheckpoint c;
++        c.ids = turn;
++        Ids out;
++        splice_held(turn.data(), m, prompt.data(), (int64_t) prompt.size(), out);
++        check(basalt::core::conversation_prefix(c, out, {}) == (int64_t) turn.size(), "past 2^17: the fork resumes at the checkpoint");
++    }
++    {   // pictures: a respell ends before the first image
++        const HeldMeet m = meet({10, 11, 3, 4}, {10, 11, 1, 2});
++        check(respell_before_media(m, -1) && respell_before_media(m, 3) && !respell_before_media(m, 2),
++              "the respelled span ends at or before the first picture");
++        check(!respell_before_media(meet({10, 11, 1, 2, 4}, {10, 11, 1, 2}), 1), "an exact meet is no respell");
+     }
+     {   // the slot that holds the conversation is told from one that does not
+         const Ids prompt = {10, 11, 3, 4, 5, 6};
+-- 
+2.56.1
+
