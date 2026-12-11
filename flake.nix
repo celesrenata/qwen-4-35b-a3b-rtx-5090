@@ -446,6 +446,21 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      # CROWN FEAT-003 diagnostic (sanitizer baseline): crown-up without #2230, tests only, ships mid_chain_parity
+      crownUpNo2230 = builtins.filter (d: d != ./patches/crown/up2230-midchain-staging) crownUp;
+      engineCrownUpNo2230Tests = (mkCandidate {
+        src = ocU072Src; patches = ocDirs crownUpNo2230; withTests = true; pname = "basalt-qwen4-crown-up-no2230-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        preferLocalBuild = true;
+        installPhase = old.installPhase + ''
+          for t in mid_chain_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-up-no2230-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -570,6 +585,7 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-base-tests = engineCrownBaseTests;
         basalt-crown-up = engineCrownUp;
         basalt-crown-up-tests = engineCrownUpTests;
+        basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
