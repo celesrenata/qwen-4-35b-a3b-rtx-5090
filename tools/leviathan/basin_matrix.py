@@ -91,7 +91,10 @@ class Server:
                "--eos-ids", EOS, "--prefill", "16384"] + SPEC + (["--expert-profile", a.prof] if a.prof else [])
         if tiered: cmd += ["--kv-resident", str(cfg["resident"])]
         cmd += cfg.get("extra", [])
-        e = dict(os.environ, HOME=str(self.d / "home"), BASALT_QWEN4_BASIN_STATS="1"); e.update(env or {})
+        e = dict(os.environ, HOME=str(self.d / "home"), BASALT_QWEN4_BASIN_STATS="1")
+        if tiered: e["BASALT_QWEN4_BASIN_FORCE_TIER"] = "1"   # the cases test the tier itself; c15 sets it to "" (the automatic bypass decides)
+        e.update(env or {})
+        if e.get("BASALT_QWEN4_BASIN_FORCE_TIER") == "": e.pop("BASALT_QWEN4_BASIN_FORCE_TIER")
         (self.d / "cmd.txt").write_text(" ".join(shlex.quote(x) for x in cmd) + "\nenv " + json.dumps(env or {}) + "\n")
         self.f = open(self.d / "server.out", "w")
         self.p = subprocess.Popen(cmd, stdout=self.f, stderr=subprocess.STDOUT, env=e, start_new_session=True)
@@ -134,7 +137,7 @@ def evidence(log, ctx):
           "win_full": sum(1 for t, x in win if t > 1 and x == t - 1), "win_max_accepted": max([x for t, x in win] or [0]), "win_offered": sum(t - 1 for t, x in win), "win_accepted": sum(x for t, x in win),
           "batch_stream_line": re.search(r"batch windows of up to \d+ sequences [^\n]*the slots' K/V streamed from RAM", log) is not None, "turns_notice": "take turns" in log,
           "captured_rows": sorted({int(x) for x in re.findall(r"captured the batch window for (\d+) rows", log)}), "cancelled_lines": log.count("end=cancelled"),
-          "resets_after": [resets_after(log, i) for i in range(1, 8)], "cancelled_request": cancelled_index(log), "restore_lines": [l[:200] for l in log.splitlines() if re.search(r"park|restor", l, re.I) and "cache" in l.lower()][:6]}
+          "resets_after": [resets_after(log, i) for i in range(1, 8)], "cancelled_request": cancelled_index(log), "bypass": bypass_evidence(log), "restore_lines": [l[:200] for l in log.splitlines() if re.search(r"park|restor", l, re.I) and "cache" in l.lower()][:6]}
     if ev["hot_cells"] is not None: ev["hot_lt_total"] = ev["hot_cells"] < ev["total_cells"]
     return ev
 def seq_events(log):
@@ -170,6 +173,14 @@ def cancelled_index(log):
             dn += 1
             if canc: return dn
     return None
+def bypass_evidence(log):
+    """the resident start's own bypass line (it carries the engine's decision: sessions, extra GiB, expert slots) and what the
+    engine logged after it: a bypassed start streams nothing (no 'KV streaming' line, no counter lines after the bypass line)"""
+    i = log.rfind("basin: fully resident bypass:")
+    if i < 0: return {"line": None}
+    m = re.search(r"basin: fully resident bypass: (\d+) sessions resident take ([\d.]+) GiB more VRAM -> (\d+) of (\d+) expert slots", log[i:]); after = log[i:]
+    return {"line": m.group(0) if m else None, "slots": int(m.group(3)) if m else None, "experts": int(m.group(4)) if m else None,
+            "stream_after": "KV streaming:" in after, "counters_after": STATE.search(after) is not None}
 def hitpct(ev): return round(100.0 * (ev["lookups"] - ev["misses"]) / ev["lookups"], 2) if ev["lookups"] else None
 # ---------------------------------------------------------------- case flows (each returns {record_name: response})
 def f_long(ntok, tag, seed):
@@ -279,6 +290,8 @@ CASES.append(case_spec("c08_exhaustion", {"ctx": 65536, "running": 1, "resident"
 CASES.append(case_spec("c09_concurrent", {"ctx": 65536, "running": 4, "resident": 20480}, f_concurrent, None, concurrent_tier=True))
 CASES.append(case_spec("c12_stale_ownership", {"ctx": 65536, "running": 2, "resident": 20480}, f_stale, None))
 CASES.append(case_spec("c14_stale_tail", {"ctx": 65536, "running": 1, "resident": 20480}, f_stale_tail, None))
+CASES.append(case_spec("c15_auto_bypass", {"ctx": 65536, "running": 2, "resident": 20480}, f_long(int(30000 * a.scale), "abyp", 6), None,
+                       variants=[("tiered_auto", {"BASALT_QWEN4_BASIN_FORCE_TIER": ""})]))
 CASES.append(case_spec("c02_forced_rejection", {"ctx": 65536, "running": 1, "resident": 20480}, f_spec(int(48000 * a.scale)), None, modes=("dflash",),
                        variants=[("tiered_cap0", {"BASALT_QWEN4_BASIN_ACCEPT_CAP": "0"})]))
 CASES.append(case_spec("c03_partial_accept", {"ctx": 65536, "running": 1, "resident": 20480}, f_spec(int(48000 * a.scale)), None, modes=("dflash",),
@@ -330,6 +343,11 @@ def case_checks(c, ref, vname, tier, ev, rev):
         k["no_cross_request_prefix_hit"] = all(tier[x]["cached"] == 0 for x in ("L1", "S1", "T1", "L2")) and tier["L1"]["prompt_tokens"] > 0
         cs = tier["_consts"]; k["no_leak"] = all(cs[o] not in tier[x]["text"] for x, o in (("L1", "S"), ("L1", "T"), ("S1", "L"), ("S1", "T"), ("T1", "L"), ("T1", "S"), ("L2", "S"), ("L2", "T")))
         k["map_reset_between_requests"] = all(reset_n(ev, i) > 0 for i in (1, 2, 3))   # all fresh prompts on one slot
+    if n == "c15_auto_bypass":   # --kv-resident given, the whole context fits: the engine itself decides to run resident
+        b = ev["bypass"]
+        k = {"bypass_line": b["line"] is not None and b["slots"] >= b["experts"], "nothing_streamed_after_bypass": b["line"] is not None and not b["stream_after"] and not b["counters_after"],
+             "no_crash": not ev["crash"], "nonempty": k["nonempty"]}
+        k.update({f"same_{x}": v for x, v in ident.items()})
     if n == "c13_bypass":
         k = {"no_stream_line": ev["stream_line"] is None, "no_counters": ev["states_reported"] == 0 and ev["misses"] == 0, "no_crash": not ev["crash"], "nonempty": k["nonempty"]}
         k.update({f"same_{x}": v for x, v in ident.items()})

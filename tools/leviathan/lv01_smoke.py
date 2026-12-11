@@ -37,6 +37,10 @@ class Server:
                "--conversation-cache-mib", "1024"] + (["--kv-resident", str(kv_resident)] if kv_resident else []) + shlex.split(a.extra)
         env = dict(os.environ, HOME=str(d / "home"))
         if stats: env["BASALT_QWEN4_BASIN_STATS"] = "1"
+        if kv_resident: env["BASALT_QWEN4_BASIN_FORCE_TIER"] = "1"   # the smoke tests the tier; the bypass server below removes it
+        for k_, v_ in (env_extra or {}).items():
+            if v_ == "": env.pop(k_, None)
+        env_extra = {k_: v_ for k_, v_ in (env_extra or {}).items() if v_ != ""}
         env.update(env_extra or {})
         self.d = d
         self.f = open(d / "server.out", "w")
@@ -110,6 +114,15 @@ hf = Server("hostalloc_fail", a.resident_cells, False, env_extra={"BASALT_QWEN4_
 hlog = engine_log("hostalloc_fail")
 res["hostalloc_fail"] = {"rc": hf.rc, "pin_line": (re.search(r"KV streaming: cannot pin [^\n]*", hlog) or [None])[0],
                          "crash": bool(re.search(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access", hlog))}
+# LV-01 fully resident bypass: --kv-resident given, 2 x 65,536 fits resident: the engine decides to run resident (no FORCE_TIER), and its
+# answer must be the resident server's bytes
+bs = Server("auto_bypass", a.resident_cells, False, env_extra={"BASALT_QWEN4_BASIN_FORCE_TIER": ""})
+try: byp = chat(P[0])
+finally: bs.stop()
+blog = engine_log("auto_bypass")
+bi = blog.rfind("basin: fully resident bypass:"); bafter = blog[bi:] if bi >= 0 else ""
+bm = re.search(r"basin: fully resident bypass: (\d+) sessions resident take ([\d.]+) GiB more VRAM -> (\d+) of (\d+) expert slots", bafter)
+res["auto_bypass"] = {"sha": byp["sha"], "bypass_line": bm.group(0) if bm else None, "stream_after": "KV streaming:" in bafter}
 # LV-01 review fix: a slot window wider than the hot pool can hold (--spec 16 with the suffix drafter off keeps 16-row windows per slot: 16 x 514 blocks
 # > 5,120 slots at --kv-resident 20480; with the suffix drafter on, the engine caps --spec at 8 rows per slot, which fits, so it must start)
 # must be refused at start by the engine, naming N, the window width and the smallest N that fits, and must never serve
@@ -157,5 +170,7 @@ rw = res["refuse_wide_window"]
 ok["wide_window_refused"] = rw["rc"] not in (None, 0) and rm is not None and int(rm.group(1)) == a.resident_cells and int(rm.group(4)) > 9 and int(rm.group(5)) > int(rm.group(2)) and int(rm.group(6)) > a.resident_cells and not rw["crash"]
 # the always-on overflow flag must not fire in the tested 9-row configuration (streamed run above had stats on and overflow 0); and its error line must be absent
 ok["no_overflow_line"] = "resolve overflowed" not in log
+ab = res["auto_bypass"]
+ok["auto_bypass"] = ab["bypass_line"] is not None and not ab["stream_after"] and ab["sha"] == base[0]["sha"]
 res["ok"] = ok; res["verdict"] = "pass" if all(ok.values()) else "fail"; save()
 print(json.dumps(res, indent=1)); print("VERDICT", res["verdict"])
