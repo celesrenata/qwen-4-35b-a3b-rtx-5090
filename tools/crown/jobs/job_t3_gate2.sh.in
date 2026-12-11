@@ -1,0 +1,55 @@
+. /var/lib/foxfire/nw01/scripts/env_nw01.sh
+# CROWN Tier 3 (partial, see docs/crown/CR02_PRECISION.md): the Gate v2 payload parts @PARTS@ run for the R0 control and the candidate on one engine.
+# Generated from tools/crown/jobs/job_t3_gate2.sh.in by tools/crown/mk_gate2_job.sh. The corpus, the manifest, the freeze file and every script come from
+# /var/lib/foxfire/revised unchanged (score_v2.py is compared byte for byte with the original); the only edit is v2_engine.py's two pack paths, so that tag R0 is the
+# R0 control pack and tag KV is the candidate. Verdict: pass only when payload_a.sh exits 0 and each part's own output files are complete.
+export PATH=/run/current-system/sw/bin:/run/wrappers/bin:$PATH
+ENG=@ENGINE@
+[ "$(sha256sum $ENG/bin/basalt | cut -d" " -f1)" = @ENGSHA@ ] || { echo "engine hash" >&2; exit 2; }
+R0=@R0PACK@
+CAND=@CANDPACK@
+[ "$(sha256sum $R0 | cut -d" " -f1)" = @R0SHA@ ] || { echo "R0 pack hash" >&2; exit 2; }
+[ "$(sha256sum $CAND | cut -d" " -f1)" = @CANDSHA@ ] || { echo "candidate pack hash" >&2; exit 2; }
+S=/var/lib/foxfire/revised
+D=/var/lib/foxfire/crown/gate2/@RUN@
+mkdir -p $D/gate && cd $D
+[ -e corpus ] || ln -s $S/corpus corpus
+cp $S/corpus-manifest.json $S/freeze.txt . 
+rm -rf scripts && cp -r $S/scripts scripts
+python3 - <<PY
+import re
+p = "scripts/v2_engine.py"
+t = open(p).read()
+t = re.sub(r'^R0_PACK = .*$', 'R0_PACK = "@R0PACK@"', t, flags=re.M)
+t = re.sub(r'^KV_PACK = .*$', 'KV_PACK = "@CANDPACK@"', t, flags=re.M)
+open(p, "w").write(t)
+PY
+diff $S/scripts/v2_engine.py scripts/v2_engine.py > $D/v2_engine.diff
+cmp $S/scripts/score_v2.py scripts/score_v2.py || exit 2
+sha256sum $R0 $CAND > $D/pack.sha256; echo $ENG > $D/engine.path; sha256sum $ENG/bin/basalt > $D/engine.sha256
+REVISED_DIR=$D GATE_DIR=$D/gate ENGINE=$ENG R0P=$R0 KVP=$CAND REVISED_CAP=@CAP@ PYTHON=python3 SERVE_PY=${SERVE_PY:-/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env} \
+  bash scripts/payload_a.sh @PARTS@ > $D/payload-@TAG@.log 2>&1
+rc=$?
+echo "payload rc=$rc" >> $D/payload-@TAG@.log
+python3 - "$D/gate" $rc @PARTS@ <<'PY' > $GPUQ_JOB_DIR/verdict
+import json, pathlib, sys
+g, rc, parts = pathlib.Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3:]
+ok = rc == 0
+def rows(p):
+    p = g / p
+    return sum(1 for l in p.read_text().splitlines() if l.strip()) if p.exists() else -1
+for part in parts:
+    if part == "lik":
+        d = json.loads((g / "determinism.json").read_text()) if (g / "determinism.json").exists() else {}
+        ok = ok and d.get("valid") is True and d.get("missing_items") == 0 and (g / "KV/primary").is_dir() and (g / "fv-sample-summary.json").exists()
+    elif part == "tool":
+        for t in ("R0", "KV"):
+            for r in (1, 2):
+                ok = ok and rows(f"agent/tool-{t}-rep{r}.jsonl") == 181
+    elif part.startswith("coding-") and not part.endswith("rep2"):
+        t = part.split("-")[1]
+        ok = ok and rows(f"agent/coding-{t}-rep1.jsonl") == 340
+print("pass" if ok else "fail")
+PY
+cat $GPUQ_JOB_DIR/verdict > $D/verdict-@TAG@
+exit 0

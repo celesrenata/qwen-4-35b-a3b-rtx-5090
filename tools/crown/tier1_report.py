@@ -12,7 +12,7 @@ Comparisons are paired: the same conversations in both arms, conversation-level 
 difference candidate - baseline in KLD (negative is better), top-1 (positive is better) and delta NLL of the reference's own target token
 (per row mean, negative is better). Nothing is summed across candidates.
 
-  tier1_report.py DIR [DIR ...] [--baseline DIR] [--reference FILE] [--subset FILE.json] [--smoke] [--json OUT] [--no-crosscheck]
+  tier1_report.py DIR [DIR ...] [--baseline DIR] [--reference FILE] [--subset FILE.json | --exclude FILE.json] [--smoke] [--json OUT] [--no-crosscheck]
   tier1_report.py --write-subset OUT.json --baseline DIR [--n-high 16] [--n-fill 16] [--seed 0]     (Tier 1 conversation ids, see below)
 
 `--smoke` scores the bench's fixed slice (every 20th conversation under 5000 tokens) of the rows, whichever set the job ran.
@@ -251,6 +251,11 @@ def write_subset(base: dict, out: Path, n_high: int, n_fill: int, seed: int) -> 
                                "baseline_kld_of_highest": [float(kld[base["convs"].index(c)]) for c in sorted(high)]}, indent=1) + "\n")
 
 
+def without(keep, every: list[int], excluded_file: str) -> list[int]:
+    """The conversations of `keep` (all of `every` when None) that are not in the excluded file's {"conversations": [...]}: the
+    Tier 3 E3 remainder is every conversation minus the Tier 1 (c) ids."""
+    gone = set(json.loads(Path(excluded_file).read_text())["conversations"])
+    return [c for c in (every if keep is None else keep) if c not in gone]
 def table(rows: list[dict]) -> str:
     cols = ["candidate", "verdict", "convs", "rows", "KLD", "dKLD [95% CI]", "top-1 %", "dtop-1 [95% CI]", "dNLL [95% CI]", "decode tok/s", "run s", "slots"]
     lines = ["| " + " | ".join(cols) + " |", "|" + "---|" * len(cols)]
@@ -270,6 +275,7 @@ def main() -> int:
     ap.add_argument("--reference", default=REF)
     ap.add_argument("--subset")
     ap.add_argument("--smoke", action="store_true")
+    ap.add_argument("--exclude", metavar="FILE.json", help="score every conversation except those of this {\"conversations\": [...]} file (Tier 3 E3 remainder)")
     ap.add_argument("--json")
     ap.add_argument("--no-crosscheck", action="store_true")
     ap.add_argument("--write-subset")
@@ -299,6 +305,8 @@ def main() -> int:
             subset = json.loads(Path(a.subset).read_text())["conversations"]
         elif a.smoke:
             subset = selected
+        if a.exclude:
+            subset = without(subset, every, a.exclude)
         base = None
         if a.baseline:
             if a.baseline not in jobs:
