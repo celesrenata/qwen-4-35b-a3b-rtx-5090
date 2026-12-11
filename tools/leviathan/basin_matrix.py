@@ -134,9 +134,42 @@ def evidence(log, ctx):
           "win_full": sum(1 for t, x in win if t > 1 and x == t - 1), "win_max_accepted": max([x for t, x in win] or [0]), "win_offered": sum(t - 1 for t, x in win), "win_accepted": sum(x for t, x in win),
           "batch_stream_line": re.search(r"batch windows of up to \d+ sequences [^\n]*the slots' K/V streamed from RAM", log) is not None, "turns_notice": "take turns" in log,
           "captured_rows": sorted({int(x) for x in re.findall(r"captured the batch window for (\d+) rows", log)}), "cancelled_lines": log.count("end=cancelled"),
-          "restore_lines": [l[:200] for l in log.splitlines() if re.search(r"park|restor", l, re.I) and "cache" in l.lower()][:6]}
+          "resets_after": [resets_after(log, i) for i in range(1, 8)], "cancelled_request": cancelled_index(log), "restore_lines": [l[:200] for l in log.splitlines() if re.search(r"park|restor", l, re.I) and "cache" in l.lower()][:6]}
     if ev["hot_cells"] is not None: ev["hot_lt_total"] = ev["hot_cells"] < ev["total_cells"]
     return ev
+def seq_events(log):
+    """the engine's own ordered lines: one 'done' per finished request ('basalt serve: prompt ... generated ...', '(cancelled)' when it was) and one
+    'reset' per streamed state's 'basin: kv stream (new sequence)' counter line, which the engine logs when a slot's map is reset for the NEXT sequence"""
+    out = []
+    for l in log.splitlines():
+        if "basalt serve: prompt" in l and " generated " in l: out.append(("done", "(cancelled)" in l, 0))
+        else:
+            m = STATE.search(l)
+            if m and m.group(1) == "new sequence": out.append(("reset", False, int(m.group(3))))
+            elif "basalt serve: conversation cache: restored" in l: out.append(("restore", False, 0))
+    return out
+def resets_after(log, i):
+    """what the engine logged between finished request i (1-based) and finished request i+1, for the sequence request i left in its slot: `resets` = state
+    resets that carry device counters (calls > 0; a fresh request resets the slot's map and logs them), `restores` = conversation-cache restores (the next request
+    resumed a parked checkpoint instead). None if request i never finished."""
+    dn = 0; n = None
+    for kind, _, calls in seq_events(log):
+        if kind == "done":
+            dn += 1
+            if dn == i + 1: break
+            if dn == i: n = {"resets": 0, "restores": 0}
+        elif n is not None and kind == "reset" and calls > 0: n["resets"] += 1
+        elif n is not None and kind == "restore": n["restores"] += 1
+    return n
+def reset_n(ev, i): return (ev["resets_after"][i - 1] or {}).get("resets", 0)
+def start_n(ev, i): r = ev["resets_after"][i - 1] or {}; return r.get("resets", 0) + r.get("restores", 0)
+def cancelled_index(log):
+    dn = 0
+    for kind, canc, _ in seq_events(log):
+        if kind == "done":
+            dn += 1
+            if canc: return dn
+    return None
 def hitpct(ev): return round(100.0 * (ev["lookups"] - ev["misses"]) / ev["lookups"], 2) if ev["lookups"] else None
 # ---------------------------------------------------------------- case flows (each returns {record_name: response})
 def f_long(ntok, tag, seed):
@@ -208,6 +241,16 @@ def f_stale():
     while count(prompt(nb + 1, "stB", 92)) <= tokens: nb += 1
     pad, cb = exact(nb, "stB", 92, tokens)
     recs["B"] = chat(msg(prompt(nb, "stB", 92, pad)), 80); recs["A3"] = chat(A2, 80); recs["_len"] = {"A2": tokens, "B": cb}; return recs
+def f_stale_tail():
+    """a SHORTER request after a LONGER one in the same slot (the host copy is not cleared on reset): any read past the new sequence's committed length would
+    return the previous request's cells and differ from the resident server's bytes"""
+    recs = {}; spec = [("L1", 36000, "stL", 101), ("S1", 12000, "stS", 102), ("T1", 2500, "stT", 103), ("L2", 30000, "stL2", 104)]
+    for name, ntok, tag, seed in spec:
+        n, c = fit(int(ntok * a.scale), tag, seed); recs[name] = chat(msg(prompt(n, tag, seed)), 200)
+    recs["_consts"] = {"L": str(const_of(fit(int(36000 * a.scale), "stL", 101)[0], "stL", 101, fit(int(36000 * a.scale), "stL", 101)[0] // 2)),
+                       "S": str(const_of(fit(int(12000 * a.scale), "stS", 102)[0], "stS", 102, fit(int(12000 * a.scale), "stS", 102)[0] // 2)),
+                       "T": str(const_of(fit(int(2500 * a.scale), "stT", 103)[0], "stT", 103, fit(int(2500 * a.scale), "stT", 103)[0] // 2))}
+    return recs
 # ---------------------------------------------------------------- generic comparison
 def same(r, t):
     if r.get("error") or t.get("error"): return bool(r.get("error") and t.get("error") and r.get("status") == t.get("status"))
@@ -235,6 +278,7 @@ CASES.append(case_spec("c07_slot_reuse", {"ctx": 65536, "running": 1, "resident"
 CASES.append(case_spec("c08_exhaustion", {"ctx": 65536, "running": 1, "resident": 20480}, f_exhaust(65536), None))
 CASES.append(case_spec("c09_concurrent", {"ctx": 65536, "running": 4, "resident": 20480}, f_concurrent, None, concurrent_tier=True))
 CASES.append(case_spec("c12_stale_ownership", {"ctx": 65536, "running": 2, "resident": 20480}, f_stale, None))
+CASES.append(case_spec("c14_stale_tail", {"ctx": 65536, "running": 1, "resident": 20480}, f_stale_tail, None))
 CASES.append(case_spec("c02_forced_rejection", {"ctx": 65536, "running": 1, "resident": 20480}, f_spec(int(48000 * a.scale)), None, modes=("dflash",),
                        variants=[("tiered_cap0", {"BASALT_QWEN4_BASIN_ACCEPT_CAP": "0"})]))
 CASES.append(case_spec("c03_partial_accept", {"ctx": 65536, "running": 1, "resident": 20480}, f_spec(int(48000 * a.scale)), None, modes=("dflash",),
@@ -263,12 +307,13 @@ def case_checks(c, ref, vname, tier, ev, rev):
         k["prefix_reused"] = tier["Q1b"]["cached"] > 0 and all(tier[x]["cached"] == ref[x]["cached"] for x in ("Q1", "Q2", "Q1b"))   # the engine's cache is exact-prompt (checkpoint); it must behave as the resident engine
     if n == "c06_cancel":
         k["cancelled_after_10_events"] = tier["cancel"]["events"] >= 10 and ev["cancelled_lines"] >= 1
-        k["map_reset_after_cancel"] = ev["new_sequence_lines"] > 0
+        ci = ev["cancelled_request"]   # the engine's own '(cancelled)' completion line; its sequence's counters must be logged (map reset) before the next request finishes
+        k["map_reset_after_cancel"] = ci is not None and reset_n(ev, ci) > 0
     if n == "c07_slot_reuse":
         cs = tier["_consts"]; k["equal_lengths"] = cs["counts"][0] == cs["counts"][1] and tier["A"]["prompt_tokens"] == tier["B"]["prompt_tokens"]
         k["no_cross_request_prefix_hit"] = tier["A"]["cached"] == 0 and tier["B"]["cached"] == 0
         k["no_leak"] = cs["B"] not in tier["A"]["text"] and cs["A"] not in tier["B"]["text"] and cs["B"] not in tier["A2"]["text"] and cs["A"] not in tier["B2"]["text"]
-        k["map_reset_between_requests"] = ev["new_sequence_lines"] > 0
+        k["map_reset_between_requests"] = reset_n(ev, 1) > 0 and all(start_n(ev, i) > 0 for i in (2, 3))   # one slot: A->B (fresh) resets the map; B->A2 and A2->B2 resume the conversation cache, which the engine logs as a restore
     if n == "c08_exhaustion":
         e1 = tier["E1"]; k["stopped_at_context_limit"] = (not e1.get("error")) and e1["finish_reason"] == "length" and c["cfg"]["ctx"] - 16 <= e1["prompt_tokens"] + e1["completion_tokens"] <= c["cfg"]["ctx"] and tier["E1_probe"]["room"] == e1["completion_tokens"] and tier["E1_probe"] == ref["E1_probe"]
         k["oversize_prompt_refused"] = bool(tier["E2"].get("error")) and bool(ref["E2"].get("error")); k["follow_up_ok"] = not tier["E3"].get("error") and bool(tier["E3"].get("text", "").strip())
@@ -277,7 +322,14 @@ def case_checks(c, ref, vname, tier, ev, rev):
         k["window_of_2plus_rows_captured"] = any(r >= 2 for r in ev["captured_rows"])
     if n == "c12_stale_ownership":
         k["A2_restored"] = tier["A2"]["cached"] > 0; k["equal_len"] = tier["_len"]["A2"] == tier["_len"]["B"]
-        k["map_reset"] = ev["new_sequence_lines"] > 0
+        k["map_reset"] = all(start_n(ev, i) > 0 for i in (2, 3, 4))   # requests 3..5 each reuse one of the two slots (the last, A3, may continue in place in the slot still holding A2): the engine logs the map reset (fresh request) or the cache restore before the next request finishes
+    if n == "c14_stale_tail":
+        lens = [tier[x]["prompt_tokens"] for x in ("L1", "S1", "T1")]
+        k["shorter_after_longer"] = lens[0] > lens[1] > lens[2] and tier["L2"]["prompt_tokens"] > lens[1]
+        k["one_slot"] = c["cfg"]["running"] == 1
+        k["no_cross_request_prefix_hit"] = all(tier[x]["cached"] == 0 for x in ("L1", "S1", "T1", "L2")) and tier["L1"]["prompt_tokens"] > 0
+        cs = tier["_consts"]; k["no_leak"] = all(cs[o] not in tier[x]["text"] for x, o in (("L1", "S"), ("L1", "T"), ("S1", "L"), ("S1", "T"), ("T1", "L"), ("T1", "S"), ("L2", "S"), ("L2", "T")))
+        k["map_reset_between_requests"] = all(reset_n(ev, i) > 0 for i in (1, 2, 3))   # all fresh prompts on one slot
     if n == "c13_bypass":
         k = {"no_stream_line": ev["stream_line"] is None, "no_counters": ev["states_reported"] == 0 and ev["misses"] == 0, "no_crash": not ev["crash"], "nonempty": k["nonempty"]}
         k.update({f"same_{x}": v for x, v in ident.items()})
