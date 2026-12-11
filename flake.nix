@@ -462,6 +462,25 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      # CROWN CR-07/CR-08 (elastic heterogeneous memory, prefix reuse): arm F + lv01 BASIN + lv05up (#2148/#2149) + crown/mem
+      # (git -C /tmp/wt-crown-mem format-patch lv01-basin..crown-mem). Only *.patch files count, so the dir may hold just .keep.
+      crownMemPatches = ocDirs (asF ++ [ ./patches/overclock/lv01 ./patches/overclock/lv05up ])
+        ++ builtins.filter (f: lib.hasSuffix ".patch" f) (ocDirs [ ./patches/crown/mem ]);
+      engineCrownMem = ocEngine "basalt-qwen4-crown-mem" ocU072Src crownMemPatches;
+      engineCrownMemTests = (mkCandidate {
+        src = ocU072Src; patches = crownMemPatches; withTests = true; pname = "basalt-qwen4-crown-mem-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        preferLocalBuild = true;  # as engineLv01Tests: two CPU tests time out on the gremlin-1 offload builder
+        # GPU-labelled programs built by withTests, installed for the gpuq jobs (never run by the build); missing optional ones are skipped
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-mem-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -588,6 +607,8 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-up-tests = engineCrownUpTests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
+        basalt-crown-mem = engineCrownMem;
+        basalt-crown-mem-tests = engineCrownMemTests;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
