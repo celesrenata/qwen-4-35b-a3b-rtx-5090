@@ -14,8 +14,11 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", default="")
 ap.add_argument("--out", required=True); ap.add_argument("--mode", choices=["native", "dflash"], required=True); ap.add_argument("--port", type=int, default=18521)
 ap.add_argument("--cases", default="all"); ap.add_argument("--scale", type=float, default=1.0, help="scale the long prompt sizes (debug only; the job uses 1.0)")
+# CROWN CR-07: the tiered servers' host K/V from a shared pool (--kv-ram-pool-mib); 0 runs LV-01's whole pinning. The pool cases c16..c20 need it.
+ap.add_argument("--pool-mib", type=int, default=0); ap.add_argument("--tier-env", default="", help="KEY=VAL,... for every tiered server (e.g. BASALT_QWEN4_KV_HOST_BACKEND=pinned)")
 a = ap.parse_args(); OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 U = f"http://127.0.0.1:{a.port}"
+TIER_ENV = dict(kv.split("=", 1) for kv in a.tier_env.split(",") if "=" in kv)
 SPEC = ["--spec", "8", "--drafter", "dflash2"] if a.mode == "dflash" else ["--spec", "0"]
 EOS = "248046,248044"
 # ---------------------------------------------------------------- prompts
@@ -90,8 +93,11 @@ class Server:
                "--kv", "nvfp4", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--prompt-cache", "2", "--conversation-cache-mib", "1024",
                "--eos-ids", EOS, "--prefill", "16384"] + SPEC + (["--expert-profile", a.prof] if a.prof else [])
         if tiered: cmd += ["--kv-resident", str(cfg["resident"])]
+        pool = cfg.get("pool_mib", a.pool_mib)
+        if tiered and pool > 0: cmd += ["--kv-ram-pool-mib", str(pool)]
         cmd += cfg.get("extra", [])
         e = dict(os.environ, HOME=str(self.d / "home"), BASALT_QWEN4_BASIN_STATS="1")
+        if tiered: e.update(TIER_ENV)
         if tiered: e["BASALT_QWEN4_BASIN_FORCE_TIER"] = "1"   # the cases test the tier itself; c15 sets it to "" (the automatic bypass decides)
         e.update(env or {})
         if e.get("BASALT_QWEN4_BASIN_FORCE_TIER") == "": e.pop("BASALT_QWEN4_BASIN_FORCE_TIER")
@@ -137,9 +143,19 @@ def evidence(log, ctx):
           "win_full": sum(1 for t, x in win if t > 1 and x == t - 1), "win_max_accepted": max([x for t, x in win] or [0]), "win_offered": sum(t - 1 for t, x in win), "win_accepted": sum(x for t, x in win),
           "batch_stream_line": re.search(r"batch windows of up to \d+ sequences [^\n]*the slots' K/V streamed from RAM", log) is not None, "turns_notice": "take turns" in log,
           "captured_rows": sorted({int(x) for x in re.findall(r"captured the batch window for (\d+) rows", log)}), "cancelled_lines": log.count("end=cancelled"),
+          "host_backs": len(re.findall(r"host K/V: slot \d+ backs \d+ cells", log)), "host_gives": len(re.findall(r"host K/V: slot \d+ gives back", log)),
+          "host_short": len(re.findall(r"host K/V: slot \d+ cannot back", log)), "host_regrow": host_regrow(log),
+          "pool_line": (re.search(r"host K/V pool: [^\n]*", log) or [None])[0], "slot_ctx_line": (re.search(r"slots: per-slot contexts [^\n]*", log) or [None])[0],
           "resets_after": [resets_after(log, i) for i in range(1, 8)], "cancelled_request": cancelled_index(log), "bypass": bypass_evidence(log), "restore_lines": [l[:200] for l in log.splitlines() if re.search(r"park|restor", l, re.I) and "cache" in l.lower()][:6]}
     if ev["hot_cells"] is not None: ev["hot_lt_total"] = ev["hot_cells"] < ev["total_cells"]
     return ev
+def host_regrow(log):
+    """the engine's own host K/V lines in order: a 'backs' after a 'gives back' (grow, shrink, grow again)"""
+    gave = False
+    for l in log.splitlines():
+        if re.search(r"host K/V: slot \d+ gives back", l): gave = True
+        elif gave and re.search(r"host K/V: slot \d+ backs \d+ cells", l): return True
+    return False
 def seq_events(log):
     """the engine's own ordered lines: one 'done' per finished request ('basalt serve: prompt ... generated ...', '(cancelled)' when it was) and one
     'reset' per streamed state's 'basin: kv stream (new sequence)' counter line, which the engine logs when a slot's map is reset for the NEXT sequence"""
@@ -262,6 +278,31 @@ def f_stale_tail():
                        "S": str(const_of(fit(int(12000 * a.scale), "stS", 102)[0], "stS", 102, fit(int(12000 * a.scale), "stS", 102)[0] // 2)),
                        "T": str(const_of(fit(int(2500 * a.scale), "stT", 103)[0], "stT", 103, fit(int(2500 * a.scale), "stT", 103)[0] // 2))}
     return recs
+def f_growth():
+    """CROWN c16: one slot, no prompt cache: a long, a short and a longer fresh prompt; the pool grows, gives back when the slot lets go, grows again"""
+    recs = {}
+    for name, ntok, tag, seed in (("L1", 30000, "grL", 111), ("S1", 3000, "grS", 112), ("L2", 36000, "grL2", 113)):
+        n, c = fit(int(ntok * a.scale), tag, seed); recs[name] = chat(msg(prompt(n, tag, seed)), 160)
+    return recs
+def f_pool_exhaust():
+    """CROWN c17: two 30K prompts at once on a pool that holds one: the second is refused room (waits) and must not hurt the first; then a short one"""
+    ps = []
+    for i in range(2):
+        n, c = fit(int(30000 * a.scale), f"pex{i}", 121 + i); ps.append(msg(prompt(n, f"pex{i}", 121 + i)))
+    with cf.ThreadPoolExecutor(2) as ex: rs = list(ex.map(lambda p: chat(p, 160), ps))
+    return {"A": rs[0], "B": rs[1], "C": chat(msg("Say hello in one short sentence."), 24)}
+def f_mixed():
+    """CROWN c18: slots of 32K and 64K: two 40K prompts at once (only the 64K slot holds them: one waits) and a short one"""
+    ps = []
+    for i in range(2):
+        n, c = fit(int(40000 * a.scale), f"mix{i}", 131 + i); ps.append(msg(prompt(n, f"mix{i}", 131 + i)))
+    n, c = fit(int(4000 * a.scale), "mixS", 133); ps.append(msg(prompt(n, "mixS", 133)))
+    with cf.ThreadPoolExecutor(3) as ex: rs = list(ex.map(lambda p: chat(p, 120), ps))
+    return {"P0": rs[0], "P1": rs[1], "S": rs[2]}
+def f_commit_fail():
+    """CROWN c19: an injected host commit failure during a prompt, then the same prompt again and a different one"""
+    n, c = fit(int(30000 * a.scale), "cf", 141); m, _ = fit(int(20000 * a.scale), "cf2", 142)
+    return {"R1": chat(msg(prompt(n, "cf", 141)), 120), "R2": chat(msg(prompt(n, "cf", 141)), 120), "R3": chat(msg(prompt(m, "cf2", 142)), 120)}
 # ---------------------------------------------------------------- generic comparison
 def same(r, t):
     if r.get("error") or t.get("error"): return bool(r.get("error") and t.get("error") and r.get("status") == t.get("status"))
@@ -298,6 +339,27 @@ CASES.append(case_spec("c03_partial_accept", {"ctx": 65536, "running": 1, "resid
                        variants=[("tiered_cap3", {"BASALT_QWEN4_BASIN_ACCEPT_CAP": "3"}), ("tiered_natural", {})]))
 CASES.append(case_spec("c01b_identity_250k", {"ctx": 262144, "running": 1, "resident": 40960}, f_long(int(245000 * a.scale), "id250", 2), None, group="long250"))
 CASES.append(case_spec("c10_eviction_250k", {"ctx": 262144, "running": 1, "resident": 20480}, f_long(int(245000 * a.scale), "id250", 2), None, group="long250"))
+# CROWN CR-07 pool cases (need --pool-mib > 0; not_applicable otherwise)
+POOL = {"c16_pool_growth", "c17_pool_exhaustion", "c18_mixed_ceilings", "c19_commit_fail", "c20_rollback_boundary"}
+CASES.append(case_spec("c16_pool_growth", {"ctx": 65536, "running": 1, "resident": 20480, "extra": ["--prompt-cache", "0"]}, f_growth, None))
+CASES.append(case_spec("c17_pool_exhaustion", {"ctx": 65536, "running": 2, "resident": 20480, "pool_mib": 320}, f_pool_exhaust, None))
+CASES.append(case_spec("c18_mixed_ceilings", {"ctx": 65536, "running": 2, "resident": 20480, "extra": ["--slot-contexts", "32768x1,65536x1"]}, f_mixed, None))
+CASES.append(case_spec("c19_commit_fail", {"ctx": 65536, "running": 1, "resident": 20480}, f_commit_fail, None,
+                       variants=[("tiered_fail80", {"BASALT_QWEN4_BASIN_FAIL_HOSTCOMMIT": "80"})]))
+CASES.append(case_spec("c20_rollback_boundary", {"ctx": 65536, "running": 1, "resident": 20480}, f_spec(int(7000 * a.scale)), None, modes=("dflash",),
+                       variants=[("tiered_cap0", {"BASALT_QWEN4_BASIN_ACCEPT_CAP": "0"}), ("tiered_natural", {})]))
+# resident vs tiered byte identity at 1x64K and 4x256K (explicit --cases only)
+EXPLICIT = {"i01_identity_1x64k", "i02_identity_4x256k"}
+def f_conc4(ntok):
+    def run():
+        ps = []
+        for i in range(4):
+            n, c = fit(int(ntok * a.scale), f"i4{i}", 150 + i); ps.append(msg(prompt(n, f"i4{i}", 150 + i)))
+        with cf.ThreadPoolExecutor(4) as ex: rs = list(ex.map(lambda p: chat(p, 160), ps))
+        return {f"p{i}": r for i, r in enumerate(rs)}
+    return run
+CASES.append(case_spec("i01_identity_1x64k", {"ctx": 65536, "running": 1, "resident": 20480}, f_long(int(60000 * a.scale), "i64", 7), None))
+CASES.append(case_spec("i02_identity_4x256k", {"ctx": 262144, "running": 4, "resident": 20480}, f_conc4(200000), None))
 def case_checks(c, ref, vname, tier, ev, rev):
     n = c["name"]; k = chk_tier(ref, tier, ev)
     ident = compare(ref, tier); k.update({f"same_{x}": v for x, v in ident.items()})
@@ -348,6 +410,26 @@ def case_checks(c, ref, vname, tier, ev, rev):
         k = {"bypass_line": b["line"] is not None and b["slots"] >= b["experts"], "nothing_streamed_after_bypass": b["line"] is not None and not b["stream_after"] and not b["counters_after"],
              "no_crash": not ev["crash"], "nonempty": k["nonempty"]}
         k.update({f"same_{x}": v for x, v in ident.items()})
+    if n == "c16_pool_growth":
+        k["pool_on"] = ev["pool_line"] is not None
+        k["grew_shrank_regrew"] = ev["host_backs"] >= 2 and ev["host_gives"] >= 1 and ev["host_regrow"]
+    if n == "c17_pool_exhaustion":
+        k = {"pool_on": ev["pool_line"] is not None, "no_crash": not ev["crash"], "short_refused": ev["host_short"] >= 1,
+             "first_same": same(ref["A"], tier["A"]) or same(ref["B"], tier["B"]),
+             "each_same_or_refused": all(same(ref[x], tier[x]) or bool(tier[x].get("error")) for x in ("A", "B")),
+             "follow_up_ok": not tier["C"].get("error") and bool(tier["C"].get("text", "").strip()), "no_overflow": ev["overflow_states"] == 0}
+    if n == "c18_mixed_ceilings":
+        k["slot_ctx_line"] = ev["slot_ctx_line"] is not None and "32768x1,65536x1" in ev["slot_ctx_line"]
+        k["resident_slot_ctx_line"] = rev["slot_ctx_line"] is not None
+        k["long_prompts_exceed_small_slot"] = all(tier[x]["prompt_tokens"] > 32768 for x in ("P0", "P1"))
+    if n == "c19_commit_fail":
+        k = {"pool_on": ev["pool_line"] is not None, "no_crash": not ev["crash"], "injected_short_seen": ev["host_short"] >= 1,
+             "R1_same_or_refused": same(ref["R1"], tier["R1"]) or bool(tier["R1"].get("error")),
+             "R2_same": same(ref["R2"], tier["R2"]), "R3_same": same(ref["R3"], tier["R3"]), "no_overflow": ev["overflow_states"] == 0}
+    if n == "c20_rollback_boundary":
+        k["grew_during_decode"] = ev["host_backs"] >= 1
+        k["windows_seen"] = ev["windows"] >= 10 and ev["win_offered"] > 0
+        if vname == "tiered_cap0": k["every_draft_rejected"] = ev["win_accepted"] == 0 and ev["win_rejected_all"] == ev["windows"] > 0
     if n == "c13_bypass":
         k = {"no_stream_line": ev["stream_line"] is None, "no_counters": ev["states_reported"] == 0 and ev["misses"] == 0, "no_crash": not ev["crash"], "nonempty": k["nonempty"]}
         k.update({f"same_{x}": v for x, v in ident.items()})
@@ -359,7 +441,7 @@ def run_hostalloc(c):
                           ("toobig_1_2e9", {}, {"ctx": 2000000000, "running": 1, "resident": 20480}), ("toobig_1_1e9", {}, {"ctx": 1000000000, "running": 1, "resident": 20480})):
         s = Server(f"{c['name']}/{tag}", cfg, True, env=env, expect_exit=True)
         if s.p.poll() is None: s.stop()
-        lg = s.log(); pin = re.search(r"KV streaming: cannot pin [^\n]*", lg); other = [l[:240] for l in lg.splitlines() if re.search(r"error|refus|does not fit|cannot|out of (device )?memory", l, re.I)][:6]
+        lg = s.log(); pin = re.search(r"KV streaming: cannot pin [^\n]*|KV streaming: the host K/V pool cannot open a range[^\n]*", lg); other = [l[:240] for l in lg.splitlines() if re.search(r"error|refus|does not fit|cannot|out of (device )?memory", l, re.I)][:6]
         res["starts"][tag] = {"rc": s.rc, "pin_line": pin.group(0) if pin else None, "engine_error_lines": other, "crash": bool(CRASH.search(lg)), "served": s.up}
         t = res["starts"][tag]; ok[tag] = (not t["served"]) and t["rc"] not in (None, 0) and not t["crash"] and (t["pin_line"] is not None if tag.startswith("fail") else bool(t["pin_line"] or t["engine_error_lines"]))
     ok["fail_hook_reports_pin_line"] = ok["fail1"] and ok["fail7"]
@@ -370,6 +452,8 @@ def run_case(c):
     rec = {"case": c["name"], "mode": a.mode, "cfg": c["cfg"], "started": time.strftime("%F %T")}
     if a.mode not in c["modes"]:
         rec.update(status="not_applicable", why="needs speculative drafts; native decode has none", ok={}); return rec
+    if c["name"] in POOL and a.pool_mib <= 0:
+        rec.update(status="not_applicable", why="a host K/V pool case: needs --pool-mib", ok={}); return rec
     t0 = time.time()
     try:
         if c["name"] == "c11_hostalloc":
@@ -419,10 +503,12 @@ def run_case(c):
     rec["wall_s"] = round(time.time() - t0, 1)
     return rec
 REF = {}
-res = {"engine": a.engine, "engine_sha256": hashlib.sha256(open(a.engine + "/bin/basalt", "rb").read()).hexdigest(), "mode": a.mode, "cases": {}}
+res = {"engine": a.engine, "engine_sha256": hashlib.sha256(open(a.engine + "/bin/basalt", "rb").read()).hexdigest(), "mode": a.mode, "cases": {},
+       "pool_mib": a.pool_mib, "tier_env": TIER_ENV}
 want = None if a.cases == "all" else set(a.cases.split(","))
 for c in CASES:
     if want and c["name"] not in want: continue
+    if want is None and c["name"] in EXPLICIT: continue
     r = run_case(c); res["cases"][c["name"]] = r
     (OUT / c["name"]).mkdir(exist_ok=True); (OUT / c["name"] / "case.json").write_text(json.dumps(r, indent=1))
     (OUT / "matrix.json").write_text(json.dumps(res, indent=1))
