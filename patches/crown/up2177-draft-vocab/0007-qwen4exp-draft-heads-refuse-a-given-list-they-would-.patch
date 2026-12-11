@@ -1,0 +1,77 @@
+From 94484f4cf49b004f151960009b01c11767622835 Mon Sep 17 00:00:00 2001
+From: yehya <yehya.karout@gmail.com>
+Date: Thu, 10 Dec 2026 13:01:17 +0200
+Subject: [PATCH 07/10] qwen4exp: draft heads refuse a given list they would
+ not score
+
+A list given with --draft-vocab is scored or refused: the MTP's
+whole-vocabulary diagnostic heads and the block drafters' heads other
+than the int8 top-k one refuse it at bind instead of ignoring it. The
+MTP also refuses a list whose rows and context rows are wider than the
+vocabulary its logits hold a column for, so no scored width can pass
+its buffer; the pack's list is far below that.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/models/qwen4exp/decode/dflash2.cpp  |  2 ++
+ src/models/qwen4exp/decode/dmtp.cpp     |  2 ++
+ src/models/qwen4exp/decode/mtp/head.cpp | 10 ++++++++++
+ 3 files changed, 14 insertions(+)
+
+diff --git a/src/models/qwen4exp/decode/dflash2.cpp b/src/models/qwen4exp/decode/dflash2.cpp
+index 2b27f06fb..3dcfb2cc5 100644
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -658,6 +658,8 @@ bool Dflash2Drafter::bind(const NativeHead* head, int64_t n_vocab, std::string&
+         return true;
+     }
+     if (head->weights() == nullptr) { err = "dflash2: the int8 head's top-k takes a 2048-wide model and top_k 16 or less"; return false; }
++    // the other heads score the whole vocabulary: a list given on its own (--draft-vocab) is refused, not ignored
++    if (vocab_.held) { err = "dflash2: --draft-vocab: this head scores the whole vocabulary"; return false; }
+     logits_ = (float*) dev((size_t) B * n_vocab * 4, ok);
+     lp_scr_ = (float*) dev(kernels::row_logprobs_scratch_floats(B, (int) n_vocab) * 4, ok);
+     if (!ok) { err = "dflash2: out of device memory for the head's rows"; return false; }
+diff --git a/src/models/qwen4exp/decode/dmtp.cpp b/src/models/qwen4exp/decode/dmtp.cpp
+index 016ba8e22..dcdf47f81 100644
+--- a/src/models/qwen4exp/decode/dmtp.cpp
++++ b/src/models/qwen4exp/decode/dmtp.cpp
+@@ -661,6 +661,8 @@ bool DmtpDrafter::bind(const NativeHead* head, int64_t n_vocab, std::string& err
+         return true;
+     }
+     if (head->weights() == nullptr) { err = "dmtp: the int8 head's top-k takes a 2048-wide model and top_k 16 or less"; return false; }
++    // the other heads score the whole vocabulary: a list given on its own (--draft-vocab) is refused, not ignored
++    if (vocab_.held) { err = "dmtp: --draft-vocab: this head scores the whole vocabulary"; return false; }
+     if (head->type() == kGgmlQ8_0 && (!head->planes() || n_embd_ == 2048) &&
+         kernels::q80_screen_supported((int) n_embd_)) {   // screened through a 2-bit copy
+         screen_ = dev(kernels::q80_screen_bytes((int) n_embd_, n_vocab), ok);
+diff --git a/src/models/qwen4exp/decode/mtp/head.cpp b/src/models/qwen4exp/decode/mtp/head.cpp
+index 77ef0fd6f..27ca36885 100644
+--- a/src/models/qwen4exp/decode/mtp/head.cpp
++++ b/src/models/qwen4exp/decode/mtp/head.cpp
+@@ -144,6 +144,11 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
+         basalt::log::info("basalt mtp", "draft head: the whole vocabulary through its 2-bit screen (%.1f MiB)",
+                           (double) sb / 1048576.0);
+     }
++    // a list given on its own (--draft-vocab) is scored as given or refused
++    if (draft_vocab_.held && ((q4 && q4_mode() == 2) || screened)) {
++        err = "mtp: --draft-vocab: this draft head scores the whole vocabulary";
++        return false;
++    }
+     // the draft head's token subset, when the model file carries one
+     if (dhead_ == nullptr && !rows_mapped_ && !(q4 && q4_mode() == 2) && !screened) {
+         std::vector<uint8_t> raw;
+@@ -161,6 +166,11 @@ bool MtpDrafter::bind(const WeightTable& wt, const NativeHead* head, const float
+                 if (ids[i] < ids[i - 1]) { n_base = i; break; }
+             // context rows follow the base rows
+             if (draft_ctx_rows(head->type()) && n_raw > 0) n_xcap_ = kDraftCtxRows;
++            // every scored row has its column in the logits, which hold n_vocab_ a token
++            if (n_raw + n_xcap_ > n_vocab_) {
++                err = "mtp: the draft vocabulary and its context rows are wider than the vocabulary";
++                return false;
++            }
+             xbase_ = n_base;
+             std::vector<int32_t> map((size_t) (n_raw + n_xcap_));
+             std::copy(ids, ids + n_base, map.begin());
+-- 
+2.56.1
+

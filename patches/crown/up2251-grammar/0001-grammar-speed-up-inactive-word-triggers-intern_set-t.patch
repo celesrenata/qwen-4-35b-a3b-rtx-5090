@@ -1,0 +1,1244 @@
+From 52b9647a43b5280675288c612d51197bcc8b4aca Mon Sep 17 00:00:00 2001
+From: Liangrui Li <193029965+larryllr@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 12:21:01 +0800
+Subject: [PATCH] grammar: speed up inactive word triggers, intern_set, trie
+ walk, and guard LUT
+
+---
+ include/basalt/program/grammar/grammar.hpp |   5 +
+ src/program/grammar/grammar.cpp            | 657 +++++++++++++++++----
+ src/program/grammar/guard.cpp              |  20 +-
+ tests/program/grammar_guard_test.cpp       |  76 +++
+ tests/program/grammar_test.cpp             | 254 ++++++++
+ 5 files changed, 903 insertions(+), 109 deletions(-)
+
+diff --git a/include/basalt/program/grammar/grammar.hpp b/include/basalt/program/grammar/grammar.hpp
+index 9c2372cdb..fef1649f7 100644
+--- a/include/basalt/program/grammar/grammar.hpp
++++ b/include/basalt/program/grammar/grammar.hpp
+@@ -186,7 +186,12 @@ private:
+     bool feed(const std::string_view& bytes, int32_t& set_id, Utf8& u) const;
+     bool advance(int32_t& set_id, Utf8& u, std::string_view bytes, int32_t token_id) const;
+     int32_t root_set() const;
++    int32_t word_root_set() const;
+     bool fire(size_t from, bool by_token, int32_t token_id, std::string_view bytes);
++    static uint32_t find_trie_node(const Vocab& v, std::string_view prefix);
++    template <bool ClearOnPrune>
++    void walk_range(const Vocab& v, uint32_t start_node, int32_t root_set_id, const Utf8& u,
++                    std::vector<uint32_t>& out) const;
+     void walk(const Vocab& v, int32_t root_set_id, const Utf8& u, std::vector<uint32_t>& out) const;
+ 
+     std::shared_ptr<const Grammar> g_;
+diff --git a/src/program/grammar/grammar.cpp b/src/program/grammar/grammar.cpp
+index 46771b300..0f658789b 100644
+--- a/src/program/grammar/grammar.cpp
++++ b/src/program/grammar/grammar.cpp
+@@ -664,6 +664,25 @@ struct GrammarState::Arena {
+     };
+     static constexpr size_t kMaskCache = 32;
+     std::vector<MaskEntry> masks;
++    struct WordCache {
++        struct WordInfo {
++            int32_t after_set = 0;
++            Utf8 after_utf8;
++            std::vector<uint32_t> suffix_node;
++        };
++        struct TokenCheck {
++            int32_t id = 0;
++            bool ok = false;
++        };
++        uint64_t vocab = 0;
++        uint64_t used = 0;
++        std::vector<uint32_t> base_mask;
++        std::vector<WordInfo> words;
++        std::vector<TokenCheck> token_checks;
++        std::vector<int32_t> non_empty_end_ids;
++    };
++    static constexpr size_t kWordCache = 4;
++    std::vector<WordCache> word_caches;
+     uint64_t tick = 0;
+ 
+     explicit Arena(const Grammar* gr) : g(gr), n_cls(gr ? (std::max)(1u, gr->class_count()) : 1u) {
+@@ -677,6 +696,7 @@ struct GrammarState::Arena {
+         set_flags.push_back(0);
+         if (max_flat_sets > 0) set_trans.assign(n_cls, 0);
+         masks.reserve(kMaskCache);
++        word_caches.reserve(kWordCache);
+     }
+ 
+     const Element& el(uint32_t i) const { return g->elements()[i]; }
+@@ -700,7 +720,8 @@ struct GrammarState::Arena {
+         return id;
+     }
+ 
+-    int32_t intern_set(std::vector<uint32_t>&& s) {
++    template <typename Vec>
++    int32_t intern_set_impl(Vec&& s) {
+         if (s.empty()) return 0;
+         const uint64_t h = hash_u32_vec(s);
+         auto& bucket = set_buckets[h];
+@@ -716,13 +737,16 @@ struct GrammarState::Arena {
+         for (uint32_t st : s) {
+             if (st != 0 && is_token(nodes[st].elem)) { fl |= 1u; break; }
+         }
+-        sets.push_back(std::move(s));
++        sets.push_back(std::forward<Vec>(s));
+         set_flags.push_back(fl);
+         if (sets.size() <= max_flat_sets) set_trans.resize(sets.size() * n_cls, -1);
+         bucket.push_back(id);
+         return id;
+     }
+ 
++    int32_t intern_set(const std::vector<uint32_t>& s) { return intern_set_impl(s); }
++    int32_t intern_set(std::vector<uint32_t>&& s) { return intern_set_impl(std::move(s)); }
++
+     // The interned stack set (each stack ending at a character/token element, or empty) a stack expands into.
+     int32_t closure_id(uint32_t s) {
+         if (closure_set[s] >= 0) return closure_set[s];
+@@ -876,18 +900,28 @@ struct GrammarState::Arena {
+         if (st.size() == 1) {
+             next_id = step_cls(st[0], cls);
+         } else {
+-            merge_scratch.clear();
++            int32_t single = 0;
++            bool multi = false;
+             for (uint32_t s : st) {
+                 const int32_t sub = step_cls(s, cls);
+                 if (sub == 0) continue;
++                if (!multi) {
++                    if (single == 0 || single == sub) {
++                        single = sub;
++                        continue;
++                    }
++                    merge_scratch = sets[(size_t) single];
++                    multi = true;
++                }
+                 const std::vector<uint32_t>& r = sets[(size_t) sub];
+                 merge_scratch.insert(merge_scratch.end(), r.begin(), r.end());
+             }
+-            if (!merge_scratch.empty()) {
++            if (!multi) {
++                next_id = single;
++            } else {
+                 std::sort(merge_scratch.begin(), merge_scratch.end());
+                 merge_scratch.erase(std::unique(merge_scratch.begin(), merge_scratch.end()), merge_scratch.end());
+-                std::vector<uint32_t> tmp(merge_scratch);
+-                next_id = intern_set(std::move(tmp));
++                next_id = intern_set(merge_scratch);
+             }
+         }
+         if (flat) set_trans[(size_t) set_id * n_cls + cls] = next_id;
+@@ -1242,6 +1276,18 @@ int32_t GrammarState::root_set() const {
+     return a.intern_set(std::move(out));
+ }
+ 
++int32_t GrammarState::word_root_set() const {
++    const int32_t r = root_set();
++    if (r == 0) return 0;
++    Arena& a = *arena_;
++    if (!a.set_has_token(r)) return r;
++    std::vector<uint32_t> text;
++    for (uint32_t s : a.sets[(size_t) r]) {
++        if (s == 0 || !a.is_token(a.nodes[s].elem)) text.push_back(s);
++    }
++    return text.empty() ? 0 : a.intern_set(std::move(text));
++}
++
+ void GrammarState::reset() {
+     active_ = !triggers_.lazy();
+     utf8_ = Utf8{};
+@@ -1431,141 +1477,558 @@ bool GrammarState::allows(std::string_view bytes, int32_t token_id) const {
+     return copy.accept(bytes, token_id);
+ }
+ 
+-void GrammarState::walk(const Vocab& v, int32_t root_set_id, const Utf8& u, std::vector<uint32_t>& out) const {
++uint32_t GrammarState::find_trie_node(const Vocab& v, std::string_view prefix) {
++    if (v.nodes_.size() <= 1 || prefix.empty()) return 0;
++    const Vocab::Node* nodes = v.nodes_.data();
++    uint32_t cur = 0;
++    for (unsigned char target : prefix) {
++        const uint32_t end = nodes[cur].skip;
++        uint32_t child = 0;
++        for (uint32_t c = cur + 1; c < end; c = nodes[c].skip) {
++            const unsigned char b = (unsigned char) (nodes[c].depth_byte & 0xFFu);
++            if (b == target) {
++                child = c;
++                break;
++            }
++            if (b > target) break;
++        }
++        if (child == 0) return 0;
++        cur = child;
++    }
++    return cur;
++}
++
++template <bool ClearOnPrune>
++void GrammarState::walk_range(const Vocab& v, uint32_t start_node, int32_t root_set_id, const Utf8& u,
++                              std::vector<uint32_t>& out) const {
+     const size_t n_nodes = v.nodes_.size();
+-    if (n_nodes <= 1) return;
++    if (start_node >= n_nodes) return;
++    const Vocab::Node* nodes = v.nodes_.data();
++    const int32_t* next_tok = v.next_token_.data();
++    const uint32_t end_node = nodes[start_node].skip;
++    uint32_t* out_data = out.data();
++
++    auto clear_range = [&](uint32_t from_idx, uint32_t to_idx) {
++        if constexpr (ClearOnPrune) {
++            for (uint32_t j = from_idx; j < to_idx; ++j) {
++                for (int32_t t = nodes[j].first_token; t >= 0; t = next_tok[(size_t) t])
++                    out_data[(size_t) t >> 5] &= ~(1u << ((uint32_t) t & 31u));
++            }
++        } else {
++            (void) from_idx;
++            (void) to_idx;
++        }
++    };
++
++    if (root_set_id == 0) {
++        clear_range(start_node, end_node);
++        return;
++    }
++    if constexpr (ClearOnPrune) {
++        for (int32_t t = nodes[start_node].first_token; t >= 0; t = next_tok[(size_t) t])
++            out_data[(size_t) t >> 5] |= 1u << ((uint32_t) t & 31u);
++    }
++    if (start_node + 1 >= end_node) return;
++
+     Arena& a = *arena_;
+     const Grammar& g = *g_;
+     const uint16_t* ascii_cls = g.ascii_classes();
+-    const Vocab::Node* nodes = v.nodes_.data();
+-    const int32_t* next_tok = v.next_token_.data();
+     const size_t depth_cap = (size_t) v.max_depth_ + 1;
+-    int32_t stack_set_buf[256];
+-    Utf8 stack_u_buf[256];
+-    std::vector<int32_t> heap_set;
+-    std::vector<Utf8> heap_u;
+-    int32_t* set_stk = stack_set_buf;
+-    Utf8* u_stk = stack_u_buf;
++
++    // 16-byte per-depth stack frame: packs UTF-8 state (value << 2 | n_remain; 0 when between code points) alongside
++    // the stack-set id and its cached flat transition row pointer so every node reads one cache line.
++    struct Frame {
++        const int32_t* row;
++        int32_t set_id;
++        uint32_t u_packed;
++    };
++    Frame stack_buf[256];
++    std::vector<Frame> heap_buf;
++    Frame* stk = stack_buf;
+     if (depth_cap > 256) {
+-        heap_set.resize(depth_cap);
+-        heap_u.resize(depth_cap);
+-        set_stk = heap_set.data();
+-        u_stk = heap_u.data();
+-    }
+-    set_stk[0] = root_set_id;
+-    u_stk[0] = u;
++        heap_buf.resize(depth_cap);
++        stk = heap_buf.data();
++    }
++
++    // Sentinel row of -1s used when max_flat > 0 and a set_id overflows the flat table, keeping row pointers non-null.
++    static const int32_t kMissRow[256] = {
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++        -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
++    };
++
++    const uint32_t d_start = nodes[start_node].depth_byte >> 8;
+     const uint32_t n_cls = a.n_cls;
+     const size_t max_flat = a.max_flat_sets;
+     const bool wide_uniform = g.wide_uniform();
+     const uint32_t wide_cls = g.wide_base();
+-    auto step_cls_fast = [&](int32_t s, uint32_t cls) -> int32_t {
+-        if ((size_t) s < max_flat) {
+-            const int32_t cached = a.set_trans[(size_t) s * n_cls + cls];
+-            if (cached >= 0) return cached;
++    const int32_t* trans_base = a.set_trans.data();
++
++    auto row_of = [&](int32_t s) -> const int32_t* {
++        if ((size_t) s < max_flat) return trans_base + (size_t) s * n_cls;
++        return max_flat > 0 ? kMissRow : nullptr;
++    };
++    auto step_cls_slow = [&](int32_t s, uint32_t cls, uint32_t max_d) -> int32_t {
++        const int32_t res = a.set_step_cls(s, cls);
++        const int32_t* new_base = a.set_trans.data();
++        if (new_base != trans_base) {
++            trans_base = new_base;
++            for (uint32_t k = d_start; k <= max_d; ++k) stk[k].row = row_of(stk[k].set_id);
+         }
+-        return a.set_step_cls(s, cls);
++        return res;
+     };
+-    uint32_t* out_data = out.data();
+-    for (uint32_t i = 1; i < n_nodes;) {
++
++    const uint32_t init_u = u.n_remain > 0 ? ((u.value << 2) | (uint32_t) u.n_remain) : 0u;
++    stk[d_start] = {row_of(root_set_id), root_set_id, init_u};
++
++    // Fast path: flat transition table (n_cls <= 256) and uniform non-ASCII equivalence class.
++    // Valid multi-byte UTF-8 continuation states:
++    //   0: between code points
++    //   1: 1 byte left [80..BF] -> 0      2: 2 bytes left [80..BF] -> 1
++    //   3: E0 2nd byte [A0..BF] -> 1      4: ED 2nd byte [80..9F] -> 1
++    //   5: F0 2nd byte [90..BF] -> 2      6: F1..F3 2nd  [80..BF] -> 2
++    //   7: F4 2nd byte [80..8F] -> 2
++    if (wide_uniform && max_flat > 0) {
++        static constexpr uint8_t kUtf8Lead[128] = {
++            0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,  // 80..9F
++            0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,  // A0..BF
++            0,0,1,1,1,1,1,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1, 1,1,1,1,1,1,1,1,  // C0..DF
++            3,2,2,2,2,2,2,2, 2,2,2,2,2,4,2,2, 5,6,6,6,7,0,0,0, 0,0,0,0,0,0,0,0,  // E0..FF
++        };
++        static constexpr uint8_t kUtf8Lo[8]   = {0, 0x80, 0x80, 0xA0, 0x80, 0x90, 0x80, 0x80};
++        static constexpr uint8_t kUtf8Span[8] = {0, 0x3F, 0x3F, 0x1F, 0x1F, 0x2F, 0x3F, 0x0F};
++        static constexpr uint8_t kUtf8Next[8] = {0, 0, 1, 1, 1, 2, 2, 2};
++
++        uint32_t init_st = 0;
++        if (u.n_remain == 1) init_st = 1;
++        else if (u.n_remain == 2) init_st = (u.value == 0) ? 3u : (u.value == 0x0D ? 4u : 2u);
++        else if (u.n_remain == 3) init_st = (u.value == 0) ? 5u : (u.value == 4 ? 7u : 6u);
++        stk[d_start].u_packed = init_st;
++
++        if (init_st != 0) {
++            int32_t wnext = stk[d_start].row[wide_cls];
++            if (wnext < 0) wnext = step_cls_slow(root_set_id, wide_cls, d_start);
++            if (wnext == 0) {
++                clear_range(start_node + 1, end_node);
++                return;
++            }
++            stk[d_start].set_id = wnext;
++            stk[d_start].row = row_of(wnext);
++        }
++        for (uint32_t i = start_node + 1; i < end_node;) {
++            const Vocab::Node& nd = nodes[i];
++            const uint32_t d = nd.depth_byte >> 8;
++            const unsigned char b = (unsigned char) (nd.depth_byte & 0xFFu);
++            Frame pf = stk[d - 1];
++            int32_t next_set = pf.set_id;
++            const int32_t* next_row = pf.row;
++            uint32_t nu_st = 0;
++            if (pf.u_packed == 0 && b < 0x80) {
++                const uint32_t cls = ascii_cls[b];
++                next_set = pf.row[cls];
++                if (next_set <= 0) {
++                    if (next_set == 0 || (next_set = step_cls_slow(pf.set_id, cls, d - 1)) == 0) {
++                        clear_range(i, nd.skip);
++                        i = nd.skip;
++                        continue;
++                    }
++                    next_row = stk[d - 1].row;
++                }
++                if (next_set != pf.set_id) next_row = row_of(next_set);
++            } else if (pf.u_packed == 0) {
++                nu_st = kUtf8Lead[b - 0x80];
++                if (nu_st == 0) {
++                    clear_range(i, nd.skip);
++                    i = nd.skip;
++                    continue;
++                }
++                next_set = pf.row[wide_cls];
++                if (next_set <= 0) {
++                    if (next_set == 0 || (next_set = step_cls_slow(pf.set_id, wide_cls, d - 1)) == 0) {
++                        clear_range(i, nd.skip);
++                        i = nd.skip;
++                        continue;
++                    }
++                    next_row = stk[d - 1].row;
++                }
++                if (next_set != pf.set_id) next_row = row_of(next_set);
++            } else {
++                const uint32_t st = pf.u_packed;
++                if ((uint32_t) b - (uint32_t) kUtf8Lo[st] > (uint32_t) kUtf8Span[st]) {
++                    clear_range(i, nd.skip);
++                    i = nd.skip;
++                    continue;
++                }
++                nu_st = kUtf8Next[st];
++            }
++            for (int32_t t = nd.first_token; t >= 0; t = next_tok[(size_t) t])
++                out_data[(size_t) t >> 5] |= 1u << ((uint32_t) t & 31u);
++            stk[d] = {next_row, next_set, nu_st};
++            ++i;
++        }
++        return;
++    }
++
++    // General path: non-uniform non-ASCII character classes or overflow class count (> 256).
++    if (wide_uniform && u.n_remain > 0) {
++        const int32_t* root_row = stk[d_start].row;
++        int32_t wnext = root_row ? root_row[wide_cls] : -1;
++        if (wnext < 0) wnext = step_cls_slow(root_set_id, wide_cls, d_start);
++        if (wnext == 0) {
++            clear_range(start_node + 1, end_node);
++            return;
++        }
++        stk[d_start].set_id = wnext;
++        stk[d_start].row = row_of(wnext);
++    }
++
++    for (uint32_t i = start_node + 1; i < end_node;) {
+         const Vocab::Node& nd = nodes[i];
+         const uint32_t d = nd.depth_byte >> 8;
+         const unsigned char b = (unsigned char) (nd.depth_byte & 0xFFu);
+-        const int32_t parent_set = set_stk[d - 1];
+-        Utf8 nu = u_stk[d - 1];
+-        int32_t next_set = parent_set;
+-        if (nu.n_remain == 0 && b < 0x80) {
+-            next_set = step_cls_fast(parent_set, ascii_cls[b]);
+-            if (next_set == 0) {
+-                i = nd.skip;
+-                continue;
++        const Frame pf = stk[d - 1];
++        int32_t next_set = pf.set_id;
++        uint32_t nu_packed = 0;
++        if (pf.u_packed == 0 && b < 0x80) {
++            const uint32_t cls = ascii_cls[b];
++            next_set = pf.row ? pf.row[cls] : -1;
++            if (next_set <= 0) {
++                if (next_set == 0 || (next_set = step_cls_slow(pf.set_id, cls, d - 1)) == 0) {
++                    clear_range(i, nd.skip);
++                    i = nd.skip;
++                    continue;
++                }
+             }
+         } else if (wide_uniform) {
+-            if (nu.n_remain == 0) {
+-                if (b < 0xC2 || b > 0xF4 || step_cls_fast(parent_set, wide_cls) == 0) {
++            if (pf.u_packed == 0) {
++                if (b < 0xC2 || b > 0xF4) {
++                    clear_range(i, nd.skip);
+                     i = nd.skip;
+                     continue;
+                 }
+-                if (b <= 0xDF) nu = {(uint32_t) (b & 0x1F), 1};
+-                else if (b <= 0xEF) nu = {(uint32_t) (b & 0x0F), 2};
+-                else nu = {(uint32_t) (b & 0x07), 3};
++                next_set = pf.row ? pf.row[wide_cls] : -1;
++                if (next_set <= 0) {
++                    if (next_set == 0 || (next_set = step_cls_slow(pf.set_id, wide_cls, d - 1)) == 0) {
++                        clear_range(i, nd.skip);
++                        i = nd.skip;
++                        continue;
++                    }
++                }
++                if (b <= 0xDF) nu_packed = ((uint32_t) (b & 0x1F) << 2) | 1u;
++                else if (b <= 0xEF) nu_packed = ((uint32_t) (b & 0x0F) << 2) | 2u;
++                else nu_packed = ((uint32_t) (b & 0x07) << 2) | 3u;
+             } else {
+-                if ((b & 0xC0) != 0x80) { i = nd.skip; continue; }
+-                if (nu.n_remain == 2 && ((nu.value == 0 && b < 0xA0) || (nu.value == 0x0D && b >= 0xA0))) {
++                if ((b & 0xC0) != 0x80) { clear_range(i, nd.skip); i = nd.skip; continue; }
++                uint32_t val = pf.u_packed >> 2;
++                uint32_t rem = pf.u_packed & 3u;
++                if (rem == 2 && ((val == 0 && b < 0xA0) || (val == 0x0D && b >= 0xA0))) {
++                    clear_range(i, nd.skip);
+                     i = nd.skip;
+                     continue;
+                 }
+-                if (nu.n_remain == 3 && ((nu.value == 0 && b < 0x90) || (nu.value == 4 && b >= 0x90))) {
++                if (rem == 3 && ((val == 0 && b < 0x90) || (val == 4 && b >= 0x90))) {
++                    clear_range(i, nd.skip);
+                     i = nd.skip;
+                     continue;
+                 }
+-                nu.value = (nu.value << 6) | (b & 0x3F);
+-                if (--nu.n_remain == 0) {
+-                    if (nu.value > 0x10FFFF || (nu.value >= 0xD800 && nu.value <= 0xDFFF)) { i = nd.skip; continue; }
+-                    next_set = step_cls_fast(parent_set, wide_cls);
+-                    if (next_set == 0) { i = nd.skip; continue; }
+-                } else if (step_cls_fast(parent_set, wide_cls) == 0) {
+-                    i = nd.skip;
+-                    continue;
++                val = (val << 6) | (b & 0x3F);
++                if (--rem == 0) {
++                    if (val > 0x10FFFF || (val >= 0xD800 && val <= 0xDFFF)) {
++                        clear_range(i, nd.skip);
++                        i = nd.skip;
++                        continue;
++                    }
++                    nu_packed = 0;
++                } else {
++                    nu_packed = (val << 2) | rem;
+                 }
+             }
+         } else {
+             uint32_t cp = 0;
+             bool complete = false;
+-            if (nu.n_remain == 0) {
+-                if (b >= 0xC2 && b <= 0xDF) nu = {(uint32_t) (b & 0x1F), 1};
+-                else if (b >= 0xE0 && b <= 0xEF) nu = {(uint32_t) (b & 0x0F), 2};
+-                else if (b >= 0xF0 && b <= 0xF4) nu = {(uint32_t) (b & 0x07), 3};
+-                else { i = nd.skip; continue; }
++            if (pf.u_packed == 0) {
++                if (b >= 0xC2 && b <= 0xDF) nu_packed = ((uint32_t) (b & 0x1F) << 2) | 1u;
++                else if (b >= 0xE0 && b <= 0xEF) nu_packed = ((uint32_t) (b & 0x0F) << 2) | 2u;
++                else if (b >= 0xF0 && b <= 0xF4) nu_packed = ((uint32_t) (b & 0x07) << 2) | 3u;
++                else { clear_range(i, nd.skip); i = nd.skip; continue; }
+             } else {
+-                if ((b & 0xC0) != 0x80) { i = nd.skip; continue; }
+-                if (nu.n_remain == 2 && ((nu.value == 0 && b < 0xA0) || (nu.value == 0x0D && b >= 0xA0))) {
++                if ((b & 0xC0) != 0x80) { clear_range(i, nd.skip); i = nd.skip; continue; }
++                uint32_t val = pf.u_packed >> 2;
++                uint32_t rem = pf.u_packed & 3u;
++                if (rem == 2 && ((val == 0 && b < 0xA0) || (val == 0x0D && b >= 0xA0))) {
++                    clear_range(i, nd.skip);
+                     i = nd.skip;
+                     continue;
+                 }
+-                if (nu.n_remain == 3 && ((nu.value == 0 && b < 0x90) || (nu.value == 4 && b >= 0x90))) {
++                if (rem == 3 && ((val == 0 && b < 0x90) || (val == 4 && b >= 0x90))) {
++                    clear_range(i, nd.skip);
+                     i = nd.skip;
+                     continue;
+                 }
+-                nu.value = (nu.value << 6) | (b & 0x3F);
+-                if (--nu.n_remain == 0) {
+-                    cp = nu.value;
+-                    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) { i = nd.skip; continue; }
++                val = (val << 6) | (b & 0x3F);
++                if (--rem == 0) {
++                    cp = val;
++                    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
++                        clear_range(i, nd.skip);
++                        i = nd.skip;
++                        continue;
++                    }
+                     complete = true;
++                    nu_packed = 0;
++                } else {
++                    nu_packed = (val << 2) | rem;
+                 }
+             }
+             if (complete) {
+-                next_set = step_cls_fast(parent_set, g.char_class(cp));
+-                if (next_set == 0) { i = nd.skip; continue; }
+-            } else if (!a.partial_ok_set(parent_set, nu.value, nu.n_remain)) {
++                const uint32_t cls = g.char_class(cp);
++                next_set = pf.row ? pf.row[cls] : -1;
++                if (next_set <= 0) {
++                    if (next_set == 0 || (next_set = step_cls_slow(pf.set_id, cls, d - 1)) == 0) {
++                        clear_range(i, nd.skip);
++                        i = nd.skip;
++                        continue;
++                    }
++                }
++            } else if (!a.partial_ok_set(pf.set_id, nu_packed >> 2, (int) (nu_packed & 3u))) {
++                clear_range(i, nd.skip);
+                 i = nd.skip;
+                 continue;
+             }
+         }
+         for (int32_t t = nd.first_token; t >= 0; t = next_tok[(size_t) t])
+             out_data[(size_t) t >> 5] |= 1u << ((uint32_t) t & 31u);
+-        set_stk[d] = next_set;
+-        u_stk[d] = nu;
++        const int32_t* next_row = (next_set == pf.set_id) ? stk[d - 1].row : row_of(next_set);
++        stk[d] = {next_row, next_set, nu_packed};
+         ++i;
+     }
+ }
+ 
++void GrammarState::walk(const Vocab& v, int32_t root_set_id, const Utf8& u, std::vector<uint32_t>& out) const {
++    walk_range<false>(v, 0, root_set_id, u, out);
++}
++
+ const uint32_t* GrammarState::fill_bitmask_view(const Vocab& vocab, std::vector<uint32_t>& scratch, bool use_cache) const {
+     const size_t n = vocab.size();
+     const size_t n_words = bitmask_words(n);
+     if (!active_ || !g_) {
++        if (!g_ || !triggers_.lazy()) {
++            scratch.assign(n_words, ~0u);
++            if ((n & 31u) != 0u) scratch.back() &= (1u << (unsigned) (n & 31u)) - 1u;
++            return scratch.data();
++        }
++        const bool has_words = std::any_of(triggers_.words.begin(), triggers_.words.end(),
++                                           [](const std::string& w) { return !w.empty(); });
++        if (has_words && !patterns_) {
++            Arena& a = *arena_;
++            Arena::WordCache* wc = nullptr;
++            for (Arena::WordCache& c : a.word_caches) {
++                if (c.vocab == vocab.id()) {
++                    c.used = ++a.tick;
++                    wc = &c;
++                    break;
++                }
++            }
++            if (!wc) {
++                if (a.word_caches.size() < Arena::kWordCache) {
++                    a.word_caches.emplace_back();
++                    wc = &a.word_caches.back();
++                } else {
++                    auto oldest = std::min_element(
++                        a.word_caches.begin(), a.word_caches.end(),
++                        [](const Arena::WordCache& x, const Arena::WordCache& y) { return x.used < y.used; });
++                    *oldest = Arena::WordCache{};
++                    wc = &*oldest;
++                }
++                wc->vocab = vocab.id();
++                wc->used = ++a.tick;
++                wc->base_mask.assign(n_words, ~0u);
++                if ((n & 31u) != 0u) wc->base_mask.back() &= (1u << (unsigned) (n & 31u)) - 1u;
++
++                const int32_t rset = root_set();
++                const int32_t wrset = word_root_set();
++                auto is_trigger_tok = [&](int32_t id) {
++                    return !triggers_.tokens.empty() &&
++                           std::find(triggers_.tokens.begin(), triggers_.tokens.end(), id) != triggers_.tokens.end();
++                };
++
++                size_t min_word_len = SIZE_MAX;
++                wc->words.resize(triggers_.words.size());
++                for (size_t wi = 0; wi < triggers_.words.size(); ++wi) {
++                    const std::string& w = triggers_.words[wi];
++                    if (w.empty()) continue;
++                    if (w.size() < min_word_len) min_word_len = w.size();
++                    Arena::WordCache::WordInfo& info = wc->words[wi];
++                    int32_t st = wrset;
++                    Utf8 u;
++                    if (st != 0 && feed(w, st, u)) {
++                        info.after_set = st;
++                        info.after_utf8 = u;
++                    }
++                    info.suffix_node.assign(w.size(), 0u);
++                    for (size_t k = 1; k < w.size(); ++k)
++                        info.suffix_node[k] = find_trie_node(vocab, std::string_view(w).substr(k));
++                }
++
++                // Mask out tokens whose own bytes contain a trigger word and fail the grammar immediately.
++                for (size_t id = 0; id < n; ++id) {
++                    if (is_trigger_tok((int32_t) id)) continue;
++                    const std::string& b = vocab.bytes((int32_t) id);
++                    if (b.size() < min_word_len) continue;
++                    size_t min_q = std::string::npos;
++                    for (const std::string& w : triggers_.words) {
++                        if (w.empty() || b.size() < w.size()) continue;
++                        const size_t q = b.find(w);
++                        if (q != std::string::npos && q < min_q) min_q = q;
++                    }
++                    if (min_q == std::string::npos) continue;
++                    int32_t st = wrset;
++                    Utf8 u;
++                    if (st == 0 || !feed(std::string_view(b).substr(min_q), st, u))
++                        wc->base_mask[id >> 5] &= ~(1u << (unsigned) (id & 31u));
++                }
++
++                for (int32_t t : triggers_.tokens) {
++                    if (t < 0 || (size_t) t >= n) continue;
++                    int32_t st = rset;
++                    Utf8 u;
++                    const bool ok = advance(st, u, vocab.bytes(t), t);
++                    wc->token_checks.push_back({t, ok});
++                    const uint32_t bit = 1u << (unsigned) ((uint32_t) t & 31u);
++                    if (ok) wc->base_mask[(size_t) t >> 5] |= bit;
++                    else wc->base_mask[(size_t) t >> 5] &= ~bit;
++                }
++
++                // Vocab omits end_ids from its trie, so track any end_id with non-empty text for boundary checks.
++                for (int32_t e : vocab.end_ids()) {
++                    if (e < 0 || (size_t) e >= n || is_trigger_tok(e)) continue;
++                    if (!vocab.bytes(e).empty()) wc->non_empty_end_ids.push_back(e);
++                }
++            }
++
++            // Collect active boundary overlaps where a suffix of tail_ matches a proper prefix of a trigger word.
++            struct Overlap {
++                size_t p;
++                uint32_t sub_root;
++                int32_t after_set;
++                Utf8 after_utf8;
++            };
++            Overlap stack_ov[16];
++            size_t n_ov = 0;
++            std::vector<Overlap> heap_ov;
++            const size_t prev_tail = tail_.size();
++            bool has_any_boundary = false;
++            if (prev_tail > 0) {
++                for (size_t wi = 0; wi < triggers_.words.size(); ++wi) {
++                    const std::string& w = triggers_.words[wi];
++                    if (w.size() <= 1) continue;
++                    const size_t max_k = (std::min)(prev_tail, w.size() - 1);
++                    const Arena::WordCache::WordInfo& info = wc->words[wi];
++                    for (size_t k = 1; k <= max_k; ++k) {
++                        if (tail_.compare(prev_tail - k, k, w, 0, k) != 0) continue;
++                        has_any_boundary = true;
++                        const uint32_t sub_root = info.suffix_node[k];
++                        if (sub_root == 0) continue;
++                        const Overlap ov{prev_tail - k, sub_root, info.after_set, info.after_utf8};
++                        if (n_ov < 16) {
++                            stack_ov[n_ov++] = ov;
++                        } else {
++                            if (heap_ov.empty()) heap_ov.assign(stack_ov, stack_ov + 16);
++                            heap_ov.push_back(ov);
++                            ++n_ov;
++                        }
++                    }
++                }
++            }
++
++            const bool need_end_check = has_any_boundary && !wc->non_empty_end_ids.empty();
++            if (n_ov == 0 && !need_end_check) {
++                if (use_cache) return wc->base_mask.data();
++                scratch = wc->base_mask;
++                return scratch.data();
++            }
++
++            scratch = wc->base_mask;
++            if (n_ov > 0) {
++                Overlap* ovs = heap_ov.empty() ? stack_ov : heap_ov.data();
++                if (n_ov > 1) {
++                    std::sort(ovs, ovs + n_ov, [](const Overlap& x, const Overlap& y) {
++                        return x.p != y.p ? x.p < y.p : x.sub_root < y.sub_root;
++                    });
++                    const Vocab::Node* nodes = vocab.nodes_.data();
++                    size_t kept = 0;
++                    for (size_t i = 0; i < n_ov; ++i) {
++                        bool dominated = false;
++                        for (size_t j = 0; j < kept; ++j) {
++                            if (ovs[j].sub_root <= ovs[i].sub_root &&
++                                ovs[i].sub_root < nodes[ovs[j].sub_root].skip) {
++                                dominated = true;
++                                break;
++                            }
++                        }
++                        if (!dominated) ovs[kept++] = ovs[i];
++                    }
++                    n_ov = kept;
++                }
++                // Walk from largest to smallest trigger start offset so the earliest match wins on nested prefixes.
++                for (size_t i = n_ov; i-- > 0;)
++                    walk_range<true>(vocab, ovs[i].sub_root, ovs[i].after_set, ovs[i].after_utf8, scratch);
++            }
++
++            if (need_end_check) {
++                const int32_t wrset = word_root_set();
++                std::string buf = tail_;
++                for (int32_t id : wc->non_empty_end_ids) {
++                    const std::string& b = vocab.bytes(id);
++                    buf.resize(prev_tail);
++                    buf.append(b.data(), b.size());
++                    size_t from = std::string::npos;
++                    for (const std::string& w : triggers_.words) {
++                        if (w.empty()) continue;
++                        const size_t lo = prev_tail >= w.size() ? prev_tail - w.size() + 1 : 0;
++                        const size_t p = buf.find(w, lo);
++                        if (p != std::string::npos) from = (std::min)(from, p);
++                    }
++                    if (from == std::string::npos) continue;
++                    int32_t st = wrset;
++                    Utf8 u;
++                    const bool ok = st != 0 && feed(std::string_view(buf).substr(from), st, u);
++                    const uint32_t bit = 1u << (unsigned) ((uint32_t) id & 31u);
++                    if (ok) scratch[(size_t) id >> 5] |= bit;
++                    else scratch[(size_t) id >> 5] &= ~bit;
++                }
++            }
++
++            for (const Arena::WordCache::TokenCheck& tc : wc->token_checks) {
++                const uint32_t bit = 1u << (unsigned) ((uint32_t) tc.id & 31u);
++                if (tc.ok) scratch[(size_t) tc.id >> 5] |= bit;
++                else scratch[(size_t) tc.id >> 5] &= ~bit;
++            }
++            return scratch.data();
++        }
+         scratch.assign(n_words, ~0u);
+         if ((n & 31u) != 0u) scratch.back() &= (1u << (unsigned) (n & 31u)) - 1u;
+-        if (!g_ || !triggers_.lazy()) return scratch.data();
++        const int32_t rset = root_set();
+         for (int32_t t : triggers_.tokens) {
+             if (t < 0 || (size_t) t >= n) continue;
+-            int32_t st = root_set();
++            int32_t st = rset;
+             Utf8 u;
+             if (!advance(st, u, vocab.bytes(t), t))
+                 scratch[(size_t) t >> 5] &= ~(1u << ((uint32_t) t & 31u));
+         }
+-        const bool has_words = std::any_of(triggers_.words.begin(), triggers_.words.end(),
+-                                           [](const std::string& w) { return !w.empty(); });
+-        if (!has_words && !patterns_) return scratch.data();
++        if (!patterns_) return scratch.data();
+         std::string buf = tail_;
+         const size_t prev_tail = buf.size();
+         for (size_t id = 0; id < n; ++id) {
+@@ -1584,36 +2047,30 @@ const uint32_t* GrammarState::fill_bitmask_view(const Vocab& vocab, std::vector<
+                 const size_t p = buf.find(w, lo);
+                 if (p != std::string::npos) from = (std::min)(from, p);
+             }
+-            if (patterns_) {
+-                for (size_t i = 0; i < patterns_->src.size(); ++i) {
+-                    const size_t mb = patterns_->max_bytes[i];
+-                    const size_t lo = mb > 0 && prev_tail >= mb - 1 ? prev_tail - (mb - 1) : 0;
+-                    const size_t p = patterns_->find(i, buf, lo);
+-                    if (p != std::string::npos) {
+-                        from = (std::min)(from, p);
+-                        break;
+-                    }
++            for (size_t i = 0; i < patterns_->src.size(); ++i) {
++                const size_t mb = patterns_->max_bytes[i];
++                const size_t lo = mb > 0 && prev_tail >= mb - 1 ? prev_tail - (mb - 1) : 0;
++                const size_t p = patterns_->find(i, buf, lo);
++                if (p != std::string::npos) {
++                    from = (std::min)(from, p);
++                    break;
+                 }
+             }
+             if (from == std::string::npos) continue;
+-            int32_t st = root_set();
++            int32_t st = rset;
+             Utf8 u;
+             bool ok = true;
+-            if (patterns_) {
+-                for (const Piece& pc : pieces_) {
+-                    if (pc.end <= from) continue;
+-                    const size_t beg = (std::max)(pc.begin, from);
+-                    if (!advance(st, u, std::string_view(buf).substr(beg, pc.end - beg), pc.token)) {
+-                        ok = false;
+-                        break;
+-                    }
++            for (const Piece& pc : pieces_) {
++                if (pc.end <= from) continue;
++                const size_t beg = (std::max)(pc.begin, from);
++                if (!advance(st, u, std::string_view(buf).substr(beg, pc.end - beg), pc.token)) {
++                    ok = false;
++                    break;
+                 }
+-                if (ok) {
+-                    const size_t beg = (std::max)(prev_tail, from);
+-                    if (!advance(st, u, std::string_view(buf).substr(beg, buf.size() - beg), (int32_t) id)) ok = false;
+-                }
+-            } else if (!advance(st, u, std::string_view(buf).substr(from), -1)) {
+-                ok = false;
++            }
++            if (ok) {
++                const size_t beg = (std::max)(prev_tail, from);
++                if (!advance(st, u, std::string_view(buf).substr(beg, buf.size() - beg), (int32_t) id)) ok = false;
+             }
+             if (!ok) scratch[id >> 5] &= ~(1u << (unsigned) (id & 31u));
+         }
+diff --git a/src/program/grammar/guard.cpp b/src/program/grammar/guard.cpp
+index f25d9aa2d..c6d48f273 100644
+--- a/src/program/grammar/guard.cpp
++++ b/src/program/grammar/guard.cpp
+@@ -5,7 +5,6 @@
+ #include <bit>
+ #include <cmath>
+ #include <cstdio>
+-#include <unordered_map>
+ 
+ #include "basalt/program/grammar/schema.hpp"
+ #include "basalt/program/json_scan.hpp"
+@@ -20,16 +19,20 @@ using json::put_utf8;
+ using json::Scan;
+ 
+ // the byte-level BPE spelling: a printable byte stands for itself, the others for U+0100 upward in byte order
+-const std::unordered_map<uint32_t, uint8_t>& char_to_byte() {
+-    static const std::unordered_map<uint32_t, uint8_t> table = [] {
+-        std::unordered_map<uint32_t, uint8_t> t;
++struct ByteAlphabet {
++    int16_t from_cp[324];
++    ByteAlphabet() {
++        for (auto& v : from_cp) v = -1;
+         uint32_t next = 256;
+         for (int b = 0; b < 256; ++b) {
+             const bool plain = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255);
+-            t[plain ? (uint32_t) b : next++] = (uint8_t) b;
++            from_cp[plain ? (uint32_t) b : next++] = (int16_t) b;
+         }
+-        return t;
+-    }();
++    }
++};
++
++const ByteAlphabet& char_to_byte() {
++    static const ByteAlphabet table;
+     return table;
+ }
+ 
+@@ -108,8 +111,7 @@ bool decode_pack_bytes(std::string_view vocab_json, std::string_view types_json,
+             }
+             for (size_t i = 0; i < key.size();) {
+                 const uint32_t cp = next_cp(key, i);
+-                const auto it = to_byte.find(cp);
+-                if (it != to_byte.end()) b += (char) it->second;
++                if (cp < 324 && to_byte.from_cp[cp] >= 0) b += (char) to_byte.from_cp[cp];
+                 else put_utf8(b, cp);
+             }
+         } while (sc.eat(','));
+diff --git a/tests/program/grammar_guard_test.cpp b/tests/program/grammar_guard_test.cpp
+index 10a012eed..d9f69bf5f 100644
+--- a/tests/program/grammar_guard_test.cpp
++++ b/tests/program/grammar_guard_test.cpp
+@@ -1249,6 +1249,82 @@ int run_grammar_guard_test() {
+         set_tool_form(saved_tf);
+         set_reply_form(saved_rf);
+     }
++    {   // Byte-decode LUT parity: all 256 byte-level BPE code points plus non-alphabet Unicode pass-through
++        std::string vjson = "{", tjson = "[";
++        uint32_t next_cp = 256;
++        auto append_utf8_json = [](std::string& dst, uint32_t cp) {
++            std::string tmp;
++            if (cp < 0x80u) {
++                tmp += (char) cp;
++            } else if (cp < 0x800u) {
++                tmp += (char) (0xC0u | (cp >> 6));
++                tmp += (char) (0x80u | (cp & 0x3Fu));
++            } else if (cp < 0x10000u) {
++                tmp += (char) (0xE0u | (cp >> 12));
++                tmp += (char) (0x80u | ((cp >> 6) & 0x3Fu));
++                tmp += (char) (0x80u | (cp & 0x3Fu));
++            } else {
++                tmp += (char) (0xF0u | (cp >> 18));
++                tmp += (char) (0x80u | ((cp >> 12) & 0x3Fu));
++                tmp += (char) (0x80u | ((cp >> 6) & 0x3Fu));
++                tmp += (char) (0x80u | (cp & 0x3Fu));
++            }
++            for (unsigned char c : tmp) {
++                if (c == '"' || c == '\\') { dst += '\\'; dst += (char) c; }
++                else dst += (char) c;
++            }
++        };
++        for (int b = 0; b < 256; ++b) {
++            const bool plain = (b >= 33 && b <= 126) || (b >= 161 && b <= 172) || (b >= 174 && b <= 255);
++            const uint32_t cp = plain ? (uint32_t) b : next_cp++;
++            if (b > 0) { vjson += ","; tjson += ","; }
++            vjson += "\"";
++            append_utf8_json(vjson, cp);
++            vjson += "\":" + std::to_string(b);
++            tjson += "1";
++        }
++        // Non-alphabet code points (>= 324 or unmapped) keep their literal UTF-8 encoding
++        const uint32_t extras[] = {0x0144u, 0x4E2Du, 0xFF5Cu, 0x1F600u};
++        const char* extra_utf8[] = {"\xC5\x84", "\xE4\xB8\xAD", "\xEF\xBD\x9C", "\xF0\x9F\x98\x80"};
++        for (size_t k = 0; k < 4; ++k) {
++            vjson += ",\"";
++            append_utf8_json(vjson, extras[k]);
++            vjson += "\":" + std::to_string(256 + k);
++            tjson += ",1";
++        }
++        vjson += "}";
++        tjson += "]";
++        std::vector<std::string> decoded;
++        PackVocab bpv;
++        std::string berr;
++        CHECK(decode_pack_bytes(vjson, tjson, 260, {}, decoded, bpv, berr));
++        for (int b = 0; b < 256; ++b) {
++            CHECK(decoded[(size_t) b].size() == 1 && (unsigned char) decoded[(size_t) b][0] == (unsigned char) b);
++        }
++        for (size_t k = 0; k < 4; ++k) CHECK(decoded[256 + k] == extra_utf8[k]);
++    }
++    {   // Guard lazy word-trigger redraw mask across partial boundary overlap in tail_
++        const ToolForm saved_tf = tool_form();
++        const ReplyForm saved_rf = reply_form();
++        set_test_tool_form();
++        set_reply_form(ReplyForm());
++        std::vector<std::string> toks = {
++            "<tool_", "call>bad", "call>\n", "<tool_call>bad", "<tool_call>\n", "hello", ""
++        };
++        PackVocab lpv;
++        lpv.vocab = std::make_shared<const Vocab>(toks, std::vector<int32_t>{6});
++        Guard g(lpv);
++        std::string lerr;
++        CHECK(g.begin(kTools, nullptr, 0, lerr) && g.on());
++        const int32_t seq[] = {5, 0, 1};   // "hello", "<tool_", "call>bad" -> refused at row 2
++        CHECK(g.scan(seq, 3, 0) == 2);
++        Draws d{{2}, {}, {}};
++        int32_t tok = -1;
++        CHECK(g.redraw({}, d.draw(), d.read(), tok) == Redraw::drawn && tok == 2);
++        CHECK(!d.allows(1) && d.allows(2) && !d.allows(3) && d.allows(4) && d.allows(5));
++        set_tool_form(saved_tf);
++        set_reply_form(saved_rf);
++    }
+     if (g_fail == 0) std::printf("grammar_guard_test: ok\n");
+     return g_fail == 0 ? 0 : 1;
+ }
+diff --git a/tests/program/grammar_test.cpp b/tests/program/grammar_test.cpp
+index df02bdb18..5a2ebf91d 100644
+--- a/tests/program/grammar_test.cpp
++++ b/tests/program/grammar_test.cpp
+@@ -701,6 +701,259 @@ static void test_utf8_walk_parity() {
+         CHECK(s.accept(pre));
+         check_state(s, "non_uniform range");
+     }
++
++    // Grammar with >256 character equivalence classes (max_flat_sets == 0 overflow path in walk_range)
++    {
++        std::string gbnf = "root ::= (";
++        for (int k = 0; k < 260; ++k) {
++            if (k > 0) gbnf += " | ";
++            char buf[32];
++            std::snprintf(buf, sizeof buf, "\"\\u%04x\"", 0x0100 + k * 2);
++            gbnf += buf;
++        }
++        gbnf += " | [a-z])+";
++        auto g_many = parse(gbnf);
++        CHECK(g_many && g_many->class_count() > 256);
++        GrammarState s(g_many);
++        check_state(s, "overflow_classes root");
++        CHECK(s.accept("a"));
++        check_state(s, "overflow_classes after a");
++    }
++}
++
++// Bit-exact parity between the inactive lazy word-trigger fast-path and token-by-token allows() across
++// multi-token boundary overlaps, self-containing tokens, nested/repeated prefixes, UTF-8 triggers,
++// combined word+token triggers, duplicate-text tokens, non-empty end_ids, and LRU cache eviction.
++static void test_lazy_word_bitmask_parity() {
++    auto check_inactive_parity = [](const GrammarState& s, const Vocab& voc, const char* label) {
++        CHECK(!s.active());
++        std::vector<uint32_t> sc1, sc2, sc_nc;
++        const uint32_t* p1 = s.fill_bitmask_view(voc, sc1, true);
++        const uint32_t* p2 = s.fill_bitmask_view(voc, sc2, true);
++        const uint32_t* pnc = s.fill_bitmask_view(voc, sc_nc, false);
++        const std::vector<uint8_t> m1 = unpack_bits(p1, voc.size());
++        const std::vector<uint8_t> m2 = unpack_bits(p2, voc.size());
++        const std::vector<uint8_t> mnc = unpack_bits(pnc, voc.size());
++        CHECK(m1 == m2);
++        CHECK(m1 == mnc);
++        int bad = 0;
++        for (size_t id = 0; id < voc.size(); ++id) {
++            const bool want = s.allows(voc.bytes((int32_t) id), (int32_t) id);
++            if ((m1[id] != 0) != want) {
++                ++bad;
++                if (bad <= 5) {
++                    std::printf("lazy word parity mismatch (%s) id=%zu got=%u want=%d\n",
++                                label, id, (unsigned) m1[id], (int) want);
++                }
++            }
++        }
++        CHECK(bad == 0);
++    };
++
++    // 1. Case A boundary match overriding Case B self-contained match in BOTH directions:
++    //    - "><c>a" fails self-contained ("<c>a") but succeeds with tail "<c" ("<c><c>a")
++    //    - "><c>ok" succeeds self-contained ("<c>ok") but fails with tail "<c" ("<c><c>ok")
++    {
++        auto g = parse("root ::= \"<c><c>a\" | \"<c>ok\"");
++        Triggers tr;
++        tr.words = {"<c>"};
++        std::vector<std::string> toks = {
++            "<", "c", ">", "<c", "c>", "<c>", "><c>a", "><c>ok", ">ok", ">1", "<c>a", "<c>ok",
++            "<c><c>a", "<c><c>ok", "hello", ""
++        };
++        Vocab voc(toks, {15});
++        GrammarState s(g, tr);
++        check_inactive_parity(s, voc, "caseA_vs_caseB empty");
++        // Verify zero-overlap cache hit returns direct pointer without populating scratch
++        {
++            std::vector<uint32_t> sc_a, sc_b;
++            const uint32_t* pa = s.fill_bitmask_view(voc, sc_a, true);
++            const uint32_t* pb = s.fill_bitmask_view(voc, sc_b, true);
++            CHECK(pa == pb && sc_b.empty());
++        }
++        CHECK(s.accept("hi <") && !s.active());
++        check_inactive_parity(s, voc, "caseA_vs_caseB <");
++        CHECK(s.accept("c") && !s.active());
++        check_inactive_parity(s, voc, "caseA_vs_caseB <c");
++        std::vector<uint8_t> m;
++        unpack_mask(s, voc, m);
++        CHECK(m[6] && !m[7]);   // "><c>a" allowed via boundary; "><c>ok" rejected via boundary
++    }
++
++    // 2. Repeated-prefix & overlapping/nested multi-word triggers (including empty word)
++    {
++        auto g = parse("root ::= \"aaa\" [0-9]+ | \"abcd\" [x-z]+ | \"ab\" [A-Z]+ | \"bc\" [0-9]+");
++        Triggers tr;
++        tr.words = {"", "aaa", "ab", "abc", "abcd", "bc"};
++        std::vector<std::string> toks = {
++            "a", "aa", "aaa", "a1", "aa1", "aX", "aaX", "b", "b1", "bX", "bc", "bc1", "bcX",
++            "bcd", "bcd1", "bcdx", "c", "c1", "cX", "cd", "cd1", "cdx", "d", "d1", "dx",
++            "ab", "ab1", "abX", "abc", "abc1", "abcd", "abcdx", "abcd1", "xab", "xbc1", "xaaa1", ""
++        };
++        Vocab voc(toks, {(int32_t) (toks.size() - 1)});
++        for (const char* tail : {"", "a", "aa", "b", "xa", "xaa", "xb", "z"}) {
++            GrammarState s(g, tr);
++            if (*tail) CHECK(s.accept(tail) && !s.active());
++            check_inactive_parity(s, voc, tail);
++        }
++        // Multi-word with overlapping nested suffixes without premature activation:
++        // tail "ab" matches "abcd" (p=0, rem="cd") and "bc" (p=1, rem="c"); tail "abc" matches "abcd" (p=0, rem="d")
++        // and "bcd" (p=1, rem="d") when "bc" is not a trigger.
++        auto g2 = parse("root ::= \"abcd\" [x-z]+ | \"bcd\" [0-9]+ | \"aaa\" [0-9]+");
++        Triggers tr2;
++        tr2.words = {"abcd", "bcd", "aaa"};
++        for (const char* tail : {"", "a", "aa", "ab", "abc", "b", "xab", "xabc"}) {
++            GrammarState s(g2, tr2);
++            if (*tail) CHECK(s.accept(tail) && !s.active());
++            check_inactive_parity(s, voc, tail);
++        }
++        auto g3 = parse("root ::= \"abcd\" [x-z]+ | \"bc\" [0-9]+");
++        Triggers tr3;
++        tr3.words = {"abcd", "bc"};
++        for (const char* tail : {"", "a", "ab", "b", "xab"}) {
++            GrammarState s(g3, tr3);
++            if (*tail) CHECK(s.accept(tail) && !s.active());
++            check_inactive_parity(s, voc, tail);
++        }
++    }
++
++    // 3. Single-byte trigger mixed with multi-byte trigger
++    {
++        auto g = parse("root ::= \"{\" [0-9]+ \"}\" | \"<go>\" [a-z]+");
++        Triggers tr;
++        tr.words = {"{", "<go>"};
++        std::vector<std::string> toks = {
++            "{", "{1", "{a", "<", "g", "o", ">", "o>a", "o>1", "o>{1", "o>{a", ">a", ">1",
++            "<go>a", "<go>1", "<go>{1", "x{1", "x{a", ""
++        };
++        Vocab voc(toks, {(int32_t) (toks.size() - 1)});
++        for (const char* tail : {"", "<", "<g", "<go", "xx<g", "hello"}) {
++            GrammarState s(g, tr);
++            if (*tail) CHECK(s.accept(tail) && !s.active());
++            check_inactive_parity(s, voc, tail);
++        }
++    }
++
++    // 4. UTF-8 trigger word split mid-codepoint + valid/partial/illegal UTF-8 suffixes (wide_uniform & non-wide_uniform)
++    {
++        auto g_uni = parse("root ::= \"<tag>\" [^\"]+");
++        auto g_non = parse("root ::= \"<tag>\" [^\\u00e9]+");
++        CHECK(g_uni && g_uni->wide_uniform());
++        CHECK(g_non && !g_non->wide_uniform());
++        Triggers tr_ascii;
++        tr_ascii.words = {"<tag>"};
++        std::vector<std::string> utoks = {
++            "ag>a", "ag>\"", "ag>\xC3\xA9", "ag>\xE4\xB8\xAD", "ag>\xE4\xB8",
++            "ag>\xED\xA0\x80", "ag>\xF4\x90\x80\x80", "ag>\xC0\xAF", "ag>\xF0\x9F\x98\x80",
++            ">a", ">\"", ">\xC3\xA9", ">\xC3", ">\xE4\xB8\xAD", ">\xED\xA0", ">\xF0\x9F",
++            "<tag>a", "<tag>\"", "<tag>\xC3\xA9", "<tag>\xED\xA0\x80", "plain", ""
++        };
++        Vocab uvoc(utoks, {(int32_t) (utoks.size() - 1)});
++        for (const char* tail : {"", "<", "<t", "<ta", "<tag"}) {
++            GrammarState s1(g_uni, tr_ascii);
++            if (*tail) CHECK(s1.accept(tail) && !s1.active());
++            check_inactive_parity(s1, uvoc, "utf8_uni");
++            GrammarState s2(g_non, tr_ascii);
++            if (*tail) CHECK(s2.accept(tail) && !s2.active());
++            check_inactive_parity(s2, uvoc, "utf8_non");
++        }
++
++        const std::string w = "<\xEF\xBD\x9C" "DSML>";
++        auto g_dsml = parse("root ::= \"" + w + "\" [^\"]+");
++        auto g_dsml_non = parse("root ::= \"" + w + "\" [^\\u00e9]+");
++        CHECK(g_dsml && g_dsml_non);
++        Triggers tr;
++        tr.words = {w};
++        std::vector<std::string> toks = {
++            "\x9C" "DSML>a", "\x9C" "DSML>\"", "\x9C" "DSML>\xC3\xA9", "\x9C" "DSML>\xE4\xB8\xAD",
++            "\x9C" "DSML>\xE4\xB8", "\x9C" "DSML>\xED\xA0\x80", "\x9C" "DSML>\xF4\x90\x80\x80",
++            "\x9C" "DSML>\xC0\xAF", "\x9C" "DSML>\xF0\x9F\x98\x80",
++            ">a", ">\"", ">\xC3\xA9", ">\xC3", ">\xE4\xB8\xAD", ">\xED\xA0", ">\xF0\x9F",
++            w + "a", w + "\"", w + "\xC3\xA9", w + "\xED\xA0\x80", "plain", ""
++        };
++        Vocab voc(toks, {(int32_t) (toks.size() - 1)});
++        const std::string tails[] = {"", "<", "<\xEF", "<\xEF\xBD", "<\xEF\xBD\x9C", "<\xEF\xBD\x9C" "DSML"};
++        for (const std::string& tail : tails) {
++            GrammarState s1(g_dsml, tr);
++            if (!tail.empty()) CHECK(s1.accept(tail) && !s1.active());
++            check_inactive_parity(s1, voc, "utf8_dsml");
++            GrammarState s2(g_dsml_non, tr);
++            if (!tail.empty()) CHECK(s2.accept(tail) && !s2.active());
++            check_inactive_parity(s2, voc, "utf8_dsml_non");
++        }
++        // Trigger word itself ending mid-UTF-8 code point
++        auto g_mid = parse("root ::= \"<\xE4\xB8\xAD\" [a-z]+");
++        Triggers tr_mid;
++        tr_mid.words = {"<\xE4\xB8"};
++        std::vector<std::string> mtoks = {
++            "\xB8", "\xB8\xAD", "\xB8\xAD" "a", "\xB8\xAD" "1", "\xB8\x80", "\xB8" "a",
++            "<\xE4\xB8\xAD" "a", "<\xE4\xB8\xAD" "1", "<\xE4\xB8\x80", ""
++        };
++        Vocab mvoc(mtoks, {(int32_t) (mtoks.size() - 1)});
++        for (const char* tail : {"", "<", "<\xE4"}) {
++            GrammarState sm(g_mid, tr_mid);
++            if (*tail) CHECK(sm.accept(tail) && !sm.active());
++            check_inactive_parity(sm, mvoc, "utf8_mid_word");
++        }
++    }
++
++    // 5. Combined word+token triggers, duplicate-text tokens, non-empty end_ids, and Token elements in root_set()
++    {
++        auto g_mix = parse("root ::= <[0]> | \"<c>\" [a-z]+");
++        auto g_tok_only = parse("root ::= <[0]>");
++        Triggers tr;
++        tr.words = {"<c>"};
++        tr.tokens = {0, 2};   // id 0 allowed by <[0]> (even though bytes ">1" fail "<c>>1"); id 2 fails <[0]> (even though ">a" passes "<c>>a")
++        std::vector<std::string> toks = {
++            ">1",      // 0: trigger token (allowed via <[0]>)
++            ">1",      // 1: duplicate text, NOT trigger token (word-triggered -> fails)
++            ">a",      // 2: trigger token (rejected by root)
++            ">a",      // 3: duplicate text, NOT trigger token (word-triggered -> allowed)
++            ">1",      // 4: non-empty end_id (omitted from Vocab::nodes_, must still be boundary-checked!)
++            "><c>a",   // 5: non-empty end_id (Case B fails, Case A with "<c" fails)
++            "<c>1",    // 6: non-empty end_id (Case B fails)
++            "<c>a",    // 7: normal self-passing
++            "hello",   // 8
++            ""         // 9: normal empty eos
++        };
++        Vocab voc(toks, {4, 5, 6, 9});
++        for (const auto& gr : {g_mix, g_tok_only}) {
++            GrammarState s(gr, tr);
++            check_inactive_parity(s, voc, "mix_empty");
++            CHECK(s.accept("<c") && !s.active());
++            check_inactive_parity(s, voc, "mix_boundary");
++        }
++        // Non-empty end_id is the ONLY token matching boundary suffix (sub_root == 0 in trie)
++        std::vector<std::string> end_only_toks = {">1", ">a", "hello", ""};
++        Vocab end_only_voc(end_only_toks, {0, 1, 3});
++        Triggers tr_w;
++        tr_w.words = {"<c>"};
++        GrammarState se(parse("root ::= \"<c>\" [a-z]+"), tr_w);
++        CHECK(se.accept("<c") && !se.active());
++        check_inactive_parity(se, end_only_voc, "non_empty_end_only");
++    }
++
++    // 6. Empty Vocab and LRU eviction across >4 distinct Vocabs sharing one Arena
++    {
++        auto g = parse("root ::= \"<c>\" [a-z]+");
++        Triggers tr;
++        tr.words = {"<c>"};
++        GrammarState s(g, tr);
++        Vocab empty_voc({}, {});
++        std::vector<uint32_t> sc;
++        (void) s.fill_bitmask_view(empty_voc, sc, true);
++        CHECK(sc.empty());
++        std::vector<Vocab> vocs;
++        for (int k = 0; k < 6; ++k) {
++            std::vector<std::string> tv = {
++                "<c>a", "<c>" + std::to_string(k), ">a", ">" + std::to_string(k), "x" + std::to_string(k), ""
++            };
++            vocs.emplace_back(std::move(tv), std::vector<int32_t>{5});
++        }
++        for (int k = 0; k < 6; ++k) check_inactive_parity(s, vocs[(size_t) k], "lru_empty");
++        CHECK(s.accept("<c") && !s.active());
++        for (int k = 5; k >= 0; --k) check_inactive_parity(s, vocs[(size_t) k], "lru_boundary");
++    }
+ }
+ 
+ static double now_us() {
+@@ -908,6 +1161,7 @@ int run_grammar_test() {
+     test_patterns();
+     test_partial_utf8();
+     test_utf8_walk_parity();
++    test_lazy_word_bitmask_parity();
+     test_forced_prefix_and_longest_match();
+     if (std::getenv("BASALT_GRAMMAR_BENCH")) bench();
+     if (g_fail) { std::printf("grammar_test: %d failures\n", g_fail); return 1; }
+-- 
+2.56.1
+

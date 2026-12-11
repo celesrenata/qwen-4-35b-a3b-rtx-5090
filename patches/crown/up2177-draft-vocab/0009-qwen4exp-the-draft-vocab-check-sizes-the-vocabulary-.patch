@@ -1,0 +1,48 @@
+From d0b8beedf14700a58267d265bb05e1a1097ccaeb Mon Sep 17 00:00:00 2001
+From: yehya <yehya.karout@gmail.com>
+Date: Thu, 10 Dec 2026 13:03:10 +0200
+Subject: [PATCH 09/10] qwen4exp: the --draft-vocab check sizes the vocabulary
+ from the embedding
+
+The pack's GGUF view serves the embedding, not the output head (the head
+comes from the dense sections), so the check refused every list; the
+embedding's rows are the vocabulary.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/models/qwen4exp/load/qfn_run.cpp | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 7b427968b..5bd055d53 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -42,13 +42,13 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+         // a dense model (no qwen4exp.expert_count) has no experts section; the pack's metadata says which it is
+         {
+             basalt::core::ModelGeometry gm;
+-            int64_t n_vocab = 0;   // the head's rows
++            int64_t n_vocab = 0;   // the vocabulary: the embedding's rows
+             try {
+                 const basalt::GgufFile pack_meta(o.native_shards.front());
+                 if (const std::string refused = geometry_from_meta(pack_meta, gm); !refused.empty())
+                     return fatal_start_error(o.model + ": " + refused);
+-                const basalt::TensorInfo* head = pack_meta.find("output.weight");
+-                if (head != nullptr && head->shape.size() == 2) n_vocab = (int64_t) head->shape[1];
++                const basalt::TensorInfo* embd = pack_meta.find("token_embd.weight");
++                if (embd != nullptr && embd->shape.size() == 2) n_vocab = (int64_t) embd->shape[1];
+             } catch (const std::exception& e) {
+                 return fatal_start_error(o.model + ": " + e.what());
+             }
+@@ -56,7 +56,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+             // --draft-vocab FILE: read and checked once, whether or not a drafter runs; the drafters read these bytes
+             // where they would read the pack's mtp/draft_vocab section
+             if (!o.draft_vocab.empty()) {
+-                std::string verr = n_vocab > 0 ? "" : "the pack has no output.weight to size the vocabulary";
++                std::string verr = n_vocab > 0 ? "" : "the pack has no token_embd.weight to size the vocabulary";
+                 if (verr.empty() && !basalt::core::draft_list_read(o.draft_vocab, n_vocab, srcs.mtp_draft_vocab, verr))
+                     verr = verr.empty() ? "cannot be read" : verr;
+                 if (!verr.empty()) return fatal_start_error("--draft-vocab " + o.draft_vocab + ": " + verr);
+-- 
+2.56.1
+

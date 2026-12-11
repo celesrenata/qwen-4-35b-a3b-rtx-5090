@@ -1,0 +1,545 @@
+From 84329ae1a6f937f46e5b5fb44148a5f3e35a2b10 Mon Sep 17 00:00:00 2001
+From: Liangrui Li <193029965+larryllr@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 12:17:27 +0800
+Subject: [PATCH] serve: buffer monitor stream chunks and snapshot under lock
+
+---
+ serve/monitor.py            | 187 +++++++++++++++++++++------
+ serve/tests/test_monitor.py | 249 ++++++++++++++++++++++++++++++++++++
+ 2 files changed, 400 insertions(+), 36 deletions(-)
+
+diff --git a/serve/monitor.py b/serve/monitor.py
+index c1287a03b..243b5b3ff 100644
+--- a/serve/monitor.py
++++ b/serve/monitor.py
+@@ -24,6 +24,47 @@ def _truncate(value: str) -> tuple[str, bool]:
+     return value[:CHARS], len(value) > CHARS
+ 
+ 
++_SUMMARY_SKIP = frozenset(("input", "output", "reasoning", "response", "tools", "tool_calls"))
++
++
++class _TextBuf:
++    """Bounded chunk buffer for one streamed text field."""
++
++    __slots__ = ("chunks", "length")
++
++    def __init__(self, text: str = "") -> None:
++        self.chunks: list[str] = [text] if text else []
++        self.length: int = len(text)
++
++    def append(self, value: str) -> bool:
++        rem = CHARS - self.length
++        if rem <= 0:
++            return True
++        n = len(value)
++        if n > rem:
++            self.chunks.append(value[:rem])
++            self.length = CHARS
++            return True
++        self.chunks.append(value)
++        self.length += n
++        return False
++
++    def reset(self, value: str) -> tuple[str, bool]:
++        text, cut = _truncate(value)
++        self.chunks = [text] if text else []
++        self.length = len(text)
++        return text, cut
++
++    def text(self) -> str:
++        if not self.chunks:
++            return ""
++        if len(self.chunks) == 1:
++            return self.chunks[0]
++        joined = "".join(self.chunks)
++        self.chunks = [joined]
++        return joined
++
++
+ def _line(value, limit: int = TOOL_TEXT) -> str:
+     """A description cut to one bounded line."""
+     text = " ".join(str(value or "").split())
+@@ -108,7 +149,8 @@ class Monitor:
+                   "tool_calls": [], "tool_calls_truncated": False, "_slots": {},
+                   "error": None, "http_status": None, "usage": {}, "timings": {},
+                   "wallclock_s": None, "first_token_s": None,
+-                  "_clock": time.perf_counter()}
++                  "_clock": time.perf_counter(), "_cleared": False,
++                  "_bufs": {"output": _TextBuf(), "reasoning": _TextBuf(), "calls": []}}
+         with self.lock:
+             self.records.append(record)
+         self.trace.record = record
+@@ -124,12 +166,38 @@ class Monitor:
+             self.records.extend(running)
+             return len(running)
+ 
++    @staticmethod
++    def _bufs(record: dict) -> dict:
++        bufs = record.get("_bufs")
++        if bufs is None:
++            bufs = {
++                "output": _TextBuf(record["output"]),
++                "reasoning": _TextBuf(record["reasoning"]),
++                "calls": [_TextBuf(call["arguments"]) for call in record["tool_calls"]],
++            }
++            record["_bufs"] = bufs
++        return bufs
++
++    @staticmethod
++    def _flush(record: dict, final: bool = False) -> None:
++        """Materialize buffered stream chunks into `record`; lock held."""
++        bufs = record.get("_bufs")
++        if bufs is not None:
++            record["output"] = bufs["output"].text()
++            record["reasoning"] = bufs["reasoning"].text()
++            for call, buf in zip(record["tool_calls"], bufs["calls"]):
++                call["arguments"] = buf.text()
++            if final:
++                record["_bufs"] = None
++                record["_slots"].clear()
++
+     def finish(self):
+         """Close this request's record; safe to call more than once."""
+         record = getattr(self.trace, "record", None)
+         if record is None:
+             return
+         with self.lock:
++            self._flush(record, final=True)
+             if record.get("_cleared") and record in self.records:
+                 self.records.remove(record)
+             if record["finished_at"] is None:
+@@ -158,28 +226,40 @@ class Monitor:
+                     self._eat(record, api, item)
+                 yield item
+         finally:
+-            close = getattr(items, "close", None)
+-            if close is not None:
+-                close()
++            try:
++                close = getattr(items, "close", None)
++                if close is not None:
++                    close()
++            finally:
++                with self.lock:
++                    self._flush(record)
+ 
+     def _call(self, record: dict, slot, call_id=None, name=None, arguments: str = "", whole: bool = False) -> None:
+         """Fold one tool-call fragment into the record's call for `slot` (the API's index or item id); lock held."""
+         calls = record["tool_calls"]
+-        call = record["_slots"].get(slot)
+-        if call is None:
++        entry = record["_slots"].get(slot)
++        if entry is None:
+             if len(calls) >= TOOL_CALLS:
+                 return
++            bufs = record.get("_bufs") or self._bufs(record)
+             call = {"id": "", "name": "", "arguments": ""}
++            buf = _TextBuf()
+             calls.append(call)
+-            record["_slots"][slot] = call
++            bufs["calls"].append(buf)
++            record["_slots"][slot] = (call, buf)
++        else:
++            call, buf = entry
+         if call_id:
+             call["id"] = call_id
+         if name:
+             call["name"] = name
+         if arguments:
+-            joined = arguments if whole else call["arguments"] + arguments
+-            call["arguments"], cut = _truncate(joined)
+-            record["tool_calls_truncated"] = record["tool_calls_truncated"] or cut
++            if whole:
++                call["arguments"], cut = buf.reset(arguments)
++            else:
++                cut = buf.append(arguments)
++            if cut:
++                record["tool_calls_truncated"] = True
+ 
+     def _eat(self, record: dict, api: str, item) -> None:
+         content = reasoning = ""
+@@ -232,17 +312,20 @@ class Monitor:
+         if not (content or reasoning or usage or timings or calls):
+             return
+         with self.lock:
+-            for slot, call_id, name, arguments, whole in calls:
+-                self._call(record, slot, call_id, name, arguments, whole)
+-            for field, value in (("output", content), ("reasoning", reasoning)):
+-                if value:
+-                    joined = record[field] + value
+-                    record[field], record[field + "_truncated"] = _truncate(joined)
++            if calls:
++                for slot, call_id, name, arguments, whole in calls:
++                    self._call(record, slot, call_id, name, arguments, whole)
++            if content or reasoning:
++                bufs = record.get("_bufs") or self._bufs(record)
++                if content and bufs["output"].append(content):
++                    record["output_truncated"] = True
++                if reasoning and bufs["reasoning"].append(reasoning):
++                    record["reasoning_truncated"] = True
+             if usage:
+-                record["usage"] = usage
++                record["usage"] = dict(usage) if isinstance(usage, dict) else usage
+             if timings:
+-                record["timings"] = timings
+-            if (content or reasoning or calls) and record["first_token_s"] is None:
++                record["timings"] = dict(timings) if isinstance(timings, dict) else timings
++            if record["first_token_s"] is None and (content or reasoning or calls):
+                 record["first_token_s"] = round(time.perf_counter() - record["_clock"], 3)
+                 record["state"] = "generating"
+ 
+@@ -273,9 +356,9 @@ class Monitor:
+                     for n, (call_id, name, arguments) in enumerate(self._replied_calls(obj)):
+                         self._call(record, n, call_id, name or "tool", arguments, whole=True)
+                 if isinstance(obj.get("usage"), dict):
+-                    record["usage"] = obj["usage"]
++                    record["usage"] = dict(obj["usage"])
+                 if isinstance(obj.get("timings"), dict):
+-                    record["timings"] = obj["timings"]
++                    record["timings"] = dict(obj["timings"])
+ 
+     @staticmethod
+     def _replied_calls(obj: dict):
+@@ -295,31 +378,63 @@ class Monitor:
+             return
+ 
+     # ------------------------------------------------------------------ read side
+-    def summary(self, record: dict) -> dict:
+-        return {key: value for key, value in record.items()
+-                if key not in ("input", "output", "reasoning", "response", "tools", "tool_calls") and not key.startswith("_")}
++    @staticmethod
++    def _summary(record: dict) -> dict:
++        out = {key: value for key, value in record.items()
++               if key not in _SUMMARY_SKIP and not key.startswith("_")}
++        for key in ("usage", "timings", "error"):
++            if isinstance(out.get(key), dict):
++                out[key] = dict(out[key])
++        return out
+ 
+-    def detail(self, record: dict) -> dict:
++    @staticmethod
++    def _detail(record: dict) -> dict:
+         out = {key: value for key, value in record.items() if not key.startswith("_")}
++        bufs = record.get("_bufs")
++        if bufs is not None:
++            out["output"] = bufs["output"].text()
++            out["reasoning"] = bufs["reasoning"].text()
++            out["tool_calls"] = [
++                {"id": call["id"], "name": call["name"], "arguments": buf.text()}
++                for call, buf in zip(record["tool_calls"], bufs["calls"])
++            ]
++        else:
++            out["tool_calls"] = [
++                {"id": call["id"], "name": call["name"], "arguments": call["arguments"]}
++                for call in record["tool_calls"]
++            ]
++        if isinstance(out.get("usage"), dict):
++            out["usage"] = dict(out["usage"])
++        if isinstance(out.get("error"), dict):
++            out["error"] = dict(out["error"])
+         timings = out.get("timings") or {}
+-        if isinstance(timings, dict) and "predicted_per_second" not in timings:
+-            generated, decode_ms = timings.get("generated"), timings.get("decode_ms")
+-            if isinstance(generated, (int, float)) and isinstance(decode_ms, (int, float)) and decode_ms:
+-                timings = dict(timings, predicted_per_second=round(generated / (decode_ms / 1000), 1))
++        if isinstance(timings, dict):
++            timings = dict(timings)
++            if "predicted_per_second" not in timings:
++                generated, decode_ms = timings.get("generated"), timings.get("decode_ms")
++                if isinstance(generated, (int, float)) and isinstance(decode_ms, (int, float)) and decode_ms:
++                    timings["predicted_per_second"] = round(generated / (decode_ms / 1000), 1)
+         out["timings"] = timings
+         return out
+ 
++    def summary(self, record: dict) -> dict:
++        with self.lock:
++            return self._summary(record)
++
++    def detail(self, record: dict) -> dict:
++        with self.lock:
++            return self._detail(record)
++
+     def snapshot(self, request_id: str | None = None):
+         """This model's records, newest first; with an id, that one record in full, or None."""
+         with self.lock:
+-            records = list(self.records)
++            if request_id:
++                for record in reversed(self.records):
++                    if record["id"] == request_id:
++                        return self._detail(record)
++                return None
+             in_flight = len(getattr(self.svc, "live_reqs", {}) or {})
+-        if request_id:
+-            for record in reversed(records):
+-                if record["id"] == request_id:
+-                    return self.detail(record)
+-            return None
+-        return {"requests": [self.summary(r) for r in reversed(records)], "in_flight": in_flight}
++            return {"requests": [self._summary(r) for r in reversed(self.records)], "in_flight": in_flight}
+ 
+ 
+ def clear(services) -> dict:
+diff --git a/serve/tests/test_monitor.py b/serve/tests/test_monitor.py
+index eaa61e027..363c3e3a5 100644
+--- a/serve/tests/test_monitor.py
++++ b/serve/tests/test_monitor.py
+@@ -277,6 +277,255 @@ class MonitorTest(unittest.TestCase):
+             httpd.shutdown()
+             httpd.server_close()
+ 
++    def test_stream_truncation_boundaries_output_and_reasoning(self):
++        from unittest.mock import patch
++
++        # Exhaustive boundary checks (CHARS - 1, CHARS, CHARS + 1) across ASCII, CJK, and emoji
++        for limit in (32, CHARS):
++            with patch("serve.monitor.CHARS", limit):
++                for unit in ("a", "汉", "😀"):
++                    for field, key in (("output", "content"), ("reasoning", "reasoning_content")):
++                        # Build chunks that land on limit - 1, then +1 to limit, then empty, then +1 over limit
++                        mon = _monitor()
++                        rec = mon.begin("/v1/chat/completions", {"model": "test-model", "stream": True, "messages": []})
++                        step = 7 if limit == 32 else 4093
++                        base_len = limit - 1
++                        chunks = [unit * step] * (base_len // step)
++                        if base_len % step:
++                            chunks.append(unit * (base_len % step))
++                        for chunk in chunks:
++                            mon._eat(rec, "openai", {"choices": [{"delta": {key: chunk}}]})
++
++                        d_under = mon.snapshot(rec["id"])
++                        self.assertEqual(d_under[field], unit * (limit - 1))
++                        self.assertFalse(d_under[field + "_truncated"])
++
++                        mon._eat(rec, "openai", {"choices": [{"delta": {key: unit}}]})
++                        d_exact = mon.snapshot(rec["id"])
++                        self.assertEqual(d_exact[field], unit * limit)
++                        self.assertFalse(d_exact[field + "_truncated"])
++
++                        # Empty delta at exact limit must not mark truncated
++                        mon._eat(rec, "openai", {"choices": [{"delta": {key: ""}}]})
++                        self.assertFalse(mon.snapshot(rec["id"])[field + "_truncated"])
++
++                        # One more character tips over the limit and stops appending
++                        mon._eat(rec, "openai", {"choices": [{"delta": {key: unit}}]})
++                        mon._eat(rec, "openai", {"choices": [{"delta": {key: unit * 5}}]})
++                        d_over = mon.snapshot(rec["id"])
++                        self.assertEqual(d_over[field], unit * limit)
++                        self.assertTrue(d_over[field + "_truncated"])
++
++                        mon.finish()
++                        self.assertIsNone(rec["_bufs"])
++                        self.assertEqual(rec[field], unit * limit)
++                        self.assertTrue(rec[field + "_truncated"])
++                        d_final = mon.snapshot(rec["id"])
++                        s_final = mon.snapshot()["requests"][0]
++                        self.assertFalse(any(k.startswith("_") for k in d_final))
++                        self.assertFalse(any(k.startswith("_") for k in s_final))
++                        self.assertEqual(d_final[field], unit * limit)
++                        self.assertTrue(d_final[field + "_truncated"])
++
++        # Multi-character chunk straddling the exact boundary
++        with patch("serve.monitor.CHARS", 10):
++            mon = _monitor()
++            rec = mon.begin("/v1/chat/completions", {"model": "test-model", "stream": True, "messages": []})
++            list(mon.capture(iter([
++                {"choices": [{"delta": {"content": "你好世界你好世界", "reasoning_content": "😀🚀🔥✨😀🚀🔥✨"}}]},
++                {"choices": [{"delta": {"content": "甲乙丙丁", "reasoning_content": "🎉🎊🎈🎁"}}]},
++                {"choices": [{"delta": {"content": "戊己", "reasoning_content": "🌟"}}]},
++            ]), "openai"))
++            self.assertEqual(rec["output"], "你好世界你好世界甲乙")
++            self.assertTrue(rec["output_truncated"])
++            self.assertEqual(rec["reasoning"], "😀🚀🔥✨😀🚀🔥✨🎉🎊")
++            self.assertTrue(rec["reasoning_truncated"])
++            mon.finish()
++
++    def test_tool_call_arguments_truncation_incremental_and_whole(self):
++        from unittest.mock import patch
++
++        with patch("serve.monitor.CHARS", 16):
++            for unit in ("x", "中", "🚀"):
++                # Incremental streaming across CHARS - 1, CHARS, CHARS + 1
++                mon = _monitor()
++                rec = mon.begin("/v1/chat/completions", {"model": "test-model", "stream": True, "messages": []})
++                part = lambda args, **kw: {"choices": [{"delta": {"tool_calls": [
++                    {"index": 0, **kw, "function": {"arguments": args, **({"name": "fn"} if "id" in kw else {})}}
++                ]}}]}
++                mon._eat(rec, "openai", part(unit * 10, id="c0"))
++                mon._eat(rec, "openai", part(unit * 5))
++                d1 = mon.snapshot(rec["id"])
++                self.assertEqual(d1["tool_calls"], [{"id": "c0", "name": "fn", "arguments": unit * 15}])
++                self.assertFalse(d1["tool_calls_truncated"])
++
++                mon._eat(rec, "openai", part(unit))
++                d2 = mon.snapshot(rec["id"])
++                self.assertEqual(d2["tool_calls"], [{"id": "c0", "name": "fn", "arguments": unit * 16}])
++                self.assertFalse(d2["tool_calls_truncated"])
++
++                # Empty fragment at exact CHARS must not set truncated
++                mon._eat(rec, "openai", part(""))
++                self.assertFalse(mon.snapshot(rec["id"])["tool_calls_truncated"])
++
++                # Exceeding CHARS caps arguments and sets truncated
++                mon._eat(rec, "openai", part(unit * 3))
++                d3 = mon.snapshot(rec["id"])
++                self.assertEqual(d3["tool_calls"], [{"id": "c0", "name": "fn", "arguments": unit * 16}])
++                self.assertTrue(d3["tool_calls_truncated"])
++                mon.finish()
++                self.assertEqual(rec["tool_calls"], [{"id": "c0", "name": "fn", "arguments": unit * 16}])
++
++            # whole=True via Responses output_item.done at CHARS - 1, CHARS, CHARS + 1
++            for count, expected_cut in ((15, False), (16, False), (17, True)):
++                mon = _monitor()
++                rec = mon.begin("/v1/responses", {"model": "test-model", "stream": True, "input": "hi"})
++                payload = "你" * count
++                list(mon.capture(iter([
++                    {"type": "response.output_item.added", "output_index": 0,
++                     "item": {"type": "function_call", "call_id": "fc1", "name": "run"}},
++                    {"type": "response.function_call_arguments.delta", "output_index": 0, "delta": "ab"},
++                    {"type": "response.output_item.done", "output_index": 0,
++                     "item": {"type": "function_call", "call_id": "fc1", "name": "run", "arguments": payload}},
++                ]), "responses"))
++                self.assertEqual(rec["tool_calls"], [{"id": "fc1", "name": "run", "arguments": payload[:16]}])
++                self.assertEqual(rec["tool_calls_truncated"], expected_cut)
++                mon.finish()
++
++            # whole=True shorter replacement preserves earlier truncation flag and resets buffer length
++            mon = _monitor()
++            rec = mon.begin("/v1/responses", {"model": "test-model", "stream": True, "input": "hi"})
++            mon._eat(rec, "responses", {"type": "response.output_item.added", "output_index": 0,
++                                        "item": {"type": "function_call", "call_id": "fc2", "name": "run"}})
++            mon._eat(rec, "responses", {"type": "response.function_call_arguments.delta", "output_index": 0,
++                                        "delta": "😀" * 20})
++            self.assertTrue(mon.snapshot(rec["id"])["tool_calls_truncated"])
++            mon._eat(rec, "responses", {"type": "response.output_item.done", "output_index": 0,
++                                        "item": {"type": "function_call", "call_id": "fc2", "name": "run",
++                                                 "arguments": "ok"}})
++            d_done = mon.snapshot(rec["id"])
++            self.assertEqual(d_done["tool_calls"], [{"id": "fc2", "name": "run", "arguments": "ok"}])
++            self.assertTrue(d_done["tool_calls_truncated"])
++            mon._eat(rec, "responses", {"type": "response.function_call_arguments.delta", "output_index": 0,
++                                        "delta": "!"})
++            self.assertEqual(mon.snapshot(rec["id"])["tool_calls"][0]["arguments"], "ok!")
++            mon.finish()
++
++    def test_detail_and_summary_return_detached_copies(self):
++        mon = _monitor()
++        rec = mon.begin("/v1/chat/completions", {"model": "test-model", "stream": True, "messages": []})
++        mon._eat(rec, "openai", {"choices": [{"delta": {"tool_calls": [
++            {"index": 0, "id": "call_1", "type": "function", "function": {"name": "search", "arguments": '{"q": "a'}}
++        ]}}], "usage": {"completion_tokens": 1}, "timings": {"generated": 1, "decode_ms": 50.0}})
++
++        before_detail = mon.snapshot(rec["id"])
++        before_summary = mon.snapshot()["requests"][0]
++        self.assertEqual(before_detail["tool_calls"], [{"id": "call_1", "name": "search", "arguments": '{"q": "a'}])
++
++        # Subsequent _call() updates slot 0 and adds slot 1
++        mon._eat(rec, "openai", {"choices": [{"delta": {"tool_calls": [
++            {"index": 0, "function": {"arguments": 'b"}'}},
++            {"index": 1, "id": "call_2", "type": "function", "function": {"name": "fetch", "arguments": "{}"}},
++        ]}}]})
++
++        # Previously returned detail must be completely unchanged
++        self.assertEqual(before_detail["tool_calls"], [{"id": "call_1", "name": "search", "arguments": '{"q": "a'}])
++
++        # Mutating returned snapshots must not leak back into the monitor's stored record
++        before_detail["tool_calls"][0]["arguments"] = "mutated"
++        before_detail["tool_calls"].append({"id": "fake", "name": "fake", "arguments": ""})
++        before_detail["usage"]["completion_tokens"] = 999
++        before_detail["timings"]["generated"] = 999
++        before_summary["usage"]["completion_tokens"] = 888
++        before_summary["timings"]["generated"] = 888
++
++        after_detail = mon.snapshot(rec["id"])
++        self.assertEqual(after_detail["tool_calls"], [
++            {"id": "call_1", "name": "search", "arguments": '{"q": "ab"}'},
++            {"id": "call_2", "name": "fetch", "arguments": "{}"},
++        ])
++        self.assertEqual(after_detail["usage"], {"completion_tokens": 1})
++        self.assertEqual(after_detail["timings"]["generated"], 1)
++        mon.finish()
++
++    def test_concurrent_snapshot_clear_eat_and_call_are_thread_safe(self):
++        import sys
++        import threading
++
++        mon = _monitor()
++        stop = threading.Event()
++        errors: list[BaseException] = []
++        active_ids: list[str] = []
++        ids_lock = threading.Lock()
++        prev_interval = sys.getswitchinterval()
++        sys.setswitchinterval(1e-5)
++        try:
++            def producer(worker_idx: int) -> None:
++                try:
++                    for i in range(40):
++                        rec = mon.begin("/v1/chat/completions",
++                                        {"model": "test-model", "stream": True,
++                                         "messages": [{"role": "user", "content": f"w{worker_idx}-{i}"}]})
++                        with ids_lock:
++                            active_ids.append(rec["id"])
++                            if len(active_ids) > 16:
++                                del active_ids[:-16]
++                        for step in range(25):
++                            mon._eat(rec, "openai", {"choices": [{"delta": {
++                                "reasoning_content": "思",
++                                "content": f"t{step} ",
++                                "tool_calls": [
++                                    {"index": 0, "id": f"c_{worker_idx}_{i}", "type": "function",
++                                     "function": {"name": "calc", "arguments": f"{step},"}},
++                                ],
++                            }}]})
++                        with mon.lock:
++                            mon._call(rec, 1, f"w_{worker_idx}_{i}", "done", '{"ok":true}', whole=True)
++                        mon.finish()
++                except BaseException as exc:
++                    errors.append(exc)
++
++            def reader() -> None:
++                try:
++                    while not stop.is_set():
++                        snap = mon.snapshot()
++                        encoded = json.dumps(snap, ensure_ascii=False)
++                        self.assertIn("requests", encoded)
++                        for item in snap["requests"]:
++                            self.assertFalse(any(k.startswith("_") for k in item))
++                        with ids_lock:
++                            ids = list(active_ids)
++                        for rid in ids[-4:]:
++                            det = mon.snapshot(rid)
++                            if det is not None:
++                                json.dumps(det, ensure_ascii=False)
++                                self.assertFalse(any(k.startswith("_") for k in det))
++                                for call in det["tool_calls"]:
++                                    self.assertEqual(set(call.keys()), {"id", "name", "arguments"})
++                except BaseException as exc:
++                    errors.append(exc)
++
++            def clearer() -> None:
++                try:
++                    while not stop.is_set():
++                        mon.clear()
++                except BaseException as exc:
++                    errors.append(exc)
++
++            producers = [threading.Thread(target=producer, args=(i,)) for i in range(3)]
++            readers = [threading.Thread(target=reader) for _ in range(2)]
++            cleaner = threading.Thread(target=clearer)
++            for t in (*readers, cleaner, *producers):
++                t.start()
++            for t in producers:
++                t.join(timeout=30)
++            stop.set()
++            for t in (*readers, cleaner):
++                t.join(timeout=10)
++        finally:
++            sys.setswitchinterval(prev_interval)
++        self.assertEqual(errors, [])
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.56.1
+

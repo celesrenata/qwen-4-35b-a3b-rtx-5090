@@ -1,0 +1,96 @@
+From 1b8af70eacf8e9454c9c73501444e90ed370c809 Mon Sep 17 00:00:00 2001
+From: yehya <yehya.karout@gmail.com>
+Date: Thu, 10 Dec 2026 13:01:17 +0200
+Subject: [PATCH 05/10] core: a file range can answer from bytes read once
+
+FileRange::held keeps a range's bytes after one read; size, exists,
+read_range, read_range_at and the MTP's read_file answer from them, so
+every reader sees the same bytes whatever the file holds later. Ranges
+without it read the file as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/basalt/core/model_file.hpp         |  4 +++-
+ src/core/model_file.cpp                    | 11 +++++++++++
+ src/models/qwen4exp/decode/mtp/helpers.cpp |  4 ++++
+ 3 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/include/basalt/core/model_file.hpp b/include/basalt/core/model_file.hpp
+index cdc335843..461f87262 100644
+--- a/include/basalt/core/model_file.hpp
++++ b/include/basalt/core/model_file.hpp
+@@ -27,11 +27,13 @@
+ 
+ namespace basalt::core {
+ 
+-/// A byte range of a file.  `bytes == 0` means to the end of the file.
++/// A byte range of a file.  `bytes == 0` means to the end of the file.  A range whose bytes were read and checked
++/// before (`held`) answers from them, so every reader sees the same bytes whatever the file holds later.
+ struct FileRange {
+     std::string path;
+     uint64_t offset = 0;
+     uint64_t bytes = 0;
++    std::shared_ptr<const std::vector<uint8_t>> held;   ///< the whole range's bytes, when read once up front
+ 
+     FileRange() = default;
+     explicit FileRange(std::string p, uint64_t off = 0, uint64_t n = 0) : path(std::move(p)), offset(off), bytes(n) {}
+diff --git a/src/core/model_file.cpp b/src/core/model_file.cpp
+index d7e47630f..33dd2c60f 100644
+--- a/src/core/model_file.cpp
++++ b/src/core/model_file.cpp
+@@ -20,12 +20,14 @@ namespace basalt::core {
+ // ================================ byte ranges ================================
+ 
+ bool FileRange::exists() const {
++    if (held) return true;
+     uint64_t sz = 0;
+     if (path.empty() || !platform::file_size(path, sz)) return false;
+     return offset <= sz && (bytes == 0 || bytes <= sz - offset);
+ }
+ 
+ uint64_t FileRange::size() const {
++    if (held) return held->size();
+     uint64_t sz = 0;
+     if (path.empty() || !platform::file_size(path, sz) || offset > sz) return 0;
+     return bytes != 0 ? bytes : sz - offset;
+@@ -67,6 +69,11 @@ bool pread_direct(const std::string& path, void* dst, uint64_t n, uint64_t off)
+ 
+ bool read_range_at(const FileRange& r, uint64_t off, void* dst, uint64_t n, std::string& err) {
+     constexpr uint64_t kMaxU64 = std::numeric_limits<uint64_t>::max();
++    if (r.held) {
++        if (off > r.held->size() || n > r.held->size() - off) { err = "read past the end of " + r.path; return false; }
++        if (n > 0) std::memcpy(dst, r.held->data() + off, (size_t) n);
++        return true;
++    }
+     if (r.bytes != 0 && (off > r.bytes || n > r.bytes - off)) { err = "read past the end of a section of " + r.path; return false; }
+     if (off > kMaxU64 - r.offset || n > kMaxU64 - (r.offset + off)) { err = "read offset overflows in " + r.path; return false; }
+     constexpr uint64_t kDirectMin = 256ull << 10;
+@@ -80,6 +87,10 @@ bool read_range_at(const FileRange& r, uint64_t off, void* dst, uint64_t n, std:
+ }
+ 
+ bool read_range(const FileRange& r, std::vector<uint8_t>& out, std::string& err) {
++    if (r.held) {
++        out = *r.held;
++        return true;
++    }
+     uint64_t sz = 0;
+     if (r.path.empty() || !platform::file_size(r.path, sz)) { err = "cannot open " + r.path; return false; }
+     if (r.offset > sz || (r.bytes != 0 && r.bytes > sz - r.offset)) {
+diff --git a/src/models/qwen4exp/decode/mtp/helpers.cpp b/src/models/qwen4exp/decode/mtp/helpers.cpp
+index 273a136cd..eb943dff8 100644
+--- a/src/models/qwen4exp/decode/mtp/helpers.cpp
++++ b/src/models/qwen4exp/decode/mtp/helpers.cpp
+@@ -17,6 +17,10 @@ basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
+ 
+ bool read_file(const FileRange& r, std::vector<uint8_t>& out) {
+     if (r.empty() || !r.exists()) return false;
++    if (r.held) {
++        out = *r.held;
++        return true;
++    }
+     // `fread` passes a request bigger than the stream buffer straight to the read call.
+     FILE* f = basalt::platform::open_file_utf8(r.path, "rb");
+     if (f == nullptr) return false;
+-- 
+2.56.1
+

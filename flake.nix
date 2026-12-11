@@ -405,6 +405,10 @@ engineUp07R0dCpuTests = mk {
       });
       # CROWN base (CR-00): arm F + LV-01 BASIN (0001-0011) + LV-00 serve fixes (#2148 allowed_tools, #2149 truncated tool calls)
       crownBase = asF ++ [ ./patches/overclock/lv01 ./patches/overclock/lv05up ];
+      crownUp = crownBase ++ [
+        ./patches/crown/up2252-monitor ./patches/crown/up2219-fifo-cancel ./patches/crown/up2253-worker-sync
+        ./patches/crown/up2251-grammar ./patches/crown/up2177-draft-vocab ./patches/crown/up2194-draft-vocab-24k
+      ];
       engineCrownBase = ocEngine "basalt-qwen4-crown-base" ocU072Src (ocDirs crownBase);
       engineCrownBaseTests = (mkCandidate {
         src = ocU072Src; patches = ocDirs crownBase; withTests = true; pname = "basalt-qwen4-crown-base-tests"; version = "0.7.2";
@@ -419,6 +423,24 @@ engineUp07R0dCpuTests = mk {
           for t in kv_stream_parity kv_nvfp4_parity; do
             f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
             if [ -z "$f" ]; then echo "crown-base-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
+      engineCrownUp = ocEngine "basalt-qwen4-crown-up" ocU072Src (ocDirs crownUp);
+      engineCrownUpTests = (mkCandidate {
+        src = ocU072Src; patches = ocDirs crownUp; withTests = true; pname = "basalt-qwen4-crown-up-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        # conversation_store_test and ple_reader_concurrency_test pass in 8-12 s on gremlin-2/4 but time out (120 s, also on three
+        # consecutive reruns) on the gremlin-1 offload builder, where the daemon kept sending this build. Build where sched.py
+        # placed it; every test still runs and must pass.
+        preferLocalBuild = true;
+        # the GPU-labelled parity programs are built by withTests but not installed: keep them for the gpuq jobs (never run by the build)
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-up-tests: $t was not built" >&2; exit 1; fi
             cp "$f" $out/bin/$t
           done
         '';
@@ -545,6 +567,8 @@ engineUp07R0dCpuTests = mk {
         basalt-lv01-tests = engineLv01Tests;
         basalt-crown-base = engineCrownBase;
         basalt-crown-base-tests = engineCrownBaseTests;
+        basalt-crown-up = engineCrownUp;
+        basalt-crown-up-tests = engineCrownUpTests;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
