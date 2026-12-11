@@ -6,7 +6,8 @@ What the engine does (read from load/cache_size.cpp, not guessed): after everyth
 and S = min(10240, floor((X - R - D - L - F) / blob)). So a configuration keeps every expert iff
   X - R - D - L - F >= 10240 * blob.                                                                   (the feasibility rule)
 Each term is modelled separately and fitted from the engine's own lines (tools/leviathan/data/basin_probes.json):
-  X (free VRAM when the cache is sized)   = x0[spec] - d[spec] * N - c_solo * max_ctx - c_sess * sum(ctx) - sum(slot bytes)
+  X (free VRAM when the cache is sized)   = x0[spec] - d[spec] * N - c_solo * max_ctx - c_sess * sum(ctx) - k_pin * pinned host GiB - sum(slot bytes)
+        (page-locked host memory takes device memory per GiB mapped: the host K/V pool backs on demand, so with the pool on the card has more free)
         slot bytes = fixed_state + indexer_bytes_per_token[idx] * ctx + hot_cells * (layers * kv_bytes_per_cell_layer + hot_meta)
   D (draft head)                          = min(draft_cap, draft_per_session * N)           (DFlash2 only)
   L + F (later allocations + first requests) = fixed + per_session * N + per_session_mtok * sum(ctx) + graph_mib_per_count * counts(rows(N))
@@ -59,13 +60,19 @@ def kv_auto_pick(sessions, rows, selection_cells=2051, page=4, min_cells=20480):
     return (None, floor) if floor > limit else (limit, floor)
 
 
-def predict(m, sessions, spec="native", indexer="fp8", reserve_mib=128, kv="nvfp4"):
+def pinned_gib_at_boot(m, ctxs, pool_mib=0, kv="nvfp4"):
+    """Host K/V the engine has pinned when the cache is sized: every ceiling in full (LV-01 pinning), or the pool's base chunks (pool on: ~0)."""
+    k = m["representations"]["kv"][kv]
+    return 0.0 if pool_mib > 0 else sum(ctxs) * k["layers"] * k["bytes_per_cell_layer"] / GIB
+
+
+def predict(m, sessions, spec="native", indexer="fp8", reserve_mib=128, kv="nvfp4", pool_mib=0):
     """sessions: list of (ctx, hot_cells). Returns the engine's expected 'expert cache auto' accounting."""
     n = len(sessions); t = m["terms"]; fam = spec_family(spec)
     ctxs = [c for c, _ in sessions]; mt = sum(ctxs) / MIB
     slots_mib = sum(slot_bytes(m, c, h, indexer, kv) for c, h in sessions) / MIB
     xf = t["x_free"][fam]
-    x = xf["x0_mib"] - xf["per_session_mib"] * n - xf["per_ctx_max_mib_per_mtok"] * (max(ctxs) / MIB) - xf["per_ctx_sum_mib_per_mtok"] * mt - slots_mib
+    x = xf["x0_mib"] - xf["per_session_mib"] * n - xf["per_ctx_max_mib_per_mtok"] * (max(ctxs) / MIB) - xf["per_ctx_sum_mib_per_mtok"] * mt - xf["per_pinned_gib_mib"] * pinned_gib_at_boot(m, ctxs, pool_mib, kv) - slots_mib
     lf = t["late_first"][fam]
     graph = GRAPH_MIB_PER_COUNT * counts(window_rows(spec, n)) if n >= 2 else 0
     late_first = lf["fixed_mib"] + lf["per_session_mib"] * n + lf["per_session_mtok_mib"] * mt + graph
@@ -110,10 +117,11 @@ def fit(rows, base):
     for fam in ("native", "dflash"):
         R = [x for x in rows if spec_family(x["spec"]) == fam and x.get("fit", True)]
         # X: x0 - d N - c_max * max_ctx - c_sum * sum_ctx = X + sum(slot bytes)
-        A = [[1, -len(x["ctx_list"]), -max(x["ctx_list"]) / MIB, -sum(x["ctx_list"]) / MIB] for x in R]
+        pin = lambda x: x["pinned_gib"] if "pinned_gib" in x else pinned_gib_at_boot(base, x["ctx_list"], x.get("pool_mib", 0))
+        A = [[1, -len(x["ctx_list"]), -max(x["ctx_list"]) / MIB, -sum(x["ctx_list"]) / MIB, -pin(x)] for x in R]
         b = [x["free_gib"] * 1024 + sum(x["slot_bytes"]) / MIB for x in R]
-        x0, d, cmax, csum = _solve(A, b)
-        t["x_free"][fam] = {"x0_mib": round(x0, 2), "per_session_mib": round(d, 3), "per_ctx_max_mib_per_mtok": round(cmax, 3), "per_ctx_sum_mib_per_mtok": round(csum, 3),
+        x0, d, cmax, csum, kpin = _solve(A, b)
+        t["x_free"][fam] = {"x0_mib": round(x0, 2), "per_session_mib": round(d, 3), "per_ctx_max_mib_per_mtok": round(cmax, 3), "per_ctx_sum_mib_per_mtok": round(csum, 3), "per_pinned_gib_mib": round(kpin, 3),
                             "fit_rows": len(R)}
         spec0 = "native" if fam == "native" else "dflash8"
         R2 = [x for x in R if len(x["ctx_list"]) >= 2]
@@ -131,7 +139,7 @@ def residuals(m, rows):
     out = []
     for x in rows:
         sess = [(c, x["kv_resident"]) for c in x["ctx_list"]]
-        p = predict(m, sess, x["spec"], x["indexer"], x["reserve_mib"])
+        p = predict(m, sess, x["spec"], x["indexer"], x["reserve_mib"], pool_mib=x.get("pool_mib", 0))
         out.append({"job": x["job"], "sessions": len(sess), "ctx": max(x["ctx_list"]), "spec": x["spec"], "engine_slots": x["expert_slots"], "pred_slots": p["expert_slots_pred"],
                     "free_err_mib": round(p["free_at_sizing_mib"] - x["free_gib"] * 1024, 1),
                     "late_first_err_mib": round(p["late_first_mib"] - (x["late_mib"] + x["first_mib"]), 1)})
