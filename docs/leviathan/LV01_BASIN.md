@@ -1,4 +1,4 @@
-# LV-01 BASIN: full-history tiered KV (FEAT-001)
+# LV-01 BASIN: full-history tiered sparse KV (FEAT-001..004)
 
 Engine: Basalt branch `lv01-basin` (patches `patches/overclock/lv01/` on top of arm F). Opt-in: `--kv nvfp4 --kv-resident N` (N cells of hot K/V per QSA layer per slot, minimum 20,480). Without `--kv-resident` the engine is arm F.
 
@@ -52,3 +52,182 @@ A cudaMemcpyAsync path needs the miss count on the host, which is a CPU sync per
 The gather is 4.7-9.5x faster than DMA in every case, idle and loaded, and it is the only form that needs no host round trip. Inside a graph of 10 layers it costs 7.9-26.8 us per layer-round. No DMA mode was implemented. The bench's PCIe link read "Current Generation 1" from nvidia-smi at job start (idle power state); the gather numbers are from the running link.
 ## Ordering contract
 Documented in `kv_stream.hpp` and checked by `kv_stream_parity` (append, resolve, attend, plus a rejected-tail overwrite bitwise against a resident pool): host copy written first (same kernel as the slot write), resolve after the append in stream order, committed length advances only after the window's stream sync, rejected cells overwritten by the next append and never selected, pinned memory freed only after a device drain, map reset on a new sequence.
+
+
+# FEAT-003: LV-01C correctness matrix
+Engine `basalt-lv01` /nix/store/piky12bpnx9jf40x4vqcjcdvvwzqgv7a-basalt-qwen4-lv01-0.7.2, bin/basalt sha256 0beb13a937bc6a671bc36858d991df96fb28aa7cc6a27e7b042d43736fc87ebe (hash-gated in every job). Harness `tools/leviathan/basin_matrix.py`; each case compares the tiered server's responses (sha256 of the full text, prompt/completion tokens, finish reason) with a resident server of the same case and reads the engine's own per-state device counters.
+
+| case | native job `20261210-121216-lv01-c-native` | DFlash2 d8 job `20261210-121216-lv01-c-dflash` | evidence (native / dflash) |
+|---|---|---|---|
+| c01a resident vs host-backed identity, 100K | pass | pass | byte-equal; hit 90.36% / 91.67% |
+| c01b identity, 250K | pass | pass | byte-equal; hit 86.53% / 87.63% |
+| c02 forced rejection (`BASALT_QWEN4_BASIN_ACCEPT_CAP=0`) | not_applicable (no drafte| c02 forced rejection (`BASALT_QWEN4_BASIN_ACCEPT_CAP=0`) | not_applicable (no drceptance | not_applicable | pass | cap3: 78 of 113 windows partial; natural: 19 partial, 52 full |
+| c04 snapshot save/restore | pass | pass | 36,232 cached tokens restored; equal |
+| c05 prefix reuse | pass | pass | 59,941 cached; equal |
+| c06 cancellation | pass | pass | `end=cancelled` logged; follow-ups equal |
+| c07 slot reuse | pass | pass | A/B 30,046 tokens each, no cross leak |
+| c08 context exhaustion | pass | pass | 62,464 + 3,064 = 65,528 = ctx-8, finish length; oversize prompt HTTP 400 in both |
+| c09 concurrent distinct requests | pass | pass | 4 x ~30K streamed batch windows, equal to solo resident |
+| c10 eviction under pressure (250K, 20,480 hot cells) | pass | pass | 10/10 states missed more blocks than slots; equal; overflow 0 |
+| c11 host allocation failure | pass | pass | `BASALT_QWEN4_BASIN_FAIL_HOSTALLOC=1/7`: rc 1, "cannot pin ... session_init failed", no crash |
+| c12 stale entries / ownership change | pass | pass | restored 34,165 cached, other slot same length; equal |
+| c13 fully resident bypass (ctx 16,384 < 20,480 hot) | pass | pass | no "KV streaming" line, zero counters, equal |
+
+Both jobs: state succeeded, verdict pass. Development runs `20261210-120057-lv01-c-dev1`, `20261210-120401-lv01-c-dev2`, `20261210-120606-lv01-c-dev3`, `20261210-120931-lv01-c-dev4`: unsuccessful (harness defects fixed before the full jobs; dev2-4 were case subsets). Limit: c11 covers the pin-failure path through the test hook; a real exhaustion of the 125 GiB host was not provoked.
+
+# FEAT-004: LV-01D capacity expansion
+## Design as built
+- **Host tier.** Per state and QSA layer, a `cudaHostAlloc(Mapped)` buffer holds the exact NVFP4 K/V codes and scales of every cell up to `--max-context`, identity layout, 4-cell blocks of 2,304 B (K+V, 2 KV heads, 576 B per cell per layer; context.json's 680 B was wrong). It is the authoritative copy: appends always write it.
+- **VRAM hot set.** `--kv-resident N` cells per QSA layer per slot (N >= 20,480 = 5,120 blocks): a slot pool of blocks plus per-layer metadata: `page_table[block]` (slot, -1 absent, -2 while claimed), `slot_block`, `slot_stamp` (CLOCK reference), `slot_ref` (the call that last used it), miss lists and a `ctl` block of counters. Per-layer ownership, per-state map; `kv_stream_reset` clears the map on a new sequence, conversation restore and `qsa_state_zero`.
+- **Lookup and miss path.** After top-k, one device-side resolve per layer per window (1 block x 1,024 threads) stamps hits, claims each missing block once (atomicCAS -1 -> -2, which deduplicates rows that select the same block), chooses CLOCK second-chance victims, never a slot referenced in the same call, then a zero-copy gather (uint4 loads from mapped host memory) fills the slots. The unchanged sparse-attention kernels read through `page_table` (physical-row indirection). All of it is inside the captured CUDA graphs: no CPU sync per QSA layer.
+- **Speculative row union.** One resolve call covers every row of a verification window, so a block selected by any row of the round cannot be evicted for another row of the same round. Overflow (union > slots) is counted in `ctl`; it was 0 in every run below.
+- **Ordering.** Host write in the same kernel as the slot write; resolve after the append in stream order; committed length advances only after the window's stream sync; rejected draft cells lie beyond the committed length and are overwritten by the next append.
+- **Snapshot / prefix reuse.** The host copy is the source; restore resets the map so the hot set refills on demand (c04, c05, c12).
+- **Bypass.** No streaming when `max_context <= N` (c13): the state is fully resident and the counters stay zero. Without `--kv-resident` the engine runs the arm F path.
+- **Pinned lifetime / failure.** Pinned buffers are freed only after `cudaDeviceSynchronize` in `qsa_state_release`; a failed pin aborts `session_init` with an engine error line (c11).
+- **Indexer and recurrent state.** The full-history sparse indexer and the GDN recurrent state stay in VRAM. The indexer grows with context, so GPU memory is not constant in context: about 330 B per token per slot with the FP8 indexer, 1,290 B with FP32 (probe table).
+
+## Memory formulas (fitted from the boot probes, engine's own `load: kv slot` lines)
+Per-slot VRAM (bytes) = 66.2e6 + c_idx x max_context + 5,811 x N, with c_idx = 330 (FP8) or 1,290 (FP32); 5,811 = 5,760 (10 QSA layers x 576 B) + 51 B of map/metadata per hot cell. Fit error <= 49 KB on seven probes. Free VRAM after load with one such slot: 10,443 MiB (reserve 128 MiB); each extra slot takes its slot bytes; DFlash2 d8 adds about 437 MiB + 37 MiB per slot (from 2 and 16 slot probes; under-predicts at 32, see below).
+Host pinned K/V = sessions x 10 x max_context x 576 B: the complete history, counted in full. Other measured host pins: expert RAM complement 3.8-12.5 GiB, DFlash2 codebooks 0.24 GiB, token embedding 0.5 GiB; plus the Python server (~3 GiB) and an OS margin (6 GiB). The pack's page cache (up to ~97 GiB) is clean and dropped by the kernel when pins need the RAM (MemAvailable counts it); pinned memory cannot be paged.
+`basin_capacity.py` refuses a configuration before allocating anything when the VRAM prediction leaves < 600 MiB free or the host need exceeds MemTotal; at boot the engine's own accounting must report 10,240 expert slots and a "KV streaming: N of M cells" line with N < M, or the run stops at the boot gate.
+
+Boot probes `20261210-123716-lv01d-probe2` (succeeded, pass; the first try `20261210-123158-lv01d-probe` was unsuccessful: a regex bug in the harness):
+
+| probe | slot bytes | free VRAM after load MiB | host K/V per state GiB |
+|---|---|---|---|
+| 1x256K resident (arm F path) | 97,644,032 (elastic KV) | 10,669 | 0 |
+| 1x256K FP8 N=20,480 | 271,688,448 | 10,443 | 1.41 |
+| 1x256K FP32 N=20,480 | 523,354,368 | 10,203 | 1.41 |
+| 1x256K FP8 N=40,960 | 390,677,248 | 10,329 | 1.41 |
+| 1x512K FP8 / FP32 | 358,195,968 / 861,520,128 | 10,289 / 9,809 | 2.81 |
+| 1x1M FP8 / FP32 | 531,021,056 / 1,537,108,736 | 9,989 / 9,029 | 5.62 |
+| 8x256K / 16x256K FP8 | 271,688,448 each | 8,533 / 6,389 | 1.41 each |
+| 16x256K FP8 DFlash2 d8 | 271,688,448 each | 5,391 | 1.41 each |
+
+All 15 probes booted with 10,240 expert slots.
+## Capacity harness
+`tools/leviathan/basin_capacity.py` (derived from `tools/ascend/capacity_exact.py`, which is unchanged), wrappers `tools/leviathan/jobs/job_lv01d.sh` + `job_lv01d_<name>.sh` (made by `mk_lv01d_jobs.py`), table `basin_report.py`. One fresh server per attempt, at most 3 attempts per job, engine hash-gated, arm F environment, `--kv nvfp4 --indexer-fp8 --vram-reserve-mib 128 --prefill 16384 --eos-ids 248319`. Each session is a raw `/v1/completions` continuation of a numbered report calibrated with the engine's `/tokenize` so that prompt = target - gen exactly, `max_tokens` = gen. A run passes only if every session's stream usage chunk gives prompt + completion = max_context - 8 with finish `length` (and the serve layer's `/metrics` record agrees where it still l`tools/leviathan/basin_capacity.py` (derived from `tools/ascend/capacity_exact.py` token intervals) equals the session count, the engine never logs fewer than 10,240 expert slots (boot `expert cache auto ... -> N slots` and every `expert cache A -> B slots`), no `waits for slot` line, no crash line, and for tiered runs per-state device counter lines exist with lookups > misses > 0, overflow 0, `KV streaming: N of M cells` with N < M, and the engine's pinned GiB matches the formula. Decode tok/s = tokens streamed by all sessions inside the window where all are decoding, divided by its length. PCIe from `nvidia-smi dmon -s t` in that window; host from /proc/meminfo and the server group's RSS. H2D MiB = misses x 2,304 B over the whole run (prefill included).
+
+Harness defects found on the way (all graded unsuccessful, not counted): `logit_bias` refused by the serve layer even with one slot (first sweep `20261210-124430-*`, `20261210-124629-*`); greedy chat replies to the "count" instruction end on `<|im_end|>` after 17-3,893 tokens (`20261210-165204-lv01d-instr` succeeded/pass established this: "count" 292 / 3,893 tokens finish stop, "ok" 12,000/12,000 length; second sweep `20261210-172207-*` chat rows); `/metrics` lists only the newest 12 requests, so with > 12 sessions finishing together records were missing (`20261210-182521-lv01d-n06-16x256k`, 16/16 exact but unsuccessful; rerun `20261210-201529-lv01d-n06-16x256k` pass).
+
+## Capacity results
+Hot cells 40,960 for single-session and 2x512K tiered runs, 20,480 otherwise; FP8 indexer everywhere; reserve 128 MiB. Every configuration listed as pass had all sessions exact at max_context - 8 (prompt + generated = 262,136 / 524,280 / 1,047,992 per session), all of them decoding at once, 10,240 experts throughout, no pool waits, overflow 0.
+
+Summary (passing attempt per configuration; tok/s is the aggregate decode rate while all sessions decode):
+
+| config | native: job, tok/s, peak VRAM MiB, hit %, PCIe rx MB/s | DFlash2 d8: job, tok/s, peak VRAM MiB, hit %, PCIe rx MB/s | host pinned K/V GiB | resident reference (native) |
+|---|---|---|---|---|
+| 1x512K | `20261210-172207-lv01d-n01-1x512k` 273.3, 25,507, 99.7, 230 | `20261210-201415-lv01d-d01-1x512k` 688.1, 26,017, 82.2, 2,329 | 2.81 | `20261210-172207-lv01d-r01-res-1x512k` 281.7 (-3.0%) |
+| 1x1M (1,048,000) | `20261210-172207-lv01d-n02-1x1m` 238.4, 26,477, 99.8, 183 | `20261210-201415-lv01d-d02-1x1m` 548.4, 26,993, 80.0, 2,134 | 5.62 | `20261210-172208-lv01d-r04-res-1x1m` 242.3 (-1.6%) |
+| 2x512K | `20261210-172207-lv01d-n03-2x512k` 397.2, 25,975, 99.8, 202 | `20261210-201415-lv01d-d03-2x512k` 725.5, 26,539, 82.4, 2,692 | 5.62 | `20261210-172207-lv01d-r02-res-2x512k` 385.0 (+3.2%, noise) |
+| 4x512K | `20261210-172207-lv01d-n09-4x512k` 548.7, 26,864, 74.0, 2,155 | `20261210-201415-lv01d-d09-4x512k` 836.7, 27,377, 71.0, 4,848 | 11.25 | does not fit resident |
+| 8x256K | `20261210-182521-lv01d-n04-8x256k` 968.6, 26,909, 79.4, 2,952 | `20261210-201415-lv01d-d04-8x256k` 1,462.6, 27,777, 77.3, 6,451 | 11.25 | resident fails: experts drop to 7,637 (`20261210-172207-lv01d-r05-res-8x256k`) |
+| 12x256K | `20261210-182521-lv01d-n05-12x256k` 1,171.7, 27,981, 79.6, 3,455 | `20261210-201415-lv01d-d05-12x256k` 1,628.3, 29,067, 77.3, 7,117 | 16.88 | - |
+| 16x256K | `20261210-201529-lv01d-n06-16x256k` 1,342.3, 29,053, 79.3, 4,030 | `20261210-201416-lv01d-d06-16x256k` 1,746.2, 30,369, 77.2, 7,600 | 22.5 | - |
+| 24x256K | `20261210-182521-lv01d-n07-24x256k` 1,466.0, 27,949, 79.3, 4,327 | `20261210-210218-lv01d-d07-24x256k` 1,870.8, 30,477, 77.3, 8,124 | 33.75 | - |
+| 28x256K | - | `20261210-215924-lv01d-d19-28x256k` 1,888.6, 31,765, 77.3, 8,392 | 39.38 | - |
+| 32x256K | `20261210-172207-lv01d-n08-32x256k` (a3) 1,575.5, 30,229, 79.4, 4,601 | boot gate: 9,729 expert slots (`20261210-210218-lv01d-d08-32x256k`) | 45.0 | - |
+| 36x256K | `20261210-210218-lv01d-n15-36x256k` 1,698.6, 31,161, 79.4, 5,024 | refused by accounting (`20261210-210218-lv01d-d15-36x256k`) | 50.6 | - |
+| 48x256K | refused by accounting (`20261210-172207-lv01d-n14-48x256k`) | - | 67.5 | - |
+| 8x512K | `20261210-172207-lv01d-n10-8x512k` 776.4, 28,174, 74.2, 2,953 | `20261210-201415-lv01d-d10-8x512k` 1,205.6, 29,025, 72.2, 5,855 | 22.5 | - |
+| 16x512K | `20261210-210218-lv01d-n16-16x512k` 1,027.4, 30,941, 74.0, 3,834 | `20261210-210218-lv01d-d16-16x512k` 1,282.1, 28,979, 70.8, 7,221 | 45.0 | - |
+| 20x512K | `20261210-210218-lv01d-n17-20x512k` 1,042.5, 28,967, 74.0, 3,909 | `20261210-210218-lv01d-d17-20x512k` 1,313.7, 30,767, 70.9, 7,432 | 56.25 | - |
+| 2x1M | `20261210-172207-lv01d-n11-2x1m` 303.6, 26,884, 71.7, 1,301 | `20261210-201415-lv01d-d11-2x1m` 491.9, 27,463, 66.6, 3,575 | 11.24 | - |
+| 4x1M | `20261210-172208-lv01d-n12-4x1m` 433.8, 27,984, 72.5, 1,833 | `20261210-201415-lv01d-d12-4x1m` 649.7, 28,649, 70.5, 3,676 | 22.49 | - |
+| 8x1M | `20261210-172208-lv01d-n13-8x1m` 580.4, 30,153, 72.1, 2,408 | `20261210-201415-lv01d-d13-8x1m` 797.6, 30,953, 70.2, 4,629 | 44.98 | - |
+| 12x1M | `20261210-210218-lv01d-n18-12x1m` 663.6, 28,343, 72.0, 2,723 | `20261210-210218-lv01d-d18-12x1m` 875.0, 29,517, 69.9, 5,092 | 67.46 | - |
+
+Largest passing: 36 x 256K native (9.4M tokens of exact occupancy) and 28 x 256K DFlash2; 12 x 1M (12.6M tokens) in both modes, with 67.5 GiB of K/V pinned on the host and MemAvailable falling to 29.6-31.6 GiB. The previous objective was six 262,136-token sessions.
+
+Resident references at the old objective: 6x256K fully resident (arm F path, same engine, unset tier flag) under this exact-occupancy harness drops the expert cache to 9,148-9,157 slots native (`20261210-172207-lv01d-r03-res-6x256k`, 812-828 tok/s, unsuccessful) and to 8,783 under DFlash2 d8 (`20261210-201416-lv01d-rd3-res-6x256k`, 1,154-1,158 tok/s, unsuccessful). AS-06 reached six-session full residency only with elastic KV (`20261210-124430-lv01d-r03-res-6x256k` passed once with the earlier chat harness, 916.5 tok/s). So with every one of 10,240 experts resident, the tiered engine is the only way past 2x512K / 1x1M of exact occupancy on this card.
+
+### Transfer overhead
+Where a resident run of the same configuration exists, decode is within 3% (1x512K -3.0%, 1x1M -1.6%, 2x512K +3.2%); those runs used 40,960 hot cells and hit 99.7-99.8% (the decode working set of one counting session fits). The many-session runs at 20,480 hot cells hit 70-80% with 105-145 missed blocks per layer per native round (830-1,170 per DFlash2 window of 8 rows), 1.3-5.0 GB/s of PCIe rx native and 2.1-8.4 GB/s with DFlash2 (of 28.3 GB/s measured H2D). No resident baseline exists at those sizes, so their transfer cost is not isolated here; AFTERSHOCK's 3-6% estimate is neither confirmed nor refuted beyond the three pairs above. Aggregate decode keeps rising with sessions up to 36x256K native (1,699 tok/s) and 28x256K DFlash2 (1,889 tok/s).
+
+### Mapped vs DMA
+Only the mapped zero-copy gather was built (FEAT-002 decision; bench numbers in the section above: gather 12.5-37.5 us vs per-block DMA 58-336 us per layer for 30-100 blocks). No DMA mode exists, so no capacity configuration was run in both modes.
+
+### Accounting misses
+The pre-flight VRAM model under-predicted DFlash2 at 32 sessions: predicted free after load >= 600 MiB, the engine's boot reserved 1,687 + 880 MiB for later start allocations and first requests and gave 9,729 expert slots; the harness stopped at the boot gate without sending requests (`d08`). 28 sessions fit. Host accounting was never the limit: the largest pin (12x1M, 67.5 GiB K/V plus about 10 GiB of experts and buffers) left 29.6 GiB available.
+
+## Known limits
+- Hot cells fixed per configuration (20,480 or 40,960); not tuned per workload beyond that. The prefill path stages the streamed prefix from host per chunk (quadratic in prompt length); time to first token at 1M was 41-45 s for one session and is reported in result.json `first_token_offsets_s`, not separated from compute.
+- Host K/V is allocated per state for the full max_context at start (no shared dynamic pool), so the host bill is sessions x max_context x 5,760 B even for short requests.
+- The prompts are synthetic (numbered report continuation). Hit rates on real long-context work are the AFTERSHOCK trace replays in the geometry table above.
+- gpuq runner: after the 19:22 host lockup on 2026-12-10 the runner restarted without closing `20261210-172207-lv01d-r05-res-8x256k`; its state was set to failed by hand with a note (its earlier attempts' data are kept). Not fixed in `tools/gpuq/`.
+
+## External designs and licenses
+vLLM HiSparse (Apache-2.0), llama.cpp qsa-ram-kv branch (MIT), sglang PR 37771 (Apache-2.0): design ideas only (host-backed pool, device-resident residency map, compacted misses, speculative row union); no code copied. The engine mechanism extends Basalt's own `kv_stream`.
+
+## Full attempt table (every attempt of every job after the first sweep)
+| gpuq job | att | config | spec | hot cells/layer/slot | status | exact (prompt+completion = target) | decoding at once | min experts | pool waits | peak VRAM MiB | host pinned K/V GiB (all sessions) | MemAvailable min GiB | PCIe rx MB/s mean (overlap) | hit % | H2D MiB total | miss blocks/layer-round | decode tok/s, all sessions |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 20261210-201415-lv01d-d01-1x512k | a1 | 1x512K | dflash8 | 40960 | pass | 1/1 @ 524280 | 1/1 | 10240 | 0 | 26017 | 2.81 | 97.83 | 2328.9 | 82.18 | 28281 | 570.78 | 688.11 |
+| 20261210-201415-lv01d-d02-1x1m | a1 | 1x1M | dflash8 | 40960 | pass | 1/1 @ 1047992 | 1/1 | 10240 | 0 | 26993 | 5.62 | 91.54 | 2133.9 | 79.98 | 33485 | 599.5 | 548.43 |
+| 20261210-201415-lv01d-d03-2x512k | a1 | 2x512K | dflash8 | 40960 | pass | 2/2 @ 524280 | 2/2 | 10240 | 0 | 26539 | 5.62 | 97.0 | 2691.8 | 82.4 | 67458 | 621.86 | 725.53 |
+| 20261210-201415-lv01d-d04-8x256k | a1 | 8x256K | dflash8 | 20480 | pass | 8/8 @ 262136 | 8/8 | 10240 | 0 | 27777 | 11.25 | 89.86 | 6450.8 | 77.26 | 671903 | 830.48 | 1462.6 |
+| 20261210-201415-lv01d-d05-12x256k | a1 | 12x256K | dflash8 | 20480 | pass | 12/12 @ 262136 | 12/12 | 10240 | 0 | 29067 | 16.88 | 82.96 | 7117.0 | 77.33 | 1006826 | 825.35 | 1628.29 |
+| 20261210-201416-lv01d-d06-16x256k | a1 | 16x256K | dflash8 | 20480 | pass | 16/16 @ 262136 | 16/16 | 10240 | 0 | 30369 | 22.5 | 76.04 | 7600.3 | 77.19 | 1343286 | 831.42 | 1746.23 |
+| 20261210-210218-lv01d-d07-24x256k | a1 | 24x256K | dflash8 | 20480 | pass | 24/24 @ 262136 | 24/24 | 10240 | 0 | 30477 | 33.75 | 63.54 | 8124.0 | 77.31 | 2009307 | 825.87 | 1870.77 |
+| 20261210-210218-lv01d-d08-32x256k | a1 | 32x256K | dflash8 | 20480 | boot_gate_failed | - @ 262136 | -/32 | 9729 | 0 | 30853 | 45.0 | 53.71 | - | - | - | - | - |
+| 20261210-201415-lv01d-d09-4x512k | a1 | 4x512K | dflash8 | 20480 | pass | 4/4 @ 524280 | 4/4 | 10240 | 0 | 27377 | 11.25 | 90.59 | 4847.5 | 70.98 | 436312 | 1041.16 | 836.74 |
+| 20261210-201415-lv01d-d10-8x512k | a1 | 8x512K | dflash8 | 20480 | pass | 8/8 @ 524280 | 8/8 | 10240 | 0 | 29025 | 22.5 | 77.91 | 5854.5 | 72.16 | 740117 | 928.15 | 1205.64 |
+| 20261210-201415-lv01d-d11-2x1m | a1 | 2x1M | dflash8 | 20480 | pass | 2/2 @ 1047992 | 2/2 | 10240 | 0 | 27463 | 11.24 | 90.66 | 3575.0 | 66.61 | 138153 | 1169.12 | 491.89 |
+| 20261210-201415-lv01d-d12-4x1m | a1 | 4x1M | dflash8 | 20480 | pass | 4/4 @ 1047992 | 4/4 | 10240 | 0 | 28649 | 22.49 | 78.45 | 3675.8 | 70.47 | 425455 | 1111.53 | 649.65 |
+| 20261210-201415-lv01d-d13-8x1m | a1 | 8x1M | dflash8 | 20480 | pass | 8/8 @ 1047992 | 8/8 | 10240 | 0 | 30953 | 44.98 | 54.12 | 4629.0 | 70.18 | 878140 | 1113.33 | 797.6 |
+| 20261210-210218-lv01d-d15-36x256k | a1 | 36x256K | dflash8 | 20480 | infeasible_by_accounting | - @ 262136 | -/36 | - | 0 | - | 50.62 | - | - | - | - | - | - |
+| 20261210-210218-lv01d-d16-16x512k | a1 | 16x512K | dflash8 | 20480 | pass | 16/16 @ 524280 | 16/16 | 10240 | 0 | 28979 | 45.0 | 52.7 | 7221.3 | 70.76 | 1767528 | 1043.21 | 1282.08 |
+| 20261210-210218-lv01d-d17-20x512k | a1 | 20x512K | dflash8 | 20480 | pass | 20/20 @ 524280 | 20/20 | 10240 | 0 | 30767 | 56.25 | 25.34 | 7432.2 | 70.93 | 2183577 | 1037.85 | 1313.74 |
+| 20261210-210218-lv01d-d18-12x1m | a1 | 12x1M | dflash8 | 20480 | pass | 12/12 @ 1047992 | 12/12 | 10240 | 0 | 29517 | 67.46 | 29.57 | 5092.0 | 69.86 | 1348790 | 1115.1 | 875.0 |
+| 20261210-215924-lv01d-d19-28x256k | a1 | 28x256K | dflash8 | 20480 | pass | 28/28 @ 262136 | 28/28 | 10240 | 0 | 31765 | 39.38 | 57.66 | 8391.5 | 77.27 | 2356421 | 829.26 | 1888.58 |
+| 20261210-172207-lv01d-n01-1x512k | a1 | 1x512K | native | 40960 | pass | 1/1 @ 524280 | 1/1 | 10240 | 0 | 25507 | 2.81 | 97.88 | 230.4 | 99.72 | 376 | 1.43 | 273.33 |
+| 20261210-172207-lv01d-n02-1x1m | a1 | 1x1M | native | 40960 | pass | 1/1 @ 1047992 | 1/1 | 10240 | 0 | 26477 | 5.62 | 91.63 | 183.3 | 99.76 | 322 | 1.22 | 238.39 |
+| 20261210-172207-lv01d-n03-2x512k | a1 | 2x512K | native | 40960 | unsuccessful | 0/2 @ 524280 | 1/2 | 10240 | 0 | 25975 | 5.62 | 96.65 | - | 60.33 | 75 | 94.33 | - |
+| 20261210-172207-lv01d-n03-2x512k | a2 | 2x512K | native | 40960 | pass | 2/2 @ 524280 | 2/2 | 10240 | 0 | 25975 | 5.62 | 96.82 | 202.3 | 99.75 | 676 | 1.28 | 397.2 |
+| 20261210-172207-lv01d-n04-8x256k | a1 | 8x256K | native | 20480 | unsuccessful | 0/8 @ 262136 | 8/8 | 10240 | 0 | 26968 | 11.25 | 90.36 | None | 86.41 | 754 | 49.36 | 1024.48 |
+| 20261210-172207-lv01d-n04-8x256k | a2 | 8x256K | native | 20480 | unsuccessful | 0/8 @ 262136 | 8/8 | 10240 | 0 | 27466 | 11.25 | 90.21 | None | 84.49 | 480 | 45.74 | 1050.4 |
+| 20261210-172207-lv01d-n04-8x256k | a3 | 8x256K | native | 20480 | unsuccessful | 0/8 @ 262136 | 8/8 | 10240 | 0 | 26968 | 11.25 | 90.28 | None | 86.01 | 638 | 47.78 | 1014.18 |
+| 20261210-182521-lv01d-n04-8x256k | a1 | 8x256K | native | 20480 | pass | 8/8 @ 262136 | 8/8 | 10240 | 0 | 26909 | 11.25 | 90.81 | 2952.3 | 79.37 | 446820 | 105.8 | 968.58 |
+| 20261210-172207-lv01d-n05-12x256k | a1 | 12x256K | native | 20480 | unsuccessful | 0/12 @ 262136 | 12/12 | 10240 | 0 | 28204 | 16.88 | 83.86 | None | 86.57 | 1063 | 46.63 | 1256.19 |
+| 20261210-172207-lv01d-n05-12x256k | a2 | 12x256K | native | 20480 | unsuccessful | 0/12 @ 262136 | 12/12 | 10240 | 0 | 28204 | 16.88 | 83.93 | None | 85.61 | 988 | 47.6 | 1267.78 |
+| 20261210-172207-lv01d-n05-12x256k | a3 | 12x256K | native | 20480 | unsuccessful | 0/12 @ 262136 | 12/12 | 10240 | 0 | 28204 | 16.88 | 83.71 | None | 86.69 | 1322 | 49.46 | 1287.51 |
+| 20261210-182521-lv01d-n05-12x256k | a1 | 12x256K | native | 20480 | pass | 12/12 @ 262136 | 12/12 | 10240 | 0 | 27981 | 16.88 | 84.27 | 3455.0 | 79.59 | 663346 | 104.7 | 1171.71 |
+| 20261210-172207-lv01d-n06-16x256k | a1 | 16x256K | native | 20480 | unsuccessful | 1/16 @ 262136 | 16/16 | 10240 | 0 | 29112 | 22.5 | 77.21 | None | 99.15 | 2409 | 4.3 | 1468.31 |
+| 20261210-172207-lv01d-n06-16x256k | a2 | 16x256K | native | 20480 | unsuccessful | 3/16 @ 262136 | 16/16 | 10240 | 0 | 29112 | 22.5 | 77.21 | None | 99.58 | 3480 | 2.16 | 1433.87 |
+| 20261210-172207-lv01d-n06-16x256k | a3 | 16x256K | native | 20480 | unsuccessful | 7/16 @ 262136 | 16/16 | 10240 | 0 | 29112 | 22.5 | 77.39 | None | 99.69 | 5825 | 1.57 | 1409.27 |
+| 20261210-182521-lv01d-n06-16x256k | a1 | 16x256K | native | 20480 | unsuccessful | 16/16 @ 262136 | 16/16 | 10240 | 0 | 29053 | 22.5 | 77.47 | 4012.9 | 79.3 | 896724 | 106.15 | 1337.14 |
+| 20261210-182521-lv01d-n06-16x256k | a2 | 16x256K | native | 20480 | unsuccessful | 16/16 @ 262136 | 16/16 | 10240 | 0 | 29029 | 22.5 | 77.73 | 4082.5 | 79.22 | 900513 | 106.59 | 1365.67 |
+| 20261210-182521-lv01d-n06-16x256k | a3 | 16x256K | native | 20480 | unsuccessful | 16/16 @ 262136 | 16/16 | 10240 | 0 | 29053 | 22.5 | 77.6 | 4049.6 | 79.25 | 899081 | 106.43 | 1374.07 |
+| 20261210-201529-lv01d-n06-16x256k | a1 | 16x256K | native | 20480 | pass | 16/16 @ 262136 | 16/16 | 10240 | 0 | 29053 | 22.5 | 77.64 | 4030.4 | 79.3 | 896792 | 106.15 | 1342.26 |
+| 20261210-172207-lv01d-n07-24x256k | a1 | 24x256K | native | 20480 | unsuccessful | 8/24 @ 262136 | 24/24 | 10240 | 0 | 28144 | 33.75 | 64.81 | None | 99.62 | 8197 | 1.92 | 1464.0 |
+| 20261210-172207-lv01d-n07-24x256k | a2 | 24x256K | native | 20480 | unsuccessful | 10/24 @ 262136 | 24/24 | 10240 | 0 | 28478 | 33.75 | 65.68 | None | 99.67 | 9101 | 1.71 | 1540.48 |
+| 20261210-172207-lv01d-n07-24x256k | a3 | 24x256K | native | 20480 | unsuccessful | 6/24 @ 262136 | 24/24 | 10240 | 0 | 28144 | 33.75 | 65.68 | None | 99.64 | 5879 | 1.84 | 1528.06 |
+| 20261210-182521-lv01d-n07-24x256k | a1 | 24x256K | native | 20480 | pass | 24/24 @ 262136 | 24/24 | 10240 | 0 | 27949 | 33.75 | 66.1 | 4327.3 | 79.28 | 1346323 | 106.24 | 1465.98 |
+| 20261210-172207-lv01d-n08-32x256k | a1 | 32x256K | native | 20480 | unsuccessful | 8/32 @ 262136 | 32/32 | 10240 | 0 | 30284 | 45.0 | 54.21 | None | 99.61 | 8468 | 1.98 | 1608.84 |
+| 20261210-172207-lv01d-n08-32x256k | a2 | 32x256K | native | 20480 | unsuccessful | 10/32 @ 262136 | 32/32 | 10240 | 0 | 30216 | 45.0 | 54.16 | None | 99.64 | 9694 | 1.82 | 1660.28 |
+| 20261210-172207-lv01d-n08-32x256k | a3 | 32x256K | native | 20480 | unsuccessful | 32/32 @ 262136 | 32/32 | 10240 | 0 | 30284 | 45.0 | 54.28 | 4674.3 | 79.33 | 1791147 | 106.0 | 1573.17 |
+| 20261210-182521-lv01d-n08-32x256k | a1 | 32x256K | native | 20480 | pass | 32/32 @ 262136 | 32/32 | 10240 | 0 | 30229 | 45.0 | 54.54 | 4601.0 | 79.44 | 1781697 | 105.44 | 1575.5 |
+| 20261210-172207-lv01d-n09-4x512k | a1 | 4x512K | native | 20480 | pass | 4/4 @ 524280 | 4/4 | 10240 | 0 | 26864 | 11.25 | 90.97 | 2154.6 | 73.98 | 281867 | 133.49 | 548.65 |
+| 20261210-172207-lv01d-n10-8x512k | a1 | 8x512K | native | 20480 | pass | 8/8 @ 524280 | 8/8 | 10240 | 0 | 28174 | 22.5 | 78.24 | 2952.5 | 74.15 | 560081 | 132.62 | 776.36 |
+| 20261210-172207-lv01d-n11-2x1m | a1 | 2x1M | native | 20480 | pass | 2/2 @ 1047992 | 2/2 | 10240 | 0 | 26884 | 11.24 | 90.51 | 1301.0 | 71.7 | 76623 | 145.09 | 303.56 |
+| 20261210-172208-lv01d-n12-4x1m | a1 | 4x1M | native | 20480 | pass | 4/4 @ 1047992 | 4/4 | 10240 | 0 | 27984 | 22.49 | 79.57 | 1833.3 | 72.51 | 297715 | 140.99 | 433.79 |
+| 20261210-172208-lv01d-n13-8x1m | a1 | 8x1M | native | 20480 | pass | 8/8 @ 1047992 | 8/8 | 10240 | 0 | 30153 | 44.98 | 55.66 | 2408.4 | 72.14 | 603582 | 142.92 | 580.42 |
+| 20261210-172207-lv01d-n14-48x256k | a1 | 48x256K | native | 20480 | infeasible_by_accounting | - @ 262136 | -/48 | - | 0 | - | 67.5 | - | - | - | - | - | - |
+| 20261210-210218-lv01d-n15-36x256k | a1 | 36x256K | native | 20480 | pass | 36/36 @ 262136 | 36/36 | 10240 | 0 | 31161 | 50.62 | 48.55 | 5024.1 | 79.41 | 2006913 | 105.57 | 1698.62 |
+| 20261210-210218-lv01d-n16-16x512k | a1 | 16x512K | native | 20480 | pass | 16/16 @ 524280 | 16/16 | 10240 | 0 | 30941 | 45.0 | 54.36 | 3834.2 | 73.98 | 1127552 | 133.47 | 1027.36 |
+| 20261210-210218-lv01d-n17-20x512k | a1 | 20x512K | native | 20480 | pass | 20/20 @ 524280 | 20/20 | 10240 | 0 | 28967 | 56.25 | 42.71 | 3908.8 | 74.02 | 1407195 | 133.25 | 1042.53 |
+| 20261210-210218-lv01d-n18-12x1m | a1 | 12x1M | native | 20480 | pass | 12/12 @ 1047992 | 12/12 | 10240 | 0 | 28343 | 67.46 | 31.56 | 2723.1 | 72.0 | 909757 | 143.59 | 663.56 |
+| 20261210-172207-lv01d-r01-res-1x512k | a1 | 1x512K | native | resident | pass | 1/1 @ 524280 | 1/1 | 10240 | 0 | 27798 | 0 | 97.74 | 192.5 | - | - | - | 281.65 |
+| 20261210-172207-lv01d-r02-res-2x512k | a1 | 2x512K | native | resident | pass | 2/2 @ 524280 | 2/2 | 10240 | 0 | 30844 | 0 | 96.66 | 197.7 | - | - | - | 384.96 |
+| 20261210-172207-lv01d-r03-res-6x256k | a1 | 6x256K | native | resident | unsuccessful | 6/6 @ 262136 | 6/6 | 9157 | 0 | 31929 | 0 | 92.95 | 250.3 | - | - | - | 827.59 |
+| 20261210-172207-lv01d-r03-res-6x256k | a2 | 6x256K | native | resident | unsuccessful | 6/6 @ 262136 | 6/6 | 9148 | 0 | 31929 | 0 | 92.89 | 241.3 | - | - | - | 811.54 |
+| 20261210-172207-lv01d-r03-res-6x256k | a3 | 6x256K | native | resident | unsuccessful | 6/6 @ 262136 | 6/6 | 9148 | 0 | 31929 | 0 | 93.08 | 263.2 | - | - | - | 811.71 |
+| 20261210-172208-lv01d-r04-res-1x1m | a1 | 1x1M | native | resident | pass | 1/1 @ 1047992 | 1/1 | 10240 | 0 | 27793 | 0 | 91.78 | 184.0 | - | - | - | 242.29 |
+| 20261210-172207-lv01d-r05-res-8x256k | a1 | 8x256K | native | resident | unsuccessful | 8/8 @ 262136 | 8/8 | 7639 | 0 | 31930 | 0 | 88.82 | 407.8 | - | - | - | 716.34 |
+| 20261210-172207-lv01d-r05-res-8x256k | a2 | 8x256K | native | resident | unsuccessful | 8/8 @ 262136 | 8/8 | 7637 | 0 | 31930 | 0 | 90.42 | 423.2 | - | - | - | 696.94 |
+| 20261210-201416-lv01d-rd3-res-6x256k | a1 | 6x256K | dflash8 | resident | unsuccessful | 6/6 @ 262136 | 6/6 | 8783 | 0 | 32069 | 0 | 93.01 | 387.4 | - | - | - | 1156.43 |
+| 20261210-201416-lv01d-rd3-res-6x256k | a2 | 6x256K | dflash8 | resident | unsuccessful | 6/6 @ 262136 | 6/6 | 8783 | 0 | 32069 | 0 | 92.93 | 352.8 | - | - | - | 1157.72 |
+| 20261210-201416-lv01d-rd3-res-6x256k | a3 | 6x256K | dflash8 | resident | unsuccessful | 6/6 @ 262136 | 6/6 | 8783 | 0 | 32069 | 0 | 93.02 | 380.2 | - | - | - | 1154.05 |
+
+First sweep (harness defects, not results): `20261210-124430-lv01d-{n01-1x512k,n02-1x1m,n03-2x512k,n04-8x256k,r01-res-1x512k,r02-res-2x512k,r03-res-6x256k}` and `20261210-124629-lv01d-{n05-12x256k,n06-16x256k,n07-24x256k,n08-32x256k,n09-4x512k,n10-8x512k,n11-2x1m,n12-4x1m,n13-8x1m,r04-res-1x1m,r05-res-8x256k}`: all unsuccessful except n04 (a2 pass), r03 (pass) and r04 (a2 pass); defects logit_bias refusal (single session) and chat replies ending early.
