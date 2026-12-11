@@ -141,3 +141,15 @@ Other-workflow jobs in the same queue (lv00eq, lv01-*, lv04-*, lv05-*) are not u
 - Mixing the dp4a path into the NVFP4 2048 x 512 call: changes greedy outputs.
 
 Open: the inter-window gap (0.90 of slot time at concurrency 6 in the corpus), the R = 1-2 launch/dependency latency of the two-kernel expert call (15-17 us vs a 10 us floor, native windows), and L2 behaviour in place rather than on the bench.
+
+## Iteration-2 jobs (read by the orchestrator after the network outage, 2026-12-10)
+
+Engine `/nix/store/xdvpjn8cijcmdrlsdr3w3xfzr54mzny7-basalt-qwen4-lv02-0.7.2`, sha256 `7f9e617fe298bebc2074845c61af9ea955c26479161c21b1c67d10f7854d382c` (patches 0001-0011, base AS-06 arm F); control arm F `dcf154e8…c619`, both with the F balanced environment.
+
+| job | state / verdict | result |
+|---|---|---|
+| `20261210-130045-lv02-parity2` | succeeded / pass | `lv02_stats_parity: 1000 windows (548 with a group of 9+), 0 mismatches`; counting kernel 2.15-2.19 us a call |
+| `20261210-124010-lv02i2-eq` | succeeded / pass | screen winner A1 (`BASALT_QWEN4_LV02_ADAPT=1`): greedy hashes equal the control in all 5 kinds, two repeats each |
+| `20261210-124010-lv02i2-corpus` | succeeded / pass | 185-task corpus, three alternating pairs, control vs A1, all 185/185 requests completed: 1,969 / 1,916 / 1,963 vs 1,961 / 1,959 / 1,960 completed requests per GPU-hour (wall-time rate of completed requests, not the graded validated-task metric of AFTERSHOCK; the two are not comparable) |
+
+A1 is within the control's spread (control r2 is the outlier at 347.5 s wall). Nothing is promoted; LV-02 closes negative on A (scheduler), B (adaptive depth) and C (expert kernels). The opt-in code stays in `basalt-lv02` for reference.
