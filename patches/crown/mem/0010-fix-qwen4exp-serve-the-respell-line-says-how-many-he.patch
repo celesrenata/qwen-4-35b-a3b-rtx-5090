@@ -1,0 +1,29 @@
+From dcfc74e06fe2f5e507be7e55d29651c9136f2bd0 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 15:51:14 -0800
+Subject: [PATCH 10/10] fix: qwen4exp serve: the respell line says how many
+ held ids lie past the first difference (the CR-08 workload reads it)
+
+---
+ src/program/serve/request_restore.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/program/serve/request_restore.cpp b/src/program/serve/request_restore.cpp
+index 140c82637..80f89e0b7 100644
+--- a/src/program/serve/request_restore.cpp
++++ b/src/program/serve/request_restore.cpp
+@@ -59,9 +59,9 @@ void Request::respell_prompt() {
+     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
+     runtime_.cur = ids;
+     basalt::log::info("basalt serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "
+-                      "(%+lld tokens; %lld held ids, %lld respelled prompt tokens)", (std::string(from_check ? "a checkpoint of " : "") +
++                      "(%+lld tokens; %lld held ids, %lld of them past the first difference)", (std::string(from_check ? "a checkpoint of " : "") +
+                       (from_slot < 0 ? "the live conversation" : "slot " + std::to_string(from_slot))).c_str(),
+-                      (long long) from, (long long) (grown - n), (long long) meet.held, (long long) (meet.resume - from));
++                      (long long) from, (long long) (grown - n), (long long) meet.held, (long long) (meet.held - from));
+     n = grown;
+ }
+ 
+-- 
+2.56.1
+
