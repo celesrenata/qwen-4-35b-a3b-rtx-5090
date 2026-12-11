@@ -48,3 +48,83 @@ Design (fixed in the plan, implemented as written):
 - Screening tools: `cr03_mkjobs.py` (jobs from one arm table, `cr03_arms.py`), `cr03_ctxanalyze.py` (N arms vs fp32 and vs e4m3; `harness_ok` fails when an
   arm's own banner token is missing), `cr03_selmatch.py` (N-arm selection / score divergence, per-layer ranking), `cr03_memory.py` (B/cell table checked
   against `tools/leviathan/data_gpu_model.json`: 1290 / 330), `cr03_build.sh`, `cr03_ship.sh`.
+## Screening results (FEAT-002)
+Engines (built from `.worktrees/crown-idx` commit `79aef18`, patch dir `patches/crown/indexer` = 6 patches, basalt `crown-idx` tip `708e3c18a`):
+- `basalt-crown-idx` `/nix/store/s01d2vwnk7cj9sbi8fv9l87fyrvb1593-basalt-qwen4-crown-idx-0.7.2`, `bin/basalt` sha256 `5614a9803214aa3c2c7cfc292ea5cd09cea27ac147c6a17f1c665ef889b88555`
+- `basalt-crown-idx-tests` `/nix/store/npf20h145q21wmviv2l7hjj1vd5kqz46-basalt-qwen4-crown-idx-tests-0.7.2`
+- `basalt-crown-idx-dbg` (adds `patches/crown/indexer-dbg`, the selection and score traces) `/nix/store/yfh67inl2b9nv0pdkfigqczsg3a6ccf1-basalt-qwen4-crown-idx-dbg-0.7.2`, sha256 `cc5b7ef23a2b45afe95baf62d50884bce38454ebb66366a9bf5649f7f0e9abe7`
+- base for the equivalence job (same flake, empty indexer dir) `/nix/store/2811dn1j1zha3qzircnld5dl3yj7vmwb-basalt-q- base for the equivalence job (same flake, empty indexer dir) `/nix/store/2811dn12bb3b6450b27d`.
+  `836ce585` has tree `c1c2ea59`, the tree `CROWN_BASE.md` names for `basalt-crown-base`, so crown-idx already sits on the CROWN base and needed no rebase.
+
+The first test run (`20261211-054217-cr03-tests`, engine `d42467f4`) was unsuccessful: `bf16` spare-row recode differed from the host reference on the
+denormal key. `native_qsa_indexer.cu` builds with `--use_fast_math`, which flushes a denormal input of `fmaxf`/`cvt`. Fix `708e3c18a`: a FP32 denormal key is a
+signed zero in the 16-bit formats (device and host reference). Rebuilt, re-run as `20261211-080704-cr03b-tests`: succeeded, verdict `pass` (all six programs).
+`20261211-080704-cr03b-eq` (10 greedy hashes an arm, spec0 and dflash8): succeeded, `pass`: crown-idx without a flag = base, `--indexer-fp8` = base `--indexer-fp8`,
+`--indexer-repr e4m3` = `--indexer-fp8`. The default (fp32) engine is unchanged.
+
+### Stage 0: selection and score divergence (job `20261211-080704-cr03b-s0`, succeeded, `pass`; data `tools/crown/data/cr03_stage0.json`)
+Four named L6 tasks, one traced server per (arm, task), 64 verify windows. Overlap = |S_fp32 ∩ S_arm| / |S_fp32| over blocks, per layer-row.
+"Whole run" pools every paired window and layer (the plan's criterion (a) metric). "First layer" is QSA layer 3 of the first window: its query and keys come
+from layers no indexer has touched, so it isolates the stored key format. Score error is in units of the row's own score spread.
+| arm | B/cell | whole-run mean overlap | lowest task mean | first-layer overlap | first-layer score error (rms) | whole-run score error (rms) |
+|---|---:|---:|---:|---:|---:|---:|
+| e4m3 | 330 | 0.866 | 0.833 | 0.9796 | 3.4e-2 | 0.29 |
+| e4m3r | 340 | 0.865 | 0.831 | 0.9823 | 3.1e-2 | 0.31 |
+| i8r | 340 | 0.839 | 0.812 | 0.9955 | 8.9e-3 | 0.33 |
+| e4m3g2 | 350 | 0.833 | 0.805 | 0.9847 | 3.0e-2 | 0.34 |
+| e4m3g4 | 370 | 0.865 | 0.831 | 0.9846 | 2.9e-2 | 0.30 |
+| i8g4 | 370 | 0.870 | 0.836 | 0.9955 | 7.1e-3 | 0.31 |
+| e4m3g8 | 410 | 0.862 | 0.837 | 0.9859 | 2.6e-2 | 0.34 |
+| f16 | 650 | 0.837 | 0.810 | 0.9998 | 2.7e-4 | 0.34 |
+| bf16 | 650 | 0.871 | 0.839 | 0.9974 | 2.1e-3 | 0.31 |
+Reading: the key formats differ as expected at the first layer (f16 0.9998, bf16 0.997, INT8 0.9955, every E4M3 variant 0.980 to 0.986). By layer 7 every arm,
+f16 included, diverges about as much as plain E4M3 (layer 7 score error 2.8e-2 to 5.5e-2 for every arm), and every arm's generated tokens decorrelate from
+FP32's within 2 to 17 windows. A selection flip at layer 3 during the prompt read changes the hidden state, and later layers carry it. So the whole-run overlap
+measures that cascade, not the format. It is 0.83 to 0.87 for every arm, and no arm, f16 included, comes near 0.995.
+Per-layer divergence under e4m3 (1 - overlap): layer 35 0.242, 31 0.213, 39 0.197, 27 0.177, then 23, 19, 15, 11, 7, 3. Selective-FP32 layer list: `35,31,39`.
+Analyzer fix found here (`cr03_selmatch.py`, commit `be3ff90`): the select kernels pin forced blocks at 1e9. They had set the score spread (std about 5e6 on a 128K row),
+so score errors read 1e-7 and the 0.95 decorrelation check always passed. The spread and the check now exclude them. Overlaps barely moved (0.79 to 0.87, still far below 0.995).
+
+### Stage 1: reasoning-enabled retrieval (job `20261211-080704-cr03b-s1a`, wave A, succeeded, `pass`, `harness_ok` true; data `tools/crown/data/cr03_stage1a.json`)
+`lv05_ctxprobe.py`, reasoning low, 6000 max tokens, seed start 2000, contexts 32768:80, 131072:60, 262144:30 (the LV-05 `ctx_think3` prompts): 170 prompts, 510 slots.
+LV-05's 720 slots added the `ctx_think2` prompts, so the plan's "of 720" is 510 here.
+| arm | B/cell | ok of 510 | Wilson 95% | FP32-only | arm-only | margin | McNemar p | prompt-level FP32-only / arm-only, p |
+|---|---:|---:|---|---:|---:|---:|---:|---|
+| fp32 | 1290 | 498 | 0.959-0.987 | | | | | |
+| e4m3 | 330 | 489 | 0.938-0.973 | 12 | 3 | 9 | 0.035 | 11 / 3, 0.057 |
+| e4m3r | 340 | 493 | 0.947-0.979 | 12 | 7 | 5 | 0.36 | 9 / 5, 0.42 |
+| e4m3g4 | 370 | 491 | 0.943-0.976 | 12 | 5 | 7 | 0.14 | 10 / 4, 0.18 |
+| f16 | 650 | 491 | 0.943-0.976 | 15 | 8 | 7 | 0.21 | 12 / 5, 0.14 |
+Controls: fp32 and e4m3 reproduce LV-05 `ctx_think3` (`20261210-064733-lv05-ctx-think3`) slot for slot. All 510 answers are identical in both arms (fp32 234/177/87,
+e4m3 231/173/85 by context), so the engine did not change the measurement. Against each other the coded arms are even (vs e4m3: e4m3r 11/15, e4m3g4 11/13, f16 12/14).
+Each of them loses to FP32 by 5 to 9 slots, f16 too. At this size the screen does not separate an essentially exact copy (f16) from scaled E4M3.
+
+## Decision (pre-declared rule, plan.md)
+Winner = smallest B/cell meeting (a) Stage 0 mean overlap >= 0.995, (b) FP32-only minus arm-only <= 4 and McNemar p >= 0.05, (c) lifecycle tests pass,
+(d) B/cell <= 650.
+- (a) fails for every arm (whole-run overlap 0.83 to 0.87). (b) fails for every wave-A arm (margins 5, 7, 7, 9). (c) passes for every format (`cr03b-tests`).
+- **No representation meets the rule. The default stays FP32 (no flag). CR-02 gets no indexer flag.** `--indexer-fp8` is still not recommended (p 0.035 against FP32).
+- The scaled formats stay in the engine as opt-in flags: they cost nothing when unset (`cr03b-eq` pass).
+- Wave B (fp32 rerun, i8r, i8g4, bf16; job `20261211-124341-cr03b-s1b`) runs as a measurement. It cannot change the decision, because (a) already excludes those arms.
+  `e4m3g2`, `e4m3g8` and the selective arm are not run: they fail (a), and their first-layer overlap (0.985, 0.986, 0.98 at layer 3) is below every wave-B arm's.
+- Item 11 (winner qualification) does not apply: there is no winner.
+- What the evidence says: any representation that is not bit-exact sends the sparse selection down a different path within a few tokens. A cheaper
+  representation can only match FP32 if it reproduces FP32's selection exactly. That is the shortlist refinement below.
+
+### Shortlist refinement (design; no 4-bit indexer, no budget raise)
+Score form (`heads_score`): s_b = sum over heads h of ReLU(q_h . k_b), FP32, the forced block +1e9. ReLU is 1-Lipschitz, so a coded key k^_b gives
+|s_b - s^_b| <= (sum_h ||q_h||_2) * ||k_b - k^_b||_2 + gamma_b, where gamma_b bounds the FP32 rounding of the two dot products (128 terms:
+gamma_b <= 2 * 128 * u * sum_h |q_h| . |k_b|, u = 2^-24, the same bound applied in the same order).
+1. Write path: each coded row also stores e_b = ||k_b - k^_b||_2 rounded up (one FP32 in the row tail: e4m3g4 144 -> 148 B a row, 380 B/cell). The writer has y and
+   its code, so e_b is exact up to one upward rounding. The FP32 pooled row also goes to the host history BASIN already keeps (512 B a row, 1280 B/cell of host memory).
+2. Coarse pass: the existing coded scorer gives s^_b, plus eps_b = Q * e_b + gamma_b with Q = sum_h ||q_h||_2 (one per query row).
+3. Threshold: t = the K-th largest lower bound s^_b - eps_b (K = the unchanged selection budget in blocks, the cell weights as in the top-k). Every block with
+   s_b >= s_(K) has s^_b + eps_b >= t, so C = {b : s^_b + eps_b >= t} contains the true top-K and every block tied at its cutoff.
+4. Exact pass: rescore C from the FP32 rows with the FP32 kernel's own arithmetic (`heads_score` order), so the scores are bitwise the FP32 path's. Then run the
+   unchanged top-k over C. The tie rule depends only on (score, block index), so the selection equals FP32's exactly.
+5. Fallback: if |C| exceeds the gather capacity (fixed per window, e.g. 2K), rescore every visible block from the FP32 rows. That is slow but correct and is counted.
+   The raw tail, the dead key and the forced block stay as they are.
+Expected cost: at e4m3g4's first-layer score error (0.03 of the row spread) the band around the cutoff is a few percent of K, so |C| is about K plus a few percent:
+10 layers x |C| x 512 B of mapped host reads a token per session (about 1.5 MB at K about 300), through BASIN's GPU-initiated mapped gather.
+Validation that can fail: selections bit-identical to the FP32 kernel at every entry point (qsa_scores_parity extension, adversarial ties), Stage 0
+whole-run overlap exactly 1.0, Stage 1 answers identical to the fp32 arm slot for slot, and the fallback count reported.
