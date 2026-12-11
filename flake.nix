@@ -465,7 +465,7 @@ engineUp07R0dCpuTests = mk {
       # CROWN CR-07/CR-08 (elastic heterogeneous memory, prefix reuse): arm F + lv01 BASIN + lv05up (#2148/#2149) + crown/mem
       # (git -C /tmp/wt-crown-mem format-patch lv01-basin..crown-mem). Only *.patch files count, so the dir may hold just .keep.
       crownMemPatches = ocDirs (asF ++ [ ./patches/overclock/lv01 ./patches/overclock/lv05up ])
-        ++ builtins.filter (f: lib.hasSuffix ".patch" f) (ocDirs [ ./patches/crown/mem ]);
+        ++ builtins.filter (f: lib.hasSuffix ".patch" (toString f)) (ocDirs [ ./patches/crown/mem ]);
       engineCrownMem = ocEngine "basalt-qwen4-crown-mem" ocU072Src crownMemPatches;
       engineCrownMemTests = (mkCandidate {
         src = ocU072Src; patches = crownMemPatches; withTests = true; pname = "basalt-qwen4-crown-mem-tests"; version = "0.7.2";
