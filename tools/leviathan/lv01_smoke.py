@@ -43,10 +43,17 @@ class Server:
         (d / "cmd.txt").write_text(" ".join(shlex.quote(x) for x in cmd) + "\n")
         self.p = subprocess.Popen(cmd, stdout=self.f, stderr=subprocess.STDOUT, env=env, start_new_session=True)
         t0 = time.monotonic()
-        if expect_exit:   # a start that must fail: wait for the exit, do not serve
-            try: self.rc = self.p.wait(timeout=900)
-            except subprocess.TimeoutExpired: self.rc = None; self.stop()
-            self.f.close(); return
+        if expect_exit:   # a start that must fail: wait for the exit; a server that comes up instead is stopped at once (rc None = it served)
+            self.rc = None
+            while time.monotonic() - t0 < 900:
+                if self.p.poll() is not None: self.rc = self.p.returncode; break
+                try:
+                    if json.load(urllib.request.urlopen(U + "/v1/models", timeout=3))["data"][0].get("status", {}).get("value") == "loaded": break
+                except Exception: pass
+                time.sleep(0.5)
+            if self.rc is None: self.stop()
+            if not self.f.closed: self.f.close()
+            return
         while time.monotonic() - t0 < 1500:
             if self.p.poll() is not None: raise SystemExit(f"{tag}: server exited rc={self.p.returncode}")
             try:
@@ -103,9 +110,10 @@ hf = Server("hostalloc_fail", a.resident_cells, False, env_extra={"BASALT_QWEN4_
 hlog = engine_log("hostalloc_fail")
 res["hostalloc_fail"] = {"rc": hf.rc, "pin_line": (re.search(r"KV streaming: cannot pin [^\n]*", hlog) or [None])[0],
                          "crash": bool(re.search(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access", hlog))}
-# LV-01 review fix: a window wider than the hot pool can hold (--spec 16 drafts: 17 rows x 514 blocks > 5,120 slots at --kv-resident 20480)
+# LV-01 review fix: a slot window wider than the hot pool can hold (--spec 16 with the suffix drafter off keeps 16-row windows per slot: 16 x 514 blocks
+# > 5,120 slots at --kv-resident 20480; with the suffix drafter on, the engine caps --spec at 8 rows per slot, which fits, so it must start)
 # must be refused at start by the engine, naming N, the window width and the smallest N that fits, and must never serve
-rf = Server("refuse_wide_window", a.resident_cells, False, spec=["--spec", "16", "--drafter", "dflash2"], expect_exit=True)
+rf = Server("refuse_wide_window", a.resident_cells, False, spec=["--spec", "16", "--drafter", "dflash2", "--suffix-draft", "0"], expect_exit=True)
 rlog = engine_log("refuse_wide_window")
 rm = re.search(r"basin: --kv-resident (\d+) \((\d+) slots of (\d+) cells per layer\) cannot hold a (\d+)-row window, which can select (\d+) blocks at once; raise --kv-resident to at least (\d+) cells", rlog)
 res["refuse_wide_window"] = {"rc": rf.rc, "line": rm.group(0) if rm else None, "crash": bool(re.search(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access", rlog)),
