@@ -145,10 +145,23 @@ def evidence(log, ctx):
           "captured_rows": sorted({int(x) for x in re.findall(r"captured the batch window for (\d+) rows", log)}), "cancelled_lines": log.count("end=cancelled"),
           "host_backs": len(re.findall(r"host K/V: slot \d+ backs \d+ cells", log)), "host_gives": len(re.findall(r"host K/V: slot \d+ gives back", log)),
           "host_short": len(re.findall(r"host K/V: slot \d+ cannot back", log)), "host_regrow": host_regrow(log),
+          "share_lines": len(SHARE.findall(log)), "share_chunks": sum(int(x[5]) for x in SHARE.findall(log)), "share_positions": [int(x[1]) for x in SHARE.findall(log)],
+          "respell_lines": len(RESPELL.findall(log)), "respell_max_past": max([int(x[2]) for x in RESPELL.findall(log)] or [0]),
+          "ledger_boot_mib": ledger_boot(log), "pool_last_mib": pool_last(log),
           "pool_line": (re.search(r"host K/V pool: [^\n]*", log) or [None])[0], "slot_ctx_line": (re.search(r"slots: per-slot contexts [^\n]*", log) or [None])[0],
           "resets_after": [resets_after(log, i) for i in range(1, 8)], "cancelled_request": cancelled_index(log), "bypass": bypass_evidence(log), "restore_lines": [l[:200] for l in log.splitlines() if re.search(r"park|restor", l, re.I) and "cache" in l.lower()][:6]}
     if ev["hot_cells"] is not None: ev["hot_lt_total"] = ev["hot_cells"] < ev["total_cells"]
     return ev
+SHARE = re.compile(r"host K/V share: slot (\d+) reuses (\d+) positions of slot (\d+)'s checkpoint: (\d+) of (\d+) layers shared, (\d+) chunk mappings without a copy, ([\d.]+) MiB of boundary copied")
+RESPELL = re.compile(r"prompt kept the ids of ([^\n]*?) from token \d+ on: the same bytes in other pieces \([+-]\d+ tokens; (\d+) held ids, (\d+) of them past the first difference\)")
+def ledger_boot(log):
+    """the pool's committed host MiB at the engine's first ledger line (the start: one base chunk per range)"""
+    m = re.search(r"KV ledger: [^\n]*?host ([\d.]+) MiB committed", log)
+    return float(m.group(1)) if m else None
+def pool_last(log):
+    """the pool's committed MiB at the engine's last host K/V line that says it (backs / gives back)"""
+    v = re.findall(r"host K/V: slot \d+ (?:backs|gives back)[^\n]*?pool ([\d.]+) of [\d.]+ MiB committed", log)
+    return float(v[-1]) if v else None
 def host_regrow(log):
     """the engine's own host K/V lines in order: a 'backs' after a 'gives back' (grow, shrink, grow again)"""
     gave = False
@@ -303,6 +316,78 @@ def f_commit_fail():
     """CROWN c19: an injected host commit failure during a prompt, then the same prompt again and a different one"""
     n, c = fit(int(30000 * a.scale), "cf", 141); m, _ = fit(int(20000 * a.scale), "cf2", 142)
     return {"R1": chat(msg(prompt(n, "cf", 141)), 120), "R2": chat(msg(prompt(n, "cf", 141)), 120), "R3": chat(msg(prompt(m, "cf2", 142)), 120)}
+def tokenize(text):
+    return json.load(post("/tokenize", {"content": text, "add_special": False, "parse_special": False}))["tokens"]
+def pieces_token():
+    """a token id whose repetition the tokenizer cuts into other pieces than the model writes it (a reply resubmitted respells)"""
+    for ch in ("a", "e", "o", "x", "="):
+        ids = tokenize(ch)
+        if len(ids) == 1 and len(tokenize(ch * 40)) < 40: return ids[0], ch
+    return None, None
+def chat_bias(messages, max_tokens, bias):
+    body = {"messages": messages, "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "none", "stream": False, "logit_bias": bias}
+    t0 = time.time()
+    try: d = json.load(post("/v1/chat/completions", body))
+    except urllib.error.HTTPError as e: return {"error": True, "status": e.code, "body": e.read().decode(errors="replace")[:300], "wall_s": round(time.time() - t0, 2)}
+    c = d["choices"][0]; t = c["message"].get("content") or ""; u = d.get("usage", {})
+    return {"text": t, "sha": hashlib.sha256(t.encode()).hexdigest(), "prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"),
+            "finish_reason": c.get("finish_reason"), "cached": (u.get("prompt_tokens_details") or {}).get("cached_tokens", 0), "wall_s": round(time.time() - t0, 2)}
+def f_respell_long():
+    """CROWN c21: a reply the model wrote in forced single pieces, resubmitted (the tokenizer cuts it differently), then a history past 131,072
+    tokens, then a turn that continues it: the engine walks every held id past the first difference (no 131,072 cap)"""
+    recs = {}
+    tid, ch = pieces_token(); recs["_pieces"] = {"id": tid, "char": ch}
+    m0 = msg("Reply with the letter a repeated forty times and nothing else.")
+    recs["R0"] = chat_bias(m0, 40, {str(tid): 100}) if tid is not None else chat(m0, 40)
+    recs["_retok"] = len(tokenize(recs["R0"]["text"])) if recs["R0"].get("text") else 0   # the client resubmits this text: the tokenizer's own count
+    n, c = fit(int(140000 * a.scale), "rsp", 161)
+    m1 = m0 + [{"role": "assistant", "content": recs["R0"]["text"]}, {"role": "user", "content": prompt(n, "rsp", 161)}]
+    recs["R1"] = chat(m1, 96)
+    m2 = m1 + [{"role": "assistant", "content": recs["R1"]["text"]}, {"role": "user", "content": "Without looking anything up: what was my very first message? One line."}]
+    recs["R2"] = chat(m2, 64)
+    m3 = m2 + [{"role": "assistant", "content": recs["R2"]["text"]}, {"role": "user", "content": "Thanks. State the constant fn_rsp_3 XORs with."}]
+    recs["R3"] = chat(m3, 64)
+    return recs
+def flush_short(n=2):
+    """short requests on every slot at once: each slot's conversation leaves it, and the host chunks past its first go back to the pool"""
+    with cf.ThreadPoolExecutor(n) as ex: return list(ex.map(lambda i: chat(msg(f"Flush {i}: say hello."), 4), range(n)))
+def f_fork_cow(cancel_one=False):
+    """CROWN c22 / c24: a parent turn, then two forks of it at once (the history to the turn end plus a new user message each; one lands in
+    the other slot and copies the first's checkpoint: shared host chunks), then the parent goes on; both forks gone, short requests flush the slots"""
+    def run():
+        recs = {}
+        n, c = fit(int(20000 * a.scale), "frk", 171)
+        base = code(n, "frk", 171)
+        m1 = msg(base + question("frk", 3)); recs["T1"] = chat(m1, 96)
+        hist = m1 + [{"role": "assistant", "content": recs["T1"]["text"]}]
+        u1 = hist + [{"role": "user", "content": "New question: what does fn_frk_9 XOR with?"}]
+        u2 = hist + [{"role": "user", "content": "New question: how many functions take a default y?"}]
+        if cancel_one:
+            with cf.ThreadPoolExecutor(2) as ex:
+                f1 = ex.submit(cancel_after, u1, 3); f2 = ex.submit(chat, u2, 96)
+                recs["F1_cancel"] = f1.result(); recs["F2"] = f2.result()
+            recs["F1"] = chat(u1, 96)
+        else:
+            with cf.ThreadPoolExecutor(2) as ex:
+                f1 = ex.submit(chat, u1, 96); f2 = ex.submit(chat, u2, 96)
+                recs["F1"] = f1.result(); recs["F2"] = f2.result()
+        recs["P2"] = chat(hist + [{"role": "user", "content": "Parent turn: repeat the definition of fn_frk_5."}], 96)
+        recs["_flush"] = [r.get("text", "")[:20] for r in flush_short(2)]
+        return recs
+    return run
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+PNG2 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+def img_msg(text, png): return [{"role": "user", "content": [{"type": "text", "text": text}, {"type": "image_url", "image_url": {"url": "data:image/png;base64," + png}}]}]
+def f_incompatible_key():
+    """CROWN c23: the same text before the picture with another picture (another image key): what is before the picture may be reused, nothing past it,
+    and the same picture again is reused whole. A pack without vision refuses the picture: recorded, the case is not applicable"""
+    recs = {}; n, c = fit(int(12000 * a.scale), "ink", 181); base = code(n, "ink", 181)
+    recs["I1"] = chat(img_msg(base + question("ink", 2), PNG), 48)
+    if recs["I1"].get("error"): recs["_novision"] = {"status": recs["I1"].get("status"), "body": recs["I1"].get("body")}; return recs
+    recs["I2"] = chat(img_msg(base + question("ink", 2), PNG2), 48)
+    recs["I3"] = chat(img_msg(base + question("ink", 2), PNG), 48)
+    recs["_text_tokens"] = count(base)
+    return recs
 # ---------------------------------------------------------------- generic comparison
 def same(r, t):
     if r.get("error") or t.get("error"): return bool(r.get("error") and t.get("error") and r.get("status") == t.get("status"))
@@ -348,6 +433,13 @@ CASES.append(case_spec("c19_commit_fail", {"ctx": 65536, "running": 1, "resident
                        variants=[("tiered_fail80", {"BASALT_QWEN4_BASIN_FAIL_HOSTCOMMIT": "80"})]))
 CASES.append(case_spec("c20_rollback_boundary", {"ctx": 65536, "running": 1, "resident": 20480}, f_spec(int(7000 * a.scale)), None, modes=("dflash",),
                        variants=[("tiered_cap0", {"BASALT_QWEN4_BASIN_ACCEPT_CAP": "0"}), ("tiered_natural", {})]))
+# CROWN CR-08 prefix-reuse cases: with the pool (the shared chunks are its); not_applicable without --pool-mib, so the lv01-equivalent pool0 runs stay what they were
+POOL |= {"c21_respell_long", "c22_fork_cow", "c23_incompatible_key", "c24_cancel_during_share", "c25_parked_reuse_pool"}
+CASES.append(case_spec("c21_respell_long", {"ctx": 262144, "running": 1, "resident": 40960}, f_respell_long, None))
+CASES.append(case_spec("c22_fork_cow", {"ctx": 65536, "running": 2, "resident": 20480}, f_fork_cow(False), None))
+CASES.append(case_spec("c23_incompatible_key", {"ctx": 65536, "running": 1, "resident": 20480}, f_incompatible_key, None))
+CASES.append(case_spec("c24_cancel_during_share", {"ctx": 65536, "running": 2, "resident": 20480}, f_fork_cow(True), None))
+CASES.append(case_spec("c25_parked_reuse_pool", {"ctx": 65536, "running": 2, "resident": 20480}, f_snapshot, None))
 # resident vs tiered byte identity at 1x64K and 4x256K (explicit --cases only)
 EXPLICIT = {"i01_identity_1x64k", "i02_identity_4x256k"}
 def f_conc4(ntok):
@@ -430,6 +522,34 @@ def case_checks(c, ref, vname, tier, ev, rev):
         k["grew_during_decode"] = ev["host_backs"] >= 1
         k["windows_seen"] = ev["windows"] >= 10 and ev["win_offered"] > 0
         if vname == "tiered_cap0": k["every_draft_rejected"] = ev["win_accepted"] == 0 and ev["win_rejected_all"] == ev["windows"] > 0
+    if n == "c21_respell_long":
+        k["pieces_token_found"] = tier["_pieces"]["id"] is not None
+        k["first_reply_respelled"] = tier["R0"].get("completion_tokens", 0) > 0 and tier["_retok"] != tier["R0"]["completion_tokens"]
+        k["history_past_131072"] = (tier["R2"].get("prompt_tokens") or 0) > 131072
+        k["respell_past_131072"] = ev["respell_max_past"] > 131072   # the engine's own line: held ids walked past the first difference
+        k["resumed_R2_R3"] = tier["R2"]["cached"] > 131072 and tier["R3"]["cached"] > 131072 and tier["R2"]["cached"] == ref["R2"]["cached"] and tier["R3"]["cached"] == ref["R3"]["cached"]
+    if n in ("c22_fork_cow", "c24_cancel_during_share"):
+        k["pool_on"] = ev["pool_line"] is not None
+        k["forks_diverge"] = bool(tier["F1"].get("text")) and bool(tier["F2"].get("text")) and tier["F1"]["sha"] != tier["F2"]["sha"]
+        k["parent_unchanged"] = same(ref["P2"], tier["P2"]) and same(ref["T1"], tier["T1"])
+        k["shared_chunks"] = ev["share_lines"] >= 1 and ev["share_chunks"] > 0   # the engine's 'host K/V share:' line: chunk mappings without a copy
+        k["shared_prefix_is_the_turn"] = ev["share_lines"] >= 1 and max(ev["share_positions"] or [0]) >= int(0.9 * tier["T1"]["prompt_tokens"])
+        k["committed_returns_to_baseline"] = ev["ledger_boot_mib"] is not None and ev["pool_last_mib"] is not None and ev["pool_last_mib"] <= ev["ledger_boot_mib"] + 0.5
+        k["no_overflow"] = ev["overflow_states"] == 0
+    if n == "c24_cancel_during_share":
+        k["fork_cancelled"] = tier["F1_cancel"]["events"] >= 3 and ev["cancelled_lines"] >= 1
+        k["rerun_of_cancelled_fork_same"] = same(ref["F1"], tier["F1"])
+    if n == "c23_incompatible_key":
+        if "_novision" in tier:
+            k = {"no_crash": not ev["crash"], "pack_refuses_pictures": tier["_novision"]["status"] is not None and tier["_novision"]["status"] >= 400 and ref.get("_novision") is not None}
+        else:
+            tt = tier["_text_tokens"]
+            k["other_image_not_reused_past_the_picture"] = tier["I2"]["cached"] <= tt + 8 and tier["I2"]["cached"] == ref["I2"]["cached"]
+            k["same_image_reused"] = tier["I3"]["cached"] > tt and tier["I3"]["cached"] == ref["I3"]["cached"]
+    if n == "c25_parked_reuse_pool":
+        k["pool_on"] = ev["pool_line"] is not None
+        k["restored_from_snapshot"] = tier["X2"]["cached"] > 0 and tier["X2"]["cached"] == ref["X2"]["cached"]
+        k["host_backed"] = ev["host_backs"] >= 1
     if n == "c13_bypass":
         k = {"no_stream_line": ev["stream_line"] is None, "no_counters": ev["states_reported"] == 0 and ev["misses"] == 0, "no_crash": not ev["crash"], "nonempty": k["nonempty"]}
         k.update({f"same_{x}": v for x, v in ident.items()})
@@ -498,6 +618,9 @@ def run_case(c):
                     rec["tiered_" + vname] = tier; rec["evidence"][vname] = ev
                     for k, v in case_checks(c, ref, vname, tier, ev, rev).items(): rec["ok"][f"{vname}.{k}"] = v
         rec["status"] = "pass" if rec["ok"] and all(rec["ok"].values()) else "fail"
+        nv = (rec.get("tiered_tiered") or {}).get("_novision")
+        if c["name"] == "c23_incompatible_key" and nv and rec["status"] == "pass":   # the pack reads no pictures: the engine's refusal is the evidence, the case is not applicable
+            rec.update(status="not_applicable", why=f"the pack has no vision: the server refused a picture (HTTP {nv.get('status')}: {str(nv.get('body'))[:120]})")
     except Exception as e:
         rec.update(status="fail", error=repr(e)[:400], trace=traceback.format_exc()[-1500:], ok=rec.get("ok", {}))
     rec["wall_s"] = round(time.time() - t0, 1)
