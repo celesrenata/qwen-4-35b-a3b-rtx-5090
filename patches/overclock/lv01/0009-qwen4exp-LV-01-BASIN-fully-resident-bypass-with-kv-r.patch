@@ -1,0 +1,181 @@
+From a93e2d2dd395db3bd194f253f1d3beea183e5902 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 01:54:14 -0800
+Subject: [PATCH] qwen4exp: LV-01 BASIN fully resident bypass: with
+ --kv-resident, if every session's whole context fits resident with all
+ experts (the engine's own expert-cache accounting plus each streamed state's
+ whole K/V and pooled keys), the start re-executes itself with --kv-resident 0
+ (the resident path: same bytes and speed by construction) and logs it;
+ BASALT_QWEN4_BASIN_FORCE_TIER=1 keeps the tier. One card, serve only. Build
+ and GPU tests pending
+
+---
+ .../basalt/models/qwen4exp/decode/layer.hpp   |  3 ++
+ src/models/qwen4exp/decode/layer.cpp          | 10 ++++
+ src/models/qwen4exp/load/basin_bypass.hpp     | 50 +++++++++++++++++++
+ src/models/qwen4exp/load/cache_size.cpp       | 29 +++++++++++
+ src/models/qwen4exp/load/qfn_run.cpp          |  4 ++
+ 5 files changed, 96 insertions(+)
+ create mode 100644 src/models/qwen4exp/load/basin_bypass.hpp
+
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index f515f114..0e6aaaf5 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -306,6 +306,9 @@ void qsa_set_kv_resident(int64_t cells);
+ /// The fewest resident cells a streamed layer may have: one verify window's selections (8 queries x 2,051 cells
+ /// in whole blocks) must fit at once, with room to spare.
+ int64_t qsa_kv_resident_min();
++/// LV-01 BASIN bypass: extra VRAM one QSA layer's state at `max_cells` would take fully resident (whole context backed) than
++/// streamed under the current --kv-resident (0 when it is not streamed).
++uint64_t qsa_kv_resident_extra_bytes(const ModelGeometry& g, int64_t max_cells);
+ /// Pinned host bytes the streamed states hold (their host copies).
+ uint64_t qsa_kv_host_bytes();
+ /// Store K/V as INT8 with FP16 scales per 64 values (half the VRAM of FP16). Set before sizing and initializing the
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 1b60b89b..a1f4863e 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -589,6 +589,16 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
+     return align_up16(n) + 256;
+ }
+ 
++uint64_t qsa_kv_resident_extra_bytes(const ModelGeometry& g, int64_t max_cells) {
++    // LV-01 BASIN bypass: the VRAM one QSA layer's state would take whole (every cell's K/V and pooled keys backed, as at full
++    // occupancy) minus what it takes streamed under the current --kv-resident; 0 when the state is not streamed
++    const int64_t keep_res = g_kv_resident, keep_el = g_kv_elastic;
++    const uint64_t streamed = qsa_state_bytes(g, max_cells, false);
++    g_kv_resident = 0; g_kv_elastic = 0;
++    const uint64_t whole = qsa_state_bytes(g, max_cells, false);
++    g_kv_resident = keep_res; g_kv_elastic = keep_el;
++    return whole > streamed ? whole - streamed : 0;
++}
+ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
+                         const QsaState* share_rope, int64_t ring_cells) {
+     const QsaShapes s = qsa_shapes(g);
+diff --git a/src/models/qwen4exp/load/basin_bypass.hpp b/src/models/qwen4exp/load/basin_bypass.hpp
+new file mode 100644
+index 00000000..4edbc284
+--- /dev/null
++++ b/src/models/qwen4exp/load/basin_bypass.hpp
+@@ -0,0 +1,50 @@
++// src/models/qwen4exp/load/basin_bypass.hpp - LV-01 BASIN fully resident bypass: re-execute the start with --kv-resident 0
++#pragma once
++#include "basalt/log.hpp"
++#include <cuda_runtime.h>
++#include <cerrno>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <iterator>
++#include <string>
++#include <vector>
++#if defined(__linux__)
++#include <unistd.h>
++#endif
++namespace basalt::models::qwen4exp::generate {
++/// BASALT_QWEN4_BASIN_FORCE_TIER=1: keep the tier even when the whole context fits resident (tests, measurements).
++inline bool basin_force_tier() {
++    const char* e = std::getenv("BASALT_QWEN4_BASIN_FORCE_TIER");
++    return e != nullptr && *e != 0 && *e != '0';
++}
++/// Replace this process by itself with the same arguments and --kv-resident 0 (the resident path). Marks the environment so the
++/// resident start says it is the bypass. Returns only when it could not (non-Linux, no /proc, exec failed): the caller keeps the tier.
++inline void basin_exec_resident(const std::string& why) {
++#if defined(__linux__)
++    std::ifstream f("/proc/self/cmdline", std::ios::binary);
++    const std::string raw((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
++    std::vector<std::string> args;
++    for (size_t i = 0; i < raw.size();) { const size_t j = raw.find('\0', i); args.push_back(raw.substr(i, j == std::string::npos ? std::string::npos : j - i)); if (j == std::string::npos) break; i = j + 1; }
++    bool replaced = false;
++    for (size_t i = 0; i < args.size(); ++i) {
++        if (args[i] == "--kv-resident" && i + 1 < args.size()) { args[i + 1] = "0"; replaced = true; }
++        else if (args[i].rfind("--kv-resident=", 0) == 0) { args[i] = "--kv-resident=0"; replaced = true; }
++    }
++    if (!replaced || args.empty()) { basalt::log::warn("basalt generate", "basin: bypass not possible (no --kv-resident argument found); the tier stays on"); return; }
++    setenv("BASALT_QWEN4_BASIN_BYPASSED", why.c_str(), 1);   // the resident start logs the decision it was given
++    std::vector<char*> av;
++    for (auto& a : args) av.push_back(a.data());
++    av.push_back(nullptr);
++    std::fflush(nullptr);
++    // free this start's device memory before the image is replaced (a driver handle that survives exec would keep it)
++    int n_dev = 0;
++    if (cudaGetDeviceCount(&n_dev) == cudaSuccess)
++        for (int d = 0; d < n_dev; ++d) if (cudaSetDevice(d) == cudaSuccess) (void) cudaDeviceReset();
++    execv("/proc/self/exe", av.data());
++    basalt::log::warn("basalt generate", "basin: bypass re-exec failed (%s); the tier stays on", std::strerror(errno));
++    unsetenv("BASALT_QWEN4_BASIN_BYPASSED");
++#endif
++}
++}  // namespace basalt::models::qwen4exp::generate
+diff --git a/src/models/qwen4exp/load/cache_size.cpp b/src/models/qwen4exp/load/cache_size.cpp
+index 0c2584d7..6a3c5d5e 100644
+--- a/src/models/qwen4exp/load/cache_size.cpp
++++ b/src/models/qwen4exp/load/cache_size.cpp
+@@ -10,6 +10,7 @@
+ #include "window_rows.hpp"
+ #include "context.hpp"
+ #include "pin_plan.hpp"
++#include "basin_bypass.hpp"
+ #include <chrono>
+ #include <thread>
+ 
+@@ -264,6 +265,34 @@ int cache_size(Context& context) {
+                              "%d slots",
+                      (double) free_b / 1073741824.0, o.vram_reserve_mib, (long long) (draft_bind >> 20),
+                      (long long) ((late_b - first_b) >> 20), (long long) (first_b >> 20), o.expert_cache);
++        // LV-01 BASIN fully resident bypass: --kv-resident streams K/V only when the configured sessions x context do not fit
++        // resident. With the streamed sessions in place, the engine's own accounting above gives the slots; the resident start
++        // would take every streamed state's whole K/V and pooled keys on top (full occupancy). If all experts still fit, the
++        // start re-executes itself with --kv-resident 0, which IS the resident path (the same bytes and speed by construction).
++        // BASALT_QWEN4_BASIN_FORCE_TIER=1 keeps the tier (tests). One card only; a layer split keeps what it was asked.
++        if (o.serve && o.kv_resident > 0 && stages.empty() && !profile.empty() && !basin_force_tier()) {
++            uint64_t extra = 0;
++            int64_t states = 0;
++            const auto add = [&](const basalt::core::SessionState& u) {
++                for (int64_t q = 0; q < g.n_qsa_layers(); ++q) extra += basalt::core::qsa_kv_resident_extra_bytes(g, u.max_cells);
++                ++states;
++            };
++            if (!slot0_is_solo) add(ss);
++            if (!bslot_ss.empty()) for (const auto& u : bslot_ss[0]) add(*u);
++            int64_t res_slots = ((int64_t) free_b - reserve - (int64_t) extra) / blob;
++            res_slots = std::min<int64_t>(res_slots, (int64_t) profile.size());
++            const bool fits = extra > 0 && res_slots >= (int64_t) profile.size();
++            basalt::log::info("basalt generate", "basin: %lld sessions resident would take %.2f GiB more VRAM -> %lld of %zu expert slots; %s",
++                              (long long) states, (double) extra / 1073741824.0, (long long) std::max<int64_t>(res_slots, 0), profile.size(),
++                              fits ? "the whole context fits resident: bypassing the tier (restarting with --kv-resident 0)"
++                                   : (extra > 0 ? "the tier stays on" : "nothing is streamed"));
++            if (fits) {
++                char why[200];
++                std::snprintf(why, sizeof why, "%lld sessions resident take %.2f GiB more VRAM -> %lld of %zu expert slots",
++                              (long long) states, (double) extra / 1073741824.0, (long long) res_slots, profile.size());
++                basin_exec_resident(why);   // returns only if the re-exec failed; the tier then stays on
++            }
++        }
+         // The batch slots' sessions came out of the same VRAM: say when that leaves the cache short of the expert set
+         // (experts then swap in and out per token) or of half of what it would hold without them.
+         if (slot_kv_cuda0 > 0) {
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index c13f8c81..78a37b8a 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -1,4 +1,5 @@
+ // The whole start of a Flash-Next engine, in order: its stack frames hold the resources while the server runs.
++#include <cstdlib>
+ #include <cuda_runtime.h>
+ 
+ #include "basalt/program/flag_rules.hpp"
+@@ -265,6 +266,9 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+     basalt::core::qsa_set_indexer_fp8(o.indexer_fp8);
+     if (const auto code = cli::validate_kv_streaming(o)) return *code;
+     basalt::core::qsa_set_kv_resident(o.kv_resident);
++    if (const char* byp = std::getenv("BASALT_QWEN4_BASIN_BYPASSED"); o.kv_resident == 0 && byp != nullptr)
++        basalt::log::info("basalt generate", "basin: fully resident bypass: %s; every session's whole context fits in VRAM with every expert, "
++                          "so this start runs resident (--kv-resident was given; BASALT_QWEN4_BASIN_FORCE_TIER=1 keeps the tier)", byp);
+     const bool no_spec = cli::normalize_speculation_options(o);
+     basalt::core::layer_set_shared_early(true);
+     {
+-- 
+2.56.1
+
