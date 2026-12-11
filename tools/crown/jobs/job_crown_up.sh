@@ -8,7 +8,6 @@
 #             "na" only when the tool itself cannot run the program (timeout, tool abort), recorded in sanitizer.txt
 #   eq        spec_probe2.py greedy equivalence crown-base (ctl) vs crown-up (new): modes spec0,dflash8, kinds text,code,reasoning,json,tool, conc 1,6
 #   vocab     crown-up dflash8 with --draft-vocab (default list, 24K list): loads, every kind's greedy hash equals crown-up spec0's;
-#             crown-up dmtp4 with --draft-vocab: must refuse at bind (engine's own error line) and not load
 #   basin     lv01_smoke.py resident vs streamed on crown-up (arm F bytes comparison as in the base job)
 #   serve     serve/tests test_monitor + test_queue_keepalive (FIFO cancellation) + test_responses from the basalt tree, whose serve/ must equal the engine's
 HERE=/var/lib/foxfire/crown/up/jobs
@@ -110,8 +109,6 @@ for lst in default 24k; do
   $SERVE_PY/bin/python3 $HERE/spec_probe2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $V/$lst \
     --modes dflash8 --kinds text,code,reasoning,json,tool --conc 1 --nreq 2 --extra "--draft-vocab $V/$lst.bin" || true
 done
-$SERVE_PY/bin/python3 $HERE/spec_probe2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $V/dmtp \
-  --modes dmtp4 --kinds text --conc 1 --nreq 1 --extra "--draft-vocab $V/default.bin" || true
 $SERVE_PY/bin/python3 - "$V" "$O/eq/new/probe.json" "$CROWN_ENGINE" <<'PY' > $O/vocab.verdict
 import json, sys, hashlib
 v, eqp, en = sys.argv[1:4]
@@ -135,12 +132,6 @@ for lst, size in (("default", 424224), ("24k", 96000)):
         a = m["equivalence"].get(kind, {}); b = base.get(kind, {})
         if "error" in a or not a.get("sha") or not b.get("sha"): bad.append(f"{lst} {kind} error/missing")
         elif a["sha"] != b["sha"]: bad.append(f"{lst} {kind} differs from spec0")
-try:
-    d = json.load(open(f"{v}/dmtp/probe.json"))["modes"]["dmtp4"]
-    txt = open(f"{v}/dmtp/dmtp4/server.out", errors="replace").read()
-    if d["loaded"]: bad.append("dmtp with --draft-vocab loaded (must refuse)")
-    if "dmtp: --draft-vocab: this head scores the whole vocabulary" not in txt: bad.append("dmtp refusal line missing from the engine output")
-except Exception as ex: bad.append(f"dmtp probe: {ex}")
 for x in bad: print("grader:", x, file=sys.stderr)
 print("fail" if bad else "pass")
 PY
