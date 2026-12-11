@@ -1,0 +1,791 @@
+From 7d67af5005981be151cc77344716e59e8693556d Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 04:33:54 -0800
+Subject: [PATCH 2/4] qwen4exp: CROWN CR-07 HostKvPool (shared host K/V budget,
+ chunked demand commit, all-or-rollback, trim, generations, refcounted share,
+ write guard, ledger, FAIL_HOSTCOMMIT) with host VMM and whole-cudaHostAlloc
+ backends
+
+Host test qwen4exp_host_kv_pool_test against a fake backend: macOS clang++ -std=c++20 -Wall -Wextra, PASS (0 failures).
+Registers kv_host_vmm_probe (GPU label, SKIP 77). Gremlin build pending.
+---
+ CMakeLists.txt                                |  16 +
+ .../models/qwen4exp/decode/host_kv_pool.hpp   | 447 ++++++++++++++++++
+ src/models/qwen4exp/decode/host_kv_pool.cpp   |  66 +++
+ src/models/qwen4exp/qwen4exp.cmake            |   2 +-
+ tests/models/qwen4exp/host_kv_pool_test.cpp   | 189 ++++++++
+ 5 files changed, 719 insertions(+), 1 deletion(-)
+ create mode 100644 include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+ create mode 100644 src/models/qwen4exp/decode/host_kv_pool.cpp
+ create mode 100644 tests/models/qwen4exp/host_kv_pool_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5d40360f8..d545de109 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -269,6 +269,16 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_kv_stream_refusal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(qwen4exp_kv_stream_refusal_test PRIVATE warnings)
+   basalt_cpu_test(NAME qwen4exp_kv_stream_refusal_test COMMAND qwen4exp_kv_stream_refusal_test)
++  # CROWN CR-07: the host K/V pool's accounting, all-or-rollback, trim, generations, share and refusals (host only)
++  add_executable(qwen4exp_host_kv_pool_test tests/models/qwen4exp/host_kv_pool_test.cpp)
++  target_include_directories(qwen4exp_host_kv_pool_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_host_kv_pool_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_host_kv_pool_test COMMAND qwen4exp_host_kv_pool_test)
++  # CROWN CR-07: --slot-contexts parsing and best-fit slot choice (host only)
++  add_executable(qwen4exp_slot_contexts_test tests/models/qwen4exp/serve/slot_contexts_test.cpp)
++  target_include_directories(qwen4exp_slot_contexts_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_slot_contexts_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_slot_contexts_test COMMAND qwen4exp_slot_contexts_test)
+   # auto-sized batch window row bounds (full-resident vs partial-resident cards, host only)
+   add_executable(qwen4exp_window_rows_test tests/models/qwen4exp/load/window_rows_test.cpp)
+   target_include_directories(qwen4exp_window_rows_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+@@ -1181,6 +1191,12 @@ if(BUILD_TESTING)
+   target_link_libraries(kv_arena_test PRIVATE model_qwen4exp_engine)
+   basalt_gpu_test(NAME kv_arena_test COMMAND kv_arena_test)
+   set_tests_properties(kv_arena_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
++  # CROWN CR-07: incremental host VMM on the real driver, the mapped gather over it, and HostKvPool's driver backends
++  add_executable(kv_host_vmm_probe tests/core/kv_host_vmm_probe.cu)
++  target_include_directories(kv_host_vmm_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
++  target_link_libraries(kv_host_vmm_probe PRIVATE model_qwen4exp_engine ${_gpu_runtime_target})
++  basalt_gpu_test(NAME kv_host_vmm_probe COMMAND kv_host_vmm_probe)
++  set_tests_properties(kv_host_vmm_probe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+   endif()
+ endif()
+ 
+diff --git a/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp b/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+new file mode 100644
+index 000000000..258620e67
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+@@ -0,0 +1,447 @@
++// include/basalt/models/qwen4exp/decode/host_kv_pool.hpp - CROWN CR-07: the host K/V of the streamed QSA layers backed on
++// demand from one shared budget.
++//
++// LV-01 BASIN pins every streamed layer's whole host copy at start (cudaHostAlloc at the state's max_cells).  With a pool
++// (--kv-ram-pool-mib M) each layer state opens a RANGE instead: one reserved address range sized for its ceiling, laid out
++// exactly like the legacy copy (the identity layout, one array per K/V part, [block][kv_head][page_size][...]), of which
++// only a prefix is backed.  The serve layer commits a slot's ranges before any window, prompt chunk, copy or restore writes
++// them (all-or-rollback over the ranges it names) and trims them when the slot lets its cells go.  The addresses never
++// move, so captured graphs and the GPU-initiated mapped gathers (kv_stream.cu) are unchanged; only the backing grows.
++//
++// The commit unit is a CHUNK: the backend's allocation granularity (host VMM: the driver's minimum host granularity).  The
++// 4-cell block is a layout unit only: a block may straddle two chunks, and a commit backs the byte extent of every block
++// it names (plus a small pad, as the legacy copy had), so both chunks are there before any read or write.
++//
++// Physical chunks are refcounted handles, so a chunk can sit under two ranges at once (share: CR-08 prefix reuse); a range
++// whose chunk is shared refuses writes into it (write_guard).  Generations make a stale range reference harmless.
++//
++// The accounting below is host-only C++ (no CUDA headers) so the host test runs it against a fake backend; the driver
++// backends (host VMM, whole cudaHostAlloc) live in src/models/qwen4exp/decode/host_kv_pool.cpp.
++#pragma once
++#include <algorithm>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
++namespace basalt::core {
++/// Where host K/V physically comes from.  Every handle is a physical allocation; `map` puts it under an address.
++class HostKvBackend {
++public:
++    virtual ~HostKvBackend() = default;
++    virtual const char* name() const = 0;
++    /// The commit unit in bytes (every chunk, size and offset is a multiple of it).
++    virtual uint64_t chunk_bytes() const = 0;
++    /// True: a range is one allocation backed whole at open (the legacy pinning, accounted by the pool); no chunk maps.
++    virtual bool whole() const = 0;
++    /// Address space for a range (device-accessible once mapped); whole backends allocate and pin it all here.
++    virtual uint8_t* reserve(uint64_t bytes) = 0;
++    virtual void release_va(uint8_t* va, uint64_t bytes) = 0;
++    /// A physical allocation of `bytes` (0 on failure; `out_of_memory` set when the failure was no memory).
++    virtual uint64_t create(uint64_t bytes, bool& out_of_memory) = 0;
++    /// Maps handle `h` at `va`, readable and writable by the CPU and the GPU (the pool zeroes a fresh chunk itself).
++    virtual bool map(uint8_t* va, uint64_t bytes, uint64_t h) = 0;
++    virtual bool unmap(uint8_t* va, uint64_t bytes) = 0;
++    virtual void destroy(uint64_t h) = 0;
++};
++/// The driver backends (host_kv_pool.cpp).  host_vmm: null when the device has no host-NUMA VMM.
++std::unique_ptr<HostKvBackend> host_kv_vmm_backend();
++std::unique_ptr<HostKvBackend> host_kv_pinned_backend();
++enum class HostCommit { ok, short_ram, error };
++/// A range as its owner holds it: stale once the range is closed (the generation moved on).
++struct HostKvRange {
++    int id = -1;
++    uint32_t gen = 0;
++    bool valid() const { return id >= 0; }
++};
++/// The pool's ledger (all bytes physical, except used_bytes which is what the committed blocks lay out).
++struct HostKvLedger {
++    int64_t ranges = 0;            ///< open ranges
++    int64_t committed_cells = 0;   ///< cells backed, summed over ranges (a slot of L layers counts L times)
++    int64_t committed_tokens = 0;  ///< cells backed per group (the slot), summed over groups: tokens actually held
++    int64_t ceiling_cells = 0;     ///< sum of the ranges' ceilings (cells), the logical capacity times layers
++    uint64_t budget_bytes = 0;
++    uint64_t committed_bytes = 0;  ///< physical chunks in use (a shared chunk once)
++    uint64_t used_bytes = 0;       ///< blocks committed x their bytes, summed over ranges
++    uint64_t fragmentation_bytes = 0;   ///< committed - used where positive (chunk tails, pads)
++    uint64_t peak_bytes = 0;
++    int64_t shared_chunks = 0;     ///< chunks under more than one range
++    int64_t failed_commits = 0;
++    int64_t short_commits = 0;
++};
++class HostKvPool {
++public:
++    /// `budget_bytes`: the most physical host memory all ranges may hold (0: none - every commit is short).
++    HostKvPool(std::unique_ptr<HostKvBackend> backend, uint64_t budget_bytes)
++        : be_(std::move(backend)), budget_(budget_bytes) {
++        if (const char* f = std::getenv("BASALT_QWEN4_BASIN_FAIL_HOSTCOMMIT")) fail_at_ = std::atoll(f);
++    }
++    ~HostKvPool() {
++        for (size_t i = 0; i < ranges_.size(); ++i)
++            if (ranges_[i].open) close_locked((int) i);
++    }
++    HostKvPool(const HostKvPool&) = delete;
++    HostKvPool& operator=(const HostKvPool&) = delete;
++    const HostKvBackend& backend() const { return *be_; }
++    uint64_t chunk_bytes() const { return be_->chunk_bytes(); }
++    /// Fault injection: the `n`th chunk create from now (1-based) fails as if the host had no memory (0: off).
++    /// BASALT_QWEN4_BASIN_FAIL_HOSTCOMMIT=N sets it at construction.
++    void fail_commit_at(int64_t n) {
++        std::lock_guard<std::mutex> l(mu_);
++        fail_at_ = n;
++        creates_ = 0;
++    }
++    /// A range of `ceiling_blocks` blocks of `cells_per_block` cells; array i holds `block_bytes[i]` bytes a block, at
++    /// its own chunk-aligned offset.  `pad_bytes` past the last committed block of each array are backed too.  `group`
++    /// ties the ranges of one slot for committed_tokens (-1: the range is its own group).  `base_blocks` are committed
++    /// at open and never trimmed (0: none).  Fails (invalid range, `err`) when the address space or the base cannot be had.
++    HostKvRange open(int64_t ceiling_blocks, int cells_per_block, const std::vector<uint64_t>& block_bytes,
++                     uint64_t pad_bytes, int64_t group, int64_t base_blocks, std::string& err) {
++        std::lock_guard<std::mutex> l(mu_);
++        if (ceiling_blocks <= 0 || cells_per_block <= 0 || block_bytes.empty()) { err = "host KV pool: an empty range"; return {}; }
++        Range r;
++        r.open = true;
++        r.ceiling = ceiling_blocks;
++        r.cells_per_block = cells_per_block;
++        r.pad = pad_bytes;
++        r.group = group;
++        uint64_t va_bytes = 0;
++        for (const uint64_t b : block_bytes) {
++            Array a;
++            a.block_bytes = b;
++            a.offset = va_bytes;
++            a.bytes = round_up((uint64_t) ceiling_blocks * b + pad_bytes);
++            va_bytes += a.bytes;
++            r.arrays.push_back(a);
++        }
++        r.va_bytes = va_bytes;
++        const bool whole = be_->whole();
++        if (whole && committed_ + va_bytes > budget_) {
++            ++stats_.short_commits;
++            err = "host KV pool: " + std::to_string(va_bytes >> 20) + " MiB for a whole range does not fit the " +
++                  std::to_string(budget_ >> 20) + " MiB budget (" + std::to_string(committed_ >> 20) + " MiB held)";
++            return {};
++        }
++        r.va = be_->reserve(va_bytes);
++        if (r.va == nullptr) { err = std::string("host KV pool: ") + be_->name() + " cannot reserve " + std::to_string(va_bytes) + " B"; return {}; }
++        int id = -1;
++        for (size_t i = 0; i < ranges_.size(); ++i)
++            if (!ranges_[i].open) { id = (int) i; break; }
++        if (id < 0) { id = (int) ranges_.size(); ranges_.emplace_back(); }
++        r.gen = ranges_[(size_t) id].gen + 1;
++        if (whole) {   // the legacy pinning: all of it is committed and counted
++            r.blocks = ceiling_blocks;
++            committed_ += va_bytes;
++            peak_ = std::max(peak_, committed_);
++        }
++        ranges_[(size_t) id] = std::move(r);
++        const HostKvRange ref{id, ranges_[(size_t) id].gen};
++        if (!whole && base_blocks > 0) {
++            int ids[1] = {id};
++            const HostCommit c = commit_locked(ids, 1, std::min(base_blocks, ceiling_blocks));
++            if (c != HostCommit::ok) {
++                close_locked(id);
++                err = "host KV pool: the first " + std::to_string(base_blocks) + " blocks of a range cannot be backed";
++                return {};
++            }
++        }
++        ranges_[(size_t) id].base = whole ? ceiling_blocks : std::min(base_blocks, ceiling_blocks);
++        return ref;
++    }
++    /// The range's address (array i at base + offset(i)); null for a stale range.
++    uint8_t* base(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return live(r) ? ranges_[(size_t) r.id].va : nullptr;
++    }
++    uint64_t offset(HostKvRange r, size_t array) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return live(r) && array < ranges_[(size_t) r.id].arrays.size() ? ranges_[(size_t) r.id].arrays[array].offset : 0;
++    }
++    int64_t committed_blocks(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return live(r) ? ranges_[(size_t) r.id].blocks : 0;
++    }
++    int64_t ceiling_blocks(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return live(r) ? ranges_[(size_t) r.id].ceiling : 0;
++    }
++    uint32_t generation(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return r.id >= 0 && (size_t) r.id < ranges_.size() ? ranges_[(size_t) r.id].gen : 0;
++    }
++    bool live(HostKvRange r) const {
++        return r.id >= 0 && (size_t) r.id < ranges_.size() && ranges_[(size_t) r.id].open && ranges_[(size_t) r.id].gen == r.gen;
++    }
++    /// Backs the first `blocks` blocks (capped at each ceiling) of every range in `rs`, or none of what this call mapped:
++    /// short_ram when the budget or the host has no memory for it (the caller refuses or waits, nothing running is hurt),
++    /// error for a stale range or a driver failure.
++    HostCommit commit(const std::vector<HostKvRange>& rs, int64_t blocks, std::string* err = nullptr) {
++        std::lock_guard<std::mutex> l(mu_);
++        std::vector<int> ids;
++        for (const HostKvRange& r : rs) {
++            if (!live(r)) { if (err) *err = "host KV pool: a stale range"; ++stats_.failed_commits; return HostCommit::error; }
++            ids.push_back(r.id);
++        }
++        const HostCommit c = commit_locked(ids.data(), ids.size(), blocks);
++        if (c != HostCommit::ok && err)
++            *err = c == HostCommit::short_ram ? "host KV pool: short of host RAM (" + std::to_string(committed_ >> 20) + " of " +
++                                                    std::to_string(budget_ >> 20) + " MiB held)"
++                                              : std::string("host KV pool: ") + be_->name() + " failed to map a chunk";
++        return c;
++    }
++    /// Gives back every chunk wholly above the first `keep_blocks` blocks (never below the range's base).  The caller
++    /// passes the committed length plus the pending speculative rows and has drained the device: nothing reads them.
++    /// Returns the bytes given back (a shared chunk's bytes only when its last mapping goes).
++    uint64_t trim(HostKvRange r, int64_t keep_blocks) {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!live(r) || be_->whole()) return 0;
++        Range& g = ranges_[(size_t) r.id];
++        keep_blocks = std::max(std::max<int64_t>(keep_blocks, 0), g.base);
++        if (keep_blocks >= g.blocks) return 0;
++        const uint64_t before = committed_;
++        for (Array& a : g.arrays) {
++            const size_t keep = (size_t) chunks_for(a, keep_blocks, g.pad);
++            while (a.chunks.size() > keep) {
++                const size_t c = a.chunks.size() - 1;
++                drop_chunk(g, a, c);
++                a.chunks.pop_back();
++            }
++        }
++        g.blocks = keep_blocks;
++        g.shared_below = std::min(g.shared_below, keep_blocks);
++        return before - committed_;
++    }
++    /// Ends the range: every chunk unmapped (a shared one freed with its last mapping), the address space released, the
++    /// generation moved on.  The caller has drained the device.
++    void close(HostKvRange r) {
++        std::lock_guard<std::mutex> l(mu_);
++        if (live(r)) close_locked(r.id);
++    }
++    /// CR-08: maps the source's whole chunks below `prefix_blocks` blocks under the destination too (refcounted, no copy),
++    /// and copies the rest of the prefix (the boundary chunk's part) into the destination's own chunks.  The ranges must
++    /// have the same layout.  `dst` is committed to at least `prefix_blocks`.  The caller has drained the device.
++    HostCommit share(HostKvRange src, HostKvRange dst, int64_t prefix_blocks, std::string* err = nullptr) {
++        std::lock_guard<std::mutex> l(mu_);
++        const auto fail = [&](const char* why) { if (err) *err = why; ++stats_.failed_commits; return HostCommit::error; };
++        if (!live(src) || !live(dst) || src.id == dst.id) return fail("host KV pool: share needs two live ranges");
++        if (be_->whole()) return fail("host KV pool: the whole backend cannot share chunks");
++        Range& s = ranges_[(size_t) src.id];
++        Range& d = ranges_[(size_t) dst.id];
++        if (s.arrays.size() != d.arrays.size() || s.cells_per_block != d.cells_per_block) return fail("host KV pool: share across layouts");
++        for (size_t i = 0; i < s.arrays.size(); ++i)
++            if (s.arrays[i].block_bytes != d.arrays[i].block_bytes) return fail("host KV pool: share across layouts");
++        prefix_blocks = std::min(std::min(prefix_blocks, s.blocks), d.ceiling);
++        if (prefix_blocks <= 0) return HostCommit::ok;
++        const uint64_t cb = be_->chunk_bytes();
++        for (size_t i = 0; i < s.arrays.size(); ++i) {
++            Array& sa = s.arrays[i];
++            Array& da = d.arrays[i];
++            const uint64_t pre = (uint64_t) prefix_blocks * sa.block_bytes;
++            const size_t whole_chunks = (size_t) (pre / cb);
++            for (size_t c = 0; c < whole_chunks; ++c) {
++                if (c < da.chunks.size() && da.chunks[c] == sa.chunks[c]) continue;
++                uint8_t* at = d.va + da.offset + c * cb;
++                if (c < da.chunks.size()) drop_chunk(d, da, c);
++                if (!be_->map(at, cb, sa.chunks[c])) {
++                    // the destination ends where its mapping stopped: its chunks past c go too
++                    while (da.chunks.size() > c + 1) {
++                        drop_chunk(d, da, da.chunks.size() - 1);
++                        da.chunks.pop_back();
++                    }
++                    da.chunks.resize(c);
++                    d.blocks = std::min<int64_t>(d.blocks, (int64_t) (c * cb / da.block_bytes));
++                    return fail("host KV pool: mapping a shared chunk failed");
++                }
++                ++phys_[sa.chunks[c]].refs;
++                if (c < da.chunks.size()) da.chunks[c] = sa.chunks[c];
++                else da.chunks.push_back(sa.chunks[c]);
++            }
++        }
++        // the boundary: the destination's own chunks, then the bytes of the prefix past the shared chunks
++        int ids[1] = {dst.id};
++        if (const HostCommit c = commit_locked(ids, 1, prefix_blocks); c != HostCommit::ok) {
++            if (err) *err = "host KV pool: the boundary chunk of a share cannot be backed";
++            return c;
++        }
++        for (size_t i = 0; i < s.arrays.size(); ++i) {
++            const Array& sa = s.arrays[i];
++            const Array& da = d.arrays[i];
++            const uint64_t pre = (uint64_t) prefix_blocks * sa.block_bytes;
++            const uint64_t from = pre / cb * cb;
++            if (pre > from) std::memcpy(d.va + da.offset + from, s.va + sa.offset + from, (size_t) (pre - from));
++        }
++        int64_t shared = prefix_blocks;
++        for (const Array& a : d.arrays) shared = std::min<int64_t>(shared, (int64_t) ((uint64_t) prefix_blocks * a.block_bytes / cb * cb / a.block_bytes));
++        d.shared_below = std::max(d.shared_below, shared);
++        return HostCommit::ok;
++    }
++    /// Whether a write to block `block` of `r` lands only in chunks no other range maps (false: a write below a shared
++    /// boundary, which is a bug the caller reports).
++    bool write_guard(HostKvRange r, int64_t block) const {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!live(r)) return false;
++        const Range& g = ranges_[(size_t) r.id];
++        if (block < 0 || block >= g.blocks) return false;
++        const uint64_t cb = be_->chunk_bytes();
++        for (const Array& a : g.arrays) {
++            const size_t c0 = (size_t) ((uint64_t) block * a.block_bytes / cb);
++            const size_t c1 = (size_t) (((uint64_t) (block + 1) * a.block_bytes - 1) / cb);
++            for (size_t c = c0; c <= c1 && c < a.chunks.size(); ++c) {
++                const auto it = phys_.find(a.chunks[c]);
++                if (it != phys_.end() && it->second.refs > 1) return false;
++            }
++        }
++        return true;
++    }
++    HostKvLedger ledger() const {
++        std::lock_guard<std::mutex> l(mu_);
++        HostKvLedger x = stats_;
++        x.budget_bytes = budget_;
++        x.committed_bytes = committed_;
++        x.peak_bytes = peak_;
++        std::map<int64_t, int64_t> per_group;
++        for (size_t i = 0; i < ranges_.size(); ++i) {
++            const Range& g = ranges_[i];
++            if (!g.open) continue;
++            ++x.ranges;
++            const int64_t cells = g.blocks * g.cells_per_block;
++            x.committed_cells += cells;
++            x.ceiling_cells += g.ceiling * g.cells_per_block;
++            for (const Array& a : g.arrays) x.used_bytes += (uint64_t) g.blocks * a.block_bytes;
++            const int64_t grp = g.group >= 0 ? g.group : -1 - (int64_t) i;
++            per_group[grp] = std::max(per_group[grp], cells);
++        }
++        for (const auto& kv : per_group) x.committed_tokens += kv.second;
++        x.fragmentation_bytes = committed_ > x.used_bytes ? committed_ - x.used_bytes : 0;
++        for (const auto& kv : phys_)
++            if (kv.second.refs > 1) ++x.shared_chunks;
++        return x;
++    }
++private:
++    struct Array {
++        uint64_t block_bytes = 0;
++        uint64_t offset = 0;              ///< from the range's base
++        uint64_t bytes = 0;               ///< the array's reserved bytes
++        std::vector<uint64_t> chunks;     ///< the handles under chunk 0, 1, ... (a prefix of the array)
++    };
++    struct Range {
++        bool open = false;
++        uint32_t gen = 0;
++        uint8_t* va = nullptr;
++        uint64_t va_bytes = 0;
++        int64_t ceiling = 0, blocks = 0, base = 0, group = -1, shared_below = 0;
++        int cells_per_block = 4;
++        uint64_t pad = 0;
++        std::vector<Array> arrays;
++    };
++    struct Phys {
++        uint64_t bytes = 0;
++        int refs = 0;
++    };
++    uint64_t round_up(uint64_t b) const {
++        const uint64_t c = be_->chunk_bytes();
++        return c == 0 ? b : (b + c - 1) / c * c;
++    }
++    uint64_t chunks_for(const Array& a, int64_t blocks, uint64_t pad) const {
++        if (blocks <= 0) return 0;
++        const uint64_t c = be_->chunk_bytes();
++        const uint64_t want = std::min<uint64_t>((uint64_t) blocks * a.block_bytes + pad, a.bytes);
++        return (want + c - 1) / c;
++    }
++    void drop_chunk(Range& g, Array& a, size_t c) {
++        const uint64_t h = a.chunks[c];
++        const uint64_t cb = be_->chunk_bytes();
++        be_->unmap(g.va + a.offset + c * cb, cb);
++        auto it = phys_.find(h);
++        if (it != phys_.end() && --it->second.refs <= 0) {
++            committed_ -= it->second.bytes;
++            be_->destroy(h);
++            phys_.erase(it);
++        }
++    }
++    HostCommit commit_locked(const int* ids, size_t n, int64_t blocks) {
++        if (be_->whole()) {
++            for (size_t k = 0; k < n; ++k)
++                if (blocks > ranges_[(size_t) ids[k]].ceiling) { ++stats_.short_commits; return HostCommit::short_ram; }
++            return HostCommit::ok;
++        }
++        const uint64_t cb = be_->chunk_bytes();
++        struct Done { int id; size_t array; size_t chunk; };
++        std::vector<Done> done;
++        HostCommit result = HostCommit::ok;
++        for (size_t k = 0; k < n && result == HostCommit::ok; ++k) {
++            Range& g = ranges_[(size_t) ids[k]];
++            const int64_t want = std::min(blocks, g.ceiling);
++            if (want <= g.blocks) continue;
++            for (size_t i = 0; i < g.arrays.size() && result == HostCommit::ok; ++i) {
++                Array& a = g.arrays[i];
++                const size_t need = (size_t) chunks_for(a, want, g.pad);
++                while (a.chunks.size() < need) {
++                    if (committed_ + cb > budget_) { result = HostCommit::short_ram; break; }
++                    bool oom = false;
++                    ++creates_;
++                    const uint64_t h = fail_at_ > 0 && creates_ == fail_at_ ? (oom = true, 0) : be_->create(cb, oom);
++                    if (h == 0) { result = oom ? HostCommit::short_ram : HostCommit::error; break; }
++                    if (!be_->map(g.va + a.offset + a.chunks.size() * cb, cb, h)) {
++                        be_->destroy(h);
++                        result = HostCommit::error;
++                        break;
++                    }
++                    // a fresh chunk is zeroed on the CPU (the driver does not promise zeroed host pages): the stale-tail
++                    // bytes a whole block copy carries past the end are then the same in every backend and every run
++                    std::memset(g.va + a.offset + a.chunks.size() * cb, 0, (size_t) cb);
++                    phys_[h] = Phys{cb, 1};
++                    committed_ += cb;
++                    peak_ = std::max(peak_, committed_);
++                    done.push_back({ids[k], i, a.chunks.size()});
++                    a.chunks.push_back(h);
++                }
++            }
++        }
++        if (result != HostCommit::ok) {   // all or nothing: what this call mapped goes back, newest first
++            for (auto it = done.rbegin(); it != done.rend(); ++it) {
++                Range& g = ranges_[(size_t) it->id];
++                Array& a = g.arrays[it->array];
++                drop_chunk(g, a, it->chunk);
++                a.chunks.pop_back();
++            }
++            if (result == HostCommit::short_ram) ++stats_.short_commits;
++            else ++stats_.failed_commits;
++            return result;
++        }
++        for (size_t k = 0; k < n; ++k) {
++            Range& g = ranges_[(size_t) ids[k]];
++            g.blocks = std::max(g.blocks, std::min(blocks, g.ceiling));
++        }
++        return HostCommit::ok;
++    }
++    void close_locked(int id) {
++        Range& g = ranges_[(size_t) id];
++        if (be_->whole()) {
++            committed_ -= g.va_bytes;
++        } else {
++            for (Array& a : g.arrays) {
++                while (!a.chunks.empty()) {
++                    drop_chunk(g, a, a.chunks.size() - 1);
++                    a.chunks.pop_back();
++                }
++            }
++        }
++        be_->release_va(g.va, g.va_bytes);
++        const uint32_t gen = g.gen;
++        g = Range{};
++        g.gen = gen;   // the next open of this slot takes gen + 1: a reference to this one is stale
++    }
++    std::unique_ptr<HostKvBackend> be_;
++    uint64_t budget_ = 0;
++    uint64_t committed_ = 0, peak_ = 0;
++    int64_t fail_at_ = 0, creates_ = 0;
++    std::vector<Range> ranges_;
++    std::map<uint64_t, Phys> phys_;
++    HostKvLedger stats_;
++    mutable std::mutex mu_;
++};
++}  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/host_kv_pool.cpp b/src/models/qwen4exp/decode/host_kv_pool.cpp
+new file mode 100644
+index 000000000..bfdfe9c79
+--- /dev/null
++++ b/src/models/qwen4exp/decode/host_kv_pool.cpp
+@@ -0,0 +1,66 @@
++// src/models/qwen4exp/decode/host_kv_pool.cpp - the driver backends of the host K/V pool (read the header first).
++#include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
++#include "basalt/core/vmm.hpp"
++#include <cuda_runtime.h>
++#include <cstring>
++namespace basalt::core {
++namespace {
++// Host VMM (CROWN CR-07, D1): one reserved range, backed chunk by chunk with pinned host-NUMA memory that the CPU and
++// the GPU read and write through the same address.
++class VmmHost final : public HostKvBackend {
++public:
++    explicit VmmHost(uint64_t g) : g_(g) {}
++    const char* name() const override { return "host VMM"; }
++    uint64_t chunk_bytes() const override { return g_; }
++    bool whole() const override { return false; }
++    uint8_t* reserve(uint64_t bytes) override { return vmm::host_reserve(bytes); }
++    void release_va(uint8_t* va, uint64_t bytes) override { vmm::host_release_range(va, bytes); }
++    uint64_t create(uint64_t bytes, bool& out_of_memory) override {
++        out_of_memory = false;
++        const unsigned long long h = vmm::host_create(bytes);
++        if (h == 0) out_of_memory = true;   // the driver's create fails for want of pinnable memory
++        return h;
++    }
++    bool map(uint8_t* va, uint64_t bytes, uint64_t h) override { return vmm::host_map_handle(va, bytes, h); }
++    bool unmap(uint8_t* va, uint64_t bytes) override { return vmm::host_unmap_only(va, bytes); }
++    void destroy(uint64_t h) override { vmm::release(h); }
++private:
++    uint64_t g_;
++};
++// The legacy pinning (LV-01: cudaHostAlloc Mapped|Portable of the whole ceiling), accounted by the pool.
++class PinnedWhole final : public HostKvBackend {
++public:
++    const char* name() const override { return "cudaHostAlloc"; }
++    uint64_t chunk_bytes() const override { return 4096; }
++    bool whole() const override { return true; }
++    uint8_t* reserve(uint64_t bytes) override {
++        void* h = nullptr;
++        void* d = nullptr;
++        if (cudaHostAlloc(&h, (size_t) bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
++            (void) cudaGetLastError();
++            return nullptr;
++        }
++        if (cudaHostGetDevicePointer(&d, h, 0) != cudaSuccess || d != h) {   // UVA: the host and device addresses agree
++            (void) cudaGetLastError();
++            cudaFreeHost(h);
++            return nullptr;
++        }
++        std::memset(h, 0, (size_t) bytes);   // as the pool zeroes a fresh VMM chunk: the backends hold the same bytes
++        return (uint8_t*) h;
++    }
++    void release_va(uint8_t* va, uint64_t) override {
++        if (va != nullptr) cudaFreeHost(va);
++    }
++    uint64_t create(uint64_t, bool& out_of_memory) override { out_of_memory = false; return 0; }
++    bool map(uint8_t*, uint64_t, uint64_t) override { return false; }
++    bool unmap(uint8_t*, uint64_t) override { return true; }
++    void destroy(uint64_t) override {}
++};
++}  // namespace
++std::unique_ptr<HostKvBackend> host_kv_vmm_backend() {
++    const uint64_t g = vmm::host_granularity();
++    if (g == 0) return nullptr;
++    return std::make_unique<VmmHost>(g);
++}
++std::unique_ptr<HostKvBackend> host_kv_pinned_backend() { return std::make_unique<PinnedWhole>(); }
++}  // namespace basalt::core
+diff --git a/src/models/qwen4exp/qwen4exp.cmake b/src/models/qwen4exp/qwen4exp.cmake
+index 46b15a1d8..ddf5f160c 100644
+--- a/src/models/qwen4exp/qwen4exp.cmake
++++ b/src/models/qwen4exp/qwen4exp.cmake
+@@ -80,7 +80,7 @@ target_link_libraries(model_qwen4exp_kernels PUBLIC kernels kernels_cpu model_qw
+ # The composed layer: layer and session, the verify windows, the MTP drafter, the conversation state.
+ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp src/models/qwen4exp/decode/expert_dispatch.cpp
+   src/models/qwen4exp/decode/session.cpp
+-  src/models/qwen4exp/decode/kv_arena.cpp
++  src/models/qwen4exp/decode/kv_arena.cpp src/models/qwen4exp/decode/host_kv_pool.cpp
+   src/models/qwen4exp/decode/layout.cpp
+   src/models/qwen4exp/decode/native_head.cpp
+   src/models/qwen4exp/decode/native_dense.cpp
+diff --git a/tests/models/qwen4exp/host_kv_pool_test.cpp b/tests/models/qwen4exp/host_kv_pool_test.cpp
+new file mode 100644
+index 000000000..e6df2c38f
+--- /dev/null
++++ b/tests/models/qwen4exp/host_kv_pool_test.cpp
+@@ -0,0 +1,189 @@
++// tests/models/qwen4exp/host_kv_pool_test.cpp - CROWN CR-07: the host K/V pool's accounting and policy against a fake
++// backend (host only; the driver backends are covered by the kv_host_vmm_probe GPU job).
++#include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
++#include <sys/mman.h>
++#include <cstdio>
++#include <map>
++#include <set>
++#include <vector>
++namespace {
++int failures = 0;
++void check(bool ok, const char* what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) ++failures;
++}
++// Address space from mmap (untouched pages cost nothing), handles counted, mappings tracked so a double map or an unmap
++// of nothing is seen.
++struct Fake {
++    int64_t live = 0, created = 0;
++    std::map<uint8_t*, uint64_t> maps;   // va -> handle
++    bool fail_create = false;
++};
++class FakeBackend final : public basalt::core::HostKvBackend {
++public:
++    FakeBackend(Fake& f, uint64_t chunk, bool whole = false) : f_(f), chunk_(chunk), whole_(whole) {}
++    const char* name() const override { return "fake"; }
++    uint64_t chunk_bytes() const override { return chunk_; }
++    bool whole() const override { return whole_; }
++    uint8_t* reserve(uint64_t bytes) override {
++        void* p = mmap(nullptr, (size_t) bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
++        return p == MAP_FAILED ? nullptr : (uint8_t*) p;
++    }
++    void release_va(uint8_t* va, uint64_t bytes) override { munmap(va, (size_t) bytes); }
++    uint64_t create(uint64_t, bool& oom) override {
++        oom = false;
++        if (f_.fail_create) { oom = true; return 0; }
++        ++f_.live;
++        return (uint64_t) ++f_.created;
++    }
++    bool map(uint8_t* va, uint64_t, uint64_t h) override {
++        if (f_.maps.count(va)) { ++bad; return false; }
++        f_.maps[va] = h;
++        return true;
++    }
++    bool unmap(uint8_t* va, uint64_t) override {
++        if (!f_.maps.erase(va)) ++bad;
++        return true;
++    }
++    void destroy(uint64_t) override { --f_.live; }
++    static inline int bad = 0;
++private:
++    Fake& f_;
++    uint64_t chunk_;
++    bool whole_;
++};
++using basalt::core::HostCommit;
++using basalt::core::HostKvPool;
++using basalt::core::HostKvRange;
++constexpr uint64_t kChunk = 64 << 10;
++const std::vector<uint64_t> kNvfp4 = {1152, 1152};   // one block of K and of V (4 cells x 288 B)
++}  // namespace
++int main() {
++    std::string err;
++    {   // growth in chunks, fragmentation, trim, base
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange r = p.open(10000, 4, kNvfp4, 1024, -1, 8, err);
++        check(r.valid(), "open a range");
++        check(p.committed_blocks(r) == 8 && f.live == 2, "the base: one chunk per array");
++        check(p.commit({r}, 100) == HostCommit::ok, "commit 100 blocks");
++        const uint64_t per = (100 * 1152 + 1024 + kChunk - 1) / kChunk;
++        check(f.live == (int64_t) (2 * per) && p.ledger().committed_bytes == 2 * per * kChunk, "chunks for 100 blocks + pad per array");
++        check(p.ledger().used_bytes == 100 * 2304, "used = blocks x bytes");
++        check(p.ledger().fragmentation_bytes == 2 * per * kChunk - 100 * 2304, "fragmentation = committed - used");
++        check(p.ledger().committed_cells == 400 && p.ledger().committed_tokens == 400, "committed cells and tokens");
++        check(p.base(r) + p.offset(r, 1) >= p.base(r) + 10000 * 1152, "array 1 sits past array 0's ceiling");
++        check(p.commit({r}, 50) == HostCommit::ok && p.committed_blocks(r) == 100, "a smaller commit is a no-op");
++        check(p.commit({r}, 20000) == HostCommit::ok && p.committed_blocks(r) == 10000, "a commit stops at the ceiling");
++        check(p.trim(r, 100) > 0 && p.committed_blocks(r) == 100 && f.live == (int64_t) (2 * per), "trim gives back the tail chunks");
++        check(p.trim(r, 0) > 0 && p.committed_blocks(r) == 8 && f.live == 2, "trim never goes below the base");
++        check(p.commit({r}, 3000) == HostCommit::ok && p.committed_blocks(r) == 3000, "regrow after a trim");
++        p.close(r);
++        check(f.live == 0 && f.maps.empty() && p.ledger().committed_bytes == 0, "close frees every chunk");
++    }
++    {   // budget exhaustion and all-or-rollback across the layers of one slot
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 20 * kChunk);
++        std::vector<HostKvRange> layers;
++        for (int i = 0; i < 3; ++i) layers.push_back(p.open(100000, 4, kNvfp4, 0, 0, 0, err));
++        check(p.commit(layers, 100) == HostCommit::ok, "three layers commit 100 blocks");
++        const int64_t live0 = f.live;
++        const uint64_t bytes0 = p.ledger().committed_bytes;
++        std::string why;
++        check(p.commit(layers, 2000, &why) == HostCommit::short_ram, "a commit over the budget is short");
++        check(f.live == live0 && p.ledger().committed_bytes == bytes0, "nothing leaked by the short commit");
++        bool same = true;
++        for (const HostKvRange& r : layers) same = same && p.committed_blocks(r) == 100;
++        check(same, "every layer keeps what it had (all or nothing)");
++        check(p.ledger().short_commits == 1 && !why.empty(), "the short commit is counted and said");
++    }
++    {   // the generation: a closed range's reference is stale
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange r = p.open(1000, 4, kNvfp4, 0, -1, 0, err);
++        const uint32_t g = p.generation(r);
++        p.close(r);
++        const HostKvRange r2 = p.open(1000, 4, kNvfp4, 0, -1, 0, err);
++        check(r2.id == r.id && p.generation(r2) == g + 1, "a reopened slot takes the next generation");
++        check(p.commit({r}, 10) == HostCommit::error && p.base(r) == nullptr, "a stale reference commits nothing");
++        check(p.trim(r, 0) == 0 && !p.write_guard(r, 0), "a stale reference trims and writes nothing");
++    }
++    {   // injected commit failure (FAIL_HOSTCOMMIT semantics)
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange a = p.open(10000, 4, kNvfp4, 0, 0, 0, err), b = p.open(10000, 4, kNvfp4, 0, 0, 0, err);
++        p.fail_commit_at(3);
++        check(p.commit({a, b}, 10) == HostCommit::short_ram, "the 3rd chunk create fails: short");
++        check(f.live == 0 && p.committed_blocks(a) == 0 && p.committed_blocks(b) == 0, "the failed commit left nothing");
++        check(p.commit({a, b}, 10) == HostCommit::ok, "the next commit succeeds");
++        f.fail_create = true;
++        check(p.commit({a, b}, 5000) == HostCommit::short_ram && p.committed_blocks(a) == 10, "a host with no memory is short, not an error");
++    }
++    {   // share: whole chunks below the prefix by reference, the boundary copied, writes into shared chunks refused
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange s = p.open(10000, 4, kNvfp4, 0, 1, 0, err), d = p.open(10000, 4, kNvfp4, 0, 2, 0, err);
++        check(p.commit({s}, 500) == HostCommit::ok, "source commits 500 blocks");
++        uint8_t* sb = p.base(s);
++        for (uint64_t i = 0; i < 500 * 1152; ++i) { sb[i] = (uint8_t) (i * 7); sb[p.offset(s, 1) + i] = (uint8_t) (i * 13); }
++        const int64_t live0 = f.live;
++        check(p.share(s, d, 300) == HostCommit::ok, "share 300 blocks");
++        const uint64_t whole = 300 * 1152 / kChunk;   // whole chunks below the prefix, per array
++        check(p.ledger().shared_chunks == (int64_t) (2 * whole), "the whole chunks are shared");
++        check(f.live == live0 + 2, "only the boundary chunk of each array is new");
++        bool copied = true;
++        uint8_t* db = p.base(d);
++        for (uint64_t i = whole * kChunk; i < 300 * 1152; ++i)
++            copied = copied && db[i] == (uint8_t) (i * 7) && db[p.offset(d, 1) + i] == (uint8_t) (i * 13);
++        check(copied, "the boundary bytes are copied");
++        check(p.committed_blocks(d) == 300, "the destination holds the prefix");
++        check(!p.write_guard(d, 0) && !p.write_guard(s, 0), "a write into a shared chunk is refused (both sides)");
++        check(p.write_guard(d, 299), "a write into the boundary chunk is allowed");
++        check(p.write_guard(s, 499), "the source's own tail is writable");
++        p.close(s);
++        check(p.ledger().shared_chunks == 0 && p.write_guard(d, 0), "the source gone, the destination owns the chunks");
++        check(f.live == (int64_t) (2 * ((300 * 1152 + kChunk - 1) / kChunk)), "only the destination's chunks are left");
++        p.close(d);
++        check(f.live == 0 && f.maps.empty(), "every chunk freed with its last mapping");
++    }
++    {   // mixed ceilings on one budget: 16 x 262,144 + 4 x 1,048,576 cells, each slot a group of two layers
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 1ull << 30);
++        std::vector<std::vector<HostKvRange>> slots;
++        std::vector<int64_t> ceilings, held;
++        for (int i = 0; i < 16; ++i) ceilings.push_back(262144);
++        for (int i = 0; i < 4; ++i) ceilings.push_back(1048576);
++        int64_t want_ceiling = 0, want_tokens = 0;
++        bool opened = true;
++        for (size_t i = 0; i < ceilings.size(); ++i) {
++            std::vector<HostKvRange> ls;
++            for (int l = 0; l < 2; ++l) ls.push_back(p.open(ceilings[i] / 4, 4, kNvfp4, 0, (int64_t) i, 0, err));
++            for (const HostKvRange& r : ls) opened = opened && r.valid();
++            const int64_t tokens = 4 * (int64_t) (100 + 37 * i);
++            opened = opened && p.commit(ls, tokens / 4) == HostCommit::ok;
++            want_ceiling += 2 * ceilings[i];
++            want_tokens += tokens;
++            slots.push_back(ls);
++        }
++        check(opened, "twenty slots of two ceilings open and commit");
++        const basalt::core::HostKvLedger x = p.ledger();
++        check(x.ranges == 40 && x.ceiling_cells == want_ceiling, "the logical capacity is the sum of the ceilings");
++        check(x.committed_tokens == want_tokens && x.committed_cells == 2 * want_tokens, "committed tokens are what the slots hold");
++        check(x.committed_bytes < (16ull << 20) * 4, "a few MiB back what twenty slots hold, not their ceilings");
++        check(p.commit(slots[19], 1048576 / 4) == HostCommit::short_ram, "one slot cannot take its whole 1M ceiling from a 1 GiB budget");
++        check(p.ledger().committed_tokens == want_tokens, "and the refusal took nothing");
++    }
++    {   // the whole backend: the legacy pinning, accounted
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, 4096, true), 4ull << 20);
++        const HostKvRange r = p.open(1000, 4, kNvfp4, 1024, -1, 0, err);
++        check(r.valid() && p.committed_blocks(r) == 1000, "a whole range is committed at open");
++        check(p.commit({r}, 1000) == HostCommit::ok && p.commit({r}, 1001) == HostCommit::short_ram, "a whole range cannot grow past its ceiling");
++        check(!p.open(1000, 4, kNvfp4, 1024, -1, 0, err).valid() && !err.empty(), "a second range over the budget is refused at open");
++        p.close(r);
++        check(p.ledger().committed_bytes == 0, "close gives its bytes back");
++    }
++    check(FakeBackend::bad == 0, "no double map and no unmap of nothing");
++    std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
++    return failures == 0 ? 0 : 1;
++}
+-- 
+2.56.1
+

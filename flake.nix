@@ -474,7 +474,7 @@ engineUp07R0dCpuTests = mk {
         preferLocalBuild = true;  # as engineLv01Tests: two CPU tests time out on the gremlin-1 offload builder
         # GPU-labelled programs built by withTests, installed for the gpuq jobs (never run by the build); missing optional ones are skipped
         installPhase = old.installPhase + ''
-          for t in kv_stream_parity kv_nvfp4_parity; do
+          for t in kv_stream_parity kv_nvfp4_parity kv_host_vmm_probe; do
             f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
             if [ -z "$f" ]; then echo "crown-mem-tests: $t was not built" >&2; exit 1; fi
             cp "$f" $out/bin/$t
