@@ -16,6 +16,7 @@ ap.add_argument("--spec", default="native", choices=["native", "dflash8", "dflas
 ap.add_argument("--kv-resident", type=int, default=0, help="hot cells per QSA layer per slot (>= 20480); 0 = the resident reference (arm F behaviour)")
 ap.add_argument("--reserve", type=int, default=128); ap.add_argument("--prefill", type=int, default=16384); ap.add_argument("--gen", type=int, default=12000)
 ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--eos-ids", default="248319")
+ap.add_argument("--stats", type=int, default=1, choices=[0, 1], help="BASALT_QWEN4_BASIN_STATS (per-window log lines in DFlash2 + per-state counters); 0 = the production setting, throughput without the logging cost (tiered runs are then graded on the engine's always-on overflow line, not counters)")
 ap.add_argument("--probe-only", action="store_true", help="boot, record the engine's own accounting, stop (no requests)")
 ap.add_argument("--model", default="", help="gpu model json (fitted from probes) for the pre-flight VRAM estimate")
 ap.add_argument("--instr", default="ok", choices=["ok", "count"]); ap.add_argument("--api", default="raw", choices=["raw", "chat"]); ap.add_argument("--no-preflight", action="store_true"); ap.add_argument("--tag", default="")
@@ -223,7 +224,10 @@ cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin
 cmd += {"native": ["--spec", "0"], "dflash8": ["--spec", "8", "--drafter", "dflash2"], "dflash4": ["--spec", "4", "--drafter", "dflash2"]}[a.spec]
 if a.indexer == "fp8": cmd += ["--indexer-fp8"]
 if a.kv_resident > 0: cmd += ["--kv-resident", str(a.kv_resident)]
-env = dict(os.environ, HOME=str(home), BASALT_QWEN4_BASIN_STATS="1")
+env = dict(os.environ, HOME=str(home))
+if a.stats: env["BASALT_QWEN4_BASIN_STATS"] = "1"
+else: env.pop("BASALT_QWEN4_BASIN_STATS", None)
+res["stats"] = a.stats
 res["cmd"] = cmd
 out = open(OUT / "server.out", "w")
 p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
@@ -322,7 +326,11 @@ if not loaded: finish(0, "boot_failed", {"rc": res["server_rc"], "problem_lines"
 if res.get("boot_gate") == "failed": finish(4, "boot_gate_failed", res["boot_gate_failures"])
 checks = {"all_exact": res.get("exact") == [True] * S, "overlap_all_sessions": res.get("max_sessions_decoding_at_once") == S and (res.get("overlap_window_s") or 0) > 0,
           "experts_10240": res["min_expert_slots"] == EXPERTS, "no_pool_waits": res["pool_waits"] == [], "no_crash": not res["crash"], "no_session_errors": not res.get("session_errors")}
-if tiered:
+if tiered and not a.stats:   # production setting: no counters are logged; the engine's always-on overflow line must be absent
+    checks.update({"no_overflow_line": "resolve overflowed" not in txt and "resolve overflow" not in txt, "no_basin_window_lines": "basin: window:" not in txt and "basin window:" not in txt,
+                   "streaming_line_hot_lt_total": bool(res["boot"]["hot_cells"] and res["boot"]["hot_cells"] < res["boot"]["total_cells"]),
+                   "host_pinned_engine_matches_formula": res["boot"]["host_pinned_kv_gib_engine"] is not None and abs(res["boot"]["host_pinned_kv_gib_engine"] * S - pre["host_pinned_kv_gib"]) <= 0.02 * S + 0.02})
+elif tiered:
     checks.update({"counters_reported": cn["states_reported"] >= S and cn["lookups"] > cn["misses"] > 0, "overflow_zero": cn["overflow_states"] == 0,
                    "streaming_line_hot_lt_total": bool(res["boot"]["hot_cells"] and res["boot"]["hot_cells"] < res["boot"]["total_cells"]),
                    "host_pinned_engine_matches_formula": res["boot"]["host_pinned_kv_gib_engine"] is not None and abs(res["boot"]["host_pinned_kv_gib_engine"] * S - pre["host_pinned_kv_gib"]) <= 0.02 * S + 0.02})

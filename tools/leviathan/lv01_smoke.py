@@ -30,10 +30,10 @@ def chat(messages, max_tokens=96):
     c = d["choices"][0]["message"].get("content") or ""
     return {"text": c, "sha": hashlib.sha256(c.encode()).hexdigest(), "usage": d.get("usage", {})}
 class Server:
-    def __init__(self, tag, kv_resident, stats, engine=None, env_extra=None, expect_exit=False):
+    def __init__(self, tag, kv_resident, stats, engine=None, env_extra=None, expect_exit=False, spec=None):
         d = OUT / tag; d.mkdir(exist_ok=True); (d / "home").mkdir(exist_ok=True)
         cmd = [(engine or a.engine) + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.max_context),
-               "--max-running", "2", "--spec", "0", "--kv", "nvfp4", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--prompt-cache", "2",
+               "--max-running", "2"] + (spec or ["--spec", "0"]) + ["--kv", "nvfp4", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--prompt-cache", "2",
                "--conversation-cache-mib", "1024"] + (["--kv-resident", str(kv_resident)] if kv_resident else []) + shlex.split(a.extra)
         env = dict(os.environ, HOME=str(d / "home"))
         if stats: env["BASALT_QWEN4_BASIN_STATS"] = "1"
@@ -103,6 +103,13 @@ hf = Server("hostalloc_fail", a.resident_cells, False, env_extra={"BASALT_QWEN4_
 hlog = engine_log("hostalloc_fail")
 res["hostalloc_fail"] = {"rc": hf.rc, "pin_line": (re.search(r"KV streaming: cannot pin [^\n]*", hlog) or [None])[0],
                          "crash": bool(re.search(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access", hlog))}
+# LV-01 review fix: a window wider than the hot pool can hold (--spec 16 drafts: 17 rows x 514 blocks > 5,120 slots at --kv-resident 20480)
+# must be refused at start by the engine, naming N, the window width and the smallest N that fits, and must never serve
+rf = Server("refuse_wide_window", a.resident_cells, False, spec=["--spec", "16", "--drafter", "dflash2"], expect_exit=True)
+rlog = engine_log("refuse_wide_window")
+rm = re.search(r"basin: --kv-resident (\d+) \((\d+) slots of (\d+) cells per layer\) cannot hold a (\d+)-row window, which can select (\d+) blocks at once; raise --kv-resident to at least (\d+) cells", rlog)
+res["refuse_wide_window"] = {"rc": rf.rc, "line": rm.group(0) if rm else None, "crash": bool(re.search(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access", rlog)),
+                             "served": "KV streaming:" in rlog and "listening" in rlog.lower()}
 stream_line = re.search(r"KV streaming: (\d+) of (\d+) cells per QSA layer in VRAM, the K/V in ([\d.]+) GiB of pinned RAM", log)
 pat = r"basin: kv stream \([a-z ]+\) fmt=nvfp4 slots=\d+ calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)"
 cnt = [dict(calls=int(m[0]), lookups=int(m[1]), misses=int(m[2]), hits=int(m[3]), overflow=int(m[4])) for m in re.findall(pat, log)]
@@ -138,5 +145,9 @@ ok["hostalloc_fail_reported"] = h["rc"] not in (None, 0) and h["pin_line"] is no
 ok["prompt_exceeds_hot_set"] = all(x["usage"].get("prompt_tokens", 0) > a.resident_cells for x in base)
 ok["batch_windows"] = "take turns" not in log and re.search(r"batch windows of up to \d+ sequences .*the slots' K/V streamed from RAM", log) is not None
 ok["two_row_window"] = "captured the batch window for 2 rows" in log   # the concurrent pair ran in one window
+rw = res["refuse_wide_window"]
+ok["wide_window_refused"] = rw["rc"] not in (None, 0) and rm is not None and int(rm.group(1)) == a.resident_cells and int(rm.group(4)) > 9 and int(rm.group(5)) > int(rm.group(2)) and int(rm.group(6)) > a.resident_cells and not rw["crash"]
+# the always-on overflow flag must not fire in the tested 9-row configuration (streamed run above had stats on and overflow 0); and its error line must be absent
+ok["no_overflow_line"] = "resolve overflowed" not in log
 res["ok"] = ok; res["verdict"] = "pass" if all(ok.values()) else "fail"; save()
 print(json.dumps(res, indent=1)); print("VERDICT", res["verdict"])
