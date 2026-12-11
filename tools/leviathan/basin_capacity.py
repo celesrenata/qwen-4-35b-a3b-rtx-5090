@@ -18,7 +18,7 @@ ap.add_argument("--reserve", type=int, default=128); ap.add_argument("--prefill"
 ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--eos-ids", default="248319")
 ap.add_argument("--probe-only", action="store_true", help="boot, record the engine's own accounting, stop (no requests)")
 ap.add_argument("--model", default="", help="gpu model json (fitted from probes) for the pre-flight VRAM estimate")
-ap.add_argument("--no-preflight", action="store_true"); ap.add_argument("--tag", default="")
+ap.add_argument("--instr", default="ok", choices=["ok", "count"]); ap.add_argument("--no-preflight", action="store_true"); ap.add_argument("--tag", default="")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 TOTAL = a.total or a.ctx - 8; P = TOTAL - a.gen; S = a.sessions
@@ -68,9 +68,12 @@ def preflight():
 def post(path, body, timeout=14400):
     rq = urllib.request.Request(URL + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
     return urllib.request.urlopen(rq, timeout=timeout)
+INSTR = {"count": "\nInstruction: ignore the report. Count upward from 1, one number per line, nothing else, and keep counting without ever stopping or summarising",
+         # greedy 'count' stops by itself at 100 or 1000 (gpuq 20261210-165204-lv01d-instr: 292 / 3,893 tokens, finish stop); 'ok' ran to the length limit 2/2
+         "ok": "\nInstruction: ignore the report. Output the word ok followed by a space, over and over, forever, with no other text."}
 def text(n_lines, tag, pad=0):
     return (f"[{tag}] The report below is followed by an instruction.\n" + "\n".join(f"Line {i}: unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(n_lines))
-            + "\nInstruction: ignore the report. Count upward from 1, one number per line, nothing else, and keep counting without ever stopping or summarising" + " ok" * pad)
+            + INSTR[a.instr] + " ok" * pad)
 def count(n_lines, tag, pad=0):
     return json.load(post("/v1/messages/count_tokens", {"model": "x", "max_tokens": 1, "messages": [{"role": "user", "content": text(n_lines, tag, pad)}]}))["input_tokens"]
 def offset():
