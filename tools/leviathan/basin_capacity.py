@@ -18,7 +18,7 @@ ap.add_argument("--reserve", type=int, default=128); ap.add_argument("--prefill"
 ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--eos-ids", default="248319")
 ap.add_argument("--probe-only", action="store_true", help="boot, record the engine's own accounting, stop (no requests)")
 ap.add_argument("--model", default="", help="gpu model json (fitted from probes) for the pre-flight VRAM estimate")
-ap.add_argument("--instr", default="ok", choices=["ok", "count"]); ap.add_argument("--no-preflight", action="store_true"); ap.add_argument("--tag", default="")
+ap.add_argument("--instr", default="ok", choices=["ok", "count"]); ap.add_argument("--api", default="raw", choices=["raw", "chat"]); ap.add_argument("--no-preflight", action="store_true"); ap.add_argument("--tag", default="")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 TOTAL = a.total or a.ctx - 8; P = TOTAL - a.gen; S = a.sessions
@@ -72,11 +72,20 @@ INSTR = {"count": "\nInstruction: ignore the report. Count upward from 1, one nu
          # greedy 'count' stops by itself at 100 or 1000 (gpuq 20261210-165204-lv01d-instr: 292 / 3,893 tokens, finish stop); 'ok' ran to the length limit 2/2
          "ok": "\nInstruction: ignore the report. Output the word ok followed by a space, over and over, forever, with no other text."}
 def text(n_lines, tag, pad=0):
-    return (f"[{tag}] The report below is followed by an instruction.\n" + "\n".join(f"Line {i}: unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(n_lines))
-            + INSTR[a.instr] + " ok" * pad)
+    return (f"[{tag}] The report below is followed by an instruction." + " ok" * pad + "\n" + "\n".join(f"Line {i}: unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(n_lines))
+            + INSTR[a.instr])
+def raw_text(n_lines, tag, pad=0):
+    """raw continuation (no chat turn to close): the model continues the numbered report; greedy chat replies end on <|im_end|> after 17-3,893 tokens
+    (gpuq 20261210-172207 n04-n08: most sessions), and the serve layer refuses logit_bias beside other slots"""
+    return (f"[{tag}] Inventory report." + " ok" * pad + "\n" + "\n".join(f"Line {i}: unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(n_lines)) + f"\nLine {n_lines}:")
 def count(n_lines, tag, pad=0):
+    if a.api == "raw":
+        return len(json.load(post("/tokenize", {"content": raw_text(n_lines, tag, pad), "parse_special": False}))["tokens"])
     return json.load(post("/v1/messages/count_tokens", {"model": "x", "max_tokens": 1, "messages": [{"role": "user", "content": text(n_lines, tag, pad)}]}))["input_tokens"]
 def offset():
+    if a.api == "raw":
+        d = json.load(post("/v1/completions", {"prompt": raw_text(5, "off"), "temperature": 0, "max_tokens": 1, "stream": False}))
+        return d["usage"]["prompt_tokens"] - count(5, "off")
     body = {"messages": [{"role": "user", "content": text(5, "off")}], "temperature": 0, "max_tokens": 1, "reasoning_effort": "none", "stream": False}
     return json.load(post("/v1/chat/completions", body))["usage"]["prompt_tokens"] - count(5, "off")
 def calibrate(tag, off, Pc, n0=None):
@@ -92,22 +101,42 @@ def calibrate(tag, off, Pc, n0=None):
         pad = max(0, pad + (T - c)); c = count(n, tag, pad)
     return n, pad, c
 def session(i, tag, n_lines, pad):
-    body = {"messages": [{"role": "user", "content": text(n_lines, tag, pad)}], "temperature": 0, "max_tokens": a.gen, "reasoning_effort": "none", "stream": True,
+    if a.api == "raw":
+        path = "/v1/completions"; body = {"prompt": raw_text(n_lines, tag, pad), "temperature": 0, "max_tokens": a.gen, "stream": True, "stream_options": {"include_usage": True}}
+    else:
+        path = "/v1/chat/completions"; body = {"messages": [{"role": "user", "content": text(n_lines, tag, pad)}], "temperature": 0, "max_tokens": a.gen, "reasoning_effort": "none", "stream": True,
             "stream_options": {"include_usage": True}}
     t0 = time.time(); stamps = []; usage = None; fin = None; err = None
     try:
-        for raw in post("/v1/chat/completions", body):
+        for raw in post(path, body):
             line = raw.decode().strip()
             if not line.startswith("data:") or line == "data: [DONE]": continue
             d = json.loads(line[5:])
             if d.get("usage"): usage = d["usage"]
             for ch in d.get("choices") or []:
-                if (ch.get("delta") or {}).get("content"): stamps.append(time.time())
+                if (ch.get("delta") or {}).get("content") or ch.get("text"): stamps.append(time.time())
                 if ch.get("finish_reason"): fin = ch["finish_reason"]
     except urllib.error.HTTPError as ex: err = f"HTTP {ex.code}: " + ex.read().decode(errors="replace")[:400]
     except Exception as ex: err = repr(ex)[:300]
     return {"session": i, "ok": err is None, "error": err, "t_start": t0, "t_end": time.time(), "stamps": stamps, "usage": usage, "finish_reason": fin}
 
+class ReqLog:
+    """the serve layer's finished-request records (GET /metrics 'requests': prompt_tokens = the ids sent to the engine, output_tokens = tokens the
+    engine produced, finish); /metrics lists only the newest 12, so it is polled every 0.3 s and ids (r_NNNN, consecutive) are checked for gaps"""
+    def __init__(self):
+        self.seen = {}; self.stop_ = threading.Event(); self.t = threading.Thread(target=self.run, daemon=True); self.t.start()
+    def run(self):
+        while not self.stop_.is_set():
+            try:
+                for r in json.load(urllib.request.urlopen(URL + "/metrics", timeout=10)).get("requests") or []: self.seen.setdefault(r["id"], r)
+            except Exception: pass
+            self.stop_.wait(0.3)
+    def done(self):
+        self.stop_.set(); self.t.join(15)
+        try:
+            for r in json.load(urllib.request.urlopen(URL + "/metrics", timeout=10)).get("requests") or []: self.seen.setdefault(r["id"], r)
+        except Exception: pass
+        return self.seen
 # ------------------------------------------------------------------ samplers
 def group_rss(pgid):
     tot = 0
@@ -230,13 +259,21 @@ try:
             for tg in tags:
                 n, pd, c = calibrate(tg, off, P, n0); n0 = n; lines.append((n, pd, c))
             res["calibration"] = [{"lines": n, "pad": pd, "counted": c} for n, pd, c in lines]
-            t1 = time.time()
+            t1 = time.time(); rl = ReqLog()
             with cf.ThreadPoolExecutor(S) as ex: sessions_out = list(ex.map(lambda i: session(i, tags[i], lines[i][0], lines[i][1]), range(S)))
             res["wall_s"] = round(time.time() - t1, 1)
             ok = [s for s in sessions_out if s["ok"] and s["stamps"]]
-            res["exact"] = [bool(s["usage"] and s["usage"]["prompt_tokens"] + s["usage"]["completion_tokens"] == TOTAL and s["finish_reason"] == "length") for s in sessions_out]
+            if a.api == "raw":   # raw streams carry no usage: counts from the serve layer's request records, matched to sessions by start time
+                seen = rl.done(); recs = sorted([r for r in seen.values() if r.get("path") == "/v1/completions" and (r.get("time") or 0) >= t1 - 1], key=lambda r: r["id"])
+                ids = sorted(int(r["id"][2:]) for r in seen.values()); res["request_ids_gap_free"] = bool(ids) and ids == list(range(ids[0], ids[-1] + 1))
+                res["request_records"] = recs
+                for s_, r in zip(sorted(sessions_out, key=lambda x: x["t_start"]), sorted(recs, key=lambda r: r["time"])):
+                    s_["usage"] = {"prompt_tokens": r["prompt_tokens"], "completion_tokens": r["output_tokens"]}; s_["serve_finish"] = r["finish"]
+                if len(recs) != S: res["session_errors"] = (res.get("session_errors") or []) + [f"{len(recs)} serve request records for {S} sessions"]
+            else: rl.done()
+            res["exact"] = [bool(s["usage"] and s["usage"]["prompt_tokens"] + s["usage"]["completion_tokens"] == TOTAL and s["finish_reason"] == "length" and s.get("serve_finish", "length") == "length") for s in sessions_out]
             res["occupancy"] = [(s["usage"]["prompt_tokens"], s["usage"]["completion_tokens"]) if s["usage"] else None for s in sessions_out]
-            res["session_errors"] = [s["error"] for s in sessions_out if s["error"]]
+            res["session_errors"] = (res.get("session_errors") or []) + [s["error"] for s in sessions_out if s["error"]]
             ev = sorted([(x["stamps"][0], 1) for x in ok] + [(x["stamps"][-1], -1) for x in ok], key=lambda e: (e[0], e[1])); cur = mx = 0
             for _, k in ev: cur += k; mx = max(mx, cur)
             res["max_sessions_decoding_at_once"] = mx
