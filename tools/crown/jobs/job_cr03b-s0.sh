@@ -1,0 +1,24 @@
+. /var/lib/foxfire/nw01/scripts/env_nw01.sh
+chk() { [ "$(sha256sum $1/bin/basalt | cut -d" " -f1)" = $2 ] || { echo "hash $1" >&2; exit 2; }; }
+KVP=/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt
+CR=/var/lib/foxfire/crown/idx
+T=$CR/tools
+PY312=/nix/store/4dr4iyc0j48m4f899afvjrdg39fld7sp-python3-3.12.16-env/bin/python3
+# CROWN CR-03 Stage 0: the four named L6 tasks (needle-32-001,toolcall-128-017,toolcall-32-098,toolcall-32-030) traced on the crown-idx-dbg engine for arms fp32,e4m3,e4m3r,e4m3g2,e4m3g4,e4m3g8,i8r,i8g4,f16,bf16: one fresh server per (arm, task) with
+# BASALT_QWEN4_QSA_TRACE (selections) and BASALT_QWEN4_QSA_SCORE_TRACE (the scorers' own block scores, dequantized whatever the key format) on.
+# cr03_selmatch.py compare: per arm vs fp32 the selection overlap, near-cutoff flips, score error, and per layer the divergence ranking (the three layers of
+# the selective-FP32 arm).  Verdict: pass when every planned run is complete and carries its arm's own banner tokens and the engine's trace magic
+# (cr03_selmatch.py grade) and the comparison was written; the overlaps are the measurement.
+export BASALT_QWEN4_PROMPT_WHOLE=1
+DBG=/nix/store/yfh67inl2b9nv0pdkfigqczsg3a6ccf1-basalt-qwen4-crown-idx-dbg-0.7.2
+chk $DBG cc5b7ef23a2b45afe95baf62d50884bce38454ebb66366a9bf5649f7f0e9abe7
+B=$CR/stage0/cr03b-s0; rm -rf $B; mkdir -p $B
+W=/root/integ/ink/work/work-qwen4.jsonl.gz
+$PY312 $T/cr03_selmatch.py selftest > $B/selftest.txt 2>&1; st=$?
+$SERVE_PY/bin/python3 $T/lv05_trace_run.py --engine $DBG --serve-py $SERVE_PY --pack $KVP --work $W --out $B/named --tasks needle-32-001,toolcall-128-017,toolcall-32-098,toolcall-32-030 --arm 'fp32=' --arm 'e4m3=--indexer-fp8' --arm 'e4m3r=--indexer-repr e4m3r' --arm 'e4m3g2=--indexer-repr e4m3g2' --arm 'e4m3g4=--indexer-repr e4m3g4' --arm 'e4m3g8=--indexer-repr e4m3g8' --arm 'i8r=--indexer-repr i8r' --arm 'i8g4=--indexer-repr i8g4' --arm 'f16=--indexer-repr f16' --arm 'bf16=--indexer-repr bf16' --repeat 1 --windows 64 > $B/named.log 2>&1 || true
+TASKARGS=$(for t in $(echo needle-32-001,toolcall-128-017,toolcall-32-098,toolcall-32-030 | tr , ' '); do printf -- "--task %s " $t; done)
+$PY312 $T/cr03_selmatch.py compare $B/named $TASKARGS --arms fp32,e4m3,e4m3r,e4m3g2,e4m3g4,e4m3g8,i8r,i8g4,f16,bf16 --ref fp32 --rank-arm e4m3 --out $B/stage0.json > $B/compare.txt 2>&1; cmp=$?
+V=$($PY312 $T/cr03_selmatch.py grade $B/named --arms fp32,e4m3,e4m3r,e4m3g2,e4m3g4,e4m3g8,i8r,i8g4,f16,bf16 --tasks needle-32-001,toolcall-128-017,toolcall-32-098,toolcall-32-030 --reps 1 --out $B/grade.json 2>$B/grade.err)
+cp $B/stage0.json $B/grade.json $GPUQ_JOB_DIR/ 2>/dev/null
+if [ $st = 0 ] && [ $cmp = 0 ] && [ -s $B/stage0.json ] && [ "$V" = pass ]; then echo pass > $GPUQ_JOB_DIR/verdict; else echo fail > $GPUQ_JOB_DIR/verdict; fi
+exit 0

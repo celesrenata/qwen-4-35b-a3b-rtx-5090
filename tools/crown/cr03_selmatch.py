@@ -24,6 +24,10 @@ def _lv05():
             return m
     raise SystemExit("lv05_selmatch.py not found beside this tool or in tools/leviathan")
 BLK = 4
+FORCED = 1e8   # |score| at or above: a block the select kernels force in (they pin it at 1e9), not a dot product
+def _wmean(v):
+    tot = sum(k for _, k in v)
+    return sum(x * k for x, k in v) / tot if tot else None
 def compare(L, ref, arm, max_windows=10 ** 9):
     """ref and arm: (score windows, selection windows) as lv05_selmatch's readers yield them"""
     S0, T0 = ref
@@ -35,6 +39,7 @@ def compare(L, ref, arm, max_windows=10 ** 9):
     band_changed = band_all = n_changed = n_blocks = 0
     paired = 0
     decor = None
+    first_layer = None
     for i, (tag, rows, pos0, layers) in enumerate(S0[:max_windows]):
         if not layers:
             continue
@@ -48,7 +53,8 @@ def compare(L, ref, arm, max_windows=10 ** 9):
             continue
         x0 = layers[l0][1][0].astype(np.float64)
         y0 = layers1[l0][1][0].astype(np.float64)
-        ok0 = np.isfinite(x0) & np.isfinite(y0)
+        n0 = min(len(x0), len(y0)); x0, y0 = x0[:n0], y0[:n0]
+        ok0 = np.isfinite(x0) & np.isfinite(y0) & (np.abs(x0) < FORCED) & (np.abs(y0) < FORCED)   # forced blocks would make any pair correlate
         c = float(np.corrcoef(x0[ok0], y0[ok0])[0, 1]) if ok0.sum() > 8 else 0.0
         if c < 0.95:
             decor = pos if decor is None else decor
@@ -56,6 +62,26 @@ def compare(L, ref, arm, max_windows=10 ** 9):
         paired += 1
         sel0 = T0[i][3] if i < len(T0) else None
         sel1 = T1[j][3] if j < len(T1) else None
+        if paired == 1 and sel0 is not None and sel1 is not None:
+            # the key format's own effect: the first QSA layer of the first paired window; its query and its keys come from layers no
+            # indexer selection has touched yet, so the arms differ there only by the stored key rows (later layers carry every earlier flip)
+            lf = min(layers)
+            if lf in layers1 and lf in sel0 and lf in sel1:
+                io, iz = [], []
+                for r in range(rows):
+                    x = layers[lf][1][r].astype(np.float64); y = layers1[lf][1][r].astype(np.float64)
+                    n = min(len(x), len(y)); x, y = x[:n], y[:n]
+                    m = np.isfinite(x) & np.isfinite(y) & (np.abs(x) < FORCED) & (np.abs(y) < FORCED)
+                    if m.sum() >= 16:
+                        iz.append(np.abs(y[m] - x[m]) / (float(np.std(x[m])) or 1.0))
+                    sa = {int(c_) // BLK for c_ in sel0[lf][r] if c_ >= 0}
+                    sb = {int(c_) // BLK for c_ in sel1[lf][r] if c_ >= 0}
+                    if sa:
+                        io.append(len(sa & sb) / len(sa))
+                izc = np.concatenate(iz) if iz else np.array([])
+                first_layer = {"layer": int(lf), "rows": len(io), "mean_overlap": float(np.mean(io)) if io else None,
+                               "score_error_z_rms": float(np.sqrt(np.mean(izc ** 2))) if izc.size else None,
+                               "score_error_z_p99": float(np.percentile(izc, 99)) if izc.size else None}
         for l, (step, sc0) in layers.items():
             if l not in layers1 or sel0 is None or sel1 is None or l not in sel0 or l not in sel1:
                 continue
@@ -68,8 +94,13 @@ def compare(L, ref, arm, max_windows=10 ** 9):
                 fin = np.isfinite(x) & np.isfinite(y)
                 if fin.sum() < 16:
                     continue
-                sd = float(np.std(x[fin])) or 1.0
-                z = np.abs(y[fin] - x[fin]) / sd
+                # the row's spread over its scored blocks: the forced blocks (1e9) would otherwise set it (std ~5e6 on a 128K row) and
+                # make every score error look like 1e-7
+                ordn = fin & (np.abs(x) < FORCED) & (np.abs(y) < FORCED)
+                if ordn.sum() < 16:
+                    continue
+                sd = float(np.std(x[ordn])) or 1.0
+                z = np.abs(y[ordn] - x[ordn]) / sd
                 z_all.append(z)
                 sa = {int(c_) // BLK for c_ in sel0[l][r] if c_ >= 0}
                 sb = {int(c_) // BLK for c_ in sel1[l][r] if c_ >= 0}
@@ -94,7 +125,7 @@ def compare(L, ref, arm, max_windows=10 ** 9):
     def pct(v, ps):
         v = np.asarray(v, dtype=np.float64)
         return {f"p{p}": float(np.percentile(v, p)) for p in ps} if v.size else {}
-    return {"paired_windows": paired, "first_decorrelated_pos": decor, "rows_layers": len(ov),
+    return {"paired_windows": paired, "first_decorrelated_pos": decor, "rows_layers": len(ov), "first_layer": first_layer,
             "mean_overlap": float(np.mean(ov)) if ov else None, "min_overlap": float(np.min(ov)) if ov else None,
             "share_identical": float(np.mean(np.array(ov) == 1.0)) if ov else None,
             "mean_changed_blocks": float(np.mean(symd)) if symd else None,
@@ -127,7 +158,12 @@ def compare_cmd(a):
         res["arms"][nm] = {"rows_layers": n, "mean_overlap": sum(o * k for o, k in w) / max(1, sum(k for _, k in w)) if w else None,
                            "min_task_mean_overlap": min((o for o, _ in w), default=None),
                            "changed_blocks": sum(r["changed_blocks"] for r in rows), "changed_within_3sigma_of_cutoff": sum(r["changed_within_3sigma_of_cutoff"] for r in rows),
-                           "tasks_with_decorrelation": [t for t in a.task if per_task[t][nm]["first_decorrelated_pos"] is not None]}
+                           "tasks_with_decorrelation": [t for t in a.task if per_task[t][nm]["first_decorrelated_pos"] is not None],
+                           "score_error_z_rms": _wmean([(r["rounding_sigma_z_rms"], r["rows_layers"]) for r in rows if r["rounding_sigma_z_rms"] is not None]),
+                           "first_layer_mean_overlap": _wmean([(r["first_layer"]["mean_overlap"], r["first_layer"]["rows"]) for r in rows
+                                                               if r["first_layer"] and r["first_layer"]["mean_overlap"] is not None]),
+                           "first_layer_score_error_z_rms": _wmean([(r["first_layer"]["score_error_z_rms"], 1) for r in rows
+                                                                    if r["first_layer"] and r["first_layer"]["score_error_z_rms"] is not None])}
     if a.rank_arm in res["arms"]:   # the layers that diverge most under the rank arm, over all tasks (row-weighted)
         acc = {}
         for t in a.task:
@@ -233,6 +269,17 @@ def selftest():
     assert noisy["mean_overlap"] < 1.0 and noisy["paired_windows"] >= 1, noisy
     ov = {int(l): v["mean_overlap"] for l, v in noisy["per_layer"].items()}
     assert ov[1] < ov[2] < ov[0] and ov[3] == 1.0, ov
+    # the first layer of the first window: layer 0 carries noise 0.25; its overlap is the per-layer one of window 0, and the score error is in the
+    # row's own spread (about 0.25 over unit-variance scores), not in a spread a forced 1e9 block would set
+    fl = noisy["first_layer"]
+    assert fl["layer"] == 0 and fl["rows"] == rows and 0.15 < fl["score_error_z_rms"] < 0.4, fl
+    assert same["first_layer"]["mean_overlap"] == 1.0 and same["first_layer"]["score_error_z_rms"] == 0.0, same["first_layer"]
+    forced = [(w[0], w[1], w[2], {l: (st, [np.where(np.arange(len(v)) == 0, np.float32(1e9), v).astype("<f4") for v in sc]) for l, (st, sc) in w[3].items()})
+              for w in loaded["e4m3"][0]]
+    forced_ref = [(w[0], w[1], w[2], {l: (st, [np.where(np.arange(len(v)) == 0, np.float32(1e9), v).astype("<f4") for v in sc]) for l, (st, sc) in w[3].items()})
+                  for w in loaded["fp32"][0]]
+    fz = compare(L, (forced_ref, loaded["fp32"][1]), (forced, loaded["e4m3"][1]))
+    assert abs(fz["rounding_sigma_z_rms"] - noisy["rounding_sigma_z_rms"]) < 0.1 * noisy["rounding_sigma_z_rms"], (fz["rounding_sigma_z_rms"], noisy["rounding_sigma_z_rms"])
     ns = argparse.Namespace(run=str(root), task=["t1"], arms="fp32,same,e4m3", ref="fp32", rep=0, out=str(root / "o.json"), rank_arm="e4m3")
     import io, contextlib
     with contextlib.redirect_stdout(io.StringIO()):
