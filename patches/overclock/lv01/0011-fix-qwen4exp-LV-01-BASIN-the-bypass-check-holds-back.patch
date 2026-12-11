@@ -1,0 +1,72 @@
+From 7355890822eafdb5cd6a9cb22ce0401883e31760 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 03:38:10 -0800
+Subject: [PATCH] fix: qwen4exp LV-01 BASIN: the bypass check holds back the
+ largest prompt-read buffer (a read beside decoding slots keeps its own
+ buffers while the other sessions hold their K/V). Found in gpuq
+ 20261211-030008-lv01d-b04-6x256k-auto-p10: 7.76 GiB of K/V passed a 10.18 GiB
+ check, then a 3.02 GiB read took expert slots (10240 -> 9181)
+
+---
+ src/models/qwen4exp/serve/qfn_engine.hpp |  1 +
+ src/models/qwen4exp/serve/qfn_read.cpp   |  1 +
+ src/models/qwen4exp/serve/qfn_serve.cpp  | 12 +++++++++---
+ 3 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/src/models/qwen4exp/serve/qfn_engine.hpp b/src/models/qwen4exp/serve/qfn_engine.hpp
+index 37526f31..f0fec400 100644
+--- a/src/models/qwen4exp/serve/qfn_engine.hpp
++++ b/src/models/qwen4exp/serve/qfn_engine.hpp
+@@ -208,6 +208,7 @@ private:
+         // then no cache slot is lent, no table entry changes, and every window computes the experts where they lie.
+         void* own = nullptr;             // the buffers of a read beside decoding slots, null when the card had no room
+         uint64_t own_bytes = 0;          // the bytes `own` holds
++        uint64_t own_peak = 0;           // LV-01 BASIN: the largest `own` any read has held (kept after free_own)
+         bool own_now = false;            // the prompt path's layout sits in `own` now
+     };
+     std::vector<PfPart> pf_parts{};
+diff --git a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/qfn_read.cpp
+index 7f5f5763..b3ae20e8 100644
+--- a/src/models/qwen4exp/serve/qfn_read.cpp
++++ b/src/models/qwen4exp/serve/qfn_read.cpp
+@@ -405,6 +405,7 @@ bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head)
+                 if (kept) {
+                     p.own = ptr;
+                     p.own_bytes = need;
++                    p.own_peak = std::max<uint64_t>(p.own_peak, (uint64_t) need);
+                     rt_.repro_prompt_note(p.cache, (uint64_t) need);
+                     basalt::log::info("basalt batch", "a read keeps its buffers in %.2f "
+                                          "GiB of memory of its own and lends no cache slot",
+diff --git a/src/models/qwen4exp/serve/qfn_serve.cpp b/src/models/qwen4exp/serve/qfn_serve.cpp
+index 4bd8ffb1..74c93129 100644
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -199,7 +199,13 @@ void QfnEngine::basin_bypass_check() {
+     if (byp == nullptr || asked == nullptr || o.kv_resident != 0 || !stages.empty() || kv_floor <= 0) return;
+     const KvSide sd = kv_side(0);
+     const basalt::core::OnDevice on(sd.dev);
+-    const int64_t spare = std::max<int64_t>(0, read_kv_vram_room(sd.idx, ((int64_t) o.vram_reserve_mib << 20) + pool_headroom()));
++    // a prompt read beside decoding slots holds buffers of its own while the other sessions keep their K/V (the warm-up
++    // reads just freed theirs), so the sixth session's admission needs that room too: hold back the largest one seen
++    // (gpuq 20261211-030008-lv01d-b04-6x256k-auto-p10: 7.76 GiB of K/V passed a 10.18 GiB check, then a 3.02 GiB read took
++    // expert slots, 10240 -> 9181)
++    uint64_t read_peak = 0;
++    for (const PfPart& p : pf_parts) read_peak = std::max(read_peak, p.own_peak);
++    const int64_t spare = std::max<int64_t>(0, read_kv_vram_room(sd.idx, ((int64_t) o.vram_reserve_mib << 20) + pool_headroom()) - (int64_t) read_peak);
+     std::vector<basalt::core::SessionState*> sess = {&ss};
+     for (size_t b = 0; !bslot_ss.empty() && b < bslot_ss[0].size(); ++b)
+         if (bslot_ss[0][b].get() != &ss) sess.push_back(bslot_ss[0][b].get());
+@@ -214,8 +220,8 @@ void QfnEngine::basin_bypass_check() {
+         return (int64_t) basalt::core::session_kv_grow_bytes(*sess[i], cells);
+     });
+     const bool keep = c.cells >= full;
+-    basalt::log::info("basalt serve", "basin: bypass check: %lld of %lld cells fit beside every expert (%.2f GiB free above the reserve); %s",
+-                      (long long) c.cells, (long long) full, (double) spare / 1073741824.0,
++    basalt::log::info("basalt serve", "basin: bypass check: %lld of %lld cells fit beside every expert (%.2f GiB free above the reserve and a %.2f GiB prompt read); %s",
++                      (long long) c.cells, (long long) full, (double) spare / 1073741824.0, (double) read_peak / 1073741824.0,
+                       keep ? "the resident start stays" : "full occupancy would take expert slots: undoing the bypass (restarting with the tier)");
+     if (keep) return;
+     std::fflush(nullptr);
+-- 
+2.56.1
+
