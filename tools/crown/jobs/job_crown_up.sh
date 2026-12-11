@@ -40,10 +40,17 @@ echo pass > $O/hash.verdict
 if has parity; then
 $CROWN_TESTS/bin/mid_chain_parity > $O/mid_chain_parity.out 2>&1; MRC=$?
 echo "mid_chain_parity exit $MRC"; tail -5 $O/mid_chain_parity.out
-$CROWN_TESTS/bin/dec_moe_parity > $O/dec_moe_parity.out 2>&1; DRC=$?
-echo "dec_moe_parity exit $DRC"; tail -5 $O/dec_moe_parity.out
-if [ $MRC = 0 ] && [ "$(tail -1 $O/mid_chain_parity.out)" = "mid_chain_parity: bitwise" ] && ! grep -q "differing$" $O/mid_chain_parity.out \
-   && [ $DRC = 0 ] && [ "$(tail -1 $O/dec_moe_parity.out)" = "dec_moe_parity: all bitwise equal" ]; then echo pass > $O/parity.verdict; else echo fail > $O/parity.verdict; fi
+DRC=0
+for mode in --nvfp4 --a3b; do   # synthetic NVFP4 experts (the program needs a mode argument; without one it prints usage and exits 2)
+  $CROWN_TESTS/bin/dec_moe_parity $mode > $O/dec_moe_parity$mode.out 2>&1; rc=$?
+  echo "dec_moe_parity $mode exit $rc"; tail -3 $O/dec_moe_parity$mode.out
+  [ $rc = 0 ] && [ "$(tail -1 $O/dec_moe_parity$mode.out)" = "dec_moe_parity: all bitwise equal" ] && ! grep -q DIFFERS $O/dec_moe_parity$mode.out || DRC=1
+done
+# #2232's own new check (mode 1 with xq == nullptr, plan-only single-block launch) must have run and been equal, from the program's lines
+grep -h "plan-only route T=" $O/dec_moe_parity--nvfp4.out $O/dec_moe_parity--a3b.out > $O/plan_only.txt
+grep -q "bitwise equal" $O/plan_only.txt && ! grep -q DIFFERS $O/plan_only.txt || DRC=1
+echo "plan-only lines: $(wc -l < $O/plan_only.txt)"
+if [ $MRC = 0 ] && [ "$(tail -1 $O/mid_chain_parity.out)" = "mid_chain_parity: bitwise" ] && ! grep -q "differing$" $O/mid_chain_parity.out && [ $DRC = 0 ]; then echo pass > $O/parity.verdict; else echo fail > $O/parity.verdict; fi
 echo "parity verdict: $(cat $O/parity.verdict)"
 else skip parity; fi
 # ---- racecheck / synccheck of mid_chain_parity (the staged out rows are shared-memory stores read after a CTA barrier)
