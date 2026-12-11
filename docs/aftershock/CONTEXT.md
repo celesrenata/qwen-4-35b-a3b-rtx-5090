@@ -1,4 +1,6 @@
 # AFTERSHOCK working context (for agents picking up AS work)
+> **esnixi access: always `ssh root@192.168.133.3`** (key auth from this Mac). The `celes` login cannot read /var/lib/foxfire or use gpuq; never try to fix that with groups or sudo.
+
 
 Repo (Mac): `/Users/celes/sources/celesrenata/qwen-4-35b-a3b-rtx-5090` (branch `main`, commit locally, never push).
 Flake worktree: `.worktrees/overclock` (branch `overclock`). Engines are built from patch directories in `.worktrees/overclock/patches/overclock/<name>/` (git format-patch files) applied on upstream Basalt 0.7.2 via flake helpers `ocDirs`, `ocEngine`, `mkCandidate` (see `flake.nix`, attributes `basalt-as-hk`, `basalt-as-hk-tests`, `basalt-as03-bench`). The flake builder copies committed state: commit in the worktree before building.

@@ -1,5 +1,7 @@
 # Operation CROWN — FOXFIRE: accuracy reclamation, elastic inference, cumulative performance (owner directive, recorded 2026-12-11)
 
+> **esnixi access: always `ssh root@192.168.133.3`.** The celes login cannot use gpuq or /var/lib/foxfire.
+
 Recorded from the owner's message; requirements are the owner's (quoted or closely paraphrased, all tables kept). Operating rules:
 `docs/OPERATING_POLICY.md`. Engineering context: `docs/aftershock/CONTEXT.md` ("Updates for LEVIATHAN agents"), `docs/leviathan/LEVIATHAN_REPORT.md`.
 
