@@ -17,6 +17,8 @@ ap.add_argument("--kv-resident", type=int, default=0, help="hot cells per QSA la
 ap.add_argument("--reserve", type=int, default=128); ap.add_argument("--prefill", type=int, default=16384); ap.add_argument("--gen", type=int, default=12000)
 ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--eos-ids", default="248319")
 ap.add_argument("--stats", type=int, default=1, choices=[0, 1], help="BASALT_QWEN4_BASIN_STATS (per-window log lines in DFlash2 + per-state counters); 0 = the production setting, throughput without the logging cost (tiered runs are then graded on the engine's always-on overflow line, not counters)")
+ap.add_argument("--force-tier", type=int, default=1, choices=[0, 1], help="BASALT_QWEN4_BASIN_FORCE_TIER for tiered runs (1: measure the tier itself; 0: the engine's automatic bypass decides)")
+ap.add_argument("--expect-bypass", action="store_true", help="with --force-tier 0: the whole context fits, so the engine must run resident; graded as a resident run plus its bypass lines")
 ap.add_argument("--probe-only", action="store_true", help="boot, record the engine's own accounting, stop (no requests)")
 ap.add_argument("--model", default="", help="gpu model json (fitted from probes) for the pre-flight VRAM estimate")
 ap.add_argument("--instr", default="ok", choices=["ok", "count"]); ap.add_argument("--api", default="raw", choices=["raw", "chat"]); ap.add_argument("--no-preflight", action="store_true"); ap.add_argument("--tag", default="")
@@ -38,7 +40,7 @@ def smi_free_mib():
 
 # ------------------------------------------------------------------ pre-flight
 def preflight():
-    m = meminfo(); tiered = a.kv_resident > 0
+    m = meminfo(); tiered = a.kv_resident > 0 and not a.expect_bypass
     pinned_kv = S * QSA_LAYERS * a.ctx * HOST_B_PER_CELL_LAYER if tiered else 0
     r = {"sessions": S, "ctx": a.ctx, "kv_resident": a.kv_resident, "indexer": a.indexer, "spec": a.spec, "reserve_mib": a.reserve,
          "host_pinned_kv_bytes": pinned_kv, "host_pinned_kv_gib": round(pinned_kv / GIB, 2),
@@ -228,6 +230,9 @@ env = dict(os.environ, HOME=str(home))
 if a.stats: env["BASALT_QWEN4_BASIN_STATS"] = "1"
 else: env.pop("BASALT_QWEN4_BASIN_STATS", None)
 res["stats"] = a.stats
+if a.kv_resident > 0 and a.force_tier: env["BASALT_QWEN4_BASIN_FORCE_TIER"] = "1"
+else: env.pop("BASALT_QWEN4_BASIN_FORCE_TIER", None)
+res["force_tier"] = a.force_tier
 res["cmd"] = cmd
 out = open(OUT / "server.out", "w")
 p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=env, start_new_session=True)
@@ -249,10 +254,12 @@ def stop_server():
     out.close()
 try:
     if loaded:
-        boot = parse_boot(read_log(home)); res["boot"] = boot
+        blog = read_log(home)
+        if a.expect_bypass and "basin: fully resident bypass:" in blog: blog = blog[blog.rfind("basin: fully resident bypass:"):]   # the resident start's own boot
+        boot = parse_boot(blog); res["boot"] = boot
         gate = []
         if boot["expert_slots_boot"] is not None and boot["expert_slots_boot"] != EXPERTS: gate.append(f"engine boot accounting leaves {boot['expert_slots_boot']} expert slots, not {EXPERTS}")
-        if a.kv_resident > 0 and not (boot["hot_cells"] and boot["total_cells"] and boot["hot_cells"] < boot["total_cells"]): gate.append("no 'KV streaming: N of M cells' line with N < M")
+        if a.kv_resident > 0 and not a.expect_bypass and not (boot["hot_cells"] and boot["total_cells"] and boot["hot_cells"] < boot["total_cells"]): gate.append("no 'KV streaming: N of M cells' line with N < M")
         res["boot_gate_failures"] = gate
         if gate and not a.probe_only:
             res["boot_gate"] = "failed"
@@ -320,7 +327,12 @@ res["slot_transitions"] = sorted(set(re.findall(r"expert cache (\d+) -> (\d+) sl
 res["pool_waits"] = [l[:260] for l in txt.splitlines() if "waits for slot" in l]
 res["min_expert_slots"] = min([int(y) for x, y in res["slot_transitions"]] + [int(res.get("boot", {}).get("expert_slots_boot") or EXPERTS)])
 res["engine_lines_alloc"] = [l[:260] for l in txt.splitlines() if re.search(r"elastic KV|VRAM free|per slot|slot sessions|indexer|KV streaming|scratch|workspace|window up to|pinned|lends cache", l)][:80]
-tiered = a.kv_resident > 0
+tiered = a.kv_resident > 0 and not a.expect_bypass
+dec = re.search(r"basin: (\d+) sessions resident would take ([\d.]+) GiB more VRAM -> (\d+) of (\d+) expert slots; ([^\n]*)", txt)   # the tiered start's decision (kept start)
+res["bypass_decision"] = dec.group(0) if dec else None
+bi = txt.rfind("basin: fully resident bypass:"); after = txt[bi:] if bi >= 0 else ""
+bm = re.search(r"basin: fully resident bypass: (\d+) sessions resident take ([\d.]+) GiB more VRAM -> (\d+) of (\d+) expert slots", after)
+res["bypass_line"] = bm.group(0) if bm else None
 if a.probe_only: finish(0, "probe", res.get("boot_gate_failures"))
 if not loaded: finish(0, "boot_failed", {"rc": res["server_rc"], "problem_lines": [l[:300] for l in txt.splitlines() if re.search(r"cannot|failed|refus|not enough|memory|rror:", l)][-12:]})
 if res.get("boot_gate") == "failed": finish(4, "boot_gate_failed", res["boot_gate_failures"])
@@ -334,5 +346,10 @@ elif tiered:
     checks.update({"counters_reported": cn["states_reported"] >= S and cn["lookups"] > cn["misses"] > 0, "overflow_zero": cn["overflow_states"] == 0,
                    "streaming_line_hot_lt_total": bool(res["boot"]["hot_cells"] and res["boot"]["hot_cells"] < res["boot"]["total_cells"]),
                    "host_pinned_engine_matches_formula": res["boot"]["host_pinned_kv_gib_engine"] is not None and abs(res["boot"]["host_pinned_kv_gib_engine"] * S - pre["host_pinned_kv_gib"]) <= 0.02 * S + 0.02})
+if a.expect_bypass:   # the engine's own decision line said it fits and the resident start says it is the bypass; nothing streamed
+    checks.update({"bypass_line": bm is not None and int(bm.group(3)) >= int(bm.group(4)),
+                   "nothing_streamed_after_bypass": bm is not None and "KV streaming:" not in after and STATE.search(after) is None})
+elif a.kv_resident > 0 and not a.force_tier:   # automatic decision expected to keep the tier
+    checks.update({"decided_tier": bool(dec) and "the tier stays on" in dec.group(5), "no_bypass_line": bm is None})
 res["checks"] = checks
 finish(0, "pass" if all(checks.values()) else "unsuccessful", [k for k, v in checks.items() if not v])
