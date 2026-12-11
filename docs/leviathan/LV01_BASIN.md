@@ -317,7 +317,8 @@ Decode tok/s = aggregate while all sessions decode (`decode_tokps_overlap_total`
 | config | resident (job, tok/s, peak VRAM MiB) | tiered (job, tok/s, peak VRAM MiB, hit %, PCIe rx MB/s, miss blocks per round) | change |
 |---|---|---|---|
 | DFlash2 1x512K, 40,960 hot | `20261211-004235-lv01d-rd11-res-1x512k` 752.6, 28,312 | `20261211-004240-lv01d-d01-1x512k-eng2` 673.1, 26,017, 82.3, 2,163, 564 | -10.6% |
-| DFlash2 1x1M, 40,960 hot | `20261211-004235-lv01d-rd12-res-1x1m` 614.2, 28,298 | `20261211-004240-l| DFlash2 1x1M, 40,960 hot | `20261211-004235-lv01d-rd12-res-1x1m` 614.2, 28,298 |,960 hot | `20261211-004235-lv01d-rd13-res-2x512k` 796.1, 28,345 | `20261211-004240-lv01d-d03-2x512k-eng2` 722.3, 26,539, 82.4, 2,725, 617 | -9.3% |
+| DFlash2 1x1M, 40,960 hot | `20261211-004235-lv01d-rd12-res-1x1m` 614.2, 28,298 | `20261211-004240-lv01d-d02-1x1m-eng2` 576.8 | -6.1% |
+| DFlash2 2x512K, 40,960 hot | `20261211-004235-lv01d-rd13-res-2x512k` 796.1, 28,345 | `20261211-004240-lv01d-d03-2x512k-eng2` 722.3, 26,539, 82.4, 2,725, 617 | -9.3% |
 | native 4x256K, 20,480 hot | `20261211-004235-lv01d-r06-res-4x256k` 702.5, 30,642 | `20261211-004235-lv01d-n19-4x256k` 634.8, 25,764, 79.1, 1,989, 107 | -9.6% |
 | DFlash2 1x512K, `--stats 0` | `20261211-004235-lv01d-rd15-res-1x512k-nostats` 765.5, 28,311 | `20261211-004235-lv01d-d21-1x512k-nostats` 667.7, 26,018, -, 2,261, - | -12.8% |
 | DFlash2 4x256K, 20,480 hot | `20261211-004235-lv01d-rd14-res-4x256k` 1,300.3, 31,351 | `20261211-013834-lv01d-d20-4x256k` 1,097.3, 26,487, 77.1, 4,854, 821 (engine b9824c34..., patch 0008) | -15.6% |
@@ -366,6 +367,26 @@ The production deployment will run **tiered** (`BASALT_QWEN4_BASIN_FORCE_TIER=1`
 - Host K/V is allocated per slot at the full `--max-context` (sessions x max_context x 5,760 B), whatever each connection actually uses. With varying contexts, the pinned bill is set by slots x the largest context allowed, not by the 8-12M in use: 12M tokens of capacity costs about 64 GiB pinned. Basalt does have dynamic pools, but none covers the streamed host copy. The elastic KV (`kv_arena`/`QsaKvGroup`, VMM pages backed on demand from the expert cache's tail; `2c987811`, `ca817de1`, `570daa13`) is VRAM-only and is switched off whenever `--kv-resident` is set (`elastic_kv_floor` and `pooled_slots` both require `kv_resident == 0`; `kv_elastic_state` requires `kv_mode == 0`). The conversation cache's parked tier (`76e8077e`, `95685497 --conversation-cache-total-mib`, disk tier `bc811e11`) pools idle conversations in RAM and on disk, not the live streamed K/V. Extending the elastic arena's on-demand backing to the pinned host copy (map host pages as a sequence grows instead of `cudaHostAlloc` at max_context) is the missing piece; not built.
 - Hot cells are per slot: at many slots, 20,480 cells (0.11 GiB per slot) is the measured setting. 81,920 is measured only up to 4 slots and would take 12.3 GiB at 28 slots.
 - Untested for this target: mixed-length connections in one server (every capacity run used equal contexts), and the tier's cost at 8-12M with DFlash2 against a resident run, which cannot be measured because resident does not fit.
-### Open defect at the end of iteration 2 (deferred to the next generation by the owner)
-Patch 0010 does not fix the 6x256K native bypass. `20261211-030008-lv01d-b04-6x256k-auto-p10` (engine f9a190d8..., state unsuccessful, verdict fail): the tiered start bypassed (7.76 GiB, 10,240 of 10,240), and the resident start's own check passed ("1572864 of 1572864 cells fit beside every expert (10.18 GiB free above the reserve); the resident start stays"). Under load the expert cache still fell to 9,181 slots. So the check's free-VRAM figure at session prepare overstates what full occupancy leaves; what consumes the difference at run time has not been identified. Consequences: `--kv-resident N` without `BASALT_QWEN4_BASIN_FORCE_TIER=1` (auto) can lose experts near the resident limit; it worked at 4x256K and 1x512K (b01, b02, b05 and their -p10 reruns b01/b02 pass). The production target is tiered (FORCE_TIER=1), which never bypasses and is unaffected. Not read before close: `20261211-030008-lv01d-b05-1x512k-bypass-p10` and `20261211-030008-lv01d-sw-1x512k-h40960-p10` (queued). Next generation: dynamic host pool for the streamed K/V, and either a measured run-time margin for the bypass or dropping auto.
+### 6x256K native bypass defect: found and fixed (patch 0011, orchestrator, 2026-12-11)
+Cause, from the engine log of `20261211-030008-lv01d-b04-6x256k-auto-p10`: the resident start's bypass check ran right after the
+prompt-path warm-up, when the warm-up reads had already freed the buffers they keep of their own. It found "1572864 of 1572864 cells
+fit beside every expert (10.18 GiB free above the reserve)". During the run, a prompt read beside the five decoding sessions holds a
+3.02-3.30 GiB buffer of its own while the sixth session's K/V is mapped (log: "a read keeps its buffers in 3.02 GiB of memory of its
+own"), and the first slot drop (10240 -> 10080) came at that admission. 7.76 GiB of K/V plus a 3.02 GiB read is more than 10.18 GiB.
+Fix (Basalt `lv01-basin`, patch `0011-fix-qwen4exp-LV-01-BASIN-the-bypass-check-holds-back.patch`): each read part records the largest
+own buffer it has held (`own_peak`), and the bypass check subtracts the largest one from its free figure. Engine
+`/nix/store/37q8khjvip8ymjchipi1383qprwgcq7s-basalt-qwen4-lv01-0.7.2`, bin/basalt sha256
+`5d92c69f4a1c4a8ef289122171319204405e9e6de2cd49f21e87eada6c2a3a60`.
+Reruns on that engine, all succeeded/pass:
+- `20261211-034651-lv01d-b04-p11b` (6x256K native, auto): "bypass check: 1162752 of 1572864 cells fit beside every expert (6.88 GiB
+  free above the reserve and a 3.30 GiB prompt read); full occupancy would take expert slots: undoing the bypass", then "bypass undone",
+  ran tiered, all sessions exact, 10,240 experts.
+- `-b03-p11b` (6x256K DFlash2, auto): the start-time estimate already kept the tier (10079 of 10240), pass.
+- `-b01-p11b` (4x256K native) and `-b05-p11b` (1x512K DFlash2), bypass expected: the check still keeps resident ("1048576 of 1048576",
+  "524288 of 524288" with the 3.30 / 3.37 GiB read held back), pass.
+The three jobs `20261211-034533-lv01d-b0{1,3,4}-p11` were submitted before the engine was imported; their cmd was neutralised (verdict
+note "superseded") and they record as unsuccessful.
+Patch 0010 jobs read after the close of iteration 2: `20261211-030008-lv01d-b05-1x512k-bypass-p10` and
+`-sw-1x512k-h40960-p10` succeeded, pass. Case results on patch 0010 (`20261211-030008-lv01-c-dflash`, `-c-native`, both pass):
+`c14_stale_tail` pass (30.5 s DFlash2, 31.5 s native), `c15_auto_bypass` pass (31.7 s, 29.9 s).
 Patch 0010 reruns read: `20261211-030008-lv01-smoke8`, `-lv01-c-dflash`, `-lv01-c-native`, `-lv01d-b01-4x256k-bypass-p10`, `-lv01d-b02-4x256k-bypass-p10`, `-lv01d-b03-6x256k-auto-p10`: succeeded, pass.
