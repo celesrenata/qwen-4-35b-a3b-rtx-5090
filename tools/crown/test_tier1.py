@@ -120,6 +120,13 @@ class ReportTest(unittest.TestCase):
         (a / "logs" / "quality_rows.txt").write_text("\n".join("\t".join(p) for p in bad) + "\n")
         with self.assertRaisesRegex(T.ReportError, "align"):
             T.score(self.ref, T.parse_rows(a / "logs" / "quality_rows.txt"), T.select_convs(self.ref, False))
+class ExcludeTest(unittest.TestCase):
+    def test_remainder_is_every_conversation_minus_the_excluded_ids(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "ex.json"
+            f.write_text(json.dumps({"conversations": [1, 3]}))
+            self.assertEqual(T.without(None, [0, 1, 2, 3, 4], str(f)), [0, 2, 4])
+            self.assertEqual(T.without([1, 2, 4], [0, 1, 2, 3, 4], str(f)), [2, 4])
 class JobTest(unittest.TestCase):
     SPEC = {"run": "t1", "engine": {"bin": "/nix/store/x/bin", "sha256": "a" * 64}, "set": "smoke", "expect_rows": 13288,
             "candidates": [{"name": "hc", "pack": "/p/x.basalt", "pack_sha256": "b" * 64, "engine_flags": ["--exp", "hc_bf16=1"],
