@@ -1,0 +1,577 @@
+From 238ea0a4163730bc547fde973469701792ab1b5a Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 08:38:50 -0800
+Subject: [PATCH 7/7] qwen4exp: CROWN CR-07 ledger line
+ (admitted/active/logical/committed/physical/hot/workspace, INFO kv_* words)
+ and --kv-resident auto (start-time pick: 81,920 for <=4 sessions, 20,480 for
+ more, refuse a window the class cannot hold, step down once or refuse instead
+ of evicting experts)
+
+Ran: clang++ -std=c++20 -Wall -Wextra on kv_line_test and kv_auto_test on the Mac: both exit 0. Engine build and Tier 0 follow in the crown-mem flake.
+---
+ CMakeLists.txt                                |  4 ++
+ .../basalt/models/qwen4exp/decode/layer.hpp   |  5 ++
+ include/basalt/models/qwen4exp/options.hpp    |  4 ++
+ .../basalt/models/qwen4exp/serve/kv_auto.hpp  | 58 +++++++++++++++++++
+ .../basalt/models/qwen4exp/serve/kv_line.hpp  | 47 +++++++++++++++
+ src/models/qwen4exp/decode/layer.cpp          | 10 ++++
+ src/models/qwen4exp/flags.cpp                 |  6 +-
+ src/models/qwen4exp/load/cache_size.cpp       | 30 ++++++++++
+ src/models/qwen4exp/load/qfn_run.cpp          | 22 +++++++
+ src/models/qwen4exp/serve/batch.cpp           |  1 +
+ src/models/qwen4exp/serve/qfn_commands.cpp    |  2 +-
+ src/models/qwen4exp/serve/qfn_engine.hpp      |  9 +++
+ src/models/qwen4exp/serve/qfn_serve.cpp       |  2 +
+ src/models/qwen4exp/serve/qfn_slots.cpp       | 58 +++++++++++++++++++
+ tests/models/qwen4exp/serve/kv_auto_test.cpp  | 53 +++++++++++++++++
+ tests/models/qwen4exp/serve/kv_line_test.cpp  | 30 ++++++++++
+ 16 files changed, 339 insertions(+), 2 deletions(-)
+ create mode 100644 include/basalt/models/qwen4exp/serve/kv_auto.hpp
+ create mode 100644 tests/models/qwen4exp/serve/kv_auto_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d545de109..c3d5f62d2 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -279,6 +279,10 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_slot_contexts_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(qwen4exp_slot_contexts_test PRIVATE warnings)
+   basalt_cpu_test(NAME qwen4exp_slot_contexts_test COMMAND qwen4exp_slot_contexts_test)
++  add_executable(qwen4exp_kv_auto_test tests/models/qwen4exp/serve/kv_auto_test.cpp)
++  target_include_directories(qwen4exp_kv_auto_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_kv_auto_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_kv_auto_test COMMAND qwen4exp_kv_auto_test)
+   # auto-sized batch window row bounds (full-resident vs partial-resident cards, host only)
+   add_executable(qwen4exp_window_rows_test tests/models/qwen4exp/load/window_rows_test.cpp)
+   target_include_directories(qwen4exp_window_rows_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index 1eb6622ed..4c868b3ea 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -331,6 +331,11 @@ HostCommit qsa_kv_host_commit(QsaState* const* states, size_t n, int64_t cells,
+ void qsa_kv_host_trim(QsaState& st, int64_t cells);
+ /// The cells of `st`'s host copy that are backed (its ceiling without a pool range).
+ int64_t qsa_kv_host_cells(const QsaState& st);
++/// CROWN CR-07 ledger: the hot cells (per layer) and the K/V pool bytes of a streamed state (kv_mode 1; 0 for any other), and the
++/// bytes one hot cell costs (the pool's block bytes over the page size).
++int64_t qsa_kv_hot_cells(const QsaState& st, const ModelGeometry& g);
++uint64_t qsa_kv_hot_bytes(const QsaState& st, const ModelGeometry& g);
++uint64_t qsa_kv_hot_bytes_per_cell(const QsaState& st, const ModelGeometry& g);
+ /// Store K/V as INT8 with FP16 scales per 64 values (half the VRAM of FP16). Set before sizing and initializing the
+ /// session; default off.
+ void qsa_set_kv_int8(bool enabled);
+diff --git a/include/basalt/models/qwen4exp/options.hpp b/include/basalt/models/qwen4exp/options.hpp
+index 002f9aca9..9600126da 100644
+--- a/include/basalt/models/qwen4exp/options.hpp
++++ b/include/basalt/models/qwen4exp/options.hpp
+@@ -38,6 +38,10 @@ struct Options : CommonOptions {
+     /// the official engines' indexer cache (vLLM's indexer_kv_dtype fp8, SGLang's fp8_e4m3).  The raw tail
+     /// and spare key stay FP32; the scores decode and run the FP32 arithmetic unchanged.
+     bool indexer_fp8 = false;
++    /// CROWN CR-07 `--kv-resident auto`: kv_resident is picked at the start (serve/kv_auto.hpp) from the sessions, the widest window
++    /// and the VRAM the experts leave; it is a number from then on (no live migration).
++    bool kv_resident_auto = false;
++    int64_t kv_resident_floor = 0;   ///< the least cells per layer auto may step down to (the widest window's union, serve/kv_auto.hpp)
+     /// CROWN CR-07 --kv-ram-pool-mib M: the streamed layers' host K/V (--kv-resident) comes from one shared budget of M MiB
+     /// backed on demand as conversations grow (decode/host_kv_pool.hpp) instead of being pinned whole per state at start;
+     /// 0 (the default) keeps the LV-01 pinning byte for byte.
+diff --git a/include/basalt/models/qwen4exp/serve/kv_auto.hpp b/include/basalt/models/qwen4exp/serve/kv_auto.hpp
+new file mode 100644
+index 000000000..2e154866e
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/serve/kv_auto.hpp
+@@ -0,0 +1,58 @@
++// include/basalt/models/qwen4exp/serve/kv_auto.hpp - CROWN CR-07 `--kv-resident auto`: the hot cells per streamed layer a start
++// picks from its own accounting, no live migration (host only, no CUDA).
++//
++// The pick is made once, at the start, before any session state exists:
++//   * a few sessions (<= kKvAutoFewSessions, e.g. 4 x 256K) get kKvAutoCap cells: the hot window the LV-01 matrix measured
++//     best, and the whole VRAM they can use is theirs;
++//   * more sessions get kKvAutoMany cells, the class the 28 to 36 session configurations were fitted at;
++//   * never fewer than the widest verification union (kv_stream_refusal's own minimum) and never fewer than the engine's
++//     smallest streamed pool. A union wider than the class allows is REFUSED with the cells it needs; it is not silently
++//     given a pool it could overflow, and the experts are never evicted to make it fit.
++// After the expert cache is sized, kv_auto_step_down() turns an expert shortfall into a smaller pick (one restart), or into a
++// refusal when even the smallest legal pick would not keep every expert resident.
++#pragma once
++#include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
++#include <algorithm>
++#include <cstdint>
++#include <string>
++namespace basalt::models::qwen4exp::serve {
++inline constexpr int64_t kKvAutoCap = 81920;    ///< the most cells per layer `auto` picks
++inline constexpr int64_t kKvAutoMany = 20480;   ///< the pick for many sessions (and the engine's smallest streamed pool)
++inline constexpr int kKvAutoFewSessions = 4;
++struct KvAutoPick {
++    bool ok = false;
++    int64_t cells = 0;   ///< per streamed layer, a multiple of page_size
++    int64_t floor = 0;   ///< the least cells that hold the widest window (and the smallest pool)
++    std::string why;     ///< the refusal when !ok
++};
++/// The cells `--kv-resident auto` picks for `sessions` streamed sessions whose widest window is `rows` rows, each selecting at
++/// most `selection_cells` cells in blocks of `page_size`; `min_cells` is the engine's smallest streamed pool.
++inline KvAutoPick kv_auto_pick(int sessions, int64_t rows, int64_t selection_cells, int64_t page_size, int64_t min_cells) {
++    KvAutoPick p;
++    const int64_t page = std::max<int64_t>(page_size, 1);
++    const int64_t union_cells = basalt::kernels::kv_stream_window_slots(std::max<int64_t>(rows, 1), selection_cells, page) * page;
++    p.floor = std::max(union_cells, (min_cells + page - 1) / page * page);
++    const int64_t limit = sessions <= kKvAutoFewSessions ? kKvAutoCap : kKvAutoMany;
++    if (p.floor > limit) {
++        p.why = "basin: --kv-resident auto: a " + std::to_string(rows) + "-row window can select " + std::to_string(union_cells / page) +
++                " blocks at once and needs at least " + std::to_string(p.floor) + " cells per layer, more than the " +
++                std::to_string(limit) + " cells auto gives " + std::to_string(sessions) + " session" + (sessions == 1 ? "" : "s") +
++                "; give --kv-resident " + std::to_string(p.floor) + " or more explicitly, or use a narrower window (smaller draft depth)";
++        return p;
++    }
++    p.cells = limit;
++    p.ok = true;
++    return p;
++}
++/// After the expert cache was sized `shortfall_bytes` short of holding every expert: the smaller pick (cells per layer) that
++/// frees that VRAM, `bytes_per_cell` being the hot bytes of one cell summed over every streamed state and layer. A 5% margin
++/// covers the maps; -1 when even `floor_cells` would not free enough (the start then refuses: experts are not evicted for K/V).
++inline int64_t kv_auto_step_down(int64_t cur_cells, uint64_t shortfall_bytes, uint64_t bytes_per_cell, int64_t page_size, int64_t floor_cells) {
++    if (shortfall_bytes == 0) return cur_cells;
++    if (bytes_per_cell == 0 || page_size <= 0) return -1;
++    const uint64_t need = shortfall_bytes + shortfall_bytes / 20;
++    const int64_t cut = (int64_t) ((need + bytes_per_cell - 1) / bytes_per_cell);
++    const int64_t next = cur_cells - (cut + page_size - 1) / page_size * page_size;
++    return next >= floor_cells ? next : -1;
++}
++}  // namespace basalt::models::qwen4exp::serve
+diff --git a/include/basalt/models/qwen4exp/serve/kv_line.hpp b/include/basalt/models/qwen4exp/serve/kv_line.hpp
+index c90a8ec17..51c53efc5 100644
+--- a/include/basalt/models/qwen4exp/serve/kv_line.hpp
++++ b/include/basalt/models/qwen4exp/serve/kv_line.hpp
+@@ -29,4 +29,51 @@ inline std::string kv_line_text(int64_t cells, int b, int64_t slots, int64_t ful
+     return out;
+ }
+ 
++/// CROWN CR-07: what the engine holds for its conversations, as separate quantities (one is never inferred from another).
++///   admitted   conversations the slots hold (a slot with positions backed), not the ones decoding now
++///   active     slots in the latest decode window
++///   logical    tokens the slots' ceilings promise (sum of the slot contexts)
++///   committed  tokens the host K/V backs now (per slot, not per layer)
++///   physical   host bytes held for it (pool chunks, or the whole pinned copy without the pool), its budget and the part of it no block uses
++///   hot        cells per streamed layer kept on the card and the VRAM they take over every streamed state
++///   workspace  the VRAM in use that is neither the expert cache nor the hot K/V (measured: used - cache - hot)
++struct KvLedger {
++    int64_t admitted = 0, active = 0, slots = 0;
++    int64_t logical_tokens = 0, committed_tokens = 0;
++    uint64_t host_bytes = 0, host_budget_bytes = 0, host_fragmentation_bytes = 0;
++    int64_t hot_cells = 0;
++    uint64_t hot_bytes = 0, workspace_bytes = 0;
++    bool pool = false;   ///< the host bytes are the pool's committed chunks (false: the whole pinned copy at the ceilings)
++};
++inline std::string kv_ledger_text(const KvLedger& x) {
++    char line[420];
++    std::snprintf(line, sizeof line,
++                  "KV ledger: admitted %lld of %lld slots, active %lld, logical %lld tokens, committed %lld tokens, host %.1f MiB %s "
++                  "(budget %.1f MiB, fragmentation %.1f MiB), hot %lld cells per layer = %.1f MiB, workspace %.1f MiB",
++                  (long long) x.admitted, (long long) x.slots, (long long) x.active, (long long) x.logical_tokens,
++                  (long long) x.committed_tokens, (double) x.host_bytes / 1048576.0, x.pool ? "committed" : "pinned",
++                  (double) x.host_budget_bytes / 1048576.0, (double) x.host_fragmentation_bytes / 1048576.0, (long long) x.hot_cells,
++                  (double) x.hot_bytes / 1048576.0, (double) x.workspace_bytes / 1048576.0);
++    return line;
++}
++/// The same quantities as INFO words (read by tools/leviathan/basin_capacity.py).
++inline std::string kv_ledger_info(const KvLedger& x) {
++    char line[420];
++    std::snprintf(line, sizeof line,
++                  "kv_admitted=%lld kv_active=%lld kv_slots=%lld kv_logical_tokens=%lld kv_committed_tokens=%lld "
++                  "kv_host_mib=%lld kv_host_budget_mib=%lld kv_host_frag_mib=%lld kv_hot_cells=%lld kv_hot_mib=%lld "
++                  "kv_workspace_mib=%lld kv_host_pool=%d ",
++                  (long long) x.admitted, (long long) x.active, (long long) x.slots, (long long) x.logical_tokens,
++                  (long long) x.committed_tokens, (long long) (x.host_bytes >> 20), (long long) (x.host_budget_bytes >> 20),
++                  (long long) (x.host_fragmentation_bytes >> 20), (long long) x.hot_cells, (long long) (x.hot_bytes >> 20),
++                  (long long) (x.workspace_bytes >> 20), x.pool ? 1 : 0);
++    return line;
++}
++/// Whether the ledger line is said again: the admitted count changed, the committed tokens moved by `token_step` or more, or the
++/// host bytes by `byte_step` or more since the line last said. (The active count moves every window and never triggers it.)
++inline bool kv_ledger_moved(const KvLedger& said, const KvLedger& now, int64_t token_step, uint64_t byte_step) {
++    const int64_t dt = now.committed_tokens - said.committed_tokens;
++    const uint64_t db = now.host_bytes > said.host_bytes ? now.host_bytes - said.host_bytes : said.host_bytes - now.host_bytes;
++    return now.admitted != said.admitted || (dt < 0 ? -dt : dt) >= token_step || db >= byte_step;
++}
+ }  // namespace basalt::models::qwen4exp::serve
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index a3c5ce87f..39d02b4c1 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -1271,6 +1271,16 @@ basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st) {
+     return pools;
+ }
+ 
++int64_t qsa_kv_hot_cells(const QsaState& st, const ModelGeometry& g) {
++    return st.kv_mode == 1 ? st.n_slots * qsa_shapes(g).page_size : 0;
++}
++uint64_t qsa_kv_hot_bytes(const QsaState& st, const ModelGeometry& g) {
++    return st.kv_mode == 1 ? (uint64_t) st.n_slots * basalt::kernels::kv_block_bytes(qsa_shapes(g), qsa_kv_format(st)) : 0;
++}
++uint64_t qsa_kv_hot_bytes_per_cell(const QsaState& st, const ModelGeometry& g) {
++    const QsaShapes s = qsa_shapes(g);
++    return st.kv_mode == 1 ? basalt::kernels::kv_block_bytes(s, qsa_kv_format(st)) / (uint64_t) s.page_size : 0;
++}
+ std::string qsa_kv_stream_refusal(const QsaState& st, const ModelGeometry& g, int64_t rows) {
+     if (st.kv_mode != 1) return std::string();
+     const QsaShapes s = qsa_shapes(g);
+diff --git a/src/models/qwen4exp/flags.cpp b/src/models/qwen4exp/flags.cpp
+index ee06dee5f..434d7561b 100644
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -33,7 +33,11 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
+     else if (a == "--ple-inflight") o.ple_inflight = std::atoi(args.next("--ple-inflight"));
+     else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(args.next("--ple-delay-us"));
+     else if (a == "--kv") o.kv = args.next("--kv");
+-    else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
++    else if (a == "--kv-resident") {
++        const std::string v = args.next("--kv-resident");
++        if (v == "auto") { o.kv_resident_auto = true; o.kv_resident = 0; }   // picked by run_engine before anything is sized
++        else { o.kv_resident_auto = false; o.kv_resident = std::atoll(v.c_str()); }
++    }
+     else if (a == "--kv-ram-pool-mib") o.kv_ram_pool_mib = std::atoll(args.next("--kv-ram-pool-mib"));
+     else if (a == "--slot-contexts") o.slot_contexts = args.next("--slot-contexts");
+     else if (a == "--no-capture") o.no_capture = true;
+diff --git a/src/models/qwen4exp/load/cache_size.cpp b/src/models/qwen4exp/load/cache_size.cpp
+index 6a3c5d5e6..5a18dfa1d 100644
+--- a/src/models/qwen4exp/load/cache_size.cpp
++++ b/src/models/qwen4exp/load/cache_size.cpp
+@@ -11,6 +11,8 @@
+ #include "context.hpp"
+ #include "pin_plan.hpp"
+ #include "basin_bypass.hpp"
++#include "basalt/models/qwen4exp/serve/kv_auto.hpp"
++#include <cstring>
+ #include <chrono>
+ #include <thread>
+ 
+@@ -265,6 +267,34 @@ int cache_size(Context& context) {
+                              "%d slots",
+                      (double) free_b / 1073741824.0, o.vram_reserve_mib, (long long) (draft_bind >> 20),
+                      (long long) ((late_b - first_b) >> 20), (long long) (first_b >> 20), o.expert_cache);
++        // CROWN CR-07 --kv-resident auto: experts are never evicted for K/V. When the pick left the cache short of every expert, the
++        // start restarts once with the smaller pick that frees the shortfall (never below the widest window's union), or refuses.
++        if (o.kv_resident_auto && o.kv_resident > 0 && stages.empty() && !profile.empty() && o.expert_cache < (int64_t) profile.size()) {
++            uint64_t per_cell = 0;
++            const auto add_cell = [&](const basalt::core::SessionState& u) {
++                if (u.qsa_states != nullptr)
++                    for (int64_t i = 0; i < u.qsa_alloc; ++i) per_cell += basalt::core::qsa_kv_hot_bytes_per_cell(u.qsa_states[u.qsa_ord0 + i], g);
++            };
++            if (!slot0_is_solo) add_cell(ss);
++            if (!bslot_ss.empty()) for (const auto& u : bslot_ss[0]) add_cell(*u);
++            const uint64_t shortfall = (uint64_t) ((int64_t) profile.size() - o.expert_cache) * (uint64_t) blob;
++            const bool stepped = std::getenv("BASALT_QWEN4_BASIN_KV_AUTO_CELLS") != nullptr;
++            const int64_t next = stepped ? -1 : serve::kv_auto_step_down(o.kv_resident, shortfall, per_cell, basalt::kernels::qsa_real_shapes().page_size,
++                                                                          o.kv_resident_floor);
++            if (next < 0) {
++                basalt::log::error("basalt generate", "basin: --kv-resident auto: %lld cells per layer leave %lld of %zu expert slots (%.2f GiB short)%s; "
++                                   "refusing rather than evicting experts: lower --max-context or --batch, or give --kv-resident explicitly",
++                                   (long long) o.kv_resident, (long long) std::max<int64_t>(o.expert_cache, 0), profile.size(), (double) shortfall / 1073741824.0,
++                                   stepped ? " even after stepping down" : ", and the smallest pool that holds the widest window would not free enough");
++                return 1;
++            }
++            basalt::log::info("basalt generate", "basin: --kv-resident auto: %lld cells leave the cache %.2f GiB short of every expert: restarting with %lld cells",
++                              (long long) o.kv_resident, (double) shortfall / 1073741824.0, (long long) next);
++            const std::string cells = std::to_string(next);
++            basin_reexec("auto", {{"BASALT_QWEN4_BASIN_KV_AUTO_CELLS", cells}}, {});
++            basalt::log::error("basalt generate", "basin: --kv-resident auto: the restart failed (%s); refusing rather than evicting experts", std::strerror(errno));
++            return 1;
++        }
+         // LV-01 BASIN fully resident bypass: --kv-resident streams K/V only when the configured sessions x context do not fit
+         // resident. With the streamed sessions in place, the engine's own accounting above gives the slots; the resident start
+         // would take every streamed state's whole K/V and pooled keys on top (full occupancy). If all experts still fit, the
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 99d6a5bb6..0fbef5877 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -11,6 +11,7 @@
+ #include "basalt/kernels/cpu/exl3_cpu.hpp"
+ #include "basalt/kernels/exl3_kernels.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
++#include "basalt/models/qwen4exp/serve/kv_auto.hpp"
+ #include "basalt/platform/compiler.hpp"
+ #include "basalt/platform/file.hpp"
+ #include "context.hpp"
+@@ -264,6 +265,27 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+     // rows' bytes.  The raw tail and spare key stay FP32, as the official engines' own (bf16) ring does.
+     // With the KV formats above: before any session or drafter state is sized or created.
+     basalt::core::qsa_set_indexer_fp8(o.indexer_fp8);
++    if (o.kv_resident_auto) {   // CROWN CR-07 --kv-resident auto: picked here, once, before any state is sized (serve/kv_auto.hpp)
++        const basalt::kernels::QsaShapes qs = basalt::kernels::qsa_real_shapes();
++        const int sessions = std::max(o.batch, 1);
++        const int64_t rows = std::max<int64_t>(1, o.batch > 0 ? o.spec : std::max(o.spec, window_rows(o)));
++        const auto pick = serve::kv_auto_pick(sessions, rows, basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, qs),
++                                              qs.page_size, basalt::core::qsa_kv_resident_min());
++        if (!pick.ok) {
++            basalt::log::error("basalt generate", "%s", pick.why.c_str());
++            return 2;
++        }
++        int64_t cells = pick.cells;
++        if (const char* st = std::getenv("BASALT_QWEN4_BASIN_KV_AUTO_CELLS"); st != nullptr) {   // the step-down's own restart
++            const int64_t v = std::atoll(st);
++            if (v >= pick.floor && v < cells) cells = v;
++        }
++        o.kv_resident = cells;
++        o.kv_resident_floor = pick.floor;
++        basalt::log::info("basalt generate", "basin: --kv-resident auto -> %lld cells per layer (%d session%s, %lld-row window needs at least %lld)%s",
++                          (long long) cells, sessions, sessions == 1 ? "" : "s", (long long) rows, (long long) pick.floor,
++                          cells < pick.cells ? ": stepped down so every expert stays resident" : "");
++    }
+     if (const auto code = cli::validate_kv_streaming(o)) return *code;
+     basalt::core::qsa_set_kv_resident(o.kv_resident);
+     if (o.kv_ram_pool_mib > 0 && o.kv_resident > 0) {   // CROWN CR-07: before any session state is created
+diff --git a/src/models/qwen4exp/serve/batch.cpp b/src/models/qwen4exp/serve/batch.cpp
+index c2f3bcf72..bce28105d 100644
+--- a/src/models/qwen4exp/serve/batch.cpp
++++ b/src/models/qwen4exp/serve/batch.cpp
+@@ -153,6 +153,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
+     int32_t tok[MR] = {};
+     int R = 0, pen_h = 0;
+     if (n < 1 || n > MR) { e = "a batch window of " + std::to_string(n) + " segments"; return false; }
++    ledger_active_ = n;
+     for (int i = 0; i < n; ++i)
+         if (!df_rings(ss[i]->b_, e)) return false;
+     for (int i = 0; i < n; ++i) {
+diff --git a/src/models/qwen4exp/serve/qfn_commands.cpp b/src/models/qwen4exp/serve/qfn_commands.cpp
+index d937a29d0..3359d5afb 100644
+--- a/src/models/qwen4exp/serve/qfn_commands.cpp
++++ b/src/models/qwen4exp/serve/qfn_commands.cpp
+@@ -227,7 +227,7 @@ std::string QfnEngine::info_words() {
+                   // the experts held in RAM: the pinned copy, or the arena of all of them; none when the file's pages are read
+                   (long long) ((srcp == &src ? (src.complement_ready() ? src.resident_bytes() : 0)
+                                              : basalt::kernels::cpu::expert_layout().total) >> 20));
+-    return line + kv_room_info;
++    return line + kv_room_info + (kv_room_info.empty() ? "" : " ") + kv_ledger_info(kv_ledger());
+ }
+ 
+ // The engine's start: what loaded stays where it is; the verifier, the prompt path, the tiers and the slots' sessions are made
+diff --git a/src/models/qwen4exp/serve/qfn_engine.hpp b/src/models/qwen4exp/serve/qfn_engine.hpp
+index 093fffe79..4c4c5c90d 100644
+--- a/src/models/qwen4exp/serve/qfn_engine.hpp
++++ b/src/models/qwen4exp/serve/qfn_engine.hpp
+@@ -10,6 +10,7 @@
+ #include "loan_moves.hpp"
+ #include "tier_rank.hpp"
+ #include "basalt/models/qwen4exp/options.hpp"
++#include "basalt/models/qwen4exp/serve/kv_line.hpp"
+ #include "basalt/program/community_row.hpp"
+ #include "basalt/models/qwen4exp/kernels/cvec.hpp"
+ #include "basalt/core/logit_bias.hpp"
+@@ -419,6 +420,14 @@ private:
+     std::chrono::steady_clock::time_point kv_mapped_at{};   // last session_kv_map timestamp (paged-driver telemetry settles after)
+     int64_t kv_ceiling_sent = -1;   // the elastic KV's ceiling the server was last told (INFO elastic_kv_ceiling)
+     std::string kv_room_info;       // the elastic KV's ceiling as the start stated it (state_kv_ceiling), for the INFO facts
++    // CROWN CR-07 ledger: the positions each slot last backed (0: no conversation held), the slots in the latest decode window,
++    // and the ledger the last line said
++    std::vector<int64_t> slot_held_;
++    int ledger_active_ = 0;
++    basalt::models::qwen4exp::serve::KvLedger ledger_said_;
++    bool ledger_said_any_ = false;
++    basalt::models::qwen4exp::serve::KvLedger kv_ledger(bool full = true);   ///< full: the host pool walk, the hot bytes and the measured workspace
++    void kv_ledger_say(bool force);   ///< the ledger line, when forced or when the admitted slots, committed tokens or host bytes moved
+     /// the last kv_fit, graph_room or df_rings refused for want of room (it waits or is refused), not for an error
+     bool kv_short{};
+     bool kv_keep_routed{};   // an admission while slots decode: a shrink keeps their routed experts
+diff --git a/src/models/qwen4exp/serve/qfn_serve.cpp b/src/models/qwen4exp/serve/qfn_serve.cpp
+index 74c93129e..618713310 100644
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -41,6 +41,7 @@ private:
+ }  // namespace
+ 
+ int QfnEngine::init_slots() {
++    slot_held_.assign((size_t) std::max(o.batch, 1), 0);
+     rviews = std::vector<basalt::core::SessionState>((size_t) std::max(o.batch, 1));
+     sviews.assign(stages.size(), std::vector<basalt::core::SessionState>((size_t) std::max(o.batch, 1)));
+     // stage_evicted is sized in init_verify; kv_side() hands out pointers into it, so keep it here
+@@ -74,6 +75,7 @@ int QfnEngine::init_slots() {
+     drive.d.fixed_costs = o.reproducible;
+     // (the idle link; the windows measure what the copies reach beside the pool)
+     drive.d.bus_gbps = main_link_gbps;   // the probe seeds it; the batch windows' own copies then set it (QfnEngine::measure_link)
++    kv_ledger_say(true);   // CROWN CR-07: what the start holds, in separate quantities
+     return 0;
+ }
+ 
+diff --git a/src/models/qwen4exp/serve/qfn_slots.cpp b/src/models/qwen4exp/serve/qfn_slots.cpp
+index 416293de9..bd3dcca5e 100644
+--- a/src/models/qwen4exp/serve/qfn_slots.cpp
++++ b/src/models/qwen4exp/serve/qfn_slots.cpp
+@@ -122,10 +122,66 @@ Result QfnEngine::slot_host_back(int b, int64_t positions) {
+     basalt::log::info("basalt serve", "host K/V: slot %d cannot back %lld positions: %s", b, (long long) need, e.c_str());
+     return {c == basalt::core::HostCommit::short_ram ? Status::Refused : Status::Error, e};
+ }
++// CROWN CR-07: the ledger, every quantity read from its own source (see KvLedger)
++basalt::models::qwen4exp::serve::KvLedger QfnEngine::kv_ledger(bool full) {
++    KvLedger x;
++    const int n = std::max(o.batch, 1);
++    x.slots = n;
++    x.active = ledger_active_;
++    basalt::core::HostKvPool* pool = basalt::core::qsa_kv_host_pool();
++    x.pool = pool != nullptr;
++    for (int b = 0; b < n; ++b) {
++        if ((size_t) b < slot_held_.size() && slot_held_[(size_t) b] > 0) ++x.admitted;
++        const int64_t cap = o.batch > 0 && (size_t) b < slot_cap.size() ? slot_cap[(size_t) b] : o.max_context;
++        x.logical_tokens += cap;
++        std::vector<basalt::core::QsaState*> sts;
++        slot_host_states(stage_state((size_t) 0, b), sts);
++        x.committed_tokens += pool != nullptr ? (sts.empty() ? 0 : basalt::core::qsa_kv_host_cells(*sts[0])) : (sts.empty() ? 0 : cap);
++        for (int k = 0; full && k <= (int) stages.size(); ++k) {
++            basalt::core::SessionState& u = stage_state((size_t) k, b);
++            if (u.qsa_states == nullptr) continue;
++            for (int64_t i = 0; i < u.qsa_alloc; ++i) {
++                const basalt::core::QsaState& st = u.qsa_states[u.qsa_ord0 + i];
++                x.hot_cells = std::max<int64_t>(x.hot_cells, basalt::core::qsa_kv_hot_cells(st, g));
++                x.hot_bytes += basalt::core::qsa_kv_hot_bytes(st, g);
++            }
++        }
++    }
++    if (!full) {   // the cheap fields the line's trigger reads (a decode window asks this)
++        x.host_bytes = pool != nullptr ? pool->committed_bytes() : basalt::core::qsa_kv_host_bytes();
++        return x;
++    }
++    if (pool != nullptr) {
++        const basalt::core::HostKvLedger h = pool->ledger();
++        x.host_bytes = h.committed_bytes;
++        x.host_budget_bytes = h.budget_bytes;
++        x.host_fragmentation_bytes = h.fragmentation_bytes;
++    } else {
++        x.host_bytes = x.host_budget_bytes = basalt::core::qsa_kv_host_bytes();
++    }
++    size_t free_b = 0, total_b = 0;
++    basalt::core::gpu_mem_info(&free_b, &total_b);
++    uint64_t cache_b = xcache.bytes();
++    for (const auto& st : stages) cache_b += st->cache.bytes();
++    const uint64_t used = total_b > free_b ? (uint64_t) (total_b - free_b) : 0;
++    x.workspace_bytes = used > cache_b + x.hot_bytes ? used - cache_b - x.hot_bytes : 0;
++    return x;
++}
++void QfnEngine::kv_ledger_say(bool force) {
++    constexpr int64_t kTokenStep = 65536;
++    constexpr uint64_t kByteStep = 512ull << 20;
++    if (!force && ledger_said_any_ && !kv_ledger_moved(ledger_said_, kv_ledger(false), kTokenStep, kByteStep)) return;
++    const KvLedger x = kv_ledger(true);
++    basalt::log::info("basalt serve", "%s", kv_ledger_text(x).c_str());
++    ledger_said_ = x;
++    ledger_said_any_ = true;
++}
+ Result QfnEngine::slot_kv_back(int b, int64_t positions) {
+     // a slot's first request brings its drafter ring set at admission: short of room it waits or is refused like its KV
+     if (std::string re; !df_rings(b, re)) return {kv_short ? Status::Refused : Status::Error, re};
+     if (Result h = slot_host_back(b, positions); !h.ok()) return h;
++    if ((size_t) b < slot_held_.size()) slot_held_[(size_t) b] = std::max<int64_t>(positions, 1);
++    kv_ledger_say(false);
+     if (kv_floor <= 0) return {};
+     const int n_sides = (int) stages.size() + 1;   // side 0 is CUDA0, k >= 1 the stages
+     if (stages.empty()) {   // one card: no side to agree with, so no vectors unless a grow is due
+@@ -198,6 +254,8 @@ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
+             }
+         }
+     }
++    if ((size_t) b < slot_held_.size()) slot_held_[(size_t) b] = std::max<int64_t>(positions, 0);
++    kv_ledger_say(false);
+     if (kv_floor <= 0) return;
+     for (int k = 0; k <= (int) stages.size(); ++k) {
+         e.clear();
+diff --git a/tests/models/qwen4exp/serve/kv_auto_test.cpp b/tests/models/qwen4exp/serve/kv_auto_test.cpp
+new file mode 100644
+index 000000000..43eccf6e0
+--- /dev/null
++++ b/tests/models/qwen4exp/serve/kv_auto_test.cpp
+@@ -0,0 +1,53 @@
++// tests/models/qwen4exp/serve/kv_auto_test.cpp - `--kv-resident auto` (serve/kv_auto.hpp): the pick, the refusal and the step-down (host only).
++#include "basalt/models/qwen4exp/serve/kv_auto.hpp"
++#include <cstdio>
++namespace {
++int failures = 0;
++void check(bool ok, const char* what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) ++failures;
++}
++}  // namespace
++int main() {
++    using namespace basalt::models::qwen4exp::serve;
++    constexpr int64_t kSel = 2051, kPage = 4, kMin = 20480;   // the engine's selection width and block, its smallest streamed pool
++    // 4 sessions of 256K (or fewer): the cap
++    for (int n : {1, 2, 4}) {
++        const KvAutoPick p = kv_auto_pick(n, 8, kSel, kPage, kMin);
++        check(p.ok && p.cells == 81920, "<= 4 sessions: 81,920 cells per layer");
++    }
++    // 28 sessions (and 36, 12): the many-session class
++    for (int n : {5, 12, 28, 36}) {
++        const KvAutoPick p = kv_auto_pick(n, 8, kSel, kPage, kMin);
++        check(p.ok && p.cells == 20480, "many sessions: 20,480 cells per layer");
++    }
++    // what it picks always holds the widest window: kv_stream_refusal is empty
++    for (int n : {1, 4, 5, 28, 36})
++        for (int64_t rows : {1, 4, 8, 9}) {
++            const KvAutoPick p = kv_auto_pick(n, rows, kSel, kPage, kMin);
++            check(p.ok && basalt::kernels::kv_stream_refusal(p.cells / kPage, rows, kSel, kPage).empty(),
++                  "the pick holds the widest window (never overflows)");
++        }
++    // a 10-row window needs 5,140 blocks = 20,560 cells: refused at the many-session 20,480, naming the cells it needs
++    const KvAutoPick wide = kv_auto_pick(28, 10, kSel, kPage, kMin);
++    check(!wide.ok && wide.floor == 20560 && wide.why.find("20560") != std::string::npos && wide.why.find("20480") != std::string::npos,
++          "a 10-row window at 20,480 is refused with its minimum (20,560) named");
++    check(!basalt::kernels::kv_stream_refusal(20480 / kPage, 10, kSel, kPage).empty(), "which agrees with kv_stream_refusal");
++    // the same window with few sessions: raised to the cap, not refused
++    const KvAutoPick few = kv_auto_pick(2, 10, kSel, kPage, kMin);
++    check(few.ok && few.cells == 81920 && few.floor == 20560, "a 10-row window with 2 sessions: 81,920 holds it");
++    // a window nothing can hold: refused even with few sessions
++    const KvAutoPick huge = kv_auto_pick(1, 40, kSel, kPage, kMin);
++    check(!huge.ok && huge.floor > kKvAutoCap, "a window wider than the cap is refused");
++    // the smallest pool is a floor of its own
++    const KvAutoPick tiny = kv_auto_pick(28, 1, kSel, kPage, kMin);
++    check(tiny.ok && tiny.floor == 20480, "a 1-row window still keeps the engine's smallest pool");
++    // step-down: the bytes of one hot cell over every streamed state and layer (576 B x 10 layers x 5 states)
++    const uint64_t per_cell = 576ull * 10 * 5;
++    check(kv_auto_step_down(81920, 0, per_cell, kPage, 20480) == 81920, "no shortfall: no step-down");
++    const int64_t n1 = kv_auto_step_down(81920, 1ull << 30, per_cell, kPage, 20480);
++    check(n1 > 0 && n1 < 81920 && n1 % kPage == 0 && (81920 - n1) * (int64_t) per_cell >= (int64_t) (1ull << 30), "a 1 GiB shortfall: cuts at least 1 GiB of hot cells");
++    check(kv_auto_step_down(81920, 100ull << 30, per_cell, kPage, 20480) == -1, "a shortfall the floor cannot free: refused (-1), experts not evicted");
++    check(kv_auto_step_down(20480, 1, per_cell, kPage, 20480) == -1, "already at the floor with any shortfall: refused");
++    return failures ? 1 : 0;
++}
+diff --git a/tests/models/qwen4exp/serve/kv_line_test.cpp b/tests/models/qwen4exp/serve/kv_line_test.cpp
+index fbebbfc8f..2ccf89e62 100644
+--- a/tests/models/qwen4exp/serve/kv_line_test.cpp
++++ b/tests/models/qwen4exp/serve/kv_line_test.cpp
+@@ -35,5 +35,35 @@ int main() {
+     check(!usage_counts_wanted(1, 1, true, true, 0), "split, all experts resident, no elastic KV: no usage counts");
+     check(usage_counts_wanted(1, 1, false, false, 0), "one card, experts not all resident: usage counted (upstream)");
+     check(!usage_counts_wanted(1, 0, true, true, 64), "split with elastic KV, no adaptive swaps: no usage counts");
++    // CROWN CR-07 ledger: seven separate quantities in one line and the same ones as INFO words
++    using basalt::models::qwen4exp::serve::KvLedger;
++    using basalt::models::qwen4exp::serve::kv_ledger_info;
++    using basalt::models::qwen4exp::serve::kv_ledger_moved;
++    using basalt::models::qwen4exp::serve::kv_ledger_text;
++    KvLedger x;
++    x.admitted = 3; x.active = 2; x.slots = 36; x.logical_tokens = 36 * 262144; x.committed_tokens = 150000;
++    x.host_bytes = 2048ull << 20; x.host_budget_bytes = 8192ull << 20; x.host_fragmentation_bytes = 16ull << 20;
++    x.hot_cells = 20480; x.hot_bytes = 5120ull << 20; x.workspace_bytes = 3000ull << 20; x.pool = true;
++    check(kv_ledger_text(x) ==
++              "KV ledger: admitted 3 of 36 slots, active 2, logical 9437184 tokens, committed 150000 tokens, host 2048.0 MiB committed "
++              "(budget 8192.0 MiB, fragmentation 16.0 MiB), hot 20480 cells per layer = 5120.0 MiB, workspace 3000.0 MiB",
++          "ledger line: admitted, active, logical, committed, physical (+budget, fragmentation), hot, workspace");
++    check(kv_ledger_info(x) ==
++              "kv_admitted=3 kv_active=2 kv_slots=36 kv_logical_tokens=9437184 kv_committed_tokens=150000 kv_host_mib=2048 "
++              "kv_host_budget_mib=8192 kv_host_frag_mib=16 kv_hot_cells=20480 kv_hot_mib=5120 kv_workspace_mib=3000 kv_host_pool=1 ",
++          "ledger INFO words carry the same quantities");
++    KvLedger y = x;
++    y.active = 7;
++    check(!kv_ledger_moved(x, y, 65536, 512ull << 20), "the active count alone does not trigger the line");
++    y.committed_tokens += 65536;
++    check(kv_ledger_moved(x, y, 65536, 512ull << 20), "committed tokens moving by the step trigger it");
++    y = x; y.committed_tokens -= 65536;
++    check(kv_ledger_moved(x, y, 65536, 512ull << 20), "a give-back of the step triggers it too");
++    y = x; y.admitted = 4;
++    check(kv_ledger_moved(x, y, 65536, 512ull << 20), "a new admitted conversation triggers it");
++    y = x; y.host_bytes += 512ull << 20;
++    check(kv_ledger_moved(x, y, 65536, 512ull << 20), "host bytes moving by the byte step trigger it");
++    y = x; y.committed_tokens += 100; y.host_bytes += 2ull << 20;
++    check(!kv_ledger_moved(x, y, 65536, 512ull << 20), "small moves stay quiet");
+     return failures ? 1 : 0;
+ }
+-- 
+2.56.1
+
