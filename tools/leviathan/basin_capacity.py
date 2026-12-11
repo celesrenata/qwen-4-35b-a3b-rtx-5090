@@ -263,15 +263,21 @@ try:
             with cf.ThreadPoolExecutor(S) as ex: sessions_out = list(ex.map(lambda i: session(i, tags[i], lines[i][0], lines[i][1]), range(S)))
             res["wall_s"] = round(time.time() - t1, 1)
             ok = [s for s in sessions_out if s["ok"] and s["stamps"]]
-            if a.api == "raw":   # raw streams carry no usage: counts from the serve layer's request records, matched to sessions by start time
-                seen = rl.done(); recs = sorted([r for r in seen.values() if r.get("path") == "/v1/completions" and (r.get("time") or 0) >= t1 - 1], key=lambda r: r["id"])
-                ids = sorted(int(r["id"][2:]) for r in seen.values()); res["request_ids_gap_free"] = bool(ids) and ids == list(range(ids[0], ids[-1] + 1))
-                res["request_records"] = recs
-                for s_, r in zip(sorted(sessions_out, key=lambda x: x["t_start"]), sorted(recs, key=lambda r: r["time"])):
-                    s_["usage"] = {"prompt_tokens": r["prompt_tokens"], "completion_tokens": r["output_tokens"]}; s_["serve_finish"] = r["finish"]
-                if len(recs) != S: res["session_errors"] = (res.get("session_errors") or []) + [f"{len(recs)} serve request records for {S} sessions"]
-            else: rl.done()
-            res["exact"] = [bool(s["usage"] and s["usage"]["prompt_tokens"] + s["usage"]["completion_tokens"] == TOTAL and s["finish_reason"] == "length" and s.get("serve_finish", "length") == "length") for s in sessions_out]
+            seen = rl.done()
+            if a.api == "raw":   # usage comes from the stream's final usage chunk (the serve layer's done counts); /metrics records (newest 12 only) are a cross-check
+                recs = sorted([r for r in seen.values() if r.get("path") == "/v1/completions" and (r.get("time") or 0) >= t1 - 1], key=lambda r: r["time"])
+                res["request_records"] = recs; res["request_records_seen"] = len(recs)
+                mism = []
+                byp = {}
+                for r in recs: byp.setdefault((r["prompt_tokens"], r["output_tokens"]), []).append(r["finish"])
+                for s_ in sessions_out:
+                    u = s_["usage"]
+                    if not u: mism.append(f"session {s_['session']}: no usage in the stream"); continue
+                    k = (u["prompt_tokens"], u["completion_tokens"])
+                    if k in byp and byp[k]: s_["serve_finish"] = byp[k].pop()
+                if any(v for v in byp.values()) and len(recs) <= S: mism.append(f"serve records with no matching stream usage: {[k for k, v in byp.items() if v]}")
+                if mism: res["session_errors"] = (res.get("session_errors") or []) + mism
+            res["exact"] = [bool(s["usage"] and s["usage"]["prompt_tokens"] + s["usage"]["completion_tokens"] == TOTAL and s["finish_reason"] == "length" and s.get("serve_finish", "length") in ("length",)) for s in sessions_out]
             res["occupancy"] = [(s["usage"]["prompt_tokens"], s["usage"]["completion_tokens"]) if s["usage"] else None for s in sessions_out]
             res["session_errors"] = (res.get("session_errors") or []) + [s["error"] for s in sessions_out if s["error"]]
             ev = sorted([(x["stamps"][0], 1) for x in ok] + [(x["stamps"][-1], -1) for x in ok], key=lambda e: (e[0], e[1])); cur = mx = 0
