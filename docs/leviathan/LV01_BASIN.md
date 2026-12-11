@@ -6,7 +6,7 @@ Storage: exact NVFP4 K/V codes and scales for every cell live in a pinned, devic
 
 Mechanism (existing kv_stream, extended to NVFP4): after top-k, a device-side resolve (one block per map) stamps hits, claims misses once, picks CLOCK victims that never include a block used in the same call, then a zero-copy gather copies missed blocks from the host copy. One resolve call covers all rows of a verification window (the row union). All in-graph, no CPU sync.
 
-FEAT-001 changes: fused prelude for streamed NVFP4/Q4_0 (appends write host always, VRAM slot only if resident); segment (batch) windows accept streamed Q4_0/NVFP4 (copy_seg q4 runs); `kv_has_batch_kernels` true for streamed q4; pinned K/V freed only after `cudaDeviceSynchronize`; `BASALT_QWEN4_BASIN_STATS=1` logs per-state counters (calls, lookups, misses, hits, overflow) and reports resolve overflow; `BASALT_QWEN4_BASIN_FAIL_HOSTALLOC=N` fails the Nth pinned K/V allocation; a record-time warning when a window could need more blocks than slots.
+FEAT-001 changes: fused prelude for streamed NVFP4/Q4_0 (appends write host always, VRAM slot only if resident); segment (batch) windows accept streamed Q4_0/NVFP4 (copy_seg q4 runs); `kv_has_batch_kernels` true for streamed q4; pinned K/V freed only after `cudaDeviceSynchronize`; `BASALT_QWEN4_BASIN_STATS=1` logs per-state counters (calls, lookups, misses, hits, overflow) and reports resolve overflow; `BASALT_QWEN4_BASIN_FAIL_HOSTALLOC=N` fails the Nth pinned K/V allocation. (The record-time warning was replaced by a start-time refusal in patches 0007/0008; see Review fixes.)
 
 Ordering: a drafted row later rejected leaves host cells past the committed length; no reader names a cell beyond its sequence length and a block copied whole carries only unread cells past the end. `kv_stream_reset` (qsa_state_zero, restore) clears the map; the host copy is not cleared.
 
@@ -27,7 +27,6 @@ Earlier attempts:
 - `20261210-053323-lv01-sanitize` unsuccessful: the CUDA 13.5 compute-sanitizer aborts at start on esnixi (protobuf descriptor check, even on /bin/true).
 - `20261210-062133-lv01-sanitize2` (CUDA 13.3 sanitizer) located the copy_seg_kernel bad reads; fixed in patch 0004.
 
-Not covered yet: DFlash2/speculative serve windows (the smoke runs --spec 0), transfer overhead timing, 512K/1M prefill staging cost, the slot-reuse and prompt-split map-reset audit beyond qsa_state_zero and conversation restore, and a host-only sizing test for the accounting.
 # FEAT-002: observability, geometry and the miss path
 ## Basin summary line
 With `BASALT_QWEN4_BASIN_STATS=1` each streamed state's counters are read from the device's own ctl block (one synchronous read per state, at map reset for a new sequence and at release, never per layer per window), logged as before, and followed by a running summary over all states reported so far:
@@ -301,3 +300,33 @@ gpuq state and verdict read on esnixi for every LV-01C and LV-01D job this docum
 | `20261210-210218-lv01d-n17-20x512k` | succeeded | pass |
 | `20261210-210218-lv01d-n18-12x1m` | succeeded | pass |
 | `20261210-215924-lv01d-d19-28x256k` | succeeded | pass |
+## Review fixes (2026-12-11, iteration 2)
+### Resolve overflow fails closed (patches 0007, 0008)
+- At start, the serve path computes how many slots one slot's widest resolve can need: rows x (cap / page + 2). That is `o.spec` rows with slots, or the verifier width for a solo engine. If a streamed pool is smaller, the engine refuses to start. The message names `--kv-resident` N, the window width and the smallest N that fits.
+- At run time the resolve kernels set a process-wide flag in mapped host memory when a call cannot place every selected block. The flag is always on. It is read after the stream sync that already ends every solo window, batch window and native token, and an overflowed window or token is failed with an error instead of returned. At state release the device counters are always read and an overflow is logged, without `BASALT_QWEN4_BASIN_STATS`.
+- Host test `qwen4exp_kv_stream_refusal_test`: tested pools (20,480 / 40,960 / 81,920 cells) accept a 9-row window; 4,096 cells refuses it; the minimum N named fits exactly, and one slot less is refused. A 10-row window at 20,480 cells is refused.
+- Patch 0007 first sized the check by the verifier's total batch rows (`max_t`). gpuq `20261211-004235-lv01-c-dflash` failed on that: c04, c09 and c12 (2-4 slots, DFlash2 d8) were refused at start, and `20261211-004235-lv01d-d20-4x256k` was refused in all three attempts ("cannot hold a 16-row / 32-row window"). Each slot's resolve sees at most its own segment (8 rows), so this was an engine defect in the check, not an overflow. Patch 0008 sizes the check by one slot's window.
+- Smoke check (`lv01_smoke.py`, `wide_window_refused`): `--spec 16 --drafter dflash2` at `--kv-resident 20480` must exit non-zero with the engine's refusal line, and the tested 9-row configuration must log no overflow line.
+### Graders and new case
+- `map_reset_after_cancel`, `map_reset_between_requests` and `map_reset` in `basin_matrix.py` now read the engine's ordered log. Between finished request i (`basalt serve: prompt ... generated ...`, `(cancelled)` for the cancelled one) and request i+1, the engine must log either the slot's `basin: kv stream (new sequence)` counter lines with calls > 0 (a fresh request resets the map) or a `conversation cache: restored` line (a resumed request). The cancel check needs reset lines right after the cancelled request. I replayed the previous matrix logs through these parsers: c06 gave 10 resets after the cancelled request; c07 gave reset, restore, restore for A->B, B->A2, A2->B2.
+- New case `c14_stale_tail`: one slot, prompts of about 36,000, 12,000, 2,500 and then 30,000 tokens, each byte-compared with a resident server. The host copy is not cleared on reset, so a read past the committed length would return the previous request's cells.
+### n03 retry explained
+`20261210-172207-lv01d-n03-2x512k` a1 was unsuccessful because both sessions ended with `end=stop` after 3 generated tokens: the engine's server.out shows `s2 done pp=512280 ... tg=3 ... end=stop` and the same for s1. So the run was 0/2 exact, the two sessions never decoded at the same time, and the hit rate (60.3%) covers prefill only. This is the serve layer ending a reply on its own stop text, the case the harness retries for. a2 passed 2/2.
+### Transfer overhead against resident (iteration 2 pairs)
+Decode tok/s = aggregate while all sessions decode (`decode_tokps_overlap_total`, result.json). Every job below: gpuq state succeeded, verdict pass, all sessions exact at max_context - 8, all decoding at once, 10,240 experts. Tiered engine for d01-d03: sha256 c8d0efcb...; resident references ran on the same engine with no `--kv-resident`.
+| config | resident (job, tok/s, peak VRAM MiB) | tiered (job, tok/s, peak VRAM MiB, hit %, PCIe rx MB/s, miss blocks per round) | change |
+|---|---|---|---|
+| DFlash2 1x512K, 40,960 hot | `20261211-004235-lv01d-rd11-res-1x512k` 752.6, 28,312 | `20261211-004240-lv01d-d01-1x512k-eng2` 673.1, 26,017, 82.3, 2,163, 564 | -10.6% |
+| DFlash2 1x1M, 40,960 hot | `20261211-004235-lv01d-rd12-res-1x1m` 614.2, 28,298 | `20261211-004240-l| DFlash2 1x1M, 40,960 hot | `20261211-004235-lv01d-rd12-res-1x1m` 614.2, 28,298 |,960 hot | `20261211-004235-lv01d-rd13-res-2x512k` 796.1, 28,345 | `20261211-004240-lv01d-d03-2x512k-eng2` 722.3, 26,539, 82.4, 2,725, 617 | -9.3% |
+| native 4x256K, 20,480 hot | `20261211-004235-lv01d-r06-res-4x256k` 702.5, 30,642 | `20261211-004235-lv01d-n19-4x256k` 634.8, 25,764, 79.1, 1,989, 107 | -9.6% |
+| DFlash2 1x512K, `--stats 0` | `20261211-004235-lv01d-rd15-res-1x512k-nostats` 765.5, 28,311 | `20261211-004235-lv01d-d21-1x512k-nostats` 667.7, 26,018, -, 2,261, - | -12.8% |
+| DFlash2 4x256K, 20,480 hot | `20261211-004235-lv01d-rd14-res-4x256k` 1,300.3, 31,351 | `20261211-013834-lv01d-d20-4x256k`: pending | - |
+- The measured cost is 6-11% wherever the hit rate is 79-82%, against AFTERSHOCK's 3-6% estimate. The earlier native pairs at 99.7% hit stayed within ±3%. The cost follows the miss rate.
+- Per-window logging (`BASALT_QWEN4_BASIN_STATS=1`): stats on and off differ by 0.8% tiered (d01 673.1 vs d21 667.7) and 1.7% resident (rd11 752.6 vs rd15 765.5), within run-to-run noise. Capacity numbers measured with stats on stand.
+- d01 on this engine (673.1) is 2.2% below the earlier `20261210-201415-lv01d-d01-1x512k` (688.1). One run each: noise or the always-on overflow check, not separated.
+- Each pair is one run; earlier pairs varied by about ±3%.
+## FLAGGED for planning: tier cost, capacity payoff, untested headroom
+1. **The tier costs 6-11% of decode at 79-82% hit.** That is above AFTERSHOCK's 3-6% estimate. Below the resident ceiling (1x512K, 1x1M, 2x512K, 4x256K) the tier only adds cost: run those configurations without `--kv-resident`. An automatic switch (resident when everything fits, tiered beyond) does not exist yet.
+2. **Above the resident ceiling the tier wins clearly.** The best resident DFlash2 configuration with all 10,240 experts is 4x256K at 1,300 tok/s; 6x256K resident drops to 8,783 expert slots. Tiered DFlash2 reaches 1,463 (8x256K), 1,746 (16x256K) and 1,889 tok/s (28x256K, +45%), and 12x1M at 875 tok/s.
+3. **Unused VRAM headroom that could buy back the cost (not run).** Tiered DFlash2 1x512K peaked at 26,017 MiB against 28,312 MiB resident, so about 2.2 GiB is free. A larger hot set (`--kv-resident` above 40,960 cells per QSA layer per slot) should raise the 82% hit rate and lower the transfer cost. A sweep of `--kv-resident` (for example 40,960 / 61,440 / 81,920 / 122,880) against hit rate, PCIe rx and tok/s at 1x512K and 8x256K DFlash2 is the next tuning experiment. For many-session runs the same trade applies per slot: hot cells x sessions x 10 layers x 576 B.
+4. **The miss traffic is mostly DFlash2 width.** Native 4x256K misses about 107 blocks per layer-round; DFlash2 misses 560-640 per window at the same hit rate class. Other levers: draft depth vs hit rate, and prefetching the next window's likely blocks. Neither has been measured.
