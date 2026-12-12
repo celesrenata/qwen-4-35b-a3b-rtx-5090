@@ -528,6 +528,23 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      # CROWN CR-02B (bounded NVFP4 F6 KV writer evaluation): crown-mem + patches/crown/f6kv (git -C /tmp/wt-crown-f6 format-patch crown-mem..crown-f6)
+      crownF6Patches = crownMemPatches
+        ++ builtins.filter (f: lib.hasSuffix ".patch" (toString f)) (ocDirs [ ./patches/crown/f6kv ]);
+      engineCrownF6 = ocEngine "basalt-qwen4-crown-f6" ocU072Src crownF6Patches;
+      engineCrownF6Tests = (mkCandidate {
+        src = ocU072Src; patches = crownF6Patches; withTests = true; pname = "basalt-qwen4-crown-f6-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        preferLocalBuild = true;
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity kv_nvfp4_f6_parity kv_host_vmm_probe; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-f6-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -664,6 +681,8 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-idx-2179t-tests = engineCrownIdx2179tTests;
         basalt-crown-k8v5 = engineCrownK8v5;
         basalt-crown-k8v5-tests = engineCrownK8v5Tests;
+        basalt-crown-f6 = engineCrownF6;
+        basalt-crown-f6-tests = engineCrownF6Tests;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
