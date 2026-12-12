@@ -371,17 +371,19 @@ def f_fork_cow(cancel_one=False):
         hist = m1 + [{"role": "assistant", "content": recs["T1"]["text"]}]
         u1 = hist + [{"role": "user", "content": "New question: what does fn_frk_9 XOR with?"}]
         u2 = hist + [{"role": "user", "content": "New question: how many functions take a default y?"}]
-        # the two forks overlap, the first request admitted before the second in both servers (which slot serves what, and so where each resumes,
-        # must not depend on a race: a resume from another position is another greedy text)
-        late = lambda f, *x: (time.sleep(0.5), f(*x))[1]
+        # the two forks overlap: the first one admitted decodes a long answer (it holds slot 0 and the live conversation), the second arrives
+        # 0.3 s later, lands in slot 1 and copies slot 0's turn checkpoint - the host chunks it shares. The order is fixed in both servers
+        # (where a fork resumes decides its greedy text). r6: a 26-token first fork ended before the second came, nothing overlapped.
+        long_q = hist + [{"role": "user", "content": "New question: write out, verbatim and in order, the definitions of fn_frk_0 through fn_frk_30."}]
+        late = lambda f, *x: (time.sleep(0.3), f(*x))[1]
         if cancel_one:
             with cf.ThreadPoolExecutor(2) as ex:
-                f2 = ex.submit(chat, u2, 96); f1 = ex.submit(late, cancel_after, u1, 3)
+                f2 = ex.submit(chat, long_q, 600); f1 = ex.submit(late, cancel_after, u1, 3)
                 recs["F2"] = f2.result(); recs["F1_cancel"] = f1.result()
             recs["F1"] = chat(u1, 96)
         else:
             with cf.ThreadPoolExecutor(2) as ex:
-                f1 = ex.submit(chat, u1, 96); f2 = ex.submit(late, chat, u2, 96)
+                f1 = ex.submit(chat, long_q, 600); f2 = ex.submit(late, chat, u2, 96)
                 recs["F1"] = f1.result(); recs["F2"] = f2.result()
         recs["P2"] = chat(hist + [{"role": "user", "content": "Parent turn: repeat the definition of fn_frk_5."}], 96)
         recs["_flush"] = [r.get("text", "")[:20] for r in flush_short(2)]
