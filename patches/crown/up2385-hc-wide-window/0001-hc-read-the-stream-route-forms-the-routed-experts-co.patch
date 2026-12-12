@@ -1,0 +1,200 @@
+From f8f9f2f2805b9b439fc9d5768a5d1c9eb632ce5c Mon Sep 17 00:00:00 2001
+From: Jesus Gulfo <jesdga95@gmail.com>
+Date: Fri, 11 Dec 2026 01:52:31 -0500
+Subject: [PATCH 1/3] hc read: the stream route forms the routed experts'
+ combine once a feature, and 2-token windows leave their combine to it
+
+combine_stream_down sums the picks' rows once per feature into shared memory, every pick's loads issued together,
+instead of each of the four stream groups walking the parts; the arithmetic per value is block8's, so every output
+keeps its bits (hc_fp8_mix_ref_parity --compare against main: 2212704 of 2212704 values identical; hc_fp8_mix_parity
+checksum unchanged).  A window of up to kHcFp8StreamColumns tokens now defers its combine into the next layer's first
+read as a one-token step does, so the separate combine kernel and its plain-launch gap leave the T2 path.
+
+5090 alone, all experts resident, ABBA x1 (us per verify round): bench prose A 4350/4349, B 4278/4354 (B at len 1.92
+vs 1.83); greedy prose (identical tokens) A 4339/4344, B 4307/4302 (-0.8%); greedy conv 4704/4708 -> 4690/4674;
+struct unchanged.  Greedy md5 identical on 3 fixtures x 1024 tokens.
+
+(cherry picked from commit 9724cb601a008c2d2726abaa4f3c36f46cd01dee)
+---
+ .../models/qwen4exp/kernels/hc_fp8_mix.hpp    |  3 ++
+ src/models/qwen4exp/decode/verify/record.hpp  |  1 +
+ .../qwen4exp/decode/verify/record_moe.cpp     | 11 +++-
+ src/models/qwen4exp/kernels/hc_fp8_mix.cu     | 54 +++++++++++++++++--
+ .../qwen4exp/kernels/hc_fp8_mix_internal.hpp  |  4 +-
+ 5 files changed, 65 insertions(+), 8 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp b/include/basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp
+index defd03518..8e2248556 100644
+--- a/include/basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp
++++ b/include/basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp
+@@ -13,6 +13,9 @@
+ 
+ namespace basalt::kernels {
+ 
++/// The widest window the read takes on its stream route, which forms the routed experts' combine (HcFusedArgs::c_parts)
++/// once a feature: a window this narrow leaves its combine to the next read.
++inline constexpr int kHcFp8StreamColumns = 2;
+ /// The E4M3 copy of the BF16 matrix `w` (codes [rows][cols], BF16 row scales [rows]), on the current device.
+ void hc_fp8_mix_register(const void* w, const std::uint8_t* codes, const std::uint16_t* scales);
+ /// Whether `w` has a registered copy.
+diff --git a/src/models/qwen4exp/decode/verify/record.hpp b/src/models/qwen4exp/decode/verify/record.hpp
+index f0014ad9e..c86aa19a0 100644
+--- a/src/models/qwen4exp/decode/verify/record.hpp
++++ b/src/models/qwen4exp/decode/verify/record.hpp
+@@ -80,6 +80,7 @@ struct Verifier::WindowRecorder {
+     bool glue_on = false;   // post's gate/up launch plans the group's VRAM share
+     bool comb_def = false;   // post left the routed experts' combine to the next layer's first read (or flush_comb)
+     void flush_comb();
++    int comb_columns(int64_t l) const;
+     bool sh_read = false;   // the FFN read gave the shared expert its gate and q8_1 rows; post's combine gates it
+     kernels::DmRouteArgs glue_ring;   // the ring's work for post's gate/up launch
+ 
+diff --git a/src/models/qwen4exp/decode/verify/record_moe.cpp b/src/models/qwen4exp/decode/verify/record_moe.cpp
+index 69b1f6cfa..474c742f1 100644
+--- a/src/models/qwen4exp/decode/verify/record_moe.cpp
++++ b/src/models/qwen4exp/decode/verify/record_moe.cpp
+@@ -12,6 +12,7 @@
+ #include "basalt/kernels/elementwise.hpp"
+ #include "basalt/models/qwen4exp/kernels/cvec.hpp"
+ #include "basalt/models/qwen4exp/kernels/gr.hpp"
++#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
+ #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+@@ -227,8 +228,8 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
+                             sh_read ? v_.sh_g_ : nullptr);
+         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
+-    } else if (n == 1 && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
+-        // a one-token step: the next layer's first read forms it (flush_comb when that read does not apply it); a
++    } else if (n <= comb_columns(l + 1) && l + 1 < v_.le_ && !cvec().covers(l) && dec_hc && K <= 16) {
++        // a narrow window: the next layer's first read forms it (flush_comb when that read does not apply it); a
+         // wide window keeps the kernel, whose work the read would repeat per token
+         comb_def = true;
+     } else if (n > 1) {   // one launch for the window's rows
+@@ -245,6 +246,12 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+     return layer_tail(l);
+ }
+ 
++// the widest window whose combine layer l's first read forms once a token: the FP8 read's stream route, else one token
++int Verifier::WindowRecorder::comb_columns(int64_t l) const {
++    const WeightRef* wd = l < g.n_layers ? LayerView(wt, l).get("hc_attn_down.weight") : nullptr;
++    return wd != nullptr && N == 2048 && basalt::kernels::hc_fp8_mix_has(wd->data) ? basalt::kernels::kHcFp8StreamColumns : 1;
++}
++
+ void Verifier::WindowRecorder::flush_comb() {
+     comb_def = false;
+     basalt::kernels::native_moe_combine_multi(v_.parts_, v_.w_, v_.shared_, v_.bo_, g.n_embd, K, T, cs);
+diff --git a/src/models/qwen4exp/kernels/hc_fp8_mix.cu b/src/models/qwen4exp/kernels/hc_fp8_mix.cu
+index 5adaded3e..97c007b8a 100644
+--- a/src/models/qwen4exp/kernels/hc_fp8_mix.cu
++++ b/src/models/qwen4exp/kernels/hc_fp8_mix.cu
+@@ -98,17 +98,52 @@ __device__ __forceinline__ void block8(const Inputs& o, int t, int d, float (&b)
+     }
+ }
+ 
++// The block output of token t at features d, d + 1 when it is the routed experts' combine, as block8 forms it: every
++// pick's loads issued together (at most kMaxParts picks).
++constexpr int kMaxParts = 16;
++__device__ __forceinline__ float2 parts2(const Inputs& o, int t, int d) {
++    const float* p = o.c_parts + (std::int64_t) t * o.c_k * G::kWidth + d;
++    const float* w = o.c_w + t * o.c_k;
++    float2 x[kMaxParts];
++    float wj[kMaxParts];
++#pragma unroll
++    for (int j = 0; j < kMaxParts; ++j)
++        if (j < o.c_k) {
++            x[j] = load_vec<float2>(p + (std::int64_t) j * G::kWidth);
++            wj[j] = w[j];
++        }
++    float2 sh{};
++    if (o.c_shared != nullptr) sh = load_vec<float2>(o.c_shared + (std::int64_t) t * G::kWidth + d);
++    float2 b{x[0].x * wj[0], x[0].y * wj[0]};
++#pragma unroll
++    for (int j = 1; j < kMaxParts; ++j)
++        if (j < o.c_k) {
++            b.x = fmaf(x[j].x, wj[j], b.x);
++            b.y = fmaf(x[j].y, wj[j], b.y);
++        }
++    if (o.c_shared != nullptr) {
++        b.x += sh.x;
++        b.y += sh.y;
++    }
++    return b;
++}
++
+ // combine_pack: eight values of residual row `row` (token t, stream row % 4) at feature d, updated; `dest` takes them
+-// (null: none).  Adds their squares to sum.
++// (null: none).  Adds their squares to sum.  `formed`: the token's block output row, formed already (Mode::Parts).
+ template <Mode M>
+ __device__ __forceinline__ void combine8(const Inputs& o, int t, std::int64_t row, int d, float (&v)[8], float& sum,
+-                                         float* dest) {
++                                         float* dest, const float* formed = nullptr) {
+     const float* in = o.R + row * G::kWidth + d;
+     const float4 lo = load_vec<float4>(in), hi = load_vec<float4>(in + 4);
+     v[0] = lo.x; v[1] = lo.y; v[2] = lo.z; v[3] = lo.w; v[4] = hi.x; v[5] = hi.y; v[6] = hi.z; v[7] = hi.w;
+     if constexpr (M != Mode::None) {
+         float b[8];
+-        block8<M>(o, t, d, b);
++        if (formed != nullptr) {
++            const float4 blo = load_vec<float4>(formed + d), bhi = load_vec<float4>(formed + d + 4);
++            b[0] = blo.x; b[1] = blo.y; b[2] = blo.z; b[3] = blo.w; b[4] = bhi.x; b[5] = bhi.y; b[6] = bhi.z; b[7] = bhi.w;
++        } else {
++            block8<M>(o, t, d, b);
++        }
+         const float gate = gate_of(o, (int) row);
+ #pragma unroll
+         for (int i = 0; i < 8; ++i) v[i] = fmaf(b[i], gate, v[i]);
+@@ -686,13 +721,23 @@ __global__ __launch_bounds__(1024, 1) void combine_stream_down(Inputs o, const s
+     if (tid == 0) trigger_dependents();
+     wait_for_dependencies();
+     const bool writer = lane == (int) blockIdx.x;
++    // The routed experts' combine once a feature (the four stream groups read the same block output), every pick's
++    // loads in flight together; the stream groups read it from shared memory.
++    __shared__ __align__(16) float formed[M == Mode::Parts ? Columns : 1][M == Mode::Parts ? G::kWidth : 4];
++    if constexpr (M == Mode::Parts) {
++        static_assert(G::kWidth == 2 * 1024);
++#pragma unroll
++        for (int t = 0; t < Columns; ++t) *reinterpret_cast<float2*>(&formed[t][2 * tid]) = parts2(o, t, 2 * tid);
++        __syncthreads();
++    }
+     // The window's tokens run each phase together (every token's loads in flight at once, three barriers for the whole
+     // window); a token's arithmetic is the same chain whatever the window's width.
+     float v[Columns][8], sum[Columns];
+ #pragma unroll
+     for (int t = 0; t < Columns; ++t) {
+         sum[t] = 0;
+-        combine8<M>(o, t, t * 4 + s, i * 8, v[t], sum[t], staged != nullptr && writer ? staged : nullptr);
++        combine8<M>(o, t, t * 4 + s, i * 8, v[t], sum[t], staged != nullptr && writer ? staged : nullptr,
++                    M == Mode::Parts ? formed[t] : nullptr);
+         // block_reduce_sum<256> over the stream's group
+         sum[t] = warp_reduce_sum(sum[t]);
+         if (lane == 0) sums[t][s][i / 32] = sum[t];
+@@ -1000,6 +1045,7 @@ bool prepare_read(const HcFusedArgs& a, Read& r, Mode& mode) {
+         r.up = u->second;
+     }
+     if (a.T < 1 || a.T > kMaxColumns || a.n_embd != G::kWidth || (a.apply && a.inj_prev == nullptr) ||
++        (a.c_parts != nullptr && (a.c_k < 1 || a.c_k > kMaxParts)) ||
+         (a.w_inject != nullptr && a.inject_out == nullptr)) {
+         basalt::log::error("basalt", "hc read: invalid read (%d tokens at width %d)", a.T, a.n_embd);
+         std::abort();
+diff --git a/src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp b/src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp
+index 033a6b186..b2bf8b0ed 100644
+--- a/src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp
++++ b/src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp
+@@ -2,13 +2,13 @@
+ // dispatch (hc_fp8_mix.cu), for hc_fp8_mix_parity: a read forced onto one route, and the stream route's kernels alone.
+ #pragma once
+ 
+-#include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
++#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
+ 
+ namespace basalt::kernels::hc_fp8_mix_internal {
+ 
+ constexpr int kWidth = 2048, kRank = 256, kStreams = 4, kTotal = kWidth * kStreams;
+ constexpr int kDownParts = 16;            // the down product's K segments, an E4M3 activation scale each
+-constexpr int kStreamColumns = 2;         // the widest window the dispatch sends to the stream route
++constexpr int kStreamColumns = kHcFp8StreamColumns;   // the widest window the dispatch sends to the stream route
+ constexpr int kStreamKernelColumns = 2;   // the widest window the stream route's kernels take
+ 
+ enum class Route {

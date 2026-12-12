@@ -447,7 +447,13 @@ engineUp07R0dCpuTests = mk {
         '';
       });
       # CROWN upstream expansion II (Amendment II s7): crown-up + #2284 DFlash2 proposal ownership (ported; see docs/crown/CR04B_UPSTREAM.md)
-      crownUp2 = crownUp ++ [ ./patches/crown/up2284-dflash2-ownership ];
+      crownUp2 = crownUp ++ [
+        ./patches/crown/up2284-dflash2-ownership
+        ./patches/crown/up2385-hc-wide-window ./patches/crown/up2387-bf16-router-gate   # exact, on by default
+        ./patches/crown/up2gates-env                                                   # BASALT_QWEN4_{COST_DEPTH,PREFILL_YIELD,REPLY_REUSE}, default off
+        ./patches/crown/up2323-cost-aware-depth ./patches/crown/up2331-interruptible-prefill ./patches/crown/up2380-reply-reuse
+        # #2322 (solo DFlash2 graph reuse) is blocked by dependency: see docs/crown/CR04B_UPSTREAM.md
+      ];
       engineCrownUp2 = ocEngine "basalt-qwen4-crown-up2" ocU072Src (ocDirs crownUp2);
       engineCrownUp2Tests = (mkCandidate {
         src = ocU072Src; patches = ocDirs crownUp2; withTests = true; pname = "basalt-qwen4-crown-up2-tests"; version = "0.7.2";
@@ -455,7 +461,7 @@ engineUp07R0dCpuTests = mk {
       }).overrideAttrs (old: {
         preferLocalBuild = true;
         installPhase = old.installPhase + ''
-          for t in kv_stream_parity kv_nvfp4_parity mid_chain_parity dec_moe_parity; do
+          for t in kv_stream_parity kv_nvfp4_parity mid_chain_parity dec_moe_parity hc_fp8_mix_parity hc_fused_parity mmvf_multi_parity; do
             f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
             if [ -z "$f" ]; then echo "crown-up2-tests: $t was not built" >&2; exit 1; fi
             cp "$f" $out/bin/$t

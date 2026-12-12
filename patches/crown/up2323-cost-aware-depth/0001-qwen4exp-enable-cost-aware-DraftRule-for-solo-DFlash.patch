@@ -1,0 +1,566 @@
+From 12dde62267c0a3c867c0c9d54e74e58d5895e653 Mon Sep 17 00:00:00 2001
+From: aleka07 <alikhan.amirkhan@gmail.com>
+Date: Fri, 11 Dec 2026 17:00:39 +0500
+Subject: [PATCH] qwen4exp: enable cost-aware DraftRule for solo DFlash2
+ drafting
+
+(cherry picked from commit 86a606e459ac5854a3b9aca94abc527d19572b4c)
+(cherry picked from commit e79203100945f2b936442e5a3a604ee6efe0c7cc)
+---
+ CMakeLists.txt                            |   1 +
+ include/basalt/core/draft_cum.hpp         |  41 +++--
+ src/models/qwen4exp/serve/qfn_engine.hpp  |   4 +-
+ src/models/qwen4exp/serve/qfn_serve.cpp   |  12 +-
+ src/models/qwen4exp/serve/qfn_session.cpp |   5 +-
+ src/models/qwen4exp/serve/qfn_slots.cpp   |  15 ++
+ src/models/qwen4exp/serve/qfn_solo.cpp    |  39 +++--
+ tests/core/core_header_suite_main.cpp     |   2 +
+ tests/core/draft_cum_test.cpp             | 193 ++++++++++++++++++++++
+ 9 files changed, 283 insertions(+), 29 deletions(-)
+ create mode 100644 tests/core/draft_cum_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 104478cf9..3e0c1facc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1096,6 +1096,7 @@ if(BUILD_TESTING)
+   add_executable(core_header_tests
+     tests/core/core_header_suite_main.cpp
+     tests/core/conversation_cache_test.cpp
++    tests/core/draft_cum_test.cpp
+     tests/core/resident_pack_room_test.cpp)
+   target_link_libraries(core_header_tests PRIVATE platform)
+   basalt_cpu_test(NAME core_header_tests COMMAND core_header_tests)
+diff --git a/include/basalt/core/draft_cum.hpp b/include/basalt/core/draft_cum.hpp
+index 9738250ca..5ae9927e7 100644
+--- a/include/basalt/core/draft_cum.hpp
++++ b/include/basalt/core/draft_cum.hpp
+@@ -33,6 +33,7 @@ enum class DraftCumTable : int {
+ ///    experts from RAM pays for every extra verified token in expert reads, so the lower values (shorter windows)
+ ///    give more tokens a second there.
+ DRAFT_CUM_HD inline float draft_cum_acc(DraftCumTable t, float p) {
++    if (!(p >= 0.0f)) return 0.12f;
+     if (t == DraftCumTable::Dflash2)
+         return p < 0.30f ? 0.12f : p < 0.50f ? 0.32f : p < 0.70f ? 0.50f : p < 0.80f ? 0.64f
+              : p < 0.90f ? 0.75f : p < 0.95f ? 0.85f : p < 0.99f ? 0.93f : 0.99f;
+@@ -110,14 +111,16 @@ struct DraftRule {
+ constexpr int kDraftRuleWords = (int) (sizeof(DraftRule) / 4);
+ 
+ DRAFT_CUM_HD inline float draft_rule_chance(float hist, float p) {
+-    const float pc = p < 0.01f ? 0.01f : p > 0.99f ? 0.99f : p;
+-    const float x = 0.35f * logf(hist / (1.0f - hist)) + 0.65f * logf(pc / (1.0f - pc));
++    const float hc = !(hist >= 0.02f) ? 0.02f : hist > 0.98f ? 0.98f : hist;
++    const float pc = !(p >= 0.01f) ? 0.01f : p > 0.99f ? 0.99f : p;
++    const float x = 0.35f * logf(hc / (1.0f - hc)) + 0.65f * logf(pc / (1.0f - pc));
+     return 1.0f / (1.0f + expf(-x));
+ }
+ 
+ /// Whether draft j stays: probs[0..j] are the drafts' own probabilities.
+ DRAFT_CUM_HD inline bool draft_rule_keep(const float* probs, int j, const DraftRule& r) {
+-    if (j + 2 > kDraftRuleMax + 1) return false;
++    if (!(r.on > 0.5f) || j < 0 || j + 2 > kDraftRuleMax + 1) return false;
++    if (!(r.cost[j + 1] > 0.0f) || !(r.cost[j + 2] > 0.0f)) return false;
+     float c = 1.0f, e = 1.0f;
+     for (int i = 0; i < j; ++i) {
+         c = c * draft_rule_chance(r.hist[i], probs[i]);
+@@ -149,8 +152,13 @@ struct DraftRuleAdapt {
+             accepts[j] += j < accepted ? 1.0f : 0.0f;
+         }
+     }
++    /// Clears per-sequence acceptance history while keeping learned round-time estimates.
++    void reset_sequence() {
++        for (int j = 0; j < kDraftRuleMax; ++j) { attempts[j] = 0.0f; accepts[j] = 0.0f; }
++        top1 = -1.0f;
++    }
+     void observe_ms(int t, double round_ms) {
+-        if (t < 0 || t > kDraftRuleMax + 1 || !(round_ms > 0.0)) return;   // t 0: a round that made no drafts
++        if (t < 0 || t > kDraftRuleMax + 1 || !std::isfinite(round_ms) || !(round_ms > 0.0)) return;   // t 0: a round that made no drafts
+         if (warm[t] < 2) { ++warm[t]; return; }   // a size's first rounds capture its graphs
+         constexpr double kA = 0.1, kDecay = 0.995;
+         for (int k = 0; k <= kDraftRuleMax + 1; ++k) n[k] *= kDecay;   // sizes not taken lately weigh less
+@@ -159,23 +167,23 @@ struct DraftRuleAdapt {
+     }
+     /// A weighted line through the sizes' measured times: the round time is close to linear in the rows, and a size
+     /// measured dear once (or long ago) moves with the others instead of ruling itself out.
+-    double cost(int t) const {
++    double cost(int t, double prior_slope = 0.17) const {
+         double sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+         for (int k = 1; k <= kDraftRuleMax + 1; ++k) {
+             if (n[k] < 0.5) continue;
+             const double w = n[k] < 16.0 ? n[k] : 16.0;
+             sw += w; sx += w * k; sy += w * ms[k]; sxx += w * k * k; sxy += w * k * ms[k];
+         }
+-        if (sw <= 0.0) return 1.0 + 0.17 * (t - 1);   // the shape of a resident window before any round
++        if (sw <= 0.0) return 1.0 + prior_slope * (t - 1);   // the shape of a resident window before any round
+         const double my = sy / sw, mx = sx / sw, vx = sxx / sw - mx * mx;
+-        const double b = vx > 0.05 ? (sxy / sw - mx * my) / vx : 0.17 * my / (1.0 + 0.17 * (mx - 1.0));
++        const double b = vx > 0.05 ? (sxy / sw - mx * my) / vx : prior_slope * my / (1.0 + prior_slope * (mx - 1.0));
+         const double slope = b > 0.02 * my ? b : 0.02 * my;
+         const double c = my + slope * ((double) t - mx);
+         return c > 0.05 * my ? c : 0.05 * my;
+     }
+-    void fill(DraftRule& r) const {
++    void fill(DraftRule& r, double prior_slope = 0.17) const {
+         r.on = 1.0f;
+-        for (int t = 1; t <= kDraftRuleMax + 1; ++t) r.cost[t] = (float) cost(t);
++        for (int t = 1; t <= kDraftRuleMax + 1; ++t) r.cost[t] = (float) cost(t, prior_slope);
+         r.cost[0] = n[0] >= 0.5 ? (float) ms[0] : r.cost[1];   // a round without drafts (until one is measured: one row's)
+         const float emp0 = (kPriorAlpha + accepts[0]) / (kPriorMass + attempts[0]);
+         const float deeper = emp0 < kPriorAlpha / kPriorMass ? kPriorMass * emp0 : kPriorAlpha;
+@@ -192,21 +200,28 @@ struct DraftRuleAdapt {
+     /// Whether a window without drafts pays best before any draft is made: the survival by depth alone (no draft's
+     /// own probability yet), against the measured round times, up to `cap` rows.
+     static bool skip_drafts(const DraftRule& r, int cap) {
++        if (!(r.on > 0.5f) || !std::isfinite(r.cost[0]) || !(r.cost[0] > 0.0f)) return false;
+         double c = 1.0, e = 1.0;
+         const double one = 1.0 / r.cost[0];
+         for (int t = 2; t <= cap && t <= kDraftRuleMax + 1; ++t) {
+-            c *= r.hist[t - 2];
++            if (!std::isfinite(r.cost[t]) || !(r.cost[t] > 0.0f)) continue;
++            const float h = !(r.hist[t - 2] >= 0.02f) ? 0.02f : r.hist[t - 2] > 0.98f ? 0.98f : r.hist[t - 2];
++            c *= h;
+             e += c;
+             if (e / r.cost[t] > one) return false;
+         }
+         return true;
+     }
+-    /// The window (1 + up to n drafts) with the most expected tokens per ms.
+-    static int window(const DraftRule& r, const float* probs, int n, int cap) {
++    /// The window (1 + up to n drafts) with the most expected tokens per ms. When `cal_table` is non-null, reads
++    /// per-token survival directly from that drafter's empirical bin table so high unconditional depth survival does
++    /// not inflate low-probability drafts past the marginal cost break-even point.
++    static int window(const DraftRule& r, const float* probs, int n, int cap, const DraftCumTable* cal_table = nullptr) {
++        if (!(r.on > 0.5f) || !std::isfinite(r.cost[1]) || !(r.cost[1] > 0.0f)) return 1;
+         double c = 1.0, e = 1.0, best = 1.0 / r.cost[1];
+         int best_t = 1;
+         for (int t = 2; t <= n + 1 && t <= cap && t <= kDraftRuleMax + 1; ++t) {
+-            c *= draft_rule_chance(r.hist[t - 2], probs[t - 2]);
++            if (!std::isfinite(r.cost[t]) || !(r.cost[t] > 0.0f)) break;
++            c *= cal_table != nullptr ? draft_cum_acc(*cal_table, probs[t - 2]) : draft_rule_chance(r.hist[t - 2], probs[t - 2]);
+             e += c;
+             if (e / r.cost[t] > best) { best = e / r.cost[t]; best_t = t; }
+         }
+diff --git a/src/models/qwen4exp/serve/qfn_engine.hpp b/src/models/qwen4exp/serve/qfn_engine.hpp
+index a2f3bc838..eea99cdd9 100644
+--- a/src/models/qwen4exp/serve/qfn_engine.hpp
++++ b/src/models/qwen4exp/serve/qfn_engine.hpp
+@@ -601,6 +601,7 @@ private:
+     void solo_leave(std::string& e);
+     basalt::core::SessionState* solo_bound_ = nullptr;
+     int solo_b_ = -1;
++    int solo_last_b_ = -1;   ///< last slot that ran on the solo path, for resetting sequence survival across switches
+     bool read_others_ = false;   ///< the prompt read now is a slot's while other slots decode: its windows are batch windows
+     bool solo_off_ = false;
+     bool solo_short_noted_ = false;   ///< the first solo graph set found no room, said once
+@@ -609,6 +610,7 @@ private:
+     basalt::model::Result solo_draft_block(int32_t anchor, int64_t pos);
+     basalt::model::Result solo_draft_dmtp(int32_t anchor, int64_t pos);
+     basalt::model::Result solo_draft_end(int32_t* ids, float* conf, int max_n, int& n);
++    void update_solo_rule(int64_t pos, bool skipped, double max_ms);
+     basalt::model::Result solo_bias(const float* bias);
+     basalt::model::Result slot_bias(int b, const float* bias);
+     std::vector<std::vector<float>> slot_bias_;   ///< (turns) each slot's logit bias, empty: none
+@@ -634,7 +636,7 @@ private:
+         solo_drawn_pos_ = -1;
+     }
+     basalt::core::DraftCumAdapt solo_cum_{draft_table()};
+-    // --exp mtp_rule=1: the cost-aware draft rule (DraftRule) for the solo windows' chains and windows
++    // cost-aware draft rule (DraftRule) for solo windows: active for DFlash2 by default and for MTP via mtp_rule; off under --reproducible
+     bool solo_rule_on_ = false;
+     bool solo_skip_on_ = false;   // mtp_skip: a round makes no drafts when the rule expects none to pay
+     bool solo_skipped_ = false;   // the last solo round made none (its rows wait in the drafter's store)
+diff --git a/src/models/qwen4exp/serve/qfn_serve.cpp b/src/models/qwen4exp/serve/qfn_serve.cpp
+index 74c93129e..6bdfbc2ea 100644
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -8,6 +8,7 @@
+ #include "basalt/model/batch_check.hpp"
+ #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
++#include "basalt/models/qwen4exp/up2.hpp"
+ #include "../../../program/serve/session_engine.hpp"
+ #include "qfn_session.hpp"
+ 
+@@ -56,9 +57,14 @@ int QfnEngine::init_slots() {
+     bt_dr_acc = 0;
+     // concur9_logit_hash: a hash of the head logits of every accepted row, on stderr
+     logit_hash = basalt::core::exp_flag("concur9_logit_hash", 0) != 0;
+-    solo_rule_on_ = basalt::core::exp_flag("mtp_rule", 0) != 0;
+-    solo_skip_on_ = solo_rule_on_ && basalt::core::exp_flag("mtp_skip", 0) != 0;
+-    solo_rule_.use_top1 = solo_rule_on_ && basalt::core::exp_flag("mtp_top1", 0) != 0;
++    solo_rule_on_ = !o.reproducible && ((df_on && !dm_on && basalt::models::qwen4exp::up2::cost_depth_on()) || basalt::core::exp_flag("mtp_rule", 0) != 0);
++    // DFlash2 commits every window to the drafter context, so draft skipping stays off for block drafters.
++    solo_skip_on_ = !df_on && !dm_on && solo_rule_on_ && basalt::core::exp_flag("mtp_skip", 0) != 0;
++    solo_rule_.use_top1 = !df_on && !dm_on && solo_rule_on_ && basalt::core::exp_flag("mtp_top1", 0) != 0;
++    solo_rule_.reset_sequence();
++    solo_rule_now_ = {};
++    solo_dpos_ = -1;
++    solo_last_b_ = -1;
+     // adaptive tier rounds in the batch windows (routing counts from every row of every slot)
+     batch_adapt = adapt_fast && !drive.d.usage.empty();
+     ba_win = ba_swaps = ba_rounds = ba_swaps_l = ba_rounds_l = ba_h_l = ba_m_l = ba_noplace = ba_ahead = ba_ahead_l = 0;
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index 3f1089941..afb560dce 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -380,7 +380,10 @@ Result QfnSession::draft_end(int32_t* ids, float* conf, int max_n, int& n, const
+ // the drafts the draft-length rule keeps, as the chain applied it, within the drafter's windows
+ int QfnSession::own_window(const float* chance, int n) const {
+     const int cap = (e_.df_on || e_.dm_on) ? e_.S : e_.S_mtp;
+-    if (solo_now() && e_.solo_rule_on_ && !e_.df_on && !e_.dm_on) return basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap);
++    if (solo_now() && e_.solo_rule_on_ && !e_.dm_on && e_.solo_rule_now_.on > 0.5f && e_.solo_rule_now_.cost[1] > 0.0f) {
++        const basalt::core::DraftCumTable table = e_.draft_table();
++        return basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap, e_.df_on ? &table : nullptr);
++    }
+     int T = 1;
+     const basalt::core::DraftCumAdapt& cum = solo_now() ? e_.solo_cum_ : cum_;
+     // DMTP has already paid for both T1 and the parallel block. Keep more of
+diff --git a/src/models/qwen4exp/serve/qfn_slots.cpp b/src/models/qwen4exp/serve/qfn_slots.cpp
+index 156a5c436..d305d84f7 100644
+--- a/src/models/qwen4exp/serve/qfn_slots.cpp
++++ b/src/models/qwen4exp/serve/qfn_slots.cpp
+@@ -63,6 +63,11 @@ bool QfnEngine::zero_slot(int b, std::string& e) {
+         solo_bound_->ple_prev[1] = -1;
+         solo_bound_->ple_token = -1;
+     }
++    if (solo_b_ == b || solo_last_b_ == b || solo()) {
++        solo_rule_.reset_sequence();
++        solo_rule_now_ = {};
++        solo_dpos_ = -1;
++    }
+     if (df_on) dflash2.forget_before(b, 0);
+     return true;
+ }
+@@ -419,6 +424,11 @@ bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::Conver
+         if (batch_spec && !mtp.copy_store(mtp.main_store(), b, positions, e)) return false;
+     }
+     if (!cards_idle("restoring cells", e)) return false;
++    if (solo_b_ == b || solo_last_b_ == b || solo()) {
++        solo_rule_.reset_sequence();
++        solo_rule_now_ = {};
++        solo_dpos_ = -1;
++    }
+     if (df_on) dflash2.forget_before(b, 0);
+     return true;
+ }
+@@ -516,6 +526,11 @@ bool QfnEngine::slot_restore_cells_read(int b, const std::vector<basalt::core::C
+         e = std::string("restoring cells: ") + cudaGetErrorString(cudaGetLastError());
+         return false;
+     }
++    if (solo_b_ == b || solo_last_b_ == b || solo()) {
++        solo_rule_.reset_sequence();
++        solo_rule_now_ = {};
++        solo_dpos_ = -1;
++    }
+     if (df_on) dflash2.forget_before(b, 0);
+     return true;
+ }
+diff --git a/src/models/qwen4exp/serve/qfn_solo.cpp b/src/models/qwen4exp/serve/qfn_solo.cpp
+index 8259e3008..eab8ad2b6 100644
+--- a/src/models/qwen4exp/serve/qfn_solo.cpp
++++ b/src/models/qwen4exp/serve/qfn_solo.cpp
+@@ -9,6 +9,7 @@
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "qfn_session.hpp"
+ 
++#include <cmath>
+ #include <utility>
+ 
+ namespace basalt::models::qwen4exp::serve {
+@@ -57,6 +58,12 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
+     }
+     if (!ver.bind_session(view, e) || (mtp_on && batch_spec && !mtp.use_store(b, e))) return false;
+     if (mtp_on) mtp.set_ple_session(view);
++    if (solo_last_b_ != b) {
++        solo_rule_.reset_sequence();
++        solo_rule_now_ = {};
++        solo_last_b_ = b;
++    }
++    solo_dpos_ = -1;
+     solo_bound_ = view;
+     solo_b_ = b;
+     return true;
+@@ -109,6 +116,7 @@ void QfnEngine::solo_leave(std::string& e) {
+     if (mtp_on) mtp.set_ple_session(&ss);
+     solo_bound_ = nullptr;
+     solo_b_ = -1;
++    solo_dpos_ = -1;
+ }
+ 
+ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
+@@ -223,8 +231,8 @@ Result QfnEngine::solo_kept(int keep) {
+     std::string e;
+     solo_kept_ = keep;
+     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
+-    if (solo_rule_on_) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
+-    if (solo_rule_on_ && solo_rule_.use_top1 && solo_T_ == 1) {   // a window without drafts: the target's confidence
++    if (solo_rule_on_ && !dm_on) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
++    if (solo_rule_on_ && !df_on && !dm_on && solo_rule_.use_top1 && solo_T_ == 1) {   // a window without drafts: the target's confidence
+         float lp[basalt::kernels::kLogprobStride];
+         if (ver.row_logprobs(0, 1, solo_out, 1, lp, true)) solo_rule_.top1 = expf(lp[3]);
+     }
+@@ -236,6 +244,19 @@ Result QfnEngine::solo_kept(int keep) {
+     return {};
+ }
+ 
++// A round runs from one draft's start to the next's: its draft work and the window it drew, priced by that window's
++// row count (timing from window start to window start would charge a window's drafts to the preceding window).
++void QfnEngine::update_solo_rule(int64_t pos, bool skipped, double max_ms) {
++    const auto now = std::chrono::steady_clock::now();
++    const double ms = std::chrono::duration<double, std::milli>(now - solo_w0_).count();
++    if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && std::isfinite(ms) && ms > 0.0 && ms < max_ms)
++        solo_rule_.observe_ms(skipped ? 0 : solo_T_, ms);
++    solo_w0_ = now;
++    solo_dpos_ = pos;
++    // Block drafting pays its draft pass once per window rather than once per token, so use a flatter initial slope.
++    solo_rule_.fill(solo_rule_now_, df_on ? 0.08 : 0.17);
++}
++
+ // the draft layer takes the window's rows and drafts on from the last row kept
+ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
+     (void) n;
+@@ -250,15 +271,7 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
+     mtp.set_cum_th(solo_cum_.th());
+     mtp.set_host_th(solo_cum_.th());
+     if (solo_rule_on_) {
+-        // a round runs from one draft's start to the next's: its chain and the window it drew, priced by that
+-        // window's rows (timed from window start to window start, a window's drafts would price the one before it)
+-        const auto now = std::chrono::steady_clock::now();
+-        const double ms = std::chrono::duration<double, std::milli>(now - solo_w0_).count();
+-        if (solo_dpos_ >= 0 && solo_pos_ == solo_dpos_ && solo_T_ > 0 && ms < 50.0)
+-            solo_rule_.observe_ms(solo_skipped_ ? 0 : solo_T_, ms);
+-        solo_w0_ = now;
+-        solo_dpos_ = pos;
+-        solo_rule_.fill(solo_rule_now_);
++        update_solo_rule(pos, solo_skipped_, 50.0);
+         if (solo_skip_on_ && mtp.can_defer() && basalt::core::DraftRuleAdapt::skip_drafts(solo_rule_now_, S_mtp)) {
+             // no drafts: the kept rows wait in the main sequence's store for the next round that drafts (NInfer's
+             // bypass), and the commit goes out now
+@@ -303,6 +316,10 @@ Result QfnEngine::solo_draft_block(int32_t anchor, int64_t pos) {
+     if (pos != solo_pos_ + solo_kept_) return {Status::Error, "qwen4exp: drafts after a window the session did not keep"};
+     const int sess = solo_b_ >= 0 ? solo_b_ : 0;
+     const cudaStream_t s = ver.stream();
++    if (solo_rule_on_) {
++        solo_skipped_ = false;
++        update_solo_rule(pos, false, 100.0);
++    }
+     const float draw_scale = (float) basalt::core::exp_flag("df2_draw_temp", 0.4);
+     basalt::kernels::CandidateDraw draw{};
+     const basalt::kernels::CandidateDraw* draw_ptr = nullptr;
+diff --git a/tests/core/core_header_suite_main.cpp b/tests/core/core_header_suite_main.cpp
+index 5a642743f..f0fbe0983 100644
+--- a/tests/core/core_header_suite_main.cpp
++++ b/tests/core/core_header_suite_main.cpp
+@@ -1,11 +1,13 @@
+ #include "../common/suite_main.hpp"
+ 
+ int run_conversation_cache_test();
++int run_draft_cum_test();
+ int run_resident_pack_room_test();
+ 
+ int main(int argc, char** argv) {
+     return basalt::test::run_suite("core_header", {
+         {"conversation_cache", run_conversation_cache_test},
++        {"draft_cum", run_draft_cum_test},
+         {"resident_pack_room", run_resident_pack_room_test},
+     }, argc, argv);
+ }
+diff --git a/tests/core/draft_cum_test.cpp b/tests/core/draft_cum_test.cpp
+new file mode 100644
+index 000000000..44b4e5d78
+--- /dev/null
++++ b/tests/core/draft_cum_test.cpp
+@@ -0,0 +1,193 @@
++// tests/core/draft_cum_test.cpp - cost-aware DraftRule guards, calibration, linear cost fit, and sequence reset (CPU only).
++#include "basalt/core/draft_cum.hpp"
++
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <limits>
++
++using namespace basalt::core;
++namespace {
++
++int checks = 0;
++
++void check(bool ok, const char* label) {
++    ++checks;
++    if (!ok) {
++        std::fprintf(stderr, "FAIL: draft_cum: %s\n", label);
++        std::exit(1);
++    }
++}
++
++bool near(double a, double b, double tol) {
++    return std::isfinite(a) && std::fabs(a - b) <= tol;
++}
++
++}  // namespace
++
++int run_draft_cum_test() {
++    const float probs_hi[7] = {0.99f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f, 0.99f};
++    const float inf_f = std::numeric_limits<float>::infinity();
++    const float nan_f = std::numeric_limits<float>::quiet_NaN();
++    const double inf_d = std::numeric_limits<double>::infinity();
++    const double nan_d = std::numeric_limits<double>::quiet_NaN();
++
++    // 1. Default zero-initialized rule (on == 0, cost == 0) must not divide by zero or accept drafts.
++    {
++        DraftRule zero{};
++        check(DraftRuleAdapt::window(zero, probs_hi, 7, 8) == 1, "zero rule window returns 1");
++        check(!DraftRuleAdapt::skip_drafts(zero, 8), "zero rule skip_drafts returns false");
++        check(!draft_rule_keep(probs_hi, 0, zero), "zero rule keep returns false");
++
++        DraftRule bad_c1{};
++        bad_c1.on = 1.0f;
++        for (int t = 2; t <= 8; ++t) bad_c1.cost[t] = 10.0f;
++        for (int j = 0; j < kDraftRuleMax; ++j) bad_c1.hist[j] = 0.9f;
++        check(DraftRuleAdapt::window(bad_c1, probs_hi, 7, 8) == 1, "cost[1]==0 returns 1");
++        check(!draft_rule_keep(probs_hi, 0, bad_c1), "keep rejects cost[1]==0");
++
++        bad_c1.cost[1] = 15.5f;
++        bad_c1.cost[3] = 0.0f;
++        check(DraftRuleAdapt::window(bad_c1, probs_hi, 7, 8) == 2, "mid-array cost==0 stops before zero entry");
++
++        bad_c1.cost[3] = -1.0f;
++        check(DraftRuleAdapt::window(bad_c1, probs_hi, 7, 8) == 2, "negative cost stops before bad entry");
++
++        bad_c1.cost[3] = inf_f;
++        check(DraftRuleAdapt::window(bad_c1, probs_hi, 7, 8) == 2, "infinite cost stops before bad entry");
++
++        bad_c1.cost[3] = nan_f;
++        check(DraftRuleAdapt::window(bad_c1, probs_hi, 7, 8) == 2, "NaN cost stops before bad entry");
++
++        bad_c1.cost[0] = 0.0f;
++        check(!DraftRuleAdapt::skip_drafts(bad_c1, 8), "skip_drafts rejects cost[0]==0");
++        bad_c1.cost[0] = nan_f;
++        check(!DraftRuleAdapt::skip_drafts(bad_c1, 8), "skip_drafts rejects NaN cost[0]");
++    }
++
++    // 2. observe_ms skips warm < 2 and ignores non-positive and non-finite round durations.
++    {
++        DraftRuleAdapt adapt{};
++        adapt.observe_ms(2, 0.0);
++        adapt.observe_ms(2, -12.0);
++        adapt.observe_ms(2, nan_d);
++        adapt.observe_ms(2, inf_d);
++        adapt.observe_ms(2, -inf_d);
++        check(adapt.warm[2] == 0 && adapt.n[2] == 0.0, "invalid round_ms ignored before warmup");
++
++        adapt.observe_ms(2, 99.0);
++        adapt.observe_ms(2, 99.0);
++        check(adapt.warm[2] == 2 && adapt.n[2] == 0.0, "first two rounds skipped as warmup");
++
++        adapt.observe_ms(2, 16.75);
++        check(adapt.n[2] > 0.5 && near(adapt.ms[2], 16.75, 1e-6), "third round populates ms[t]");
++
++        adapt.observe_ms(2, inf_d);
++        adapt.observe_ms(2, nan_d);
++        adapt.observe_ms(2, -1.0);
++        check(std::isfinite(adapt.ms[2]) && near(adapt.ms[2], 16.75, 1e-6), "invalid round_ms cannot poison EMA");
++
++        adapt.observe_ms(-1, 10.0);
++        adapt.observe_ms(kDraftRuleMax + 2, 10.0);
++    }
++
++    // 3. hist and probability clamping prevent inf/NaN log-odds across boundary inputs.
++    {
++        const float lo = draft_rule_chance(0.0f, 0.0f);
++        const float hi = draft_rule_chance(1.0f, 1.0f);
++        const float nan_c = draft_rule_chance(nan_f, nan_f);
++        const float oob_lo = draft_rule_chance(-2.0f, -1.0f);
++        const float oob_hi = draft_rule_chance(3.0f, 2.0f);
++        check(std::isfinite(lo) && lo > 0.0f && near(lo, draft_rule_chance(0.02f, 0.01f), 1e-6), "lower clamp");
++        check(std::isfinite(hi) && hi < 1.0f && near(hi, draft_rule_chance(0.98f, 0.99f), 1e-6), "upper clamp");
++        check(std::isfinite(nan_c) && near(nan_c, lo, 1e-6), "NaN clamped safely");
++        check(near(oob_lo, lo, 1e-6) && near(oob_hi, hi, 1e-6), "out-of-range clamped to bounds");
++        check(near(draft_cum_acc(DraftCumTable::Dflash2, nan_f), 0.12f, 1e-6), "DFlash2 NaN maps to lowest bin");
++        check(near(draft_cum_acc(DraftCumTable::Mtp, nan_f), 0.12f, 1e-6), "MTP NaN maps to lowest bin");
++        check(near(draft_cum_acc(DraftCumTable::Dflash2, -1.0f), 0.12f, 1e-6), "DFlash2 negative maps to lowest bin");
++        check(near(draft_cum_acc(DraftCumTable::Mtp, -1.0f), 0.12f, 1e-6), "MTP negative maps to lowest bin");
++
++        DraftRuleAdapt extreme_lo{}, extreme_hi{};
++        for (int i = 0; i < 200; ++i) {
++            extreme_lo.observe(4, 0);
++            extreme_hi.observe(4, 4);
++        }
++        DraftRule r_lo{}, r_hi{};
++        extreme_lo.fill(r_lo);
++        extreme_hi.fill(r_hi);
++        for (int j = 0; j < kDraftRuleMax; ++j) {
++            check(r_lo.hist[j] >= 0.02f && r_lo.hist[j] <= 0.98f, "fill lower hist clamp");
++            check(r_hi.hist[j] >= 0.02f && r_hi.hist[j] <= 0.98f, "fill upper hist clamp");
++        }
++    }
++
++    // 4. Linear round cost 15.5 + 1.25 * (t - 1) (~8.06% marginal cost at t = 1).
++    {
++        DraftRuleAdapt adapt{};
++        for (int t = 1; t <= 8; ++t) {
++            const double dur = 15.5 + 1.25 * (t - 1);
++            for (int rep = 0; rep < 6; ++rep) adapt.observe_ms(t, dur);
++        }
++        DraftRule r{};
++        adapt.fill(r);
++        check(r.on > 0.5f, "fill enables rule");
++        for (int t = 1; t <= 8; ++t) {
++            check(near(r.cost[t], 15.5 + 1.25 * (t - 1), 0.05), "linear cost fit matches samples");
++        }
++        // Single-draft break-even equals (cost[2] - cost[1]) / cost[1] = 1.25 / 15.5 ~= 0.08065.
++        for (int j = 0; j < kDraftRuleMax; ++j) r.hist[j] = 0.08f;
++        const float below[1] = {0.06f};
++        const float above[1] = {0.12f};
++        check(DraftRuleAdapt::window(r, below, 1, 8) == 1, "draft below ~8% marginal ratio rejected");
++        check(DraftRuleAdapt::window(r, above, 1, 8) == 2, "draft above ~8% marginal ratio kept");
++
++        // High-confidence stream keeps the full window up to cap.
++        for (int j = 0; j < kDraftRuleMax; ++j) r.hist[j] = 0.94f;
++        check(DraftRuleAdapt::window(r, probs_hi, 7, 8) == 8, "high-confidence sequence keeps full window");
++
++        // Calibrated table uses draft_cum_acc directly so high unconditional hist does not extend weak drafts.
++        const DraftCumTable df_table = DraftCumTable::Dflash2;
++        for (int j = 0; j < kDraftRuleMax; ++j) r.hist[j] = 0.90f;
++        const float mid[7] = {0.65f, 0.55f, 0.45f, 0.25f, 0.25f, 0.25f, 0.25f};
++        const int w_raw = DraftRuleAdapt::window(r, mid, 7, 8);
++        const int w_cal_hi = DraftRuleAdapt::window(r, mid, 7, 8, &df_table);
++        for (int j = 0; j < kDraftRuleMax; ++j) r.hist[j] = 0.20f;
++        const int w_cal_lo = DraftRuleAdapt::window(r, mid, 7, 8, &df_table);
++        check(w_cal_hi == w_cal_lo, "calibrated DFlash2 window is independent of unconditional depth hist");
++        check(w_cal_hi >= 2 && w_cal_hi < w_raw && w_cal_hi < 8, "calibrated DFlash2 window stops before weak tail");
++
++        // Flatter prior_slope applies before timing variance establishes a regression slope.
++        DraftRuleAdapt cold{};
++        check(near(cold.cost(2, 0.08), 1.08, 1e-6), "prior_slope governs unmeasured round cost");
++        for (int rep = 0; rep < 4; ++rep) cold.observe_ms(8, 26.0);
++        DraftRule r_cold{};
++        cold.fill(r_cold, 0.08);
++        check(near(r_cold.cost[8] - r_cold.cost[7], 0.08 * 26.0 / (1.0 + 0.08 * 7.0), 1e-4),
++              "prior_slope governs single-width fallback slope");
++    }
++
++    // 5. reset_sequence clears per-sequence attempts, accepts, and top1 while retaining learned timing.
++    {
++        DraftRuleAdapt adapt{};
++        for (int rep = 0; rep < 4; ++rep) {
++            adapt.observe_ms(1, 15.5);
++            adapt.observe_ms(8, 24.25);
++        }
++        adapt.observe(4, 3);
++        adapt.top1 = 0.88f;
++        const double saved_c1 = adapt.cost(1);
++        const double saved_c8 = adapt.cost(8);
++
++        adapt.reset_sequence();
++        check(adapt.top1 < 0.0f, "reset_sequence clears top1");
++        for (int j = 0; j < kDraftRuleMax; ++j) {
++            check(adapt.attempts[j] == 0.0f && adapt.accepts[j] == 0.0f, "reset_sequence zeroes survival counters");
++        }
++        check(adapt.warm[1] == 2 && adapt.warm[8] == 2, "reset_sequence keeps warmup counts");
++        check(near(adapt.cost(1), saved_c1, 1e-9) && near(adapt.cost(8), saved_c8, 1e-9),
++              "reset_sequence retains learned round-time line");
++    }
++
++    std::printf("draft_cum_test: %d checks passed\n", checks);
++    return 0;
++}
