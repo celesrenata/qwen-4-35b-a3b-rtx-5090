@@ -114,11 +114,26 @@ On esnixi: `tools/crown/jobs/submit_mtbench.sh` rsyncs the tools and jobs to `/v
 
 ## Validation runs
 
-Filled in the later step (four runs: control c072w twice, crown-mem twice).
+Four runs, one seed (1212), one pack (`Qwen4-35B-A3B-NVFP4.basalt`, sha256 `713ac2fb...`), workload sha256 `6736e1d4...`, repo digest `ea9b920d...`. Submitted through `gpuq` after `submit_mtbench.sh`; all four jobs succeeded on attempt 1 with no harness defect, so nothing was fixed or resubmitted. Control is c072w (`9450ff8a`, deployed flags). Crown is the crown-mem engine with prefix reuse (`1f210cba`, flags from CR08_PREFIX_REUSE.md: `--prompt-cache 2 --conversation-cache-mib 8192 --kv-ram-pool-mib 24576 --kv-resident 40960 --spec 0`). A characterization, not a promotion decision.
 
-| Run | gpuq job | State | Verdict | Validated | Tasks/GPU-h | Prompt | Reused | Avoided % |
-|---|---|---|---|---|---|---|---|---|
-| control r1 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| control r2 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| crown-mem r1 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| crown-mem r2 | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+| Run | gpuq job | State | Verdict | Validated | Tasks/GPU-h | Prompt | Reused | Read | Avoided % |
+|---|---|---|---|---|---|---|---|---|---|
+| control r1 | 20261212-004740-mtbench-control-r1 | succeeded | pass | 22/22 | 559.96 | 231385 | 102058 | 129327 | 44.11 |
+| control r2 | 20261212-004740-mtbench-control-r2 | succeeded | pass | 22/22 | 560.37 | 231385 | 102058 | 129327 | 44.11 |
+| crown-mem r1 | 20261212-004740-mtbench-crown-r1 | succeeded | pass | 22/22 | 539.79 | 231385 | 102058 | 129327 | 44.11 |
+| crown-mem r2 | 20261212-004741-mtbench-crown-r2 | succeeded | pass | 22/22 | 540.41 | 231385 | 102058 | 129327 | 44.11 |
+
+| Run | TTFT p50 s | TTFT p95 s | Wall s | VRAM peak MiB | Host RSS peak MiB | Host locked MiB | Energy Wh |
+|---|---|---|---|---|---|---|---|
+| control r1 | 0.099 | 0.209 | 141.44 | 26474 | 280.8 | 0.0 | 3.92 |
+| control r2 | 0.098 | 0.208 | 141.34 | 26454 | 281.5 | 0.0 | 3.911 |
+| crown-mem r1 | 0.112 | 0.398 | 146.73 | 25802 | 281.5 | 0.0 | 4.58 |
+| crown-mem r2 | 0.112 | 0.398 | 146.55 | 25802 | 280.7 | 0.0 | 4.537 |
+
+Determinism (`compare.py`, 97 requests each): control r1 vs r2 and crown r1 vs r2 have equal workload hash, equal per-task validated vectors, reply sha agreement 1.0, equal token totals and no divergence. Control r1 vs crown r1 also agree on all 97 reply shas.
+
+Findings:
+- Both engines validate 22/22 tasks, with identical prompt, reused and read token counts (44.11 % of prompt tokens avoided). On this workload crown-mem's prefix reuse does not avoid more prefill than c072w.
+- crown-mem is about 3.6 % slower in tasks per GPU-hour (540 vs 560), with a higher TTFT p95 (0.40 vs 0.21 s), 0.7 GiB less peak VRAM and about 0.6 Wh more energy per run.
+- Host memory: RSS peak is about 281 MiB on both and locked (pinned) host memory reads 0.0 MiB on both, including crown-mem with `--kv-ram-pool-mib 24576`. The server logs of crown r1 hold no `host K/V share` line, so this workload never exercised the shared host-chunk path and the pinned figure does not characterize it.
+- No run failed or was incomplete.
