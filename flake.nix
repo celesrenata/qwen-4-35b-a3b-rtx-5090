@@ -489,7 +489,7 @@ engineUp07R0dCpuTests = mk {
       });
       # CROWN step 2 (RECLAMATION): crown-rc + bundle B (#2385, #2387: exact, on by default) + the up2 env gates (default off) + C #2323 + E #2331, #2380
       # patches/crown/rc-* are cherry-picks (-x) of basalt crown-up2 f8f9f2f28..7e4144b81 onto basalt crown-rc (qfn_serve.cpp: the gates' log lines kept next to crown-mem's kv_ledger_say)
-      crownRc2 = crownRc ++ [
+      crownRecl = crownRc ++ [
         ./patches/crown/rc-gates ./patches/crown/rc-c-depth ./patches/crown/rc-e-yield ./patches/crown/rc-e-reply
       ];
       # CROWN KTOP-NORM (terminal directive, bounded experiment): crown-rc + opt-in BASALT_QWEN4_KTOP=<r> / BASALT_QWEN4_KTOP_NORM=token_alpha
@@ -509,6 +509,25 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      engineCrownRecl = ocEngine "basalt-qwen4-crown-rc2" ocU072Src (ocDirs crownRecl);
+      engineCrownReclTests = (mkCandidate {
+        src = ocU072Src; patches = ocDirs crownRecl; withTests = true; pname = "basalt-qwen4-crown-rc2-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        preferLocalBuild = true;
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity kv_host_vmm_probe mid_chain_parity dec_moe_parity hc_fp8_mix_parity hc_fused_parity mmvf_multi_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-rc2-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
+      # CROWN upstream track 3 (rc2): crown-rc + accepted upstream ports (#2378 tools, #2436 prefill cancel sync, #2418 XML optional params, #2415 verifier width); announced in docs/crown/CR04C_UPSTREAM.md, must not change afterwards
+      # (the RECLAMATION probe engine formerly called basalt-crown-rc2 is crownRecl above; same pname, same store path)
+      crownRc2 = crownRc ++ [
+        ./patches/crown/up2378-batch-identity ./patches/crown/up2436-prefill-cancel-sync ./patches/crown/up2418-xml-optional-params ./patches/crown/up2415-verifier-width
+      ];
       engineCrownRc2 = ocEngine "basalt-qwen4-crown-rc2" ocU072Src (ocDirs crownRc2);
       engineCrownRc2Tests = (mkCandidate {
         src = ocU072Src; patches = ocDirs crownRc2; withTests = true; pname = "basalt-qwen4-crown-rc2-tests"; version = "0.7.2";
@@ -750,6 +769,8 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-up2-tests = engineCrownUp2Tests;
         basalt-crown-rc = engineCrownRc;
         basalt-crown-rc-tests = engineCrownRcTests;
+        basalt-crown-recl = engineCrownRecl;
+        basalt-crown-recl-tests = engineCrownReclTests;
         basalt-crown-rc2 = engineCrownRc2;
         basalt-crown-rc2-tests = engineCrownRc2Tests;
         basalt-crown-ktop = engineCrownKtop;
