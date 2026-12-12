@@ -4,7 +4,8 @@ tok/s over the cells, the repeat spread, and whether the greedy hashes equal the
   rc_bundle_grade.py perf DIR --ctl NAME --new NAME --mode spec0|dflash8 [--conc N]   # DIR/<arm>-r<k>/<mode>/probe.json ... see job script
 Writes JSON to stdout: {"arms": {name: {"rates": [..per repeat..], "mean": x}}, "gain_pct": g, "noise_pct": n, "identity": bool, "repeatable": bool}.
 repeatable = both new repeats exceed both ctl repeats (min new > max ctl)."""
-import argparse, glob, json, statistics, sys
+import argparse, glob, json, pathlib, statistics, sys
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); import identity_guard as guard
 ap = argparse.ArgumentParser(); ap.add_argument("dir"); ap.add_argument("--ctl", required=True); ap.add_argument("--new", required=True)
 ap.add_argument("--mode", required=True); ap.add_argument("--conc", type=int, default=None); ap.add_argument("--require-loaded", action="store_true")
 a = ap.parse_args()
@@ -15,7 +16,7 @@ def load(arm):
         if not m or not m.get("loaded"): out.append(None); continue
         cells = [c for c in m["cells"] if "error" not in c and (a.conc is None or c["conc"] == a.conc)]
         rate = statistics.mean(c["aggregate_tok_s"] for c in cells) if cells else None
-        out.append({"rate": rate, "eq": {k: v.get("sha") for k, v in m["equivalence"].items()}, "ncells": len(cells), "acc_pct": m.get("acc_pct"), "tpw": m.get("tokens_per_window"), "windows": m.get("windows")})
+        out.append({"rate": rate, "eq": {k: (v.get("sha") if guard.complete(v, require_finish=False) else None) for k, v in m["equivalence"].items()}   # an errored or zero-token record has no hash, "ncells": len(cells), "acc_pct": m.get("acc_pct"), "tpw": m.get("tokens_per_window"), "windows": m.get("windows")})
     return out
 A, B = load(a.ctl), load(a.new)
 res = {"arms": {}, "ok": True, "why": []}

@@ -33,7 +33,7 @@ def req(kind, fixed=False, max_tokens=None):
     m = d["choices"][0]["message"]; calls = [{"name": (c.get("function") or {}).get("name"), "arguments": (c.get("function") or {}).get("arguments")} for c in (m.get("tool_calls") or [])]
     text = (m.get("content") or "") + json.dumps(calls, sort_keys=True)
     u = d.get("usage", {})
-    return {"wall_s": round(wall, 3), "prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"), "sha": hashlib.sha256(text.encode()).hexdigest(), "head": text[:120]}
+    return {"finish_reason": d["choices"][0].get("finish_reason"), "wall_s": round(wall, 3), "prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"), "sha": hashlib.sha256(text.encode()).hexdigest(), "head": text[:120]}
 def boot(mode):
     d = OUT / mode; d.mkdir(exist_ok=True); home = d / "home"; home.mkdir(exist_ok=True)
     cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", "98304", "--greedy", "--gpu", "0",
@@ -65,7 +65,7 @@ def stop(p, out):
     out.close()
 res = {"engine": a.engine, "pack": a.pack, "extra": a.extra, "modes": {}}
 for mode in a.modes.split(","):
-    p, out, d, cmd, ok, boot_s = boot(mode); cells = []; eq = {}; eqc = {}; err = None
+    p, out, d, cmd, ok, boot_s = boot(mode); cells = []; eq = {}; eqc = {}; eqm = {}; err = None
     try:
         if ok:
             req("text", max_tokens=16)   # warm-up
@@ -75,7 +75,7 @@ for mode in a.modes.split(","):
                 for n in [int(x) for x in a.eq_conc.split(",") if x]:
                     try:
                         with cf.ThreadPoolExecutor(n) as ex: rs = list(ex.map(lambda i: req(kind, fixed=f"fixed-c{n}-{i}", max_tokens=a.max_tokens), range(n)))
-                        eqc[f"{kind}_c{n}"] = [r["sha"] for r in rs]
+                        eqc[f"{kind}_c{n}"] = [r["sha"] for r in rs]; eqm[f"{kind}_c{n}"] = [{k: r.get(k) for k in ("finish_reason", "completion_tokens")} for r in rs]
                     except Exception as ex: eqc[f"{kind}_c{n}"] = {"error": repr(ex)[:200]}
                 for conc in [int(x) for x in a.conc.split(",")]:
                     try:
@@ -95,7 +95,7 @@ for mode in a.modes.split(","):
     done = [{"tg": int(m.group(1)), "acc": int(m.group(3)) if m.group(3) else None, "dl": float(m.group(4)) if m.group(4) else None}
             for m in re.finditer(r"done\s+pp=\d+/\d+c?\s+[\d.]+s\s+(?:\d+t/s\s+)?tg=(\d+)\s+([\d.]+)t/s(?:\s+acc=(\d+)%\s+dl=([\d.]+))?", txt)]
     tgs = sum(x["tg"] for x in done if x["acc"] is not None)
-    res["modes"][mode] = {"cmd": cmd, "loaded": ok, "boot_s": boot_s, "error": err, "equivalence": eq, "equivalence_conc": eqc, "cells": cells,
+    res["modes"][mode] = {"cmd": cmd, "loaded": ok, "boot_s": boot_s, "error": err, "equivalence": eq, "equivalence_conc": eqc, "equivalence_conc_meta": eqm, "cells": cells,
                           "acc_pct": round(sum(x["tg"] * x["acc"] for x in done if x["acc"] is not None) / tgs, 1) if tgs else None,
                           "tokens_per_window": round(sum(x["tg"] * x["dl"] for x in done if x["dl"] is not None) / tgs, 2) if tgs else None,
                           "free_vram_line": next((l for l in (elog + txt).splitlines() if "VRAM free with everything loaded" in l), None),

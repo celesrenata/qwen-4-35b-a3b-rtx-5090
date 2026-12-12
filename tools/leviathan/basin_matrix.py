@@ -10,6 +10,7 @@ Nothing is graded from file names or substrings of prompts. A case passes only i
 Modes: native (--spec 0) and dflash (--spec 8 --drafter dflash2). Cases that need drafts (forced rejection, partial acceptance) are recorded as
 not_applicable in native mode and counted as such in the verdict (the DFlash job must pass them)."""
 import argparse, concurrent.futures as cf, hashlib, json, os, pathlib, random, re, shlex, signal, socket, subprocess, sys, time, traceback, urllib.error, urllib.request
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "crown")); import identity_guard as _guard
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", default="")
 ap.add_argument("--out", required=True); ap.add_argument("--mode", choices=["native", "dflash"], required=True); ap.add_argument("--port", type=int, default=18521)
@@ -264,7 +265,8 @@ def f_stale_tail():
     return recs
 # ---------------------------------------------------------------- generic comparison
 def same(r, t):
-    if r.get("error") or t.get("error"): return bool(r.get("error") and t.get("error") and r.get("status") == t.get("status"))
+    """identity needs two complete requests (identity_guard): an equal error pair, a cancelled or zero-token pair is a failure, not a match"""
+    if not (_guard.complete(r) and _guard.complete(t)): return False
     return all(r.get(k) == t.get(k) for k in ("sha", "completion_tokens", "prompt_tokens", "finish_reason")) and bool(r.get("text", "").strip())
 def compare(res, tier, names=None):
     out = {}

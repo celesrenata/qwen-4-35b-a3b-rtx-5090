@@ -74,6 +74,7 @@ for arm in ctl:$CROWN_UP new:$CROWN_ENGINE; do
 done
 $SERVE_PY/bin/python3 - "$B" "$CROWN_UP" "$CROWN_ENGINE" <<'PY' > $O/eq.verdict
 import json, sys
+sys.path.insert(0, "/var/lib/foxfire/crown/rc/jobs"); import identity_guard as guard
 b, ef, en = sys.argv[1:4]
 try:
     p = {n: json.load(open(f"{b}/{n}/probe.json")) for n in ("ctl", "new")}
@@ -94,7 +95,8 @@ for mode in ("spec0", "dflash8"):
         try:
             a = p["ctl"]["modes"][mode]["equivalence"][kind]; c = p["new"]["modes"][mode]["equivalence"][kind]
         except Exception: bad.append(f"{mode} {kind} missing"); continue
-        if "error" in a or "error" in c or not a.get("sha") or not c.get("sha"): bad.append(f"{mode} {kind} error")
+        wa, wc = guard.why(a), guard.why(c)   # identity_guard.py is staged beside the job: equal hashes of two failed or truncated requests are not identity
+        if wa or wc or not a.get("sha") or not c.get("sha"): bad.append(f"{mode} {kind} incomplete: ctl {wa}, new {wc}")
         elif a["sha"] != c["sha"]: bad.append(f"{mode} {kind} differs")
 for x in bad: print("grader:", x, file=sys.stderr)
 print("fail" if bad else "pass")

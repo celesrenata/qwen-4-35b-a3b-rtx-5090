@@ -20,7 +20,7 @@ def chat(messages, max_tokens, session=None):
     r = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     t0 = time.monotonic(); d = json.load(urllib.request.urlopen(r, timeout=1800)); wall = time.monotonic() - t0
     text = d["choices"][0]["message"].get("content") or ""; u = d.get("usage", {})
-    return {"wall_s": round(wall, 2), "prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"), "sha": hashlib.sha256(text.encode()).hexdigest(), "text": text, "t_end": time.monotonic()}
+    return {"finish_reason": d["choices"][0].get("finish_reason"), "wall_s": round(wall, 2), "prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"), "sha": hashlib.sha256(text.encode()).hexdigest(), "text": text, "t_end": time.monotonic()}
 base = ["--max-context", "98304", "--greedy", "--gpu", "0", "--eos-ids", "248046,248044", "--expert-profile", a.prof, "--max-running", "4", "--prefill", "16384"]
 if a.scenario == "yield": flags = base + ["--kv", "nvfp4", "--spec", "0"]
 elif a.scenario == "reply": flags = base + ["--kv", "int8", "--spec", "3", "--drafter", "mtp"]
