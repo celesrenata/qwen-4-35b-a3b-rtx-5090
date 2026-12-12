@@ -140,6 +140,8 @@ def run_mode(mode, files, plan):
             msgs = pw.messages_for(plan, files, st, replies)
             bias = {str(tid): 100} if st.force_pieces and tid is not None else None
             r = chat(msgs, st.max_tokens, bias)
+            if r.get("error") and bias:   # a build that cannot bias a slot beside others: the reply as the model writes it
+                r = chat(msgs, st.max_tokens); r["bias_refused"] = True
             r["messages"] = len(msgs); r["est_tokens"] = pw.estimate_tokens(msgs)
             return r
 

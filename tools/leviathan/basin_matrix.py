@@ -339,6 +339,7 @@ def f_respell_long():
     tid, ch = pieces_token(); recs["_pieces"] = {"id": tid, "char": ch}
     m0 = msg("Reply with the letter a repeated forty times and nothing else.")
     recs["R0"] = chat_bias(m0, 40, {str(tid): 100}) if tid is not None else chat(m0, 40)
+    if recs["R0"].get("error"): recs["_bias_refused"] = recs["R0"]; recs["R0"] = chat(m0, 40)   # an engine that cannot bias a slot: the reply as the model writes it
     recs["_retok"] = len(tokenize(recs["R0"]["text"])) if recs["R0"].get("text") else 0   # the client resubmits this text: the tokenizer's own count
     n, c = fit(int(140000 * a.scale), "rsp", 161)
     m1 = m0 + [{"role": "assistant", "content": recs["R0"]["text"]}, {"role": "user", "content": prompt(n, "rsp", 161)}]
