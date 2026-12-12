@@ -300,7 +300,14 @@ try:
                 i_ = len(lines); n, pd, c = calibrate(tg, off, PS[i_], n0 if i_ and PS[i_] == PS[i_ - 1] else None); n0 = n; lines.append((n, pd, c))
             res["calibration"] = [{"lines": n, "pad": pd, "counted": c} for n, pd, c in lines]
             t1 = time.time(); rl = ReqLog()
-            with cf.ThreadPoolExecutor(S) as ex: sessions_out = list(ex.map(lambda i: session(i, tags[i], lines[i][0], lines[i][1]), range(S)))
+            # mixed ceilings: the serve layer's best fit prefers an empty slot over one holding an idle conversation (the offset probe's), so a
+            # short prompt arriving early can take an empty long slot and leave a long prompt waiting (gpuq 20261211-200629-crown-mem-r11-cap-m8m-dflash a1:
+            # 19 of 20 decoding at once). Send the longest ceilings first, 1 s apart, so each long prompt lands in a long slot before the short ones arrive.
+            rank = {i: r for r, i in enumerate(sorted(range(S), key=lambda i: -CTXS[i]))} if MIXED else {i: 0 for i in range(S)}
+            def staggered(i):
+                time.sleep(rank[i] * 1.0); return session(i, tags[i], lines[i][0], lines[i][1])
+            res["submit_order"] = sorted(range(S), key=lambda i: rank[i])
+            with cf.ThreadPoolExecutor(S) as ex: sessions_out = list(ex.map(staggered, range(S)))
             res["wall_s"] = round(time.time() - t1, 1)
             ok = [s for s in sessions_out if s["ok"] and s["stamps"]]
             seen = rl.done()
