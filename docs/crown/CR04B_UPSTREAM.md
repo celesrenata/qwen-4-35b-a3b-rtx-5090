@@ -10,7 +10,7 @@ Heads fetched 2026-12-12: origin/main `35b7a4bb4291dcfa26a311eb4f254dc009988467`
 **#2284 applies to crown-up and is ported.** Patch dir `patches/crown/up2284-dflash2-ownership` (2 patches), flake list `crownUp2 = crownUp ++ [ up2284-dflash2-ownership ]`,
 attrs `basalt-crown-up2` and `basalt-crown-up2-tests`. Other tracks stack it by appending that dir after `up2232-gdn-fork`.
 Basalt branch `crown-up2` commits: `d8f1f2c95` (port of 9b7e43d1e) and `28eae267f` (port of 1462fd587). FEAT-002 stacks on this branch state.
-GPU verdict: see the GPU jobs table.
+GPU verdict: job 20261212-010946-crown-up2-ownership state `succeeded`, verdict file `pass` (hash, eq, basin all pass).
 
 ## Items
 
@@ -69,4 +69,10 @@ Built with `tools/infra/sched.py build` on gremlin-4 (tests, loop-004725, 1135 s
 
 | job id | state | verdict |
 |---|---|---|
-| 20261212-010946-crown-up2-ownership | pending (queued behind other gpuq jobs) | pending |
+| 20261212-010946-crown-up2-ownership | succeeded (attempt 1; `state` file read) | `verdict` file: pass. Parts read from run dir `/var/lib/foxfire/crown/up2/run-20261212-010946-crown-up2-ownership`: hash pass, eq pass, basin pass (lv01_smoke resident vs streamed `VERDICT pass`) |
+
+Job parts (script `tools/crown/jobs/job_crown_up2.sh`): hash gate (crown-up2, crown-up, arm F, tests binaries), greedy equivalence crown-up (ctl) vs crown-up2 (new) over spec0 and dflash8, kinds text,code,reasoning,json,tool, conc 1 and 6,
+BASIN resident vs streamed. The grader reads `probe.json` fields built from the engines' own server log lines (`session is up (engine 0.7.2)`, `acc=` lines): both arms loaded in both modes, both dflash8 arms show 46 speculative windows with acceptance > 0.
+Greedy output hashes (sha256 prefixes) are identical between crown-up and crown-up2 for all five kinds in both modes (text b1c2c209, code fe927bb4, reasoning 1140dadb, json b64e0afb, tool 935f5ab7), and spec0 equals dflash8 inside each arm.
+dflash8 acceptance read 79.7% (crown-up, 4.68 tokens/window) and 78.9% (crown-up2, 4.56 tokens/window) over the same 46 windows; the output tokens are equal, so the difference is in which drafts were proposed per window under concurrency 6, not in verified output. It is not a performance claim and was not repeated.
+The job does not exercise sampled (temperature > 0) decode, the path #2284 changes; sampled correctness rests on the host test (ctest) and the code reading above. Re-hash on esnixi after the job: crown-up2 bin/basalt 207d4ea1060c8e158a95c5dc3e2748ae1c00bb62a0c172724cd677eff401b0e8.
