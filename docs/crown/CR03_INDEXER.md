@@ -49,7 +49,7 @@ Design (fixed in the plan, implemented as written):
   arm's own banner token is missing), `cr03_selmatch.py` (N-arm selection / score divergence, per-layer ranking), `cr03_memory.py` (B/cell table checked
   against `tools/leviathan/data_gpu_model.json`: 1290 / 330), `cr03_build.sh`, `cr03_ship.sh`.
 ## Screening results (FEAT-002)
-Engines (built from `.worktrees/crown-idx` commit `79aef18`, patch dir `patches/crown/indexer` = 6 patches, basalt `crown-idx` tip `708e3c18a`):
+Engines (built from `.worktrees/crown-idx` commit `79aef18`, patch dir `patches/crown/indexer` = 6 patches, basalt `crown-idx` tip `708e3c18a`; these are the engines of the `cr03b` jobs. The current engines, after fix `ab134d641`, are listed under Selective FP32 layers below):
 - `basalt-crown-idx` `/nix/store/s01d2vwnk7cj9sbi8fv9l87fyrvb1593-basalt-qwen4-crown-idx-0.7.2`, `bin/basalt` sha256 `5614a9803214aa3c2c7cfc292ea5cd09cea27ac147c6a17f1c665ef889b88555`
 - `basalt-crown-idx-tests` `/nix/store/npf20h145q21wmviv2l7hjj1vd5kqz46-basalt-qwen4-crown-idx-tests-0.7.2`
 - `basalt-crown-idx-dbg` (adds `patches/crown/indexer-dbg`, the selection and score traces) `/nix/store/yfh67inl2b9nv0pdkfigqczsg3a6ccf1-basalt-qwen4-crown-idx-dbg-0.7.2`, sha256 `cc5b7ef23a2b45afe95baf62d50884bce38454ebb66366a9bf5649f7f0e9abe7`
@@ -179,7 +179,7 @@ B/cell (10 * N / 4 + 10) equals the table above. No answer was garbage or missin
 
 ### Cross-FEAT integration check (2026-12-11, after FEAT-003)
 - Build: `sched.py build .worktrees/crown-idx basalt-crown-idx basalt-crown-idx-tests basalt-crown-idx-2179` (flake worktree `fe2b79a`, basalt `crown-idx` 708e3c18a,
-  `crown-idx-2179` 598a70732). All three evaluate to the store paths above and build with rc 0 (gremlin-4, gremlin-3, gremlin-2). Rooting the two engine outputs was refused
+  `crown-idx-2179` 598a70732; both pre-rebase, superseded by the identities in "Current identities" below). All three evaluate to the store paths above and build with rc 0 (gremlin-4, gremlin-3, gremlin-2). Rooting the two engine outputs was refused
   by the Gremlins' GC-root limits (`MAX_ROOTS=40`, `MAX_GB=60`), which is not a build failure.
 - CPU ctest from the `basalt-crown-idx-tests` check phase (`nix log` of `ijc6pb5b...-tests.drv`): `100% tests passed out of 133`.
 - Every job id in the table below was read again with `gpuq status` and its `verdict` file on esnixi: all 13 states and verdicts match the table, and so does the
@@ -191,6 +191,13 @@ B/cell (10 * N / 4 + 10) equals the table above. No answer was garbage or missin
   differing bytes, every one inside an nvcc host-stub symbol name `_GLOBAL__sub_I_tmpxft_<pid>_..._gemm/hc_fused/cvec/hc_fp8_mix.cudafe1.cpp`.
   Code and data are identical. The esnixi copies, which every gpuq job above ran and gated on, are the evidence-bound identities. The 2179 (`025d8c8e`) and dbg
   (`cc5b7ef2`) binaries agree on every node that holds them. Not done here: adding the divergent copies to `tools/infra/quarantine.tsv`.
+
+### Current identities (after fix `ab134d641` and the patch-dir rebase)
+Basalt branches (repo `basalt-up`): `crown-idx` `ab134d641` (7 commits on 836ce585), `crown-idx-dbg` `b912833c7` (2 trace commits on `ab134d641`), `crown-idx-2179` `eabc57970`
+(3 commits on `ab134d641`), `crown-idx-2179t` `3c8019aaf` (1 commit on `ab134d641`). The `.worktrees/crown-idx` patch dirs are regenerated from them (flake commits `9dcebd8`, `cc3407c`,
+`be9fb89`, `f9ae443`): `indexer` 7 patches, `indexer-dbg` 2, `indexer-2179` 3, `indexer-2179t` 1, and each patch has the same `git patch-id --stable` as its branch commit.
+Engines: `basalt-crown-idx` `j2rqx7gf...` sha256 `2Engines: `basalt-crown-idx` `j2rqx7gf...` sha256 `2Engines: `basalt-crown-idx` `j2...` sha256 `002fe601`,
+`basalt-crown-idx-2179` `jdzzsh59...` (compiled only). The `cr03d` and `cr03e` jobs ran the `2b2f1137` and `002fe601` engines; the `cr03b` and #2179 jobs ran the earlier engines named in their sections.
 
 ## gpuq jobs used
 | job | state | verdict | note |
@@ -227,10 +234,15 @@ was written because no coded row is the winner.
 researched head, so it did not move. One commit, two files, 166 insertions and 66 deletions. `qsa_select.cu`: `block_scores_rg_kernel` reduces the NQ queries' 4 NQ values in one transposed xor butterfly with
 no per-query branch, the two-row launch (windows of 5 to 8 rows) keeps four key rows in flight a lane through shared memory with cp.async, and `heads_score` is replaced. `qsa_scores_parity.cpp`: a width-invariance check and bench rows for 1 to 8 queries at 65K, 129K and 223K cells.
 
-**Port.** The diff does not apply to crown-idx (a different base, and crown-idx templates the readers on the key format), so it was ported by hand onto basalt branch `crown-idx-2179` (on `crown-idx` 708e3c18a).
-`block_scores_bf_kernel<NQ, D>` is #2179's kernel for FP32 keys. The test change is commit `7e5218f83` (branch `crown-idx-2179t`, which is also the A/B baseline: same test, unported kernel). The kernel is `3784d1c67`;
-`598a70732` repairs a corrupted line in it (the first Gremlin build failed at `XorTree`, no GPU job used that build). The test extends #2179's check to both strides (own and 10 layers interleaved), the 65K, 129K and 223K cells, and compares the selection.
+**Port.** The diff does not apply to crown-idx (a different base, and crown-idx templates the readers on the key format), so it was ported by hand onto basalt branch `crown-idx-2179`, first on `crown-idx` 708e3c18a.
+`block_scores_bf_kernel<NQ, D>` is #2179's kernel for FP32 keys. The test change was commit `7e5218f83` (branch `crown-idx-2179t`, which is also the A/B baseline: same test, unported kernel). The kernel was `3784d1c67`;
+`598a70732` repaired a corrupted line in it (the first Gremlin build failed at `XorTree`, no GPU job used that build). Every GPU result in this section ran on those pre-rebase builds.
+After fix `ab134d641` both branches were rebased onto it: `crown-idx-2179t` is now `3c8019aaf` (test), and `crown-idx-2179` is `6a3045b59` (test), `e46bd4ce0` (kernel), `eabc57970` (repair).
+Each rebased commit has the same `git patch-id --stable` as its pre-rebase commit (test `672c9d8b`, kernel `cbedd359`, repair `6aebe854`), so the only code difference is `ab134d641` itself.
+That commit changes one condition in `qsa_state_init` (`pooled_rows` also requires `g_idx_fp32_mask == 0`), which is false only with `--indexer-fp32-layers`. The parity, bench and A/B runs here use FP32 keys and no FP32-layer list, so they take the same path on the rebased build.
+The rebased `basalt-crown-idx-2179` (`jdzzsh59...`) was only compiled; no GPU job re-ran on it. #2179 is not integrated, so no re-run was made. The test extends #2179's check to both strides (own and 10 layers interleaved), the 65K, 129K and 223K cells, and compares the selection.
 Flake attrs `basalt-crown-idx-2179`, `-2179-tests`, `-2179t-tests` (patch dirs `patches/crown/indexer-2179`, `indexer-2179t`) are opt-in and are not part of `crownIdx`, so `basalt-crown-idx` and the dir CR-02 consumes are unchanged.
+Engines the jobs in this section ran (pre-rebase):
 - `basalt-crown-idx-2179` `/nix/store/99qx3yk400b1fs4jm5rg0dwrn802m8i2-basalt-qwen4-crown-idx-2179-0.7.2`, `bin/basalt` sha256 `025d8c8e0539335873ed899dd845b09ac23449ee948204f98ce1ee20a32edc49`
 - `basalt-crown-idx-2179-tests` `/nix/store/pj6n6y1f027kfaf1xjb0ihmx16pahma9-basalt-qwen4-crown-idx-2179-tests-0.7.2` (ctest passed in the check phase)
 - `basalt-crown-idx-2179t-tests` `/nix/store/ji5b7v6npl14zy2vs69hygx2mi5jraxq-basalt-qwen4-crown-idx-2179t-tests-0.7.2`

@@ -1,5 +1,7 @@
 # Operation CROWN — FOXFIRE: accuracy reclamation, elastic inference, cumulative performance (owner directive, recorded 2026-12-11)
 
+> **Amendments in force:** `docs/crown/AMENDMENT_II.md` and `docs/crown/AMENDMENT_III.md` (FINALITY: scope freeze, finish tonight). Read both.
+
 > **esnixi access: always `ssh root@192.168.133.3`.** The celes login cannot use gpuq or /var/lib/foxfire.
 
 Recorded from the owner's message; requirements are the owner's (quoted or closely paraphrased, all tables kept). Operating rules:
