@@ -1,14 +1,18 @@
-# CROWN upstream expansion II FEAT-001 validation (gpuq job on esnixi): crown-up2 (crown-up + #2284 DFlash2 proposal ownership) against crown-up.
+# CROWN upstream expansion II validation (gpuq job on esnixi): crown-up2 (crown-up + #2284 ownership, FEAT-002: #2385 #2387 #2323 #2331 #2380) against crown-up.
 # Reads $HERE/crown_up2.env (CROWN_UP, CROWN_UP_SHA256, CROWN_ENGINE (crown-up2), CROWN_ENGINE_SHA256, CROWN_TESTS) and the files in $HERE: spec_probe_crown.py, lv01_smoke.py.
 # Parts (each writes $O/<part>.verdict; the job verdict is pass only when every part is pass; no part may be skipped):
 #   hash   engine and tests binaries sha256 gate
+#   par    hc_fp8_mix_parity, hc_fused_parity, mmvf_multi_parity (#2385, #2387): exit status plus the programs' own final lines
 #   eq     spec_probe_crown.py greedy equivalence crown-up (ctl) vs crown-up2 (new): modes spec0,dflash8, kinds text,code,reasoning,json,tool, conc 1,6
 #          (dflash8 conc 6 drives the batch draft path whose proposal banks #2284 rebinds); the engines' own session line and the
 #          speculative windows / acceptance (acc= lines) are graded
 #   basin  lv01_smoke.py resident vs streamed on crown-up2
+#   depth  #2323 BASALT_QWEN4_COST_DEPTH=1 two solo DFlash2 requests; grader needs the engine's "cost-aware draft depth active for solo DFlash2" line
+#   yield  #2331 BASALT_QWEN4_PREFILL_YIELD=1 long prompt read, short request meanwhile; grader needs the engine's "gives way at" line
+#   reply  #2380 BASALT_QWEN4_REPLY_REUSE=1 chained turns (mtp drafter, int8 KV); grader needs the engine's "gave back N tokens ... (all it holds)" line
 HERE=/var/lib/foxfire/crown/up2/jobs
 . $HERE/crown_up2.env
-STEPS=${CROWN_STEPS:-hash,eq,basin}   # a skipped part makes the verdict "partial" (never "pass")
+STEPS=${CROWN_STEPS:-hash,par,eq,basin,depth,yield,reply}   # a skipped part makes the verdict "partial" (never "pass")
 LINES=${CROWN_LINES:-1800}
 E_F=/nix/store/7yi0zzqvnbqyqcbnhn8z6hsjzn885gpq-basalt-qwen4-as06-f-0.7.2
 E_F_SHA=dcf154e893d83193d1327252237d97392bad4ccd2055e0b9dd3a441086f3c619
@@ -25,11 +29,27 @@ gotu=$(sha256sum $CROWN_UP/bin/basalt | cut -d" " -f1)
 gotf=$(sha256sum $E_F/bin/basalt | cut -d" " -f1)
 if [ "$got" != "$CROWN_ENGINE_SHA256" ] || [ "$gotu" != "$CROWN_UP_SHA256" ] || [ "$gotf" != "$E_F_SHA" ]; then echo "engine hash mismatch: crown-up2 $got crown-up $gotu arm F $gotf" | tee $O/hash.txt; exit 2; fi
 echo "crown-up2 $CROWN_ENGINE sha256 $got; crown-up $CROWN_UP sha256 $gotu; arm F sha256 $gotf" | tee $O/hash.txt
-for t in mid_chain_parity dec_moe_parity kv_stream_parity; do
+for t in mid_chain_parity dec_moe_parity kv_stream_parity hc_fp8_mix_parity hc_fused_parity mmvf_multi_parity; do
   [ -x $CROWN_TESTS/bin/$t ] || { echo "missing $CROWN_TESTS/bin/$t" | tee -a $O/hash.txt; exit 2; }
   echo "$t sha256 $(sha256sum $CROWN_TESTS/bin/$t | cut -d' ' -f1)" | tee -a $O/hash.txt
 done
 echo pass > $O/hash.verdict
+# ---- #2385/#2387 parity programs (GPU): exit status and the programs' own final lines
+if has par; then
+P=$O/par; mkdir -p $P; bad=0
+$CROWN_TESTS/bin/hc_fp8_mix_parity > $P/hc_fp8_mix.out 2>&1; rc1=$?
+$CROWN_TESTS/bin/mmvf_multi_parity 20 > $P/mmvf_multi.out 2>&1; rc2=$?
+$CROWN_TESTS/bin/hc_fused_parity 20 1 8 --check-only --stress 200 > $P/hc_fused.out 2>&1; rc3=$?
+tail -4 $P/hc_fp8_mix.out; tail -2 $P/mmvf_multi.out; tail -3 $P/hc_fused.out
+echo "exit status: hc_fp8_mix_parity $rc1, mmvf_multi_parity $rc2, hc_fused_parity $rc3"
+[ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 0 ] || bad=1
+grep -q "^hc_fp8_mix_parity: 0 window/token mismatches (must be 0)" $P/hc_fp8_mix.out || { echo "grader: hc_fp8_mix_parity lacks its zero-mismatch line"; bad=1; }
+grep -q "wide T=81..256 vs T=1: 0 mismatches (must be 0)" $P/hc_fp8_mix.out || { echo "grader: hc_fp8_mix_parity lacks its wide-window line"; bad=1; }
+[ "$(tail -1 $P/mmvf_multi.out)" = PASSED ] || { echo "grader: mmvf_multi_parity last line is not PASSED"; bad=1; }
+grep -qE "^hc_fused_parity: [1-9][0-9]* stuck reads" $P/hc_fused.out && { echo "grader: hc_fused_parity stuck reads"; bad=1; }
+if [ $bad = 0 ]; then echo pass > $O/par.verdict; else echo fail > $O/par.verdict; fi
+echo "par verdict: $(cat $O/par.verdict)"
+else skip par; fi
 # ---- greedy equivalence crown-up vs crown-up2
 if has eq; then
 B=$O/eq; mkdir -p $B
@@ -77,8 +97,43 @@ tail -30 $O/basin.out
 tail -1 $O/basin.out | sed -n 's/^VERDICT //p' > $O/basin.verdict; [ -s $O/basin.verdict ] || echo fail > $O/basin.verdict
 echo "basin verdict: $(cat $O/basin.verdict)"
 else skip basin; fi
+# ---- one short probe per switchable item, its switch on (probe_up2.py); the grader reads the engine's own lines from probe.json
+grade_probe() {   # name, scenario, regexes the engine_lines must each match (any line), minimum requests
+  local name=$1 scen=$2; shift 2
+  $SERVE_PY/bin/python3 - "$O/$name/probe.json" "$CROWN_ENGINE" "$@" <<'PY' > $O/$name.verdict
+import json, re, sys
+path, eng, pats = sys.argv[1], sys.argv[2], sys.argv[3:]
+try: p = json.load(open(path))
+except Exception as ex: print("fail"); print("grader:", ex, file=sys.stderr); sys.exit(0)
+bad = []
+if not p.get("loaded"): bad.append("not loaded")
+if p.get("error"): bad.append("error " + str(p["error"]))
+if p.get("engine") != eng or not any(eng in c for c in p.get("cmd", [])): bad.append("probe did not run " + eng)
+L = p.get("engine_lines") or []
+if not any("session is up (engine 0.7.2)" in l for l in L): bad.append("engine log lacks its session line")
+for pat in pats:
+    if not any(re.search(pat, l) for l in L): bad.append("engine lines lack /" + pat + "/")
+rq = p.get("requests") or []
+if len(rq) < 2 or any(not (r.get("completion_tokens") or 0) > 0 or not r.get("sha") for r in rq): bad.append("a request returned no tokens")
+for x in bad: print("grader:", x, file=sys.stderr)
+print("fail" if bad else "pass")
+PY
+  echo "$name verdict: $(cat $O/$name.verdict)"
+}
+if has depth; then
+BASALT_QWEN4_COST_DEPTH=1 $SERVE_PY/bin/python3 $HERE/probe_up2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/depth --scenario depth || true
+grade_probe depth depth 'up2: BASALT_QWEN4_COST_DEPTH=1, cost-aware draft depth active for solo DFlash2'
+else skip depth; fi
+if has yield; then
+BASALT_QWEN4_PREFILL_YIELD=1 $SERVE_PY/bin/python3 $HERE/probe_up2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/yield --scenario yield || true
+grade_probe yield yield 'up2: BASALT_QWEN4_PREFILL_YIELD=1' 'the prompt read gives way at \d+ of \d+ tokens; slot \d+ holds it'
+else skip yield; fi
+if has reply; then
+BASALT_QWEN4_REPLY_REUSE=1 $SERVE_PY/bin/python3 $HERE/probe_up2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/reply --scenario reply || true
+grade_probe reply reply 'up2: BASALT_QWEN4_REPLY_REUSE=1' 'gave back \d+ tokens of this conversation \(all it holds\)'
+else skip reply; fi
 R=pass; sum=""
-for part in hash eq basin; do
+for part in hash par eq basin depth yield reply; do
   v=$(cat $O/$part.verdict 2>/dev/null || echo fail); sum="$sum $part=$v"
   if [ "$v" = fail ]; then R=fail; elif [ "$v" != pass ] && [ "$R" = pass ]; then R=partial; fi
 done
