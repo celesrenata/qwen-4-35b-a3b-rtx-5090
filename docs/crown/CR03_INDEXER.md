@@ -108,7 +108,7 @@ Winner = smallest B/cell meeting (a) Stage 0 mean overlap >= 0.995, (b) FP32-onl
 - Wave B (fp32 rerun, i8r, i8g4, bf16; job `20261211-124341-cr03b-s1b`) ran as a measurement. It could not change the decision, because (a) already excludes those arms (results below).
   `e4m3g2`, `e4m3g8` are not run in Stage 1: their first-layer overlap (0.985, 0.986 at layer 3) is below every wave-B arm's. The selective-FP32 arm (`--indexer-fp32-layers 8,7,9` on e4m3, 618 B/cell) was screened in both stages after an engine fix (section below) and fails (a) and (b).
 - Item 11 (winner qualification) does not apply: there is no winner.
-- What the evidence says: every non-exact arm tested (nine formats, none of them FP32) diverged from FP32's selection path within 2 to 17 windows, and Stage 0 has no FP32-versus-FP32 repeat, so its noise floor is unmeasured. Stage 1 cannot separate f16 (7 slots behind) from scaled E4M3 (5 to 9 behind) at 510 slots. Whether only bit-exact selection can match FP32 is a hypothesis these data do not prove. The shortlist refinement below is the one design that would give exact selection. It is not implemented.
+- What the evidence says: every non-exact arm tested (nine formats, none of them FP32) diverged from FP32's selection path within 2 to 17 windows, and the Stage 0 FP32-versus-FP32 repeat (`cr03e-s0`, below) changes no block, so that divergence is not run-to-run noise. Stage 1 cannot separate f16 (7 slots behind) from scaled E4M3 (5 to 9 behind) at 510 slots. Whether only bit-exact selection can match FP32 is a hypothesis these data do not prove. The shortlist refinement below is the one design that would give exact selection. It is not implemented.
 
 ### Shortlist refinement (design only, not implemented; nothing here is established until entry-point tests and a fallback counter exist; no 4-bit indexer, no budget raise)
 **Descoped to future work (2026-12-11).** Plan item 10 calls for implementing this refinement when no arm qualifies. It was descoped. The CR-03 workflow orchestrator made that decision; the owner has not approved it. The reasons:
@@ -147,8 +147,10 @@ pooled rows in its own range. The condition only adds `g_idx_fp32_mask == 0`, so
 - `basalt-crown-idx-2179` `/nix/store/jdzzsh59bn408s6ws71hipbvsbkhcsqr-basalt-qwen4-crown-idx-2179-0.7.2` (built, rc 0; no GPU job re-run, it is not integrated)
 On this build: `cr03d-tests` pass (full lifecycle and parity suite), `cr03d-eq` pass (no flag and `--indexer-fp8` hashes equal the base `78682505`), `cr03d-seldiag` pass
 (the selective arm boots on the release and dbg engines; under memcheck the one reported item is the "selective device code recompilation" API warning, not a memory error).
-Stage 0 (`cr03d-s0`, two reps per arm). The job is `unsuccessful` because its grader mis-split the `8,7,9` list (harness defect, fixed in `cr03_selmatch.py`). The fixed grader on that job's own run tree
-gives `pass`. A clean rerun, `20261211-233041-cr03e-s0`, was still queued when this was written.
+Stage 0 (two reps per arm). `cr03d-s0` is `unsuccessful` because its grader mis-split the `8,7,9` list (harness defect, fixed in `cr03_selmatch.py`). The clean rerun with the fixed grader,
+`20261211-233041-cr03e-s0` (dbg engine `002fe601`), is the evidence for the table: gpuq state `succeeded`, verdict `pass`, 24 of 24 planned runs graded with no problem, each carrying its arm's own banner
+(`indexer-fp8`; `indexer-repr=e4m3 indexer-fp32-layers=8,7,9`) and the trace files; grade in `tools/crown/data/cr03_stage0_cr03e_grade.json`. Its `stage0_rep0.json`, `stage0_rep1.json` and `floor_rep1.json` are
+byte-identical (sha256 `e79a2d11`, `6587cbf2`, `b083200d`) to `cr03d-s0`'s and to the checked-in `cr03_stage0_selective.json` and `cr03_stage0_floor.json`, so the numbers below are the same in both jobs.
 | arm | whole-run mean overlap | lowest task mean | first-layer overlap |
 |---|---:|---:|---:|
 | e4m3 | 0.8663 | 0.8330 | 0.9796 |
@@ -198,6 +200,7 @@ Basalt branches (repo `basalt-up`): `crown-idx` `ab134d641` (7 commits on 836ce5
 `be9fb89`, `f9ae443`): `indexer` 7 patches, `indexer-dbg` 2, `indexer-2179` 3, `indexer-2179t` 1, and each patch has the same `git patch-id --stable` as its branch commit.
 Engines: `basalt-crown-idx` `j2rqx7gf...` sha256 `2Engines: `basalt-crown-idx` `j2rqx7gf...` sha256 `2Engines: `basalt-crown-idx` `j2...` sha256 `002fe601`,
 `basalt-crown-idx-2179` `jdzzsh59...` (compiled only). The `cr03d` and `cr03e` jobs ran the `2b2f1137` and `002fe601` engines; the `cr03b` and #2179 jobs ran the earlier engines named in their sections.
+All 22 job ids in the table below and the LV-05 control `20261210-064733-lv05-ctx-think3` were read again on esnixi on 2026-12-12 (`state` and `verdict` files): every state and verdict matches the table; no job is queued or running.
 
 ## gpuq jobs used
 | job | state | verdict | note |
@@ -223,7 +226,7 @@ Engines: `basalt-crown-idx` `j2rqx7gf...` sha256 `2Engines: `basalt-crown-idx` `
 | 20261211-210059-cr03d-seldiag | succeeded | pass | every selective boot loads on the fixed engines; memcheck shows no memory error |
 | 20261211-210059-cr03d-s0 | unsuccessful | fail | Stage 0 selective and FP32 noise floor; the grader mis-split `8,7,9` (harness defect, fixed); re-graded `pass` on the job's own run tree |
 | 20261211-210059-cr03d-s1 | succeeded | pass | Stage 1 selective (`harness_ok` true) |
-| 20261211-233041-cr03e-s0 | queued | - | clean Stage 0 rerun with the fixed grader (the result above does not depend on it) |
+| 20261211-233041-cr03e-s0 | succeeded | pass | clean Stage 0 rerun with the fixed grader (selective arm and FP32 noise floor); comparison files byte-identical to cr03d-s0's |
 
 ## #2179 (butterfly indexer): evaluated, not integrated
 Plan item 12 compares #2179 with the winning representation. There is none, so the comparison is against the representation CROWN keeps, FP32 keys. #2179 changes only the
