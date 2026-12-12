@@ -307,13 +307,17 @@ try:
             # 19 of 20 decoding at once). Send the longest ceilings first, 1 s apart, so each long prompt lands in a long slot before the short ones arrive.
             # The 1 s stagger alone was not enough (gpuq 20261211-200629-crown-mem-r11-cap-m8m-native a1: the serve layer tokenizes a 1M prompt for longer
             # than the stagger, so 256K prompts reached the slot picker first, and the 16th took an empty 1M slot). With mixed ceilings the short
-            # prompts are therefore held until the engine's own ledger shows every longer prompt admitted (timeout 900 s, recorded).
+            # prompts are therefore held until the engine shows every longer prompt admitted (timeout 900 s, recorded).
             rank = {i: r for r, i in enumerate(sorted(range(S), key=lambda i: -CTXS[i]))} if MIXED else {i: 0 for i in range(S)}
             n_long = sum(1 for c in CTXS if c > min(CTXS)) if MIXED else 0
-            adm0 = max([int(g[0]) for g in LEDGER.findall(read_log(home))] or [0]) if MIXED else 0
+            # the evidence is the engine's own 'host K/V: slot N backs C cells' line, printed when a slot is admitted and backs its prompt: the
+            # distinct slots backing more cells than the shortest ceiling, counted from the burst on (the ledger's admitted count is not monotonic:
+            # it falls when slots release, gpuq 20261211-200630-crown-mem-r11-cap-mix-8x1m-8x256k-dflash a1)
+            log0 = len(read_log(home)) if MIXED else 0
             gate = threading.Event()
             if not MIXED: gate.set()
-            def admitted_now(): return max([int(g[0]) for g in LEDGER.findall(read_log(home))] or [0])
+            BACKS = re.compile(r"host K/V: slot (\d+) backs (\d+) cells")
+            def admitted_now(): return len({m[0] for m in BACKS.findall(read_log(home)[log0:]) if int(m[1]) > min(CTXS)})
             def staggered(i):
                 if CTXS[i] > min(CTXS) or not MIXED: time.sleep(rank[i] * 1.0)
                 else: gate.wait()
@@ -323,8 +327,8 @@ try:
                 futs = [ex.submit(staggered, i) for i in range(S)]
                 if MIXED:
                     tg0 = time.monotonic()
-                    while time.monotonic() - tg0 < 900 and admitted_now() < adm0 + n_long: time.sleep(1.0)
-                    res["long_admitted_gate"] = {"admitted_before": adm0, "long": n_long, "admitted": admitted_now(), "waited_s": round(time.monotonic() - tg0, 1)}
+                    while time.monotonic() - tg0 < 900 and admitted_now() < n_long: time.sleep(1.0)
+                    res["long_admitted_gate"] = {"long": n_long, "long_slots_backed": admitted_now(), "waited_s": round(time.monotonic() - tg0, 1)}
                     gate.set()
                 sessions_out = [f.result() for f in futs]
             res["wall_s"] = round(time.time() - t1, 1)
