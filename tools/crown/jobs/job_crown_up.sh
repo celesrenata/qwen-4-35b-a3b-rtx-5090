@@ -1,6 +1,6 @@
 # CROWN FEAT-003 validation (gpuq job on esnixi): crown-up (crown-base + #2252 #2219 #2253 #2251 #2177 #2194 #2230 #2232) against crown-base.
 # Reads $HERE/crown_up.env (CROWN_BASE, CROWN_BASE_SHA256, CROWN_ENGINE, CROWN_ENGINE_SHA256, CROWN_TESTS) and the files rsynced into $HERE:
-#   spec_probe2.py, lv01_smoke.py, draft_vocab_bin.py, basalt-tree/ (git archive of the basalt crown-up commit: serve/, data/draft-vocab/).
+#   spec_probe_crown.py (tools/crown, spec_probe2.py plus the `windows` and `engine_lines` fields), lv01_smoke.py, draft_vocab_bin.py, basalt-tree/ (git archive of the basalt crown-up commit: serve/, data/draft-vocab/).
 # Parts (each writes $O/<part>.verdict; the job verdict is pass only when every part is pass; no part may be skipped):
 #   hash      engine, base and tests binaries sha256 gate
 #   parity    mid_chain_parity (#2230) and dec_moe_parity (#2232): exit status AND each program's own final line
@@ -8,10 +8,11 @@
 #   eq        spec_probe2.py greedy equivalence crown-base (ctl) vs crown-up (new): modes spec0,dflash8, kinds text,code,reasoning,json,tool, conc 1,6
 #   vocab     crown-up dflash8 with --draft-vocab (default list, 24K list): loads, every kind's greedy hash equals crown-up spec0's;
 #   basin     lv01_smoke.py resident vs streamed on crown-up (arm F bytes comparison as in the base job)
+#   perf      native decode probe (spec0, conc 1, text), two rounds of crown-base / crown-up without #2230 / crown-up; recorded, not gated
 #   serve     serve/tests test_monitor + test_queue_keepalive (FIFO cancellation) + test_responses from the basalt tree, whose serve/ must equal the engine's
 HERE=/var/lib/foxfire/crown/up/jobs
 . $HERE/crown_up.env
-STEPS=${CROWN_STEPS:-hash,parity,sanitizer,eq,vocab,basin,serve}   # a skipped part makes the verdict "partial" (never "pass")
+STEPS=${CROWN_STEPS:-hash,parity,sanitizer,eq,vocab,basin,perf,serve}   # a skipped part makes the verdict "partial" (never "pass")
 LINES=${CROWN_LINES:-1800}
 E_F=/nix/store/7yi0zzqvnbqyqcbnhn8z6hsjzn885gpq-basalt-qwen4-as06-f-0.7.2
 E_F_SHA=dcf154e893d83193d1327252237d97392bad4ccd2055e0b9dd3a441086f3c619
@@ -33,6 +34,14 @@ for t in mid_chain_parity dec_moe_parity kv_stream_parity; do
   [ -x $CROWN_TESTS/bin/$t ] || { echo "missing $CROWN_TESTS/bin/$t" | tee -a $O/hash.txt; exit 2; }
   echo "$t sha256 $(sha256sum $CROWN_TESTS/bin/$t | cut -d' ' -f1)" | tee -a $O/hash.txt
 done
+# the engines' own words about themselves: --help names --draft-vocab only in crown-up (#2177), and is read from the binary the probes run
+for k in base up; do e=$CROWN_BASE; [ $k = up ] && e=$CROWN_ENGINE
+  $e/bin/basalt --help > $O/help_$k.txt 2>&1; echo "help $k: $(grep -c -- '--draft-vocab' $O/help_$k.txt) lines name --draft-vocab" | tee -a $O/hash.txt; done
+if has perf; then
+  gotn=$(sha256sum $CROWN_NO2230/bin/basalt | cut -d" " -f1)
+  [ "$gotn" = "$CROWN_NO2230_SHA256" ] || { echo "engine hash mismatch: crown-up-no2230 $gotn" | tee -a $O/hash.txt; exit 2; }
+  echo "crown-up-no2230 $CROWN_NO2230 sha256 $gotn" | tee -a $O/hash.txt
+fi
 echo pass > $O/hash.verdict
 # ---- GPU parity programs (#2230 mid chain, #2232 dec_moe)
 if has parity; then
@@ -69,23 +78,33 @@ if has eq; then
 B=$O/eq; mkdir -p $B
 for arm in ctl:$CROWN_BASE new:$CROWN_ENGINE; do
   n=${arm%%:*}; e=${arm#*:}
-  $SERVE_PY/bin/python3 $HERE/spec_probe2.py --engine $e --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $B/$n \
+  $SERVE_PY/bin/python3 $HERE/spec_probe_crown.py --engine $e --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $B/$n \
     --modes spec0,dflash8 --kinds text,code,reasoning,json,tool --conc 1,6 --nreq 4 || true
 done
-$SERVE_PY/bin/python3 - "$B" "$CROWN_BASE" "$CROWN_ENGINE" <<'PY' > $O/eq.verdict
+$SERVE_PY/bin/python3 - "$B" "$CROWN_BASE" "$CROWN_ENGINE" "$O" <<'PY' > $O/eq.verdict
 import json, sys
-b, ef, en = sys.argv[1:4]
+b, ef, en, o = sys.argv[1:5]
 try:
     p = {n: json.load(open(f"{b}/{n}/probe.json")) for n in ("ctl", "new")}
 except Exception as ex:
     print("fail"); print("grader:", ex, file=sys.stderr); sys.exit(0)
 bad = []
+# identity from the engines' own output: crown-up's --help names --draft-vocab, crown-base's does not; each server's engine log says
+# "session is up (engine 0.7.2)"; without the flag neither engine logs a "draft vocabulary:" line; dflash8 requests carried acc= lines
+hl = {n: open(f"{o}/help_{k}.txt", errors="replace").read() for n, k in (("ctl", "base"), ("new", "up"))}
+if "--draft-vocab" in hl["ctl"]: bad.append("crown-base help names --draft-vocab")
+if "--draft-vocab" not in hl["new"]: bad.append("crown-up help does not name --draft-vocab")
 for n, eng in (("ctl", ef), ("new", en)):
     if p[n]["engine"] != eng: bad.append(f"{n} engine")
     for mode in ("spec0", "dflash8"):
         m = p[n]["modes"].get(mode)
         if not m or not m["loaded"]: bad.append(f"{n} {mode} not loaded"); continue
         if not any(eng in c for c in m["cmd"]): bad.append(f"{n} {mode} cmd does not run {eng}")
+        el = m.get("engine_lines") or []
+        if not any("session is up (engine 0.7.2)" in l for l in el): bad.append(f"{n} {mode} engine log lacks its session line")
+        if any("draft vocabulary:" in l for l in el): bad.append(f"{n} {mode} logs a draft vocabulary without --draft-vocab")
+    m = p[n]["modes"].get("dflash8") or {}
+    if not (m.get("windows") or 0) > 0 or m.get("acc_pct") is None: bad.append(f"{n} dflash8 shows no speculative windows (acc= lines)")
 for mode in ("spec0", "dflash8"):
     for kind in ("text", "code", "reasoning", "json", "tool"):
         try:
@@ -104,7 +123,7 @@ V=$O/vocab; mkdir -p $V
 python3 $HERE/draft_vocab_bin.py $HERE/basalt-tree/data/draft-vocab/qwen4-mtp.txt $V/default.bin | tee $V/default.bin.txt
 python3 $HERE/draft_vocab_bin.py $HERE/basalt-tree/data/draft-vocab/qwen4-mtp-24k.txt $V/24k.bin | tee $V/24k.bin.txt
 for lst in default 24k; do
-  $SERVE_PY/bin/python3 $HERE/spec_probe2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $V/$lst \
+  $SERVE_PY/bin/python3 $HERE/spec_probe_crown.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $V/$lst \
     --modes dflash8 --kinds text,code,reasoning,json,tool --conc 1 --nreq 2 --extra "--draft-vocab $V/$lst.bin" || true
 done
 $SERVE_PY/bin/python3 - "$V" "$O/eq/new/probe.json" "$CROWN_ENGINE" <<'PY' > $O/vocab.verdict
@@ -115,7 +134,9 @@ try:
     base = json.load(open(eqp))["modes"]["spec0"]["equivalence"]
 except Exception as ex:
     print("fail"); print("grader: no spec0 hashes:", ex, file=sys.stderr); sys.exit(0)
-for lst, size in (("default", 424224), ("24k", 96000)):
+# the engine's own lines: "draft vocabulary: <ids> tokens from <the --draft-vocab file>" (read from the flag) and "draft head over <n> listed
+# tokens" (what the head scores; the default list logs 40282 whether or not the flag is given, so the first line is the proof of the flag)
+for lst, size, ids, head in (("default", 424224, 106056, 40282), ("24k", 96000, 24000, 24000)):
     try:
         p = json.load(open(f"{v}/{lst}/probe.json")); m = p["modes"]["dflash8"]
     except Exception as ex: bad.append(f"{lst} probe: {ex}"); continue
@@ -123,6 +144,13 @@ for lst, size in (("default", 424224), ("24k", 96000)):
     if not m["loaded"]: bad.append(f"{lst} did not load"); continue
     if p["engine"] != en or not any(en in c for c in m["cmd"]): bad.append(f"{lst} cmd does not run crown-up")
     if "--draft-vocab" not in m["cmd"] or m["cmd"][m["cmd"].index("--draft-vocab") + 1] != arg: bad.append(f"{lst} cmd lacks --draft-vocab {arg}")
+    el = m.get("engine_lines") or []
+    if not any(l.endswith(f"basalt generate: draft vocabulary: {ids} tokens from {arg}") or f"draft vocabulary: {ids} tokens from {arg}" in l for l in el): bad.append(f"{lst} engine does not log 'draft vocabulary: {ids} tokens from {arg}'")
+    if not any(f"draft head over {head} listed tokens" in l for l in el): bad.append(f"{lst} engine does not log 'draft head over {head} listed tokens'")
+    if not any("session is up (engine 0.7.2)" in l for l in el): bad.append(f"{lst} engine log lacks its session line")
+    # speculation ran: windows with acc= on the server's done lines, a positive acceptance and more than one token per window
+    if not (m.get("windows") or 0) > 0 or not (m.get("acc_pct") or 0) > 0 or not (m.get("tokens_per_window") or 0) > 1.0:
+        bad.append(f"{lst} no speculative windows (windows {m.get('windows')}, acc {m.get('acc_pct')}, dl {m.get('tokens_per_window')})")
     try: data = open(arg, "rb").read()
     except Exception: bad.append(f"{lst} list file"); continue
     if len(data) != size: bad.append(f"{lst} list size {len(data)}")
@@ -143,6 +171,35 @@ tail -30 $O/basin.out
 tail -1 $O/basin.out | sed -n 's/^VERDICT //p' > $O/basin.verdict; [ -s $O/basin.verdict ] || echo fail > $O/basin.verdict
 echo "basin verdict: $(cat $O/basin.verdict)"
 else skip basin; fi
+# ---- native decode probe (spec0, conc 1, text): crown-base vs crown-up without #2230 vs crown-up, two rounds, alternating. A probe, not a
+# throughput matrix: the numbers go to perf.txt and the docs; the verdict only says every run loaded and measured.
+if has perf; then
+P=$O/perf; mkdir -p $P
+for round in 1 2; do for arm in base:$CROWN_BASE no2230:$CROWN_NO2230 up:$CROWN_ENGINE; do
+  n=${arm%%:*}; e=${arm#*:}
+  $SERVE_PY/bin/python3 $HERE/spec_probe_crown.py --engine $e --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $P/$n-$round \
+    --modes spec0 --kinds text --conc 1 --nreq 8 || true
+done; done
+$SERVE_PY/bin/python3 - "$P" "$CROWN_BASE" "$CROWN_NO2230" "$CROWN_ENGINE" <<'PY' > $O/perf.verdict
+import json, sys, statistics
+p, *eng = sys.argv[1:5]
+bad = []; rows = {}
+for n, e in zip(("base", "no2230", "up"), eng):
+    for r in (1, 2):
+        try:
+            j = json.load(open(f"{p}/{n}-{r}/probe.json")); m = j["modes"]["spec0"]
+            if j["engine"] != e or not m["loaded"] or not any(e in c for c in m["cmd"]): bad.append(f"{n}-{r} engine/loaded")
+            c = [x for x in m["cells"] if x.get("conc") == 1 and "aggregate_tok_s" in x]
+            if not c: bad.append(f"{n}-{r} no cell"); continue
+            rows.setdefault(n, []).append(c[0]["aggregate_tok_s"])
+        except Exception as ex: bad.append(f"{n}-{r}: {ex}")
+with open(p + "/../perf.txt", "w") as f:
+    for n, v in rows.items(): f.write(f"{n} spec0 c1 text tok/s {v} mean {statistics.mean(v):.1f}\n")
+for x in bad: print("grader:", x, file=sys.stderr)
+print("fail" if bad else "pass")
+PY
+cat $O/perf.txt; echo "perf verdict: $(cat $O/perf.verdict)"
+else skip perf; fi
 # ---- serve unit tests (monitor, FIFO cancellation, responses) on the tree the engine's serve/ came from
 if has serve; then
 if diff -r -x __pycache__ -x tests $CROWN_ENGINE/serve $HERE/basalt-tree/serve > $O/serve_diff.txt 2>&1; then
@@ -153,7 +210,7 @@ else echo "engine serve/ differs from the test tree:"; head $O/serve_diff.txt; e
 echo "serve verdict: $(cat $O/serve.verdict)"
 else skip serve; fi
 R=pass; sum=""
-for part in hash parity sanitizer eq vocab basin serve; do
+for part in hash parity sanitizer eq vocab basin perf serve; do
   v=$(cat $O/$part.verdict 2>/dev/null || echo fail); sum="$sum $part=$v"
   if [ "$v" = fail ]; then R=fail; elif [ "$v" != pass ] && [ "$R" = pass ]; then R=partial; fi
 done
