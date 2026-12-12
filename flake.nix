@@ -458,7 +458,7 @@ engineUp07R0dCpuTests = mk {
       }).overrideAttrs (old: {
         preferLocalBuild = true;  # as crown-up-tests: two CPU tests time out on the gremlin-1 offload builder
         installPhase = old.installPhase + ''
-          for t in kv_stream_parity kv_nvfp4_parity kv_host_vmm_probe mid_chain_parity dec_moe_parity; do
+          for t in kv_stream_parity kv_nvfp4_parity kv_host_vmm_probe mid_chain_parity dec_moe_parity hc_fp8_mix_parity hc_fused_parity mmvf_multi_parity; do
             f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
             if [ -z "$f" ]; then echo "crown-rc-tests: $t was not built" >&2; exit 1; fi
             cp "$f" $out/bin/$t
