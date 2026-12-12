@@ -1,0 +1,338 @@
+From f68eb99cfec59634b2a961f556b54716d3c50038 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 12 Dec 2026 12:31:20 -0800
+Subject: [PATCH 3/3] test(qwen4exp): ktop parity cases in route_plan_parity
+ and override checks in qwen4exp_meta_test
+
+route_plan_parity: fp64 Eq.4 reference vs native_router / _multi / _plan for r in {10,12,16} x rows {1,2,7,32} (random,
+tie row, near-uniform row; ids exact, weights <= 2e-6 rel), default k=8 vs its reference and token_alpha's first 8 ids,
+64-row r=16 plan counts, 65x16 plan refusal + multi fallback, invalid combinations throw. meta_test: ktop_override and
+ktop_residency_refusal limits. Ran on the Mac: clang++ -std=c++20 meta_test.cpp -> 'all passed'. GPU test runs on esnixi.
+---
+ .../qwen4exp/kernels/route_plan_parity.cpp    | 216 +++++++++++++++++-
+ tests/models/qwen4exp/meta_test.cpp           |  56 +++++
+ 2 files changed, 271 insertions(+), 1 deletion(-)
+
+diff --git a/tests/models/qwen4exp/kernels/route_plan_parity.cpp b/tests/models/qwen4exp/kernels/route_plan_parity.cpp
+index ae30d7b8c..8d5f7382f 100644
+--- a/tests/models/qwen4exp/kernels/route_plan_parity.cpp
++++ b/tests/models/qwen4exp/kernels/route_plan_parity.cpp
+@@ -5,6 +5,12 @@
+ // Random logits for windows of 1..kVerifyMaxT tokens (at most kRoutePlanMax entries) at 256 experts top 8 and 512 top 10, every expert resident in a
+ // random slot (and one window in five with an expert missing): the ids, the weights, the plan and the error word must
+ // equal the two-launch path's bit for bit.
++//
++// BASALT_QWEN4_KTOP (token_alpha, k_train 8 of 256 experts, r 10, 12, 16): native_router, native_router_multi and
++// native_router_plan against an fp64 reference (softmax over 256, stable top-r with ties to the lower id, w_i = p_i /
++// max(sum of the top-8 p, 1e-8)): ids exactly, weights within 2e-6 relative; the default k = 8 against the same reference
++// (renormalised over its 8) and its ids equal to token_alpha's first 8; a 64-row r = 16 window's plan; the plan's 1024-entry
++// limit (record_layer's fallback to native_router_multi); the combinations that throw.
+ #include "basalt/models/qwen4exp/kernels/native_router.hpp"
+ #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+ 
+@@ -13,13 +19,220 @@
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstdio>
++#include <cmath>
+ #include <cstring>
++#include <stdexcept>
+ #include <numeric>
+ #include <random>
+ #include <vector>
+ 
+ using namespace basalt::kernels;
+ 
++// the fp64 reference: ids [rows * r] and weights; k_train 0 renormalises over the r picks
++static void ktop_ref(const std::vector<float>& lg, int rows, int NE, int r, int k_train, std::vector<int32_t>& ids,
++                     std::vector<double>& w) {
++    ids.assign((size_t) rows * r, -1);
++    w.assign((size_t) rows * r, 0.0);
++    for (int t = 0; t < rows; ++t) {
++        const float* x = lg.data() + (size_t) t * NE;
++        double mx = -INFINITY;
++        for (int e = 0; e < NE; ++e) mx = std::max(mx, (double) x[e]);
++        std::vector<double> p(NE);
++        double sum = 0.0;
++        for (int e = 0; e < NE; ++e) sum += (p[e] = std::exp((double) x[e] - mx));
++        for (double& v : p) v /= sum;
++        std::vector<int> order(NE);
++        std::iota(order.begin(), order.end(), 0);
++        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return p[a] > p[b]; });
++        double mass = 0.0;
++        const int kn = k_train > 0 ? k_train : r;
++        for (int j = 0; j < kn; ++j) mass += p[order[j]];
++        mass = k_train > 0 ? std::max(mass, 1e-8) : std::max(mass, 6.103515625e-5);
++        for (int j = 0; j < r; ++j) {
++            ids[(size_t) t * r + j] = order[j];
++            w[(size_t) t * r + j] = p[order[j]] / mass;
++        }
++    }
++}
++// rows of random logits, row 0 with ties at the top (equal logits) and row 1 near-uniform (spacing 1e-3)
++static std::vector<float> ktop_logits(std::mt19937& rng, int rows, int NE) {
++    std::vector<float> lg((size_t) rows * NE);
++    std::normal_distribution<float> nrm(0.0f, 2.0f);
++    for (auto& x : lg) x = nrm(rng);
++    if (rows > 0)
++        for (int e = 0; e < 24; ++e) lg[(size_t) (e * 7 % NE)] = 9.0f;
++    if (rows > 1)
++        for (int e = 0; e < NE; ++e) lg[(size_t) NE + e] = 1e-3f * (float) ((e * 37) % NE);
++    return lg;
++}
++static long ktop_compare(const char* what, const std::vector<int32_t>& ids, const std::vector<float>& w,
++                         const std::vector<int32_t>& rid, const std::vector<double>& rw, double& worst) {
++    long bad = 0;
++    for (size_t i = 0; i < rid.size(); ++i) {
++        const double rel = std::fabs((double) w[i] - rw[i]) / std::max(std::fabs(rw[i]), 1e-30);
++        worst = std::max(worst, rel);
++        if (ids[i] != rid[i] || !(rel <= 2e-6)) {
++            if (bad < 4) std::printf("  %s entry %zu: id %d (ref %d) weight %.9g (ref %.9g, rel %.3g)\n", what, i, ids[i], rid[i], w[i], rw[i], rel);
++            ++bad;
++        }
++    }
++    return bad;
++}
++static long ktop_cases(cudaStream_t s) {
++    constexpr int NE = 256, KT = 8, MAXR = 72, MAXK = 16;
++    std::mt19937 rng(20261213);
++    float *d_l, *d_w, *d_w1;
++    int32_t *d_i, *d_i1, *d_res, *d_p0, *d_p1;
++    uint32_t *d_e0, *d_e1;
++    const long long capx = (long long) 64 * MAXK;
++    const size_t plan_words = (size_t) (((4 + (capx + 1) + 2 * capx) + 1) & ~1ll) + 4 * capx + 8;
++    cudaMalloc(&d_l, MAXR * NE * 4);
++    cudaMalloc(&d_w, MAXR * MAXK * 4); cudaMalloc(&d_w1, MAXR * MAXK * 4);
++    cudaMalloc(&d_i, MAXR * MAXK * 4); cudaMalloc(&d_i1, MAXR * MAXK * 4);
++    cudaMalloc(&d_res, NE * 4); cudaMalloc(&d_p0, plan_words * 4); cudaMalloc(&d_p1, plan_words * 4);
++    cudaMalloc(&d_e0, 4); cudaMalloc(&d_e1, 4);
++    std::vector<int32_t> res(NE);
++    std::iota(res.begin(), res.end(), 0);
++    std::shuffle(res.begin(), res.end(), rng);
++    cudaMemcpy(d_res, res.data(), NE * 4, cudaMemcpyHostToDevice);
++    const uint8_t* base = (const uint8_t*) (uintptr_t) 0x10000000ull;
++    auto down_i = [](const int32_t* d, size_t n) { std::vector<int32_t> h(n); cudaMemcpy(h.data(), d, n * 4, cudaMemcpyDeviceToHost); return h; };
++    auto down_f = [](const float* d, size_t n) { std::vector<float> h(n); cudaMemcpy(h.data(), d, n * 4, cudaMemcpyDeviceToHost); return h; };
++    long bad = 0, cases = 0;
++    double worst = 0.0;
++    for (int r : {10, 12, 16}) {
++        for (int rows : {1, 2, 7, 32}) {
++            const std::vector<float> lg = ktop_logits(rng, rows, NE);
++            cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
++            std::vector<int32_t> rid;
++            std::vector<double> rw;
++            ktop_ref(lg, rows, NE, r, KT, rid, rw);
++            const size_t n = (size_t) rows * r;
++            // multi
++            native_router_multi(d_l, d_i, d_w, rows, NE, r, s, true, KT);
++            cudaStreamSynchronize(s);
++            bad += ktop_compare("multi", down_i(d_i, n), down_f(d_w, n), rid, rw, worst);
++            const std::vector<int32_t> mi = down_i(d_i, n);
++            const std::vector<float> mw = down_f(d_w, n);
++            // single, row by row: bitwise the multi
++            for (int t = 0; t < rows; ++t)
++                native_router(d_l + (size_t) t * NE, d_i1 + (size_t) t * r, d_w1 + (size_t) t * r, NE, r, s, KT);
++            cudaStreamSynchronize(s);
++            {
++                const std::vector<int32_t> si = down_i(d_i1, n);
++                const std::vector<float> sw = down_f(d_w1, n);
++                if (si != mi || std::memcmp(sw.data(), mw.data(), n * 4) != 0) { std::printf("  r=%d rows=%d: single differs from multi\n", r, rows); ++bad; }
++            }
++            // plan (1, few or block kernel): ids and weights bitwise the multi, the plan resident_plan's of the multi's ids
++            cudaMemset(d_p0, 0x5a, plan_words * 4); cudaMemset(d_p1, 0x5a, plan_words * 4);
++            cudaMemset(d_e0, 0, 4); cudaMemset(d_e1, 0, 4);
++            resident_plan(d_i, (int) n, r, d_res, NE, base, nullptr, 4096, d_p0, capx, nullptr, 0, s, d_e0);
++            ResidentPlanArgs pa;
++            pa.res = d_res; pa.n_expert = NE; pa.cache_base = base; pa.blob = 4096; pa.plan = d_p1; pa.capx = capx; pa.plan_err = d_e1;
++            native_router_plan(d_l, d_i1, d_w1, rows, NE, r, true, pa, s, KT);
++            if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("  r=%d rows=%d: CUDA error\n", r, rows); return bad + 1; }
++            {
++                const std::vector<int32_t> pi = down_i(d_i1, n);
++                const std::vector<float> pw = down_f(d_w1, n);
++                const std::vector<int32_t> p0 = down_i(d_p0, plan_words), p1 = down_i(d_p1, plan_words);
++                if (pi != mi || std::memcmp(pw.data(), mw.data(), n * 4) != 0 || p0 != p1) {
++                    std::printf("  r=%d rows=%d: plan path differs from multi + resident_plan\n", r, rows);
++                    ++bad;
++                }
++            }
++            // the default k = 8 (k_train 0): its reference, and its ids are token_alpha's first 8
++            native_router_multi(d_l, d_i1, d_w1, rows, NE, KT, s, true);
++            cudaStreamSynchronize(s);
++            {
++                std::vector<int32_t> did;
++                std::vector<double> dw;
++                ktop_ref(lg, rows, NE, KT, 0, did, dw);
++                const std::vector<int32_t> di = down_i(d_i1, (size_t) rows * KT);
++                bad += ktop_compare("default k=8", di, down_f(d_w1, (size_t) rows * KT), did, dw, worst);
++                for (int t = 0; t < rows; ++t)
++                    for (int j = 0; j < KT; ++j)
++                        if (di[(size_t) t * KT + j] != mi[(size_t) t * r + j]) { ++bad; std::printf("  r=%d row %d: first 8 ids differ from k=8\n", r, t); break; }
++                // token_alpha's first 8 weights sum to 1 (they are the k=8 renormalised weights)
++                for (int t = 0; t < rows; ++t) {
++                    double s8 = 0;
++                    for (int j = 0; j < KT; ++j) s8 += mw[(size_t) t * r + j];
++                    if (std::fabs(s8 - 1.0) > 1e-5) { ++bad; std::printf("  r=%d row %d: top-8 weights sum %.9g\n", r, t, s8); }
++                }
++            }
++            ++cases;
++        }
++    }
++    // a 64-row r = 16 window: 1024 entries, the plan's limit; its counts are the distinct experts and all the entries
++    {
++        const int rows = 64, r = 16;
++        const std::vector<float> lg = ktop_logits(rng, rows, NE);
++        cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
++        cudaMemset(d_p0, 0x5a, plan_words * 4); cudaMemset(d_p1, 0x5a, plan_words * 4);
++        cudaMemset(d_e0, 0, 4); cudaMemset(d_e1, 0, 4);
++        native_router_multi(d_l, d_i, d_w, rows, NE, r, s, true, KT);
++        resident_plan(d_i, rows * r, r, d_res, NE, base, nullptr, 4096, d_p0, capx, nullptr, 0, s, d_e0);
++        ResidentPlanArgs pa;
++        pa.res = d_res; pa.n_expert = NE; pa.cache_base = base; pa.blob = 4096; pa.plan = d_p1; pa.capx = capx; pa.plan_err = d_e1;
++        native_router_plan(d_l, d_i1, d_w1, rows, NE, r, true, pa, s, KT);
++        cudaStreamSynchronize(s);
++        const std::vector<int32_t> mi = down_i(d_i, rows * r), pi = down_i(d_i1, rows * r);
++        const std::vector<int32_t> p0 = down_i(d_p0, plan_words), p1 = down_i(d_p1, plan_words);
++        std::vector<int32_t> rid;
++        std::vector<double> rw;
++        ktop_ref(lg, rows, NE, r, KT, rid, rw);
++        bad += ktop_compare("64x16 multi", mi, down_f(d_w, rows * r), rid, rw, worst);
++        std::vector<int> cnt(NE, 0);   // the plan's groups: an expert's entries in groups of kGroupMaxEntries
++        for (int32_t x : mi) ++cnt[x];
++        int distinct = 0;
++        for (int c : cnt) distinct += (c + kGroupMaxEntries - 1) / kGroupMaxEntries;
++        uint32_t e1 = 1;
++        cudaMemcpy(&e1, d_e1, 4, cudaMemcpyDeviceToHost);
++        const bool ok = pi == mi && p0 == p1 && p1[0] == distinct && p1[1] == rows * r && p1[2] == 0 && e1 == 0;
++        std::printf("route_plan_parity: ktop 64-row r=16 window: plan groups %d (expected %d), entries %d, %s\n", p1[0], distinct, p1[1], ok ? "ok" : "MISMATCH");
++        bad += !ok;
++        ++cases;
++    }
++    // past the plan's 1024 entries (65 rows of 16): native_router_plan refuses, record_layer routes with native_router_multi
++    {
++        const int rows = 65, r = 16;
++        const std::vector<float> lg = ktop_logits(rng, rows, NE);
++        cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
++        ResidentPlanArgs pa;
++        pa.res = d_res; pa.n_expert = NE; pa.cache_base = base; pa.blob = 4096; pa.plan = d_p1; pa.capx = capx; pa.plan_err = d_e1;
++        bool threw = false;
++        try { native_router_plan(d_l, d_i1, d_w1, rows, NE, r, true, pa, s, KT); } catch (const std::invalid_argument&) { threw = true; }
++        native_router_multi(d_l, d_i, d_w, rows, NE, r, s, true, KT);
++        cudaStreamSynchronize(s);
++        std::vector<int32_t> rid;
++        std::vector<double> rw;
++        ktop_ref(lg, rows, NE, r, KT, rid, rw);
++        const long b = ktop_compare("65x16 multi", down_i(d_i, rows * r), down_f(d_w, rows * r), rid, rw, worst);
++        std::printf("route_plan_parity: ktop 65-row r=16 window (1040 entries): plan %s, multi %s\n", threw ? "refused" : "NOT REFUSED", b == 0 ? "matches" : "MISMATCH");
++        bad += !threw + b;
++        ++cases;
++    }
++    // the combinations that throw (and native_router_supported's answers)
++    {
++        struct Bad { int ne, k, kt; bool norm; } bads[] = {{256, 12, 8, false}, {512, 12, 8, true}, {256, 8, 8, true}, {256, 14, 8, true},
++                                                           {256, 10, 6, true}, {256, 17, 8, true}, {256, 14, 0, true}};
++        int threw = 0;
++        for (const Bad& x : bads) {
++            try { native_router_multi(d_l, d_i, d_w, 1, x.ne, x.k, s, x.norm, x.kt); } catch (const std::invalid_argument&) { ++threw; }
++        }
++        const bool sup = native_router_supported(256, 12, 8) && native_router_supported(256, 16, 8) && native_router_supported(256, 10, 8) &&
++                         native_router_supported(256, 12, 0) && native_router_supported(256, 16, 0) && native_router_supported(256, 8, 0) &&
++                         native_router_supported(512, 10, 0) && !native_router_supported(256, 8, 8) && !native_router_supported(256, 14, 8) &&
++                         !native_router_supported(512, 12, 8) && !native_router_supported(256, 13, 0);
++        const int nb = (int) (sizeof(bads) / sizeof(bads[0]));
++        std::printf("route_plan_parity: ktop invalid combinations: %d of %d threw, supported table %s\n", threw, nb, sup ? "ok" : "WRONG");
++        bad += (threw != nb) + !sup;
++        ++cases;
++    }
++    std::printf("route_plan_parity: ktop %ld cases, %ld mismatches, worst weight rel err %.3g (must be <= 2e-6)\n", cases, bad, worst);
++    cudaFree(d_l); cudaFree(d_w); cudaFree(d_w1); cudaFree(d_i); cudaFree(d_i1); cudaFree(d_res); cudaFree(d_p0); cudaFree(d_p1);
++    cudaFree(d_e0); cudaFree(d_e1);
++    return bad;
++}
+ int main() {
+     int nd = 0;
+     if (cudaGetDeviceCount(&nd) != cudaSuccess || nd < 1) {
+@@ -89,5 +302,6 @@ int main() {
+         bad += i0 != i1 || std::memcmp(w0.data(), w1.data(), w0.size() * 4) != 0 || p0 != p1 || e0 != e1;
+     }
+     std::printf("route_plan_parity: %ld windows, %ld mismatches\n", windows, bad);
+-    return bad == 0 ? 0 : 1;
++    const long kbad = ktop_cases(s);
++    return bad == 0 && kbad == 0 ? 0 : 1;
+ }
+diff --git a/tests/models/qwen4exp/meta_test.cpp b/tests/models/qwen4exp/meta_test.cpp
+index 26008d03f..1392e6ae0 100644
+--- a/tests/models/qwen4exp/meta_test.cpp
++++ b/tests/models/qwen4exp/meta_test.cpp
+@@ -6,6 +6,7 @@
+ #include <cstdio>
+ #include <map>
+ #include <string>
++#include <vector>
+ 
+ using namespace basalt;
+ using namespace basalt::models::qwen4exp;
+@@ -159,6 +160,61 @@ int main() {
+     dense_wide.u("qwen4exp.embedding_length", 5120);
+     check(!geometry_from_meta(dense_wide, g).empty(), "a dense pack at other widths is refused");
+ 
++    // BASALT_QWEN4_KTOP / BASALT_QWEN4_KTOP_NORM (ktop_override): the override's own limits, not the pack's
++    {
++        std::string line;
++        core::ModelGeometry k;
++        check(geometry_from_meta(a3b(), k).empty() && k.n_expert_used == 8 && k.n_expert_used_train == 8, "the pack's top-k is k_train");
++        check(ktop_override(nullptr, nullptr, k, line).empty() && line.empty() && k.n_expert_used == 8 && k.ktop_train == 0 && !k.ktop_on,
++              "KTOP unset: nothing changes and nothing is said");
++        check(!ktop_override(nullptr, "token_alpha", k, line).empty() && k.n_expert_used == 8, "KTOP_NORM without KTOP is refused");
++        k = core::ModelGeometry(); geometry_from_meta(a3b(), k);
++        check(ktop_override("12", "token_alpha", k, line).empty() && k.n_expert_used == 12 && k.ktop_train == 8 && k.ktop_on &&
++                  line == "ktop: routed experts per token r=12 (pack k=8) norm=token_alpha source=env",
++              "KTOP=12 token_alpha: 12 picks, k_train 8, the boot line");
++        k = core::ModelGeometry(); geometry_from_meta(a3b(), k);
++        check(ktop_override("16", nullptr, k, line).empty() && k.n_expert_used == 16 && k.ktop_train == 0 && k.ktop_on &&
++                  line == "ktop: routed experts per token r=16 (pack k=8) norm=none source=env",
++              "KTOP=16 without NORM: the raw renormalised override (above the pack limit of 10)");
++        k = core::ModelGeometry(); geometry_from_meta(a3b(), k);
++        check(ktop_override("8", "token_alpha", k, line).empty() && k.n_expert_used == 8 && k.ktop_train == 0 && !k.ktop_on && !line.empty(),
++              "r == k_train with token_alpha is accepted and inactive");
++        const char* bad_r[] = {"0", "17", "-3", "12x", "", "abc"};
++        for (const char* r : bad_r) {
++            k = core::ModelGeometry(); geometry_from_meta(a3b(), k);
++            const bool refused = !ktop_override(r, nullptr, k, line).empty() || (*r == '\0' && line.empty());
++            check(refused && k.n_expert_used == 8, "a KTOP outside 1..16 or not a number is refused (empty: unset)");
++        }
++        k = core::ModelGeometry(); geometry_from_meta(a3b(), k);
++        check(!ktop_override("12", "softmax", k, line).empty() && k.n_expert_used == 8, "a KTOP_NORM other than token_alpha is refused");
++        k = core::ModelGeometry(); geometry_from_meta(a3b(), k);
++        check(!ktop_override("6", "token_alpha", k, line).empty(), "token_alpha with r below k_train is refused");
++        k = core::ModelGeometry(); geometry_from_meta(a3b(), k);
++        check(ktop_override("6", nullptr, k, line).empty() && k.n_expert_used == 6 && k.ktop_on, "a raw r below the pack's top-k is accepted");
++        Meta unnorm = a3b();
++        unnorm.u("qwen4exp.expert_weights_norm", 0);
++        k = core::ModelGeometry(); geometry_from_meta(unnorm, k);
++        check(!ktop_override("12", "token_alpha", k, line).empty(), "token_alpha on an unnormalised router is refused");
++        Meta nok = a3b();
++        nok.m.erase("qwen4exp.expert_used_count");
++        k = core::ModelGeometry(); geometry_from_meta(nok, k);
++        check(k.n_expert_used_train == 0 && !ktop_override("12", "token_alpha", k, line).empty(), "token_alpha with k_train unknown is refused");
++        Meta tiny = a3b();
++        tiny.u("qwen4exp.expert_count", 12).u("qwen4exp.expert_used_count", 4);
++        k = core::ModelGeometry(); geometry_from_meta(tiny, k);
++        check(!ktop_override("16", nullptr, k, line).empty(), "r above the layer's experts is refused");
++        Meta dense_k = dense;
++        k = core::ModelGeometry(); geometry_from_meta(dense_k, k);
++        check(!ktop_override("12", nullptr, k, line).empty(), "KTOP on a dense pack is refused");
++        k = core::ModelGeometry(); geometry_from_meta(a3b(), k);
++        std::vector<int32_t> res((size_t) (k.n_layers * k.n_expert), 3);
++        check(ktop_residency_refusal(k, nullptr).empty(), "the residency check is off without the override");
++        ktop_override("12", "token_alpha", k, line);
++        check(ktop_residency_refusal(k, res.data()).empty(), "every expert resident: the override runs");
++        res[res.size() - 1] = -1;
++        check(!ktop_residency_refusal(k, res.data()).empty() && !ktop_residency_refusal(k, nullptr).empty(),
++              "an expert out of VRAM (tiered or CPU experts) is refused with the override");
++    }
+     kernels::PleConsts c;
+     check(c.eos == kernels::PLE_EOS_TOKEN_ID, "the PLE end id defaults to Flash-Next's");
+     std::printf("%s\n", failures ? "FAILED" : "all passed");
+-- 
+2.56.1
+
