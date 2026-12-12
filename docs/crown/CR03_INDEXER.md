@@ -105,7 +105,7 @@ Winner = smallest B/cell meeting (a) Stage 0 mean overlap >= 0.995, (b) FP32-onl
 - (a) fails for every arm (whole-run overlap 0.83 to 0.87). (b) fails for every wave-A arm (margins 5, 7, 7, 9). (c) passes for every format (`cr03b-tests`).
 - **No representation meets the rule. The default stays FP32 (no flag). CR-02 gets no indexer flag.** `--indexer-fp8` is still not recommended (p 0.035 against FP32).
 - The scaled formats stay in the engine as opt-in flags: they cost nothing when unset (`cr03b-eq` pass).
-- Wave B (fp32 rerun, i8r, i8g4, bf16; job `20261211-124341-cr03b-s1b`) runs as a measurement. It cannot change the decision, because (a) already excludes those arms.
+- Wave B (fp32 rerun, i8r, i8g4, bf16; job `20261211-124341-cr03b-s1b`) ran as a measurement. It could not change the decision, because (a) already excludes those arms (results below).
   `e4m3g2`, `e4m3g8` and the selective arm are not run: they fail (a), and their first-layer overlap (0.985, 0.986, 0.98 at layer 3) is below every wave-B arm's.
 - Item 11 (winner qualification) does not apply: there is no winner.
 - What the evidence says: any representation that is not bit-exact sends the sparse selection down a different path within a few tokens. A cheaper
@@ -128,3 +128,33 @@ Expected cost: at e4m3g4's first-layer score error (0.03 of the row spread) the 
 10 layers x |C| x 512 B of mapped host reads a token per session (about 1.5 MB at K about 300), through BASIN's GPU-initiated mapped gather.
 Validation that can fail: selections bit-identical to the FP32 kernel at every entry point (qsa_scores_parity extension, adversarial ties), Stage 0
 whole-run overlap exactly 1.0, Stage 1 answers identical to the fp32 arm slot for slot, and the fallback count reported.
+
+### Stage 1 wave B (job `20261211-124341-cr03b-s1b`, succeeded, `pass`, `harness_ok` true; data `tools/crown/data/cr03_stage1b.json`)
+Same prompts and engine as wave A. The fp32 arm ran again and scored 498 of 510 again (234/177/87 by context), so the engine gives the same answers across jobs.
+| arm | B/cell | ok of 510 | Wilson 95% | FP32-only | arm-only | margin | McNemar p | prompt-level FP32-only / arm-only, p |
+|---|---:|---:|---|---:|---:|---:|---:|---|
+| i8r | 340 | 493 | 0.947-0.979 | 13 | 8 | 5 | 0.38 | 9 / 6, 0.61 |
+| i8g4 | 370 | 491 | 0.943-0.976 | 14 | 7 | 7 | 0.19 | 11 / 6, 0.33 |
+| bf16 | 650 | 485 | 0.929-0.967 | 17 | 4 | 13 | 0.0072 | 16 / 4, 0.012 |
+Every wave-B arm also fails (b) (margins 5, 7, 13). The decision stands: no representation qualifies, and the default stays FP32.
+
+### Lifecycle smoke (job `20261211-080749-cr03b-boot`, succeeded, `pass`)
+Every format booted resident, tiered (`--kv-resident`) and elastic (6 sessions at 262,144). Each run's engine log shows `indexer-repr NAME: pooled key row N B (FP32 512 B)`
+with N = 128/132/136/144/160/132/144/256/256 for e4m3/e4m3r/e4m3g2/e4m3g4/e4m3g8/i8r/i8g4/f16/bf16. These are the formula's row bytes, so the measured
+B/cell (10 * N / 4 + 10) equals the table above. No answer was garbage or missing: every miss was a near-duplicate decoy, which fp32 also picks.
+
+## gpuq jobs used
+| job | state | verdict | note |
+|---|---|---|---|
+| 20261211-054217-cr03-tests | unsuccessful | fail | bf16 denormal spare-row recode; fixed in 708e3c18a |
+| 20261211-054217-cr03-eq | unsuccessful | fail | harness: argparse took `--extra ""` as an option; fixed (`--extra=`) |
+| 20261211-054626-cr03-boot | unsuccessful | fail | harness: the engine line is in engine.log, and decoy misses were counted as faults; fixed |
+| 20261211-061509-cr03-s0 | blocked | - | prerequisite cr03-tests unsuccessful; replaced by cr03b-s0 |
+| 20261211-061518-cr03-s1a | blocked | - | prerequisite cr03-tests unsuccessful; replaced by cr03b-s1a |
+| 20261211-080704-cr03b-tests | succeeded | pass | engine 5614a980 |
+| 20261211-080704-cr03b-eq | succeeded | pass | default and `--indexer-fp8` hashes equal the base |
+| 20261211-080704-cr03b-s0 | succeeded | pass | Stage 0 |
+| 20261211-080704-cr03b-s1a | succeeded | pass | Stage 1 wave A |
+| 20261211-080749-cr03b-boot | succeeded | pass | resident / tiered / elastic boots |
+| 20261211-124341-cr03b-s1b | succeeded | pass | Stage 1 wave B |
+Plan item 12 (#2179) compares against a winner representation. There is none, so FEAT-002 does not evaluate #2179.
