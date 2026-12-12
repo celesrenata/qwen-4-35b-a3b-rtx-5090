@@ -1,4 +1,4 @@
-From cb92414c10cc906adba93bfb28b51d7228723434 Mon Sep 17 00:00:00 2001
+From e6d1d6e8558407fdb32ae6bbdb4ed66fbc745ad6 Mon Sep 17 00:00:00 2001
 From: Devon Krisman <git@krisman.dev>
 Date: Fri, 11 Dec 2026 11:23:12 -0500
 Subject: [PATCH] qwen4exp serve: a lone prompt read can give way between
@@ -11,9 +11,9 @@ Subject: [PATCH] qwen4exp serve: a lone prompt read can give way between
  include/basalt/model/adapter.hpp          |  3 +++
  src/models/qwen4exp/serve/qfn_session.hpp | 11 ++++++++++-
  src/program/serve/prompt_window.hpp       |  8 +++++++-
- src/program/serve/session_engine.cpp      |  2 +-
+ src/program/serve/session_engine.cpp      |  6 +++++-
  tests/program/batch_plan_test.cpp         | 15 +++++++++++++++
- 6 files changed, 43 insertions(+), 5 deletions(-)
+ 6 files changed, 47 insertions(+), 5 deletions(-)
 
 diff --git a/docs/architecture/continuous.md b/docs/architecture/continuous.md
 index 81bce9452..e22081974 100644
@@ -123,10 +123,10 @@ index 545e0155f..b10e2f9e2 100644
      s.between = s.grid > 0 && batch_running && !s.beside;
      if (s.grid > 0 && s.end < text_end && !s.between && !s.beside) {
 diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
-index 47f162c70..18bd2c954 100644
+index 47f162c70..16f515e32 100644
 --- a/src/program/serve/session_engine.cpp
 +++ b/src/program/serve/session_engine.cpp
-@@ -2142,7 +2142,7 @@ Flow SessionRequest::read_to(int64_t to) {
+@@ -2142,9 +2142,13 @@ Flow SessionRequest::read_to(int64_t to) {
                  at, text_end,
                  admission_gridded(rt_.batch_on(), runtime_.admit_slot, rt_.bs.size(), slot_idle, runtime_.o.prompt_cache),
                  rt_.batch_running(), rt_.session().prefill_window_rows(), rt_.session().prefill_alone_rows(),
@@ -134,7 +134,13 @@ index 47f162c70..18bd2c954 100644
 +                rt_.session().prefill_beside_rows(), one_part, rt_.session().prefill_alone_min_rows());
              const int grid = gs.grid;
              const int64_t end = gs.end;
++            // a model with a least part (prefill_alone_min_rows) reading alone in parts: one line a part that stops short of the text's end
++            if (grid > 0 && !rt_.batch_running() && end < text_end && rt_.session().prefill_alone_min_rows() > 0)
++                basalt::log::info("basalt batch", "alone: the prompt read goes in parts; part %lld..%lld of %lld tokens", (long long) at,
++                                  (long long) end, (long long) text_end);
              basalt::model::PrefillRequest pr;
+             pr.tokens = ids32.data() + at;
+             pr.n_tokens = (int) (end - at);
 diff --git a/tests/program/batch_plan_test.cpp b/tests/program/batch_plan_test.cpp
 index 7279ad158..306275934 100644
 --- a/tests/program/batch_plan_test.cpp
