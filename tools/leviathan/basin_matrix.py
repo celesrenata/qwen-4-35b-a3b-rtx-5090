@@ -371,13 +371,17 @@ def f_fork_cow(cancel_one=False):
         hist = m1 + [{"role": "assistant", "content": recs["T1"]["text"]}]
         u1 = hist + [{"role": "user", "content": "New question: what does fn_frk_9 XOR with?"}]
         u2 = hist + [{"role": "user", "content": "New question: how many functions take a default y?"}]
+        # the two forks overlap, the first request admitted before the second in both servers (which slot serves what, and so where each resumes,
+        # must not depend on a race: a resume from another position is another greedy text)
+        late = lambda f, *x: (time.sleep(0.5), f(*x))[1]
         if cancel_one:
-            recs["F1_cancel"] = cancel_after(u1, 3)   # one at a time: which slot serves what must not depend on timing
-            recs["F2"] = chat(u2, 96)
+            with cf.ThreadPoolExecutor(2) as ex:
+                f2 = ex.submit(chat, u2, 96); f1 = ex.submit(late, cancel_after, u1, 3)
+                recs["F2"] = f2.result(); recs["F1_cancel"] = f1.result()
             recs["F1"] = chat(u1, 96)
         else:
             with cf.ThreadPoolExecutor(2) as ex:
-                f1 = ex.submit(chat, u1, 96); f2 = ex.submit(chat, u2, 96)
+                f1 = ex.submit(chat, u1, 96); f2 = ex.submit(late, chat, u2, 96)
                 recs["F1"] = f1.result(); recs["F2"] = f2.result()
         recs["P2"] = chat(hist + [{"role": "user", "content": "Parent turn: repeat the definition of fn_frk_5."}], 96)
         recs["_flush"] = [r.get("text", "")[:20] for r in flush_short(2)]
@@ -533,7 +537,8 @@ def case_checks(c, ref, vname, tier, ev, rev):
     if n == "c21_respell_long":
         k["a_first_reply_respelled"] = any(a != b for a, b in tier["_retok"])   # the tokenizer's own count of a reply differs from what the model wrote
         k["history_past_131072"] = (tier["R2"].get("prompt_tokens") or 0) > 131072
-        k["respell_past_131072"] = ev["respell_max_past"] > 131072   # the engine's own line: held ids walked past the first difference
+        # the batch slots meet a prompt through slot_cover (no respell line): the engine's own resume count is the evidence - a reply cut in other pieces sits early in the history, yet the turn resumes past 131,072 tokens
+        k["resumed_past_respelled_reply"] = tier["R1"]["cached"] >= tier["R0_3"]["prompt_tokens"] and tier["R2"]["cached"] > 131072 and tier["R2"]["cached"] >= tier["R2"]["prompt_tokens"] - 200
         k["resumed_R2_R3"] = tier["R2"]["cached"] > 131072 and tier["R3"]["cached"] > 131072 and tier["R2"]["cached"] == ref["R2"]["cached"] and tier["R3"]["cached"] == ref["R3"]["cached"]
     if n in ("c22_fork_cow", "c24_cancel_during_share"):
         k["pool_on"] = ev["pool_line"] is not None
