@@ -3,7 +3,7 @@
 # TIER_ENV (KEY=VAL,... for the tiered servers, e.g. BASALT_QWEN4_KV_HOST_BACKEND=pinned), CASES (default all), TAG (output name).
 # The verdict is derived by the job from matrix.json (per-case checks from the engine's own lines/counters and response bytes).
 HERE=/var/lib/foxfire/crown/mem/jobs
-. $HERE/crown.env
+. ${CROWN_ENV:-$HERE/crown.env}
 . /var/lib/foxfire/nw01/scripts/env_nw01.sh
 export BASALT_QWEN4_PROMPT_WHOLE=1 BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 BASALT_QWEN4_AS04_LANE1_WS=1 BASALT_QWEN4_AS04_LANE1_VMM=1 BASALT_QWEN4_AS04_SPEC_ROWS=1 BASALT_QWEN4_AS04_GRAPH_MIB=0
 O=/var/lib/foxfire/crown/mem/c/${TAG:-$MODE-pool$POOL_MIB}/$(basename $GPUQ_JOB_DIR); mkdir -p $O
