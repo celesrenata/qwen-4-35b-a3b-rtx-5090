@@ -83,7 +83,7 @@ Reasoning retrieval at 32K (E4's 360 slots: `lv05_ctx_think2` seeds 0-39 and `lv
 | F2 | 349 | 3 | 7 | 0.34 |
 | F3 | 350 | 3 | 6 | 0.51 |
 
-F2 and F3 have 4 and 3 more retrieval failures than F0 (not significant). The retrieval part of criterion 2 ("no more failures than F0") fails for F2 and F3 and holds for F1. The top-1 part (arm not lower than F0 by more than the paired interval's half-width) holds for all three arms (the observed differences, -0.09, -0.15 and +0.01 points, are inside half-widths of 0.28, 0.27 and 0.27). This only matters in the strict reading of the rule: criterion 1 has already failed for every arm.
+F2 and F3 have 4 and 3 more retrieval failures than F0 (not significant). The retrieval part of criterion 2 ("no more failures than F0") fails for F2 and F3 and holds for F1. The top-1 part (arm not lower than F0 by more than the paired interval's half-width) holds for all three arms (the observed differences, -0.09, -0.15 and +0.01 points, are inside half-widths of 0.28, 0.28 and 0.29). This only matters in the strict reading of the rule: criterion 1 has already failed for every arm.
 ### 7.3 Writer overhead (criterion 3)
 Prompt: fresh ~65.9K-token prompt, greedy, 600 generated tokens, one server boot per (round, mode, arm), 5 rounds, arms alternating. F3 is the arm with the largest writer cost (both sides); F1 and F2 do half of its search and were not run separately. Same engine, same prompt for both arms; only `--kv-f6` differs. `R0-dense-q8` has no `dflash2` section, so DFlash2 depth 8 ran on the `kaushikvira` NVFP4 KV pack (it carries one), and the dense pack ran plain decode and MTP depth 3 as its speculative verification.
 
