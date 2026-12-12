@@ -14,8 +14,9 @@ a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 def body_text(n):
     return "\n".join(f"Line {i}: the quarterly report for unit {i % 17} lists {i * 7 % 101} items and {i * 13 % 89} exceptions." for i in range(n))
-def chat(messages, max_tokens):
+def chat(messages, max_tokens, session=None):
     body = {"messages": messages, "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "none", "stream": False}
+    if session: body["session_id"] = session
     r = urllib.request.Request(f"http://127.0.0.1:{a.port}/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     t0 = time.monotonic(); d = json.load(urllib.request.urlopen(r, timeout=1800)); wall = time.monotonic() - t0
     text = d["choices"][0]["message"].get("content") or ""; u = d.get("usage", {})
@@ -51,20 +52,20 @@ try:
             for t in ths: t.join()
             res["requests"] = [{"name": n, **{k: v for k, v in box[n].items() if k != "text"}} for n in ("long1", "long2", "short") if n in box]
         elif a.scenario == "reply":
-            def turn(msgs, mt=48): return chat(msgs, mt)
+            # #2380's path: a conversation's next turn admitted to another slot while the slot holding it is idle. Z keeps a slot decoding
+            # (so the turns are slot admissions, not solo runs); X's turn 1 runs under session s1, its turn 2 under session s2, which owns no
+            # slot and is placed on an empty one; the engine then copies slot A's committed reply (suffix of reply + question <= --short-read 64)
             def add(name, r): res["requests"].append({"name": name, **{k: v for k, v in r.items() if k != "text"}})
-            def convo(tag): return [{"role": "user", "content": f"[reply-{tag}] Below is a report.\n" + body_text(80) + "\nName the unit of line 3."}]
-            def follow(msgs, r, n): return msgs + [{"role": "assistant", "content": r["text"]}, {"role": "user", "content": f"And the unit of line {n}?"}]
-            # sequential turns of conversations X and W (each on its slot), then X's next turn while another conversation decodes
-            X = convo("x"); r = turn(X); add("x1", r); X = follow(X, r, 5); r = turn(X); add("x2", r); X = follow(X, r, 6)
-            W = convo("w"); r = turn(W); add("w1", r); W = follow(W, r, 5); r = turn(W); add("w2", r); W = follow(W, r, 6)
-            for round_ in range(3):
-                box = {}
-                def run(name, msgs, mt): box[name] = chat(msgs, mt)
-                z = threading.Thread(target=run, args=(f"z{round_}", convo(f"z{round_}"), 400)); z.start(); time.sleep(0.15)
-                xs = threading.Thread(target=run, args=(f"x{3 + round_}", X, 48)); xs.start(); xs.join(); z.join()
-                for n in (f"z{round_}", f"x{3 + round_}"): add(n, box[n])
-                X = follow(X, box[f"x{3 + round_}"], 7 + round_)
+            box = {}
+            def run(name, msgs, mt, sess): box[name] = chat(msgs, mt, sess)
+            for k in range(2):
+                zmsg = [{"role": "user", "content": f"[reply-z{k}] Below is a report.\n" + body_text(40) + "\nWrite a very long, detailed analysis of this report, section by section. Do not stop early."}]
+                z = threading.Thread(target=run, args=(f"z{k}", zmsg, 1500, f"z{k}")); z.start(); time.sleep(0.4)
+                X = [{"role": "user", "content": f"[reply-x{k}] Below is a report.\n" + body_text(80) + "\nName the unit of line 3."}]
+                r1 = chat(X, 20, f"s1-{k}"); add(f"x{k}-turn1", r1)
+                X2 = X + [{"role": "assistant", "content": r1["text"]}, {"role": "user", "content": "And line 5?"}]
+                r2 = chat(X2, 20, f"s2-{k}"); add(f"x{k}-turn2", r2)
+                z.join(); add(f"z{k}", box[f"z{k}"])
         else:
             for i in range(2):
                 r = chat([{"role": "user", "content": f"[depth{i}] Below is a report.\n" + body_text(160) + "\nWrite a long, detailed analysis of this report. Do not stop early."}], 256)

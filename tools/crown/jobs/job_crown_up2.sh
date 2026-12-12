@@ -9,8 +9,9 @@
 #   basin  lv01_smoke.py resident vs streamed on crown-up2
 #   depth  #2323 BASALT_QWEN4_COST_DEPTH=1 two solo DFlash2 requests; grader needs the engine's "cost-aware draft depth active for solo DFlash2" line
 #   yield  #2331 BASALT_QWEN4_PREFILL_YIELD=1 two ~88k-token prompts and a short request, against the same run with the switch off; grader needs the engine's
-#          "alone: the prompt read goes in parts; part 0..65536" line (prefill_yieldable() is false for qwen4exp, so no give-way line is expected); output equality on/off is reported as info
-#   reply  #2380 BASALT_QWEN4_REPLY_REUSE=1 chained turns (mtp drafter, int8 KV); grader needs the engine's "gave back N tokens ... (all it holds)" line
+#          "alone: the prompt read goes in parts; part 0..65536" line (prefill_yieldable() is false for qwen4exp, so no give-way line is expected);
+#          both arms run without BASALT_QWEN4_PROMPT_WHOLE, which makes prefill_window_rows() 0 and so turns #2331's alone grid off; output equality on/off is reported as info
+#   reply  #2380 BASALT_QWEN4_REPLY_REUSE=1 a turn continued under another session onto an empty slot while a third request decodes (mtp drafter, int8 KV); grader needs the engine's "gave back N tokens ... (all it holds)" line
 HERE=/var/lib/foxfire/crown/up2/jobs
 . $HERE/crown_up2.env
 STEPS=${CROWN_STEPS:-hash,par,eq,basin,depth,yield,reply}   # a skipped part makes the verdict "partial" (never "pass")
@@ -126,8 +127,8 @@ BASALT_QWEN4_COST_DEPTH=1 $SERVE_PY/bin/python3 $HERE/probe_up2.py --engine $CRO
 grade_probe depth depth 'up2: BASALT_QWEN4_COST_DEPTH=1, cost-aware draft depth active for solo DFlash2'
 else skip depth; fi
 if has yield; then
-BASALT_QWEN4_PREFILL_YIELD=1 $SERVE_PY/bin/python3 $HERE/probe_up2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/yield --scenario yield || true
-$SERVE_PY/bin/python3 $HERE/probe_up2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/yield_off --scenario yield || true
+env -u BASALT_QWEN4_PROMPT_WHOLE BASALT_QWEN4_PREFILL_YIELD=1 $SERVE_PY/bin/python3 $HERE/probe_up2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/yield --scenario yield || true
+env -u BASALT_QWEN4_PROMPT_WHOLE $SERVE_PY/bin/python3 $HERE/probe_up2.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/yield_off --scenario yield || true
 grade_probe yield yield 'up2: BASALT_QWEN4_PREFILL_YIELD=1' 'alone: the prompt read goes in parts; part 0\.\.65536 of \d+ tokens'
 # the same requests with the switch off: the off arm must show neither line; equal or different outputs are reported (info), not graded,
 # because the requests overlap and the part split may change rounding (the PR's own caveat) - which is why the item is opt-in
