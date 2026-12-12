@@ -1,4 +1,4 @@
-From cc0dada246d6f5b71f3d64c9434767e9bcf1cd86 Mon Sep 17 00:00:00 2001
+From d8f1f2c95717707991d1d38e4355ee1f4f84bb59 Mon Sep 17 00:00:00 2001
 From: diverHansun26-desktop <drummondsamantha12@gmail.com>
 Date: Fri, 11 Dec 2026 16:49:16 +0800
 Subject: [PATCH 1/2] qwen4exp: bind DFlash2 drawn proposals to their physical
@@ -11,11 +11,11 @@ Subject: [PATCH 1/2] qwen4exp: bind DFlash2 drawn proposals to their physical
  .../decode/verify/batch_execution.cpp         | 15 +--
  src/models/qwen4exp/serve/batch.cpp           | 20 ++--
  src/models/qwen4exp/serve/qfn_engine.hpp      |  8 +-
- src/models/qwen4exp/serve/qfn_session.cpp     | 91 ++++++++++++------
+ src/models/qwen4exp/serve/qfn_session.cpp     | 89 ++++++++++++------
  src/models/qwen4exp/serve/qfn_session.hpp     | 11 ++-
  src/models/qwen4exp/serve/qfn_solo.cpp        | 23 +++--
  src/models/qwen4exp/serve/qfn_vision.cpp      |  1 +
- 9 files changed, 221 insertions(+), 110 deletions(-)
+ 9 files changed, 220 insertions(+), 109 deletions(-)
 
 diff --git a/include/basalt/models/qwen4exp/decode/dflash2.hpp b/include/basalt/models/qwen4exp/decode/dflash2.hpp
 index 96025a8a3..74c03538c 100644
@@ -456,7 +456,7 @@ index f0fec400a..a2f3bc838 100644
      // --exp mtp_rule=1: the cost-aware draft rule (DraftRule) for the solo windows' chains and windows
      bool solo_rule_on_ = false;
 diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
-index ad4a137be..e1535fadc 100644
+index ad4a137be..3f1089941 100644
 --- a/src/models/qwen4exp/serve/qfn_session.cpp
 +++ b/src/models/qwen4exp/serve/qfn_session.cpp
 @@ -30,10 +30,7 @@ void QfnSession::reset() {
@@ -663,12 +663,10 @@ index ad4a137be..e1535fadc 100644
      std::string err;
      if (!e_.slot_restore_cells(b_, kv, positions, err)) return {Status::Error, err};
      return {};
-@@ -506,7 +537,8 @@ bool QfnSession::can_copy_cells_from(const basalt::model::ModelSession& from, in
-            (!e_.draft_cells() || e_.mtp.can_copy_store(f->b_, positions));
+@@ -507,6 +538,7 @@ bool QfnSession::can_copy_cells_from(const basalt::model::ModelSession& from, in
  }
  
--Result QfnSession::copy_cells_from(basalt::model::ModelSession& from, int64_t positions) {
-+Result QfnSession::copy_cells_from(basalt::model::ModelQfnSession& from, int64_t positions) {
+ Result QfnSession::copy_cells_from(basalt::model::ModelSession& from, int64_t positions) {
 +    clear_drawn();
      const QfnSession* f = dynamic_cast<const QfnSession*>(&from);
      if (f == nullptr || &f->e_ != &e_) return {Status::Error, "cells copy only from another slot of this engine"};
