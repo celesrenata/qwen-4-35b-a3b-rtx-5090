@@ -336,13 +336,21 @@ def f_respell_long():
     """CROWN c21: a reply the model wrote in forced single pieces, resubmitted (the tokenizer cuts it differently), then a history past 131,072
     tokens, then a turn that continues it: the engine walks every held id past the first difference (no 131,072 cap)"""
     recs = {}
-    tid, ch = pieces_token(); recs["_pieces"] = {"id": tid, "char": ch}
-    m0 = msg("Reply with the letter a repeated forty times and nothing else.")
-    recs["R0"] = chat_bias(m0, 40, {str(tid): 100}) if tid is not None else chat(m0, 40)
-    if recs["R0"].get("error"): recs["_bias_refused"] = recs["R0"]; recs["R0"] = chat(m0, 40)   # an engine that cannot bias a slot: the reply as the model writes it
-    recs["_retok"] = len(tokenize(recs["R0"]["text"])) if recs["R0"].get("text") else 0   # the client resubmits this text: the tokenizer's own count
+    # the server refuses logit_bias beside slots, so the model writes these as it does: strings a tokenizer cuts differently than a model emits
+    # them (hex, long runs); the client sends each reply back and the engine respells those that were cut in other pieces
+    asks = ["Copy this string exactly, nothing else: 7f3a9c1e5b2d8046a1c3e5f7b9d1f3a5c7e9b1d3f5a7c9e1b3d5f7a9c1e3b5d",
+            "Reply with the equals sign repeated forty times and nothing else.",
+            "Reply with the letter a repeated forty times and nothing else.",
+            "Copy this string exactly, nothing else: QmFzYWx0LUNST1dOLXByZWZpeC1yZXVzZS14OXo4eTd3NnY1dTR0M3MycjFxMHA="]
+    m0 = []; recs["_retok"] = []
+    for k, q in enumerate(asks):
+        m0 = m0 + [{"role": "user", "content": q}]
+        r = chat(m0, 64); recs[f"R0_{k}"] = r
+        recs["_retok"].append([len(tokenize(r["text"])) if r.get("text") else 0, r.get("completion_tokens")])
+        m0 = m0 + [{"role": "assistant", "content": r.get("text", "")}]
+    recs["R0"] = recs["R0_0"]
     n, c = fit(int(140000 * a.scale), "rsp", 161)
-    m1 = m0 + [{"role": "assistant", "content": recs["R0"]["text"]}, {"role": "user", "content": prompt(n, "rsp", 161)}]
+    m1 = m0 + [{"role": "user", "content": prompt(n, "rsp", 161)}]
     recs["R1"] = chat(m1, 96)
     m2 = m1 + [{"role": "assistant", "content": recs["R1"]["text"]}, {"role": "user", "content": "Without looking anything up: what was my very first message? One line."}]
     recs["R2"] = chat(m2, 64)
@@ -364,9 +372,8 @@ def f_fork_cow(cancel_one=False):
         u1 = hist + [{"role": "user", "content": "New question: what does fn_frk_9 XOR with?"}]
         u2 = hist + [{"role": "user", "content": "New question: how many functions take a default y?"}]
         if cancel_one:
-            with cf.ThreadPoolExecutor(2) as ex:
-                f1 = ex.submit(cancel_after, u1, 3); f2 = ex.submit(chat, u2, 96)
-                recs["F1_cancel"] = f1.result(); recs["F2"] = f2.result()
+            recs["F1_cancel"] = cancel_after(u1, 3)   # one at a time: which slot serves what must not depend on timing
+            recs["F2"] = chat(u2, 96)
             recs["F1"] = chat(u1, 96)
         else:
             with cf.ThreadPoolExecutor(2) as ex:
@@ -524,8 +531,7 @@ def case_checks(c, ref, vname, tier, ev, rev):
         k["windows_seen"] = ev["windows"] >= 10 and ev["win_offered"] > 0
         if vname == "tiered_cap0": k["every_draft_rejected"] = ev["win_accepted"] == 0 and ev["win_rejected_all"] == ev["windows"] > 0
     if n == "c21_respell_long":
-        k["pieces_token_found"] = tier["_pieces"]["id"] is not None
-        k["first_reply_respelled"] = tier["R0"].get("completion_tokens", 0) > 0 and tier["_retok"] != tier["R0"]["completion_tokens"]
+        k["a_first_reply_respelled"] = any(a != b for a, b in tier["_retok"])   # the tokenizer's own count of a reply differs from what the model wrote
         k["history_past_131072"] = (tier["R2"].get("prompt_tokens") or 0) > 131072
         k["respell_past_131072"] = ev["respell_max_past"] > 131072   # the engine's own line: held ids walked past the first difference
         k["resumed_R2_R3"] = tier["R2"]["cached"] > 131072 and tier["R3"]["cached"] > 131072 and tier["R2"]["cached"] == ref["R2"]["cached"] and tier["R3"]["cached"] == ref["R3"]["cached"]
