@@ -463,6 +463,25 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      # CROWN step 2 (RECLAMATION): crown-rc + bundle B (#2385, #2387: exact, on by default) + the up2 env gates (default off) + C #2323 + E #2331, #2380
+      # patches/crown/rc-* are cherry-picks (-x) of basalt crown-up2 f8f9f2f28..7e4144b81 onto basalt crown-rc (qfn_serve.cpp: the gates' log lines kept next to crown-mem's kv_ledger_say)
+      crownRc2 = crownRc ++ [
+        ./patches/crown/rc-b-hc ./patches/crown/rc-gates ./patches/crown/rc-c-depth ./patches/crown/rc-e-yield ./patches/crown/rc-e-reply
+      ];
+      engineCrownRc2 = ocEngine "basalt-qwen4-crown-rc2" ocU072Src (ocDirs crownRc2);
+      engineCrownRc2Tests = (mkCandidate {
+        src = ocU072Src; patches = ocDirs crownRc2; withTests = true; pname = "basalt-qwen4-crown-rc2-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        preferLocalBuild = true;
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity kv_host_vmm_probe mid_chain_parity dec_moe_parity hc_fp8_mix_parity hc_fused_parity mmvf_multi_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-rc2-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
       # CROWN FEAT-003 diagnostic (sanitizer baseline): crown-up without #2230, tests only, ships mid_chain_parity
       crownUpNo2230 = builtins.filter (d: d != ./patches/crown/up2230-midchain-staging) crownUp;
       engineCrownUpNo2230 = ocEngine "basalt-qwen4-crown-up-no2230" ocU072Src (ocDirs crownUpNo2230);   # the native-decode probe's middle arm
@@ -671,6 +690,8 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-up-tests = engineCrownUpTests;
         basalt-crown-rc = engineCrownRc;
         basalt-crown-rc-tests = engineCrownRcTests;
+        basalt-crown-rc2 = engineCrownRc2;
+        basalt-crown-rc2-tests = engineCrownRc2Tests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
         basalt-crown-mem = engineCrownMem;
