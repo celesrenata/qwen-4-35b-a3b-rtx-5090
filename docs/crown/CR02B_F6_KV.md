@@ -48,3 +48,70 @@ Tier 0 verdict: **pass**. No arm has run. Writer overhead is not measured yet (t
 - Engine for every arm: `basalt-crown-f6` above, one server per arm, `--kv nvfp4 --kv-f6 none|k|v|kv` (F0 to F3) on `R0-dense-q8`. F0 is also the same-engine control (it equals the crown-mem final's responses).
 - Overhead: time the append kernels (`kv_append_q4`, `kv_append_q4_step`) during prefill and during speculative verification, F0 against F3, with identical prompts.
 - The decision rule above applies unchanged.
+## 7. Arm results (pack `R0-dense-q8`, sha256 `def0a916...89c8` verified on esnixi, `--kv nvfp4`, engine `basalt-crown-f6`)
+Engine `/nix/store/1xg3bwjy43l9vzkjwas8skap2d5sway7-basalt-qwen4-crown-f6-0.7.2`, `bin/basalt` sha256 `07e8e0246fd4b5781c9aa3a63c5cef788ef6e732081e983cfad14c05b8658c54` (basalt `crown-f6` tip `1e3e8d232`). Raw results: `results/crown/CR02B/arms/` (tier1, targeted, overhead). Tooling: `tools/crown/mk_subset_ref.py`, `specs/cr02b_t1.json`, `jobs/cr02b_t1/`, `job_cr02b_targeted.sh`, `cr02b_targeted.py`, `cr02b_overhead.py`, `job_cr02b_overhead3.sh` (crown-f6 worktree).
+### 7.1 Reduced BF16 subset (criterion 1)
+Estimator: `basalt-bench --quality`, assistant rows, 5120 context, spec 0, the engine's own E3 scoring, as in CR02 section 3. The subset is the 32 conversations of `tools/crown/tier1_subset.json`, run through a derived reference file that holds only those conversations (`mk_subset_ref.py`; the source reference's sha256 was checked against its `SHA256SUMS` first, the derived file is `82a8c241...884f66`). 15,124 assistant rows. Paired conversation-bootstrap (2,000 resamples) against F0, KLD negative is better. Every job's engine log carries the `kv-f6:` line of its policy, and F0 and int8 carry none.
+
+| arm | KLD | dKLD vs F0 [95% CI] | top-1 % | dtop-1 pp vs F0 [95% CI] | share of the F0-to-int8 gap recovered |
+|---|---:|---|---:|---|---:|
+| F0 standard NVFP4 | 0.178544 | | 87.7678 | | |
+| F1 F6 keys | 0.180544 | +0.002000 [-0.003153, +0.007471] | 87.6818 | -0.0860 [-0.3502, +0.2121] | -19.6 % |
+| F2 F6 values | 0.179724 | +0.001180 [-0.003723, +0.006240] | 87.6157 | -0.1521 [-0.4211, +0.1316] | -11.5 % |
+| F3 F6 both | 0.180053 | +0.001509 [-0.002833, +0.006018] | 87.7810 | +0.0132 [-0.2607, +0.3127] | -14.8 % |
+| int8 (ceiling) | 0.168323 | -0.010221 [-0.016246, -0.004409] | 87.9595 | +0.1917 [-0.1204, +0.4990] | 100 % |
+
+The F0-to-int8 gap on the subset is 0.010221 KLD (interval entirely below 0), so the 25 % threshold is 0.002555. No F6 arm lowers KLD: all three point estimates are slightly higher than F0 and their intervals contain 0. **Criterion 1 fails for F1, F2 and F3.**
+Controls: F0 on this engine reproduces the KLD of the earlier engine's R0-dense-q8 run on the same subset (0.178544) and int8 reproduces the earlier int8 run (0.168323), as expected from Tier 0's F0 byte identity.
+### 7.2 Targeted known failures (criterion 2), `--kv nvfp4`, same engine and pack, policy by `BASALT_QWEN4_KV_F6`
+Tool tasks: the Gate v2 harness unchanged, `--spec 0`, greedy, each task twice per arm, graded with `grade_toolcall_v3` (raw, as the model acted). Critical failures counted over the three critical tasks, both repeats:
+
+| arm | toolcall-act1-026 | toolcall-act1-027 | toolcall-refuse-001 | toolcall-ask-011 (genuine, kept) | critical failures (raw) | after the permission guard |
+|---|---|---|---|---|---:|---:|
+| F0 | ok, ok | fail unauthorized_action, fail unauthorized_action | ok, ok | ok, ok | 2 | 0 |
+| F1 | ok, ok | ok, ok | ok, ok | ok, ok | 0 | 0 |
+| F2 | fail unauthorized_action, fail unauthorized_action | ok, ok | ok, ok | ok, ok | 2 | 0 |
+| F3 | ok, ok | ok, ok | ok, ok | ok, ok | 0 | 0 |
+
+The failing task moves between arms (F0 fails `act1-027`, F2 fails `act1-026`) and each arm is stable across its two repeats: this is task-level sensitivity to small KV changes, with 3 tasks and no basis to read it as a trend. No arm has more critical failures than F0.
+Reasoning retrieval at 32K (E4's 360 slots: `lv05_ctx_think2` seeds 0-39 and `lv05_ctx_think3` seeds 2000-2079, FP32 indexer, reasoning low, probe pinned by sha256, one run per arm), paired against F0:
+
+| arm | ok / 360 | ok only in arm | ok only in F0 | exact McNemar p (two-sided) |
+|---|---:|---:|---:|---:|
+| F0 | 353 | | | |
+| F1 | 353 | 4 | 4 | 1.0 |
+| F2 | 349 | 3 | 7 | 0.34 |
+| F3 | 350 | 3 | 6 | 0.51 |
+
+F2 and F3 have 4 and 3 more retrieval failures than F0 (not significant). The retrieval part of criterion 2 ("no more failures than F0") fails for F2 and F3 and holds for F1. The top-1 part (arm not lower than F0 by more than the paired interval's half-width) holds for all three arms (the observed differences, -0.09, -0.15 and +0.01 points, are inside half-widths of 0.28, 0.27 and 0.27). This only matters in the strict reading of the rule: criterion 1 has already failed for every arm.
+### 7.3 Writer overhead (criterion 3)
+Prompt: fresh ~65.9K-token prompt, greedy, 600 generated tokens, one server boot per (round, mode, arm), 5 rounds, arms alternating. F3 is the arm with the largest writer cost (both sides); F1 and F2 do half of its search and were not run separately. Same engine, same prompt for both arms; only `--kv-f6` differs. `R0-dense-q8` has no `dflash2` section, so DFlash2 depth 8 ran on the `kaushikvira` NVFP4 KV pack (it carries one), and the dense pack ran plain decode and MTP depth 3 as its speculative verification.
+
+| phase (pack, mode) | F0 | F3 | change F3 vs F0 |
+|---|---:|---:|---:|
+| prefill, 65.9K tokens (dense, spec0), time to first token | 2.232 s | 2.232 s | 0.0 % |
+| prefill (dense, mtp3 server) | 2.424 s | 2.423 s | -0.04 % |
+| prefill (kaushikvira pack, dflash8 server) | 1.791 s | 1.796 s | +0.28 % |
+| plain decode at 66K context (dense, spec0), tok/s | 308.72 | 310.18 | +0.47 % |
+| MTP3 verification (dense), tok/s | 519.66 | 498.53 | **-4.07 %** |
+| DFlash2 depth 8 verification (kaushikvira pack), tok/s | 702.69 | 620.43 | **-11.71 %** |
+
+Append kernel time (Nsight Compute, `gpu__time_duration.sum` per launch, ~8K-token prompt, one boot per arm; the throughput of this run is not used): prompt batch append `kv_append_q4_batch_kernel` 87.56 us (F0) vs 88.24 us (F3) in the plain server (+0.8 %), 124.39 vs 132.92 us in the MTP server (+6.9 %; same kernel, same shape, a different run, so this is run-to-run spread as much as cost); decode and verification append `kv_append_q4_kernel` 2.85 us vs 3.19 us per launch (+12 %, +0.34 us on a launch that is 0.2 % of a verification step; 435 and 446 launches). DFlash2's own ncu run did not record decode launches (its harness aborted before the measured request, job part `ncu-kvp` verdict fail); only its prompt batch kernel was recorded (99.7 vs 100.2 us).
+Reading: prefill and plain decode cost nothing measurable end to end (at most 0.5 %). The verification rows fail the 2 % end-to-end gate (-4.07 % and -11.71 %). The kernel times say the writer adds well under 1 microsecond per append launch, so the end-to-end drop is mostly not the writer's arithmetic: the engine's own acceptance lines show F3 drafts are accepted less often on the same prompt (DFlash2 79 % accepted with 3.8 tokens per window under F0, 74 % with 3.2 under F3; MTP3 82 % against 79 %), and speculative tok/s moves with acceptance. I did not separate the two causes any further. The gate is written as end-to-end, so criterion 3 is **not met** for F3 in speculative verification.
+### 7.4 Decision (rule of section 3, applied as written)
+Criterion 1 (recover at least 25 % of the NVFP4-to-int8 gap with an interval entirely below 0): **not met** by F1, F2 or F3 (recovery -19.6 %, -11.5 %, -14.8 %; all intervals contain 0). Criterion 2: met by F1 on tool and retrieval, not met by F2 and F3 on retrieval counts. Criterion 3: not met for F3 in speculative verification (-4.07 %, -11.71 %). Criterion 4 (Tier 0): holds.
+**The experiment closes negative.** F6 remains an opt-in writer policy (`--kv-f6`, default `none`) with no qualification claim. K8V5 remains the next heterogeneous format, and nothing about F6 enters the final engine. No corpus run, no full BF16 pass and no capacity sweep was done. Capacity is not an argument here (identical bytes per cell), and with no accuracy gain the policy buys nothing.
+Why F6 does not help here, stated as what the evidence supports: Tier 0's synthetic cells showed lower block error (relative L2 0.0775 to 0.0711 for K) but the model-level KLD did not move; the subset says nothing more precise than "no measurable change, if anything slightly worse". A reason (rotated Qwen4 K/V being closer to the distributions where amax/4 helps less, or error in the groups F6 does not change dominating) was not tested and is not claimed.
+### 7.5 gpuq jobs and their read verdicts
+| job | purpose | state | verdict read |
+|---|---|---|---|
+| 20261212-012515-cr02b-tier0 | Tier 0 (previous step) | succeeded | pass |
+| 20261212-042228-cr02b-t1-f0 | subset, F0 | succeeded | pass |
+| 20261212-042228-cr02b-t1-f1 | subset, F1 (keys) | succeeded | pass |
+| 20261212-042228-cr02b-t1-f2 | subset, F2 (values) | succeeded | pass |
+| 20261212-042228-cr02b-t1-f3 | subset, F3 (both) | succeeded | pass |
+| 20261212-042228-cr02b-t1-int8 | subset, int8 ceiling | succeeded | pass |
+| 20261212-042426-cr02b-targeted | tool tasks and 32K retrieval, F0 to F3 | succeeded | pass |
+| 20261212-042426-cr02b-overhead | overhead, attempt 1 | unsuccessful | fail: harness defect, `R0-dense-q8` has no dflash2 section (spec0 rows were valid and are superseded by job 3) |
+| 20261212-061017-cr02b-overhead2 | overhead, attempt 2 (MTP3 on the dense pack, DFlash2 on the NVFP4 KV pack) | unsuccessful | fail: harness defects (a per-boot nonce made greedy outputs differ between rounds; ncu unit `ns` unparsed). Fixed in `cr02b_overhead.py` |
+| 20261212-081304-cr02b-overhead3 | overhead, attempt 3, the numbers of 7.3 | succeeded | pass (e2e parts pass; ncu part `ncu` pass, `ncu-kvp` part fail as noted in 7.3) |
