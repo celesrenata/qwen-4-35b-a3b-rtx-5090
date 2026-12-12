@@ -490,7 +490,8 @@ engineUp07R0dCpuTests = mk {
       # CROWN packs (FEAT-001): crown-rc has no K8V5; crownRc ++ the k8v5 patch dir is the single engine for every family. K8V5 is inert without --kv k8v5.
       crownRcK8v5Patches = crownRc ++ builtins.filter (f: lib.hasSuffix ".patch" (toString f)) (ocDirs [ ./patches/crown/k8v5 ]);
       engineCrownRcK8v5 = ocEngine "basalt-qwen4-crown-rc-k8v5" ocU072Src crownRcK8v5Patches;
-      engineCrow      engineCrow      engineCrow      engineCrow      engineCrow      engineCrow  s; withTests = true; pname = "basalt-qwen4-crown-rc-k8v5-tests"; version = "0.7.2";
+      engineCrownRcK8v5Tests = (mkCandidate {
+        src = ocU072Src; patches = crownRcK8v5Patches; withTests = true; pname = "basalt-qwen4-crown-rc-k8v5-tests"; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       }).overrideAttrs (old: {
         preferLocalBuild = true;
