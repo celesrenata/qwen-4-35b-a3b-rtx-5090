@@ -27,6 +27,8 @@ ap.add_argument("--scale", type=float, default=1.0, help="shrinks every size (a 
 ap.add_argument("--ctx", type=int, default=262144); ap.add_argument("--resident", type=int, default=40960); ap.add_argument("--running", type=int, default=2)
 ap.add_argument("--pool-mib", type=int, default=24576); ap.add_argument("--spec", choices=["native", "dflash"], default="native")
 ap.add_argument("--tier-env", default=""); ap.add_argument("--long-tokens", type=int, default=140000)
+ap.add_argument("--ref-bench", default="", help="bench.json of the pre-CR-08 engine (626c2b1a) on the same workload: its warm replies are criterion (2) and the guard's second clause")
+ap.add_argument("--near-tie", type=float, default=0.5, help="the guard's top-2 gap (nats) under the cold run's logits")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 U = f"http://127.0.0.1:{a.port}"
@@ -35,6 +37,7 @@ SPEC = ["--spec", "8", "--drafter", "dflash2"] if a.spec == "dflash" else ["--sp
 TIER_ENV = dict(kv.split("=", 1) for kv in a.tier_env.split(",") if "=" in kv)
 CRASH = re.compile(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access|CUDA error|terminate called")
 from prefix_log import DONE, SHARE, RESPELL  # noqa: E402
+import prefix_guard as pg  # noqa: E402
 ERRLINE = re.compile(r"^ERR |basalt serve: error|failed to|cannot back", re.M)
 
 
@@ -51,12 +54,13 @@ def count(msgs):
     return json.load(post("/v1/messages/count_tokens", {"model": "x", "max_tokens": 1, "messages": msgs}))["input_tokens"]
 
 
-def chat(msgs, max_tokens, bias=None):
+def chat(msgs, max_tokens, bias=None, logprobs=False):
     """a streamed greedy chat completion: the text, the usage and the client's time to first content event"""
     body = {"messages": msgs, "temperature": 0, "max_tokens": max_tokens, "reasoning_effort": "none", "stream": True,
             "stream_options": {"include_usage": True}}
     if bias: body["logit_bias"] = bias
-    t0 = time.time(); ttft = None; text = []; usage = {}; fin = None
+    if logprobs: body["logprobs"] = True; body["top_logprobs"] = 2
+    t0 = time.time(); ttft = None; text = []; usage = {}; fin = None; lps = []
     try:
         with post("/v1/chat/completions", body) as resp:
             for raw in resp:
@@ -71,13 +75,15 @@ def chat(msgs, max_tokens, bias=None):
                     if c:
                         if ttft is None: ttft = time.time() - t0
                         text.append(c)
+                    lp = ch.get("logprobs") or {}
+                    if lp.get("content"): lps.extend(lp["content"])
                     if ch.get("finish_reason"): fin = ch["finish_reason"]
     except urllib.error.HTTPError as e:
         return {"error": True, "status": e.code, "body": e.read().decode(errors="replace")[:300], "wall_s": round(time.time() - t0, 2)}
     t = "".join(text)
     return {"text": t, "sha": hashlib.sha256(t.encode()).hexdigest(), "prompt_tokens": usage.get("prompt_tokens"),
             "completion_tokens": usage.get("completion_tokens"), "finish_reason": fin, "ttft_s": round(ttft, 3) if ttft is not None else None,
-            "wall_s": round(time.time() - t0, 2)}
+            "wall_s": round(time.time() - t0, 2), **({"logprobs": lps} if logprobs else {})}
 
 
 class Server:
@@ -137,7 +143,11 @@ def run_mode(mode, files, plan):
         def run_step(st):
             msgs = pw.messages_for(plan, files, st, replies)
             bias = {str(tid): 100} if st.force_pieces and tid is not None else None
-            r = chat(msgs, st.max_tokens, bias)
+            # the control also asks for the cold run's top-2 log probabilities (the guard's near-tie test); a build that refuses them beside
+            # other slots answers without them and the guard then needs the pre-CR-08 match
+            r = chat(msgs, st.max_tokens, bias, logprobs=(mode == "off"))
+            if r.get("error") and mode == "off" and not bias:
+                r = chat(msgs, st.max_tokens); r["logprobs_refused"] = True
             if r.get("error") and bias:   # a build that cannot bias a slot beside others: the reply as the model writes it
                 r = chat(msgs, st.max_tokens); r["bias_refused"] = True
             r["messages"] = len(msgs); r["est_tokens"] = pw.estimate_tokens(msgs)
@@ -215,7 +225,12 @@ def main():
         rec = run_mode(mode, files, plan); rec["totals"] = totals(rec); res["modes"][mode] = rec
         (OUT / "bench.json").write_text(json.dumps(res, indent=1))
         print(f"MODE {mode} completed={rec.get('completed')} totals={json.dumps(rec['totals'])}", flush=True)
-    ref = res["modes"].get("off"); ok = {}
+    ctl = res["modes"].get("off"); ok = {}
+    pre = None
+    if a.ref_bench:
+        pre = json.load(open(a.ref_bench)); res["ref_bench"] = {"path": a.ref_bench, "engine_sha256": pre.get("engine_sha256"), "tree_hash": pre.get("tree_hash")}
+    names = [s.name for s in plan.steps]
+    sha = lambda rec, n: (rec["steps"].get(n) or {}).get("sha")
     for mode, rec in res["modes"].items():
         k = {"completed": bool(rec.get("completed")), "no_crash": not rec["crash"] and not rec["err_lines"],
              "all_answered": all(r.get("text") for r in rec["steps"].values()) and len(rec["steps"]) == len(plan.steps),
@@ -228,8 +243,25 @@ def main():
             k["repeat_context_reused"] = (rec["steps"].get("B0", {}).get("engine") or {}).get("reused", 0) > 0
         if mode == "on_pool_on":
             k["chunks_shared"] = rec["share_chunks_total"] > 0
-        if ref is not None and mode != "off":
-            k["byte_identical_to_control"] = all(rec["steps"].get(n, {}).get("sha") == ref["steps"].get(n, {}).get("sha") and rec["steps"].get(n, {}).get("sha") for n in [s.name for s in plan.steps])
+        # CR-08 criteria (owner directive): (1) pool on == pool off byte for byte; (2) reuse on == the pre-CR-08 engine's reuse on, same workload
+        # and checkpoint points; (3) the c-suite's resident/tiered identity is the c jobs'. Reuse on vs reuse off may differ (decode-path vs
+        # prompt-path rounding of the last rows, AFTERSHOCK as01-state2 / a06-eqstate); each such divergence passes the guard or fails
+        if mode == "on_pool_on" and "on_pool_off" in res["modes"]:
+            k["pool_on_equals_pool_off"] = all(sha(rec, n) and sha(rec, n) == sha(res["modes"]["on_pool_off"], n) for n in names)
+        if mode != "off" and pre is not None:
+            pr = pre["modes"].get("on_pool_off")
+            k["same_workload_as_pre_cr08"] = pre.get("tree_hash") == plan.tree_hash and pre.get("seed") == a.seed and pre.get("scale") == a.scale and pr is not None
+            k["equals_pre_cr08_warm"] = bool(pr) and all(sha(rec, n) and sha(rec, n) == sha(pr, n) for n in names)
+        if ctl is not None and mode != "off":
+            pr = (pre or {}).get("modes", {}).get("on_pool_off") if pre else None
+            guard = {}
+            for n in names:
+                cold, warm = ctl["steps"].get(n) or {}, rec["steps"].get(n) or {}
+                guard[n] = pg.judge(cold.get("text", ""), warm.get("text", ""), cold.get("logprobs"),
+                                    ((pr or {}).get("steps", {}).get(n) or {}).get("text") if pr else None, a.near_tie)
+            rec["guard"] = guard
+            rec["divergent_steps"] = [n for n in names if guard[n]["diverges"]]
+            k["guard_every_divergence_near_tie_or_pre_cr08"] = all(v["ok"] for v in guard.values())
         if a.scale >= 1.0:
             k["history_past_131072"] = (rec["steps"].get("A2", {}).get("prompt_tokens") or 0) > 131072
         ok[mode] = k
