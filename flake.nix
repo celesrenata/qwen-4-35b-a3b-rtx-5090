@@ -491,8 +491,11 @@ engineUp07R0dCpuTests = mk {
       crownPatches = ds: ocDirs (builtins.filter (d: !(lib.hasPrefix (toString ./patches/crown) (toString d))) ds) ++ crownDirs (builtins.filter (d: lib.hasPrefix (toString ./patches/crown) (toString d)) ds);
       engineCrownIdx = ocEngine "basalt-qwen4-crown-idx" ocU072Src (crownPatches crownIdx);
       engineCrownIdxDbg = ocEngine "basalt-qwen4-crown-idx-dbg" ocU072Src (crownPatches crownIdxDbg);
-      engineCrownIdxTests = (mkCandidate {
-        src = ocU072Src; patches = crownPatches crownIdx; withTests = true; pname = "basalt-qwen4-crown-idx-tests"; version = "0.7.2";
+      crownIdx2179t = crownIdx ++ [ ./patches/crown/indexer-2179t ];   # CR-03 #2179: the parity/bench test only (the A/B baseline)
+      crownIdx2179 = crownIdx ++ [ ./patches/crown/indexer-2179 ];     # test + the butterfly kernel
+      engine2179 = ocEngine "basalt-qwen4-crown-idx-2179" ocU072Src (crownPatches crownIdx2179);
+      crownIdxTestsOf = pname: ds: (mkCandidate {
+        src = ocU072Src; patches = crownPatches ds; withTests = true; inherit pname; version = "0.7.2";
         extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
       }).overrideAttrs (old: {
         preferLocalBuild = true;
@@ -505,6 +508,9 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      engineCrownIdxTests = crownIdxTestsOf "basalt-qwen4-crown-idx-tests" crownIdx;
+      engineCrownIdx2179tTests = crownIdxTestsOf "basalt-qwen4-crown-idx-2179t-tests" crownIdx2179t;
+      engineCrownIdx2179Tests = crownIdxTestsOf "basalt-qwen4-crown-idx-2179-tests" crownIdx2179;
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -636,6 +642,9 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-idx = engineCrownIdx;
         basalt-crown-idx-tests = engineCrownIdxTests;
         basalt-crown-idx-dbg = engineCrownIdxDbg;
+        basalt-crown-idx-2179 = engine2179;
+        basalt-crown-idx-2179-tests = engineCrownIdx2179Tests;
+        basalt-crown-idx-2179t-tests = engineCrownIdx2179tTests;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
