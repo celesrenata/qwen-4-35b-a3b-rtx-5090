@@ -442,7 +442,9 @@ CASES.append(case_spec("c10_eviction_250k", {"ctx": 262144, "running": 1, "resid
 # CROWN CR-07 pool cases (need --pool-mib > 0; not_applicable otherwise)
 POOL = {"c16_pool_growth", "c17_pool_exhaustion", "c18_mixed_ceilings", "c19_commit_fail", "c20_rollback_boundary"}
 CASES.append(case_spec("c16_pool_growth", {"ctx": 65536, "running": 1, "resident": 20480, "extra": ["--prompt-cache", "0"]}, f_growth, None))
-CASES.append(case_spec("c17_pool_exhaustion", {"ctx": 65536, "running": 2, "resident": 20480, "pool_mib": 320}, f_pool_exhaust, None))
+# the pool holds one 30K prompt but not two: 320 MiB at NVFP4's 5,760 B/token (10 layers), the same ratio for the wider formats
+KV_TOKEN_BYTES = {"nvfp4": 5760, "k8v5": 9280, "int8": 10560}
+CASES.append(case_spec("c17_pool_exhaustion", {"ctx": 65536, "running": 2, "resident": 20480, "pool_mib": round(320 * KV_TOKEN_BYTES[a.kv] / 5760)}, f_pool_exhaust, None))
 CASES.append(case_spec("c18_mixed_ceilings", {"ctx": 65536, "running": 2, "resident": 20480, "extra": ["--slot-contexts", "32768x1,65536x1"]}, f_mixed, None))
 CASES.append(case_spec("c19_commit_fail", {"ctx": 65536, "running": 1, "resident": 20480}, f_commit_fail, None,
                        variants=[("tiered_fail80", {"BASALT_QWEN4_BASIN_FAIL_HOSTCOMMIT": "80"})]))
