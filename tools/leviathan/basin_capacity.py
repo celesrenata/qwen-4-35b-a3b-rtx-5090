@@ -233,6 +233,8 @@ def parse_boot(txt):
     b["expert_auto"] = ({"free_gib": float(m.group(1)), "reserve_mib": int(m.group(2)), "draft_mib": int(m.group(3)), "late_mib": int(m.group(4)), "first_mib": int(m.group(5)), "expert_slots": int(m.group(6))} if m else None)
     b["problem_lines"] = [l[:300] for l in txt.splitlines() if re.search(r"cannot|failed|refus|not enough|too (large|big)|does not fit|out of memory|error:|Error", l)][:12]
     return b
+LEDGER = re.compile(r"KV ledger: admitted (\d+) of (\d+) slots, active (\d+), logical (\d+) tokens, committed (\d+) tokens, host ([\d.]+) MiB (committed|pinned) "
+                    r"\(budget ([\d.]+) MiB, fragmentation ([\d.]+) MiB\), hot (\d+) cells per layer = ([\d.]+) MiB, workspace ([\d.]+) MiB")
 def read_log(home):
     logs = sorted(home.glob(".cache/basalt/*/engine.log"), key=lambda x: x.stat().st_mtime)
     return logs[-1].read_text(errors="replace") if logs else ""
@@ -303,11 +305,28 @@ try:
             # mixed ceilings: the serve layer's best fit prefers an empty slot over one holding an idle conversation (the offset probe's), so a
             # short prompt arriving early can take an empty long slot and leave a long prompt waiting (gpuq 20261211-200629-crown-mem-r11-cap-m8m-dflash a1:
             # 19 of 20 decoding at once). Send the longest ceilings first, 1 s apart, so each long prompt lands in a long slot before the short ones arrive.
+            # The 1 s stagger alone was not enough (gpuq 20261211-200629-crown-mem-r11-cap-m8m-native a1: the serve layer tokenizes a 1M prompt for longer
+            # than the stagger, so 256K prompts reached the slot picker first, and the 16th took an empty 1M slot). With mixed ceilings the short
+            # prompts are therefore held until the engine's own ledger shows every longer prompt admitted (timeout 900 s, recorded).
             rank = {i: r for r, i in enumerate(sorted(range(S), key=lambda i: -CTXS[i]))} if MIXED else {i: 0 for i in range(S)}
+            n_long = sum(1 for c in CTXS if c > min(CTXS)) if MIXED else 0
+            adm0 = max([int(g[0]) for g in LEDGER.findall(read_log(home))] or [0]) if MIXED else 0
+            gate = threading.Event()
+            if not MIXED: gate.set()
+            def admitted_now(): return max([int(g[0]) for g in LEDGER.findall(read_log(home))] or [0])
             def staggered(i):
-                time.sleep(rank[i] * 1.0); return session(i, tags[i], lines[i][0], lines[i][1])
-            res["submit_order"] = sorted(range(S), key=lambda i: rank[i])
-            with cf.ThreadPoolExecutor(S) as ex: sessions_out = list(ex.map(staggered, range(S)))
+                if CTXS[i] > min(CTXS) or not MIXED: time.sleep(rank[i] * 1.0)
+                else: gate.wait()
+                return session(i, tags[i], lines[i][0], lines[i][1])
+            res["submit_order"] = sorted(range(S), key=lambda i: rank[i]); res["long_admitted_gate"] = None
+            with cf.ThreadPoolExecutor(S) as ex:
+                futs = [ex.submit(staggered, i) for i in range(S)]
+                if MIXED:
+                    tg0 = time.monotonic()
+                    while time.monotonic() - tg0 < 900 and admitted_now() < adm0 + n_long: time.sleep(1.0)
+                    res["long_admitted_gate"] = {"admitted_before": adm0, "long": n_long, "admitted": admitted_now(), "waited_s": round(time.monotonic() - tg0, 1)}
+                    gate.set()
+                sessions_out = [f.result() for f in futs]
             res["wall_s"] = round(time.time() - t1, 1)
             ok = [s for s in sessions_out if s["ok"] and s["stamps"]]
             seen = rl.done()
@@ -358,8 +377,6 @@ cn["h2d_bytes"] = cn["misses"] * BLOCK_B; cn["blocks_per_round"] = round(cn["mis
 bs = re.findall(r"basin: layers=(\d+) misses=(\d+) lookups=(\d+) hit=([\d.]+)% h2d_bytes=(\d+) blocks/round=([\d.]+)", txt)
 cn["engine_summary_last"] = bs[-1] if bs else None
 res["counters"] = cn
-LEDGER = re.compile(r"KV ledger: admitted (\d+) of (\d+) slots, active (\d+), logical (\d+) tokens, committed (\d+) tokens, host ([\d.]+) MiB (committed|pinned) "
-                    r"\(budget ([\d.]+) MiB, fragmentation ([\d.]+) MiB\), hot (\d+) cells per layer = ([\d.]+) MiB, workspace ([\d.]+) MiB")
 def ledger_rec(g): return {"admitted": int(g[0]), "slots": int(g[1]), "active": int(g[2]), "logical_tokens": int(g[3]), "committed_tokens": int(g[4]), "host_mib": float(g[5]), "host_kind": g[6],
                            "host_budget_mib": float(g[7]), "host_fragmentation_mib": float(g[8]), "hot_cells": int(g[9]), "hot_mib": float(g[10]), "workspace_mib": float(g[11])}
 led = [ledger_rec(g) for g in LEDGER.findall(txt)]
