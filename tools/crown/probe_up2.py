@@ -9,7 +9,7 @@ import argparse, concurrent.futures as cf, hashlib, json, os, pathlib, re, shlex
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--scenario", required=True, choices=["yield", "reply", "depth"]); ap.add_argument("--port", type=int, default=18441)
-ap.add_argument("--long-lines", type=int, default=2600)
+ap.add_argument("--long-lines", type=int, default=3400)   # about 88000 tokens: a 65536-row part and a rest of more than 16384
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
 def body_text(n):
@@ -40,20 +40,31 @@ try:
     if ok:
         chat([{"role": "user", "content": "Say hello."}], 8)   # warm-up
         if a.scenario == "yield":
-            long_msg = [{"role": "user", "content": "[yield-long] Below is a report.\n" + body_text(a.long_lines) + "\nSummarize the first three lines."}]
-            short_msg = [{"role": "user", "content": "[yield-short] Name one primary color."}]
+            # two long prompts (the second is admitted to another slot while the first reads) and a short request meanwhile
+            def long_msg(tag): return [{"role": "user", "content": f"[yield-{tag}] Below is a report.\n" + body_text(a.long_lines) + "\nSummarize the first three lines."}]
             box = {}
-            th = threading.Thread(target=lambda: box.update(long=chat(long_msg, 32))); th.start()
-            time.sleep(4)   # the long read is under way
-            box["short_started"] = time.monotonic(); box["short"] = chat(short_msg, 16); th.join()
-            res["requests"] = [{"name": "long", **{k: v for k, v in box["long"].items() if k != "text"}},
-                               {"name": "short", **{k: v for k, v in box["short"].items() if k != "text"}, "finished_before_long": box["short"]["t_end"] < box["long"]["t_end"]}]
+            def run(name, msgs, mt): box[name] = chat(msgs, mt)
+            ths = [threading.Thread(target=run, args=("long1", long_msg("one"), 32))]
+            ths[0].start(); time.sleep(0.4)
+            ths.append(threading.Thread(target=run, args=("long2", long_msg("two"), 32))); ths[1].start(); time.sleep(0.6)
+            ths.append(threading.Thread(target=run, args=("short", [{"role": "user", "content": "[yield-short] Name one primary color."}], 16))); ths[2].start()
+            for t in ths: t.join()
+            res["requests"] = [{"name": n, **{k: v for k, v in box[n].items() if k != "text"}} for n in ("long1", "long2", "short") if n in box]
         elif a.scenario == "reply":
-            msgs = [{"role": "user", "content": "[reply] Below is a report.\n" + body_text(80) + "\nName the unit of line 3."}]
-            for turn in range(3):
-                r = chat(msgs, 48); res["requests"].append({"name": f"turn{turn}", **{k: v for k, v in r.items() if k != "text"}})
-                msgs = msgs + [{"role": "assistant", "content": r["text"]}, {"role": "user", "content": f"And the unit of line {turn + 5}?"}]
-            r = chat(msgs, 48); res["requests"].append({"name": "turn3", **{k: v for k, v in r.items() if k != "text"}})
+            def turn(msgs, mt=48): return chat(msgs, mt)
+            def add(name, r): res["requests"].append({"name": name, **{k: v for k, v in r.items() if k != "text"}})
+            def convo(tag): return [{"role": "user", "content": f"[reply-{tag}] Below is a report.\n" + body_text(80) + "\nName the unit of line 3."}]
+            def follow(msgs, r, n): return msgs + [{"role": "assistant", "content": r["text"]}, {"role": "user", "content": f"And the unit of line {n}?"}]
+            # sequential turns of conversations X and W (each on its slot), then X's next turn while another conversation decodes
+            X = convo("x"); r = turn(X); add("x1", r); X = follow(X, r, 5); r = turn(X); add("x2", r); X = follow(X, r, 6)
+            W = convo("w"); r = turn(W); add("w1", r); W = follow(W, r, 5); r = turn(W); add("w2", r); W = follow(W, r, 6)
+            for round_ in range(3):
+                box = {}
+                def run(name, msgs, mt): box[name] = chat(msgs, mt)
+                z = threading.Thread(target=run, args=(f"z{round_}", convo(f"z{round_}"), 400)); z.start(); time.sleep(0.15)
+                xs = threading.Thread(target=run, args=(f"x{3 + round_}", X, 48)); xs.start(); xs.join(); z.join()
+                for n in (f"z{round_}", f"x{3 + round_}"): add(n, box[n])
+                X = follow(X, box[f"x{3 + round_}"], 7 + round_)
         else:
             for i in range(2):
                 r = chat([{"role": "user", "content": f"[depth{i}] Below is a report.\n" + body_text(160) + "\nWrite a long, detailed analysis of this report. Do not stop early."}], 256)
@@ -72,8 +83,8 @@ txt = (OUT / "server.out").read_text(errors="replace")
 logs = sorted(home.glob(".cache/basalt/*/engine.log"), key=lambda x: x.stat().st_mtime)
 elog = logs[-1].read_text(errors="replace") if logs else ""
 lines = (elog + "\n" + txt).splitlines()
-pat = {"yield": r"up2: BASALT_QWEN4_PREFILL_YIELD|gives way at|YIELDED|BYIELD|session is up \(engine",
-       "reply": r"up2: BASALT_QWEN4_REPLY_REUSE|gave back \d+ tokens|session is up \(engine",
+pat = {"yield": r"up2: BASALT_QWEN4_PREFILL_YIELD|goes in parts|gives way at|YIELDED|BYIELD|session is up \(engine|prompt \d+ tokens = ",
+       "reply": r"up2: BASALT_QWEN4_REPLY_REUSE|gave back \d+ tokens|session is up \(engine|prompt \d+ tokens = ",
        "depth": r"up2: BASALT_QWEN4_COST_DEPTH|session is up \(engine"}[a.scenario]
 res["engine_lines"] = [l[:260] for l in dict.fromkeys(lines) if re.search(pat, l)][:30]
 res["done_lines"] = [l[:200] for l in lines if re.search(r"\bdone\s+pp=", l)][:12]
