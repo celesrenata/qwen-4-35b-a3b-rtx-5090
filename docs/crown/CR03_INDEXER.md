@@ -81,7 +81,7 @@ Reading: the key formats differ as expected at the first layer (f16 0.9998, bf16
 f16 included, diverges about as much as plain E4M3 (layer 7 score error 2.8e-2 to 5.5e-2 for every arm), and every arm's generated tokens decorrelate from
 FP32's within 2 to 17 windows. A selection flip at layer 3 during the prompt read changes the hidden state, and later layers carry it. So the whole-run overlap
 measures that cascade, not the format. It is 0.83 to 0.87 for every arm, and no arm, f16 included, comes near 0.995.
-Per-layer divergence under e4m3 (1 - overlap): layer 35 0.242, 31 0.213, 39 0.197, 27 0.177, then 23, 19, 15, 11, 7, 3. Selective-FP32 layer list: `35,31,39`.
+Per-layer divergence under e4m3 (1 - overlap): layer 35 0.242, 31 0.213, 39 0.197, 27 0.177, then 23, 19, 15, 11, 7, 3. Selective-FP32 layer list: model layers 35, 31, 39. `--indexer-fp32-layers` takes QSA ordinals (the order of the 10 QSA layers, model layer = 3 + 4 * ordinal), so the flag value is `8,7,9`. This arm has not been run (see Decision).
 Analyzer fix found here (`cr03_selmatch.py`, commit `be3ff90`): the select kernels pin forced blocks at 1e9. They had set the score spread (std about 5e6 on a 128K row),
 so score errors read 1e-7 and the 0.95 decorrelation check always passed. The spread and the check now exclude them. Overlaps barely moved (0.79 to 0.87, still far below 0.995).
 
@@ -106,17 +106,16 @@ Winner = smallest B/cell meeting (a) Stage 0 mean overlap >= 0.995, (b) FP32-onl
 - **No representation meets the rule. The default stays FP32 (no flag). CR-02 gets no indexer flag.** `--indexer-fp8` is still not recommended (p 0.035 against FP32).
 - The scaled formats stay in the engine as opt-in flags: they cost nothing when unset (`cr03b-eq` pass).
 - Wave B (fp32 rerun, i8r, i8g4, bf16; job `20261211-124341-cr03b-s1b`) ran as a measurement. It could not change the decision, because (a) already excludes those arms (results below).
-  `e4m3g2`, `e4m3g8` and the selective arm are not run: they fail (a), and their first-layer overlap (0.985, 0.986, 0.98 at layer 3) is below every wave-B arm's.
+  `e4m3g2`, `e4m3g8` are not run: their first-layer overlap (0.985, 0.986 at layer 3) is below every wave-B arm's. The selective-FP32 arm (`--indexer-fp32-layers 8,7,9` on e4m3) was excluded by inference from layer-3 overlap and was never screened in Stage 0 or Stage 1. That is an open gap, not a result.
 - Item 11 (winner qualification) does not apply: there is no winner.
-- What the evidence says: any representation that is not bit-exact sends the sparse selection down a different path within a few tokens. A cheaper
-  representation can only match FP32 if it reproduces FP32's selection exactly. That is the shortlist refinement below.
+- What the evidence says: every non-exact arm tested (nine formats, none of them FP32) diverged from FP32's selection path within 2 to 17 windows, and Stage 0 has no FP32-versus-FP32 repeat, so its noise floor is unmeasured. Stage 1 cannot separate f16 (7 slots behind) from scaled E4M3 (5 to 9 behind) at 510 slots. Whether only bit-exact selection can match FP32 is a hypothesis these data do not prove. The shortlist refinement below is the one design that would give exact selection. It is not implemented.
 
-### Shortlist refinement (design; no 4-bit indexer, no budget raise)
+### Shortlist refinement (design only, not implemented; nothing here is established until entry-point tests and a fallback counter exist; no 4-bit indexer, no budget raise)
 Score form (`heads_score`): s_b = sum over heads h of ReLU(q_h . k_b), FP32, the forced block +1e9. ReLU is 1-Lipschitz, so a coded key k^_b gives
 |s_b - s^_b| <= (sum_h ||q_h||_2) * ||k_b - k^_b||_2 + gamma_b, where gamma_b bounds the FP32 rounding of the two dot products (128 terms:
 gamma_b <= 2 * 128 * u * sum_h |q_h| . |k_b|, u = 2^-24, the same bound applied in the same order).
 1. Write path: each coded row also stores e_b = ||k_b - k^_b||_2 rounded up (one FP32 in the row tail: e4m3g4 144 -> 148 B a row, 380 B/cell). The writer has y and
-   its code, so e_b is exact up to one upward rounding. The FP32 pooled row also goes to the host history BASIN already keeps (512 B a row, 1280 B/cell of host memory).
+   its code, so e_b is exact up to one upward rounding. The exact FP32 rows have no existing home: BASIN keeps K/V on the host and the indexer only in VRAM (`LV01_BASIN.md`). This needs a new host mirror of the FP32 pooled rows (512 B a row, 1280 B/cell of host memory), written from the prefill and decode append paths, plus a mapped read path for the rescore. Neither exists, and the cost estimate below does not include the mirror's write path.
 2. Coarse pass: the existing coded scorer gives s^_b, plus eps_b = Q * e_b + gamma_b with Q = sum_h ||q_h||_2 (one per query row).
 3. Threshold: t = the K-th largest lower bound s^_b - eps_b (K = the unchanged selection budget in blocks, the cell weights as in the top-k). Every block with
    s_b >= s_(K) has s^_b + eps_b >= t, so C = {b : s^_b + eps_b >= t} contains the true top-K and every block tied at its cutoff.
@@ -172,7 +171,7 @@ B/cell (10 * N / 4 + 10) equals the table above. No answer was garbage or missin
 | 20261211-080704-cr03b-s1a | succeeded | pass | Stage 1 wave A |
 | 20261211-080749-cr03b-boot | succeeded | pass | resident / tiered / elastic boots |
 | 20261211-124341-cr03b-s1b | succeeded | pass | Stage 1 wave B |
-| 20261211-182930-cr03-2179 | unsuccessful | fail | #2179 parity and decode A/B: parity pass, A/B pass; the job verdict is `fail` because the bench grader's line regex missed the program's `keys warm :` spacing (harness defect, fixed in `cr03_2179_bench.py`, re-graded by the next job) |
+| 20261211-182930-cr03-2179 | unsuccessful | fail | #2179 parity and decode A/B. Part verdicts re-read: hash pass, parity pass, ab pass, bench fail. The bench grader's line regex missed the program's `keys warm :` spacing (harness defect, fixed in `cr03_2179_bench.py`). The fixed grader on this job's own bench logs gives `harness_ok` true, so with that re-grade every part passes |
 | 20261211-184625-cr03-2179-bench | succeeded | pass | #2179 kernel bench re-run and re-grade (`harness_ok` true, `gate` false) |
 
 ## #2179 (butterfly indexer): evaluated, not integrated
@@ -193,7 +192,7 @@ Flake attrs `basalt-crown-idx-2179`, `-2179-tests`, `-2179t-tests` (patch dirs `
 - `basalt-crown-idx-2179t-tests` `/nix/store/ji5b7v6npl14zy2vs69hygx2mi5jraxq-basalt-qwen4-crown-idx-2179t-tests-0.7.2`
 - baseline engine `basalt-crown-idx` `/nix/store/s01d2vwnk7cj9sbi8fv9l87fyrvb1593-basalt-qwen4-crown-idx-0.7.2`, sha256 `5614a9803214aa3c2c7cfc292ea5cd09cea27ac147c6a17f1c665ef889b88555`
 
-**Gates (i) and (ii), equivalence: pass** (`20261211-182930-cr03-2179`, `qsa_scores_parity`, from both the ported and the unported test binary). The program's own line:
+**Gates (i) and (ii), equivalence: pass** (`20261211-182930-cr03-2179`, `qsa_scores_parity`, from both the ported and the unported test binary). That job's verdict is `fail`, so its parts were re-read on esnixi (2026-12-11, read-only): `hash.verdict` pass, `parity.verdict` pass, `ab.verdict` pass, `bench.verdict` fail. Both parity binaries exited 0, printed the width-invariance line below and `qsa_scores_parity: OK`, had 0 `FAIL`/`DIFFERS` lines and 9 coded-format bitwise lines. The fixed bench grader (`cr03_2179_bench.py`, sha256 `c71fa27a`, the same file on esnixi and in `tools/crown/`) run on this job's own four bench logs gives `harness_ok` true and `gate` false (cold-key geomeans 0.932 at 129K and 0.925 at 223K, 10-layer stride). With the bench part re-graded every part is pass, so the job's only failure was the bench grader's regex; its parity and A/B results stand. The program's own line:
 `width invariance, windows 1..8, strides ID and 10 ID, 65K/129K/223K cells: 264 score comparisons bitwise; selection from them vs the reference scores 144 / 144 identical  ok`.
 Each window's scores are compared with `memcmp` against the reference kernel (`block_scores_kernel`) and each row against the row alone. The selection compares `qsa_block_topk` on those scores with `qsa_block_topk` on the reference scores
 at the 65K and 129K cells only (the 223K cell is scored, not selected). The nine coded-format checks and the top-k checks also passed (`qsa_scores_parity: OK`). The unported binary passes the same line, and the job's grader fails on any `DIFFERS` or `FAIL` line.

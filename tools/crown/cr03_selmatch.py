@@ -2,7 +2,8 @@
 """CROWN CR-03 Stage 0: per layer and row, how each indexer representation's block scores and selections differ from the FP32 arm's, from the trace
 runs of lv05_trace_run.py on the crown-idx-dbg engine (BASALT_QWEN4_QSA_TRACE "QTR1" selections, BASALT_QWEN4_QSA_SCORE_TRACE "QSC1" block scores of the
 scorers' own output, dequantized whatever the key format).  The N-arm version of tools/leviathan/lv05_selmatch.py (its readers and its per-row maths).
-  cr03_selmatch.py compare RUN --task T [--task T ...] --arms fp32,e4m3,... [--ref fp32] [--rep 0] [--out FILE]      (numpy)
+  cr03_selmatch.py compare RUN --task T [--task T ...] --arms fp32,e4m3,... [--ref fp32] [--rep 0] [--ref-rep R] [--out FILE]      (numpy)
+      --ref-rep R (default: --rep) reads the reference arm at rep R; with R != rep the reference arm is also compared with itself (rep vs R: the noise floor)
   cr03_selmatch.py grade RUN --arms NAME[:L,L,L],... --tasks T,T --reps N [--out FILE]      structural grade: the engine's own evidence per run
   cr03_selmatch.py selftest
 Windows of an arm pair by the position of their first row; pairing stops at the first window whose first row decorrelates from the reference's (the two
@@ -140,17 +141,19 @@ def compare_cmd(a):
     names = a.arms.split(",")
     if a.ref not in names:
         raise SystemExit(f"--ref {a.ref} is not among --arms")
-    res = {"ref": a.ref, "tasks": {}, "arms": {}}
+    ref_rep = a.rep if getattr(a, "ref_rep", None) is None else a.ref_rep
+    self_cmp = ref_rep != a.rep   # the reference arm against its own other rep
+    res = {"ref": a.ref, "rep": a.rep, "ref_rep": ref_rep, "tasks": {}, "arms": {}}
     per_task = {}
+    def load(d):
+        return (list(L.read_scores(d / "score.trace")), list(L.read_sel(d / "qsa.trace")))
     for t in a.task:
-        loaded = {}
-        for nm in names:
-            d = run / nm / t / f"rep{a.rep}"
-            loaded[nm] = (list(L.read_scores(d / "score.trace")), list(L.read_sel(d / "qsa.trace")))
-        per_task[t] = {nm: compare(L, loaded[a.ref], loaded[nm]) for nm in names if nm != a.ref}
+        loaded = {nm: load(run / nm / t / f"rep{a.rep}") for nm in names}
+        refl = load(run / a.ref / t / f"rep{ref_rep}") if self_cmp else loaded[a.ref]
+        per_task[t] = {nm: compare(L, refl, loaded[nm]) for nm in names if nm != a.ref or self_cmp}
         res["tasks"][t] = {"windows": {nm: len(loaded[nm][0]) for nm in names}, "arms": per_task[t]}
     for nm in names:
-        if nm == a.ref:
+        if nm == a.ref and not self_cmp:
             continue
         rows = [per_task[t][nm] for t in a.task]
         n = sum(r["rows_layers"] for r in rows)
@@ -286,6 +289,22 @@ def selftest():
         compare_cmd(ns)
     o = json.load(open(root / "o.json"))
     assert o["layer_divergence"]["top3"] == [1, 2, 0] and o["arms"]["same"]["mean_overlap"] == 1.0, o["layer_divergence"]
+    # the noise floor: the reference arm's rep 1 against its rep 0 (a copy here gives 1.0, a noisy rep 1 less)
+    import shutil
+    shutil.copytree(root / "fp32" / "t1" / "rep0", root / "fp32" / "t1" / "rep1"); shutil.copytree(root / "e4m3" / "t1" / "rep0", root / "e4m3" / "t1" / "rep1")
+    ns = argparse.Namespace(run=str(root), task=["t1"], arms="fp32,e4m3", ref="fp32", rep=1, ref_rep=0, out=str(root / "f.json"), rank_arm="e4m3")
+    with contextlib.redirect_stdout(io.StringIO()):
+        compare_cmd(ns)
+    f = json.load(open(root / "f.json"))
+    assert f["arms"]["fp32"]["mean_overlap"] == 1.0 and f["arms"]["e4m3"]["mean_overlap"] < 1.0 and f["ref_rep"] == 0, f["arms"]
+    shutil.rmtree(root / "fp32" / "t1" / "rep1"); shutil.rmtree(root / "e4m3" / "t1" / "rep1")
+    d1 = root / "fp32" / "t1" / "rep1"; d1.mkdir(parents=True)
+    s1, t1 = make({0: 0.25}, 5); _write_scores(d1 / "score.trace", s1); _write_sel(d1 / "qsa.trace", t1)
+    ns = argparse.Namespace(run=str(root), task=["t1"], arms="fp32", ref="fp32", rep=1, ref_rep=0, out=str(root / "f.json"), rank_arm="e4m3")
+    with contextlib.redirect_stdout(io.StringIO()):
+        compare_cmd(ns)
+    assert json.load(open(root / "f.json"))["arms"]["fp32"]["mean_overlap"] < 1.0
+    shutil.rmtree(d1)
     # grade: the engine's own evidence per run
     for arm, cmd, banner in (("fp32", [], ""), ("e4m3", ["--indexer-fp8"], "indexer-fp8")):
         d = root / arm / "t1" / "rep0"
@@ -305,7 +324,7 @@ def selftest():
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="c", required=True)
     c = sub.add_parser("compare"); c.add_argument("run"); c.add_argument("--task", action="append", required=True); c.add_argument("--arms", required=True)
-    c.add_argument("--ref", default="fp32"); c.add_argument("--rep", type=int, default=0); c.add_argument("--rank-arm", default="e4m3"); c.add_argument("--out")
+    c.add_argument("--ref", default="fp32"); c.add_argument("--rep", type=int, default=0); c.add_argument("--ref-rep", type=int); c.add_argument("--rank-arm", default="e4m3"); c.add_argument("--out")
     g = sub.add_parser("grade"); g.add_argument("run"); g.add_argument("--arms", required=True); g.add_argument("--tasks", required=True); g.add_argument("--reps", type=int, default=1); g.add_argument("--out")
     sub.add_parser("selftest")
     a = ap.parse_args()
