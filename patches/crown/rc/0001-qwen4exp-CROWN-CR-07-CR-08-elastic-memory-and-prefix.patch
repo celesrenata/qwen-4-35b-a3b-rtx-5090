@@ -1,0 +1,3008 @@
+From 87f851c5d173d05452363ab1b98b31f13c4fe666 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 12 Dec 2026 00:38:34 -0800
+Subject: [PATCH] qwen4exp: CROWN CR-07/CR-08 elastic memory and prefix reuse
+ on crown-up + #2284 (crown-mem 05b28adc4, 11 commits 0001-0011, squashed;
+ batch.cpp slot_windows keeps both sides)
+
+---
+ CMakeLists.txt                                |  22 +-
+ include/basalt/core/conversation_cache.hpp    |  43 +-
+ include/basalt/core/vmm.hpp                   |  17 +
+ include/basalt/model/adapter.hpp              |   2 +
+ .../qwen4exp/decode/conversation_snapshot.hpp |   4 +-
+ .../models/qwen4exp/decode/host_kv_pool.hpp   | 523 ++++++++++++++++++
+ .../basalt/models/qwen4exp/decode/layer.hpp   |  34 ++
+ include/basalt/models/qwen4exp/options.hpp    |  11 +
+ .../basalt/models/qwen4exp/serve/kv_auto.hpp  |  58 ++
+ .../basalt/models/qwen4exp/serve/kv_line.hpp  |  47 ++
+ .../models/qwen4exp/serve/slot_contexts.hpp   |  68 +++
+ serve/engine/process.py                       |  19 +-
+ serve/tests/test_parallel.py                  |  16 +
+ src/core/vmm.cpp                              |  65 +++
+ src/models/qwen4exp/cli/options.cpp           |  23 +
+ .../conversation/conversation_snapshot.cpp    |   3 +-
+ src/models/qwen4exp/decode/host_kv_pool.cpp   |  66 +++
+ src/models/qwen4exp/decode/layer.cpp          | 112 +++-
+ src/models/qwen4exp/flags.cpp                 |   8 +-
+ src/models/qwen4exp/load/cache_size.cpp       |  30 +
+ src/models/qwen4exp/load/qfn_run.cpp          |  29 +
+ src/models/qwen4exp/load/sessions.cpp         |  14 +
+ src/models/qwen4exp/qwen4exp.cmake            |   2 +-
+ src/models/qwen4exp/serve/batch.cpp           |   1 +
+ src/models/qwen4exp/serve/qfn_commands.cpp    |   2 +-
+ src/models/qwen4exp/serve/qfn_engine.hpp      |  13 +
+ src/models/qwen4exp/serve/qfn_serve.cpp       |   2 +
+ src/models/qwen4exp/serve/qfn_session.cpp     |  15 +-
+ src/models/qwen4exp/serve/qfn_session.hpp     |   1 +
+ src/models/qwen4exp/serve/qfn_slots.cpp       | 180 +++++-
+ src/program/serve/prefix_anchor.hpp           |   9 +-
+ src/program/serve/request_restore.cpp         |  19 +-
+ src/program/serve/session_engine.cpp          |  33 +-
+ src/program/serve/state.hpp                   |   4 +
+ tests/core/conversation_cache_test.cpp        |  48 ++
+ tests/core/kv_host_vmm_probe.cu               | 255 +++++++++
+ tests/models/qwen4exp/host_kv_pool_test.cpp   | 246 ++++++++
+ tests/models/qwen4exp/serve/kv_auto_test.cpp  |  53 ++
+ tests/models/qwen4exp/serve/kv_line_test.cpp  |  30 +
+ .../qwen4exp/serve/slot_contexts_test.cpp     |  42 ++
+ tests/program/prefix_anchor_test.cpp          |  64 ++-
+ 41 files changed, 2200 insertions(+), 33 deletions(-)
+ create mode 100644 include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+ create mode 100644 include/basalt/models/qwen4exp/serve/kv_auto.hpp
+ create mode 100644 include/basalt/models/qwen4exp/serve/slot_contexts.hpp
+ create mode 100644 src/models/qwen4exp/decode/host_kv_pool.cpp
+ create mode 100644 tests/core/kv_host_vmm_probe.cu
+ create mode 100644 tests/models/qwen4exp/host_kv_pool_test.cpp
+ create mode 100644 tests/models/qwen4exp/serve/kv_auto_test.cpp
+ create mode 100644 tests/models/qwen4exp/serve/slot_contexts_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 104478cf9..ec3cfe758 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -269,6 +269,20 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_kv_stream_refusal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(qwen4exp_kv_stream_refusal_test PRIVATE warnings)
+   basalt_cpu_test(NAME qwen4exp_kv_stream_refusal_test COMMAND qwen4exp_kv_stream_refusal_test)
++  # CROWN CR-07: the host K/V pool's accounting, all-or-rollback, trim, generations, share and refusals (host only)
++  add_executable(qwen4exp_host_kv_pool_test tests/models/qwen4exp/host_kv_pool_test.cpp)
++  target_include_directories(qwen4exp_host_kv_pool_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_host_kv_pool_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_host_kv_pool_test COMMAND qwen4exp_host_kv_pool_test)
++  # CROWN CR-07: --slot-contexts parsing and best-fit slot choice (host only)
++  add_executable(qwen4exp_slot_contexts_test tests/models/qwen4exp/serve/slot_contexts_test.cpp)
++  target_include_directories(qwen4exp_slot_contexts_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_slot_contexts_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_slot_contexts_test COMMAND qwen4exp_slot_contexts_test)
++  add_executable(qwen4exp_kv_auto_test tests/models/qwen4exp/serve/kv_auto_test.cpp)
++  target_include_directories(qwen4exp_kv_auto_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_kv_auto_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_kv_auto_test COMMAND qwen4exp_kv_auto_test)
+   # auto-sized batch window row bounds (full-resident vs partial-resident cards, host only)
+   add_executable(qwen4exp_window_rows_test tests/models/qwen4exp/load/window_rows_test.cpp)
+   target_include_directories(qwen4exp_window_rows_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+@@ -1190,6 +1204,12 @@ if(BUILD_TESTING)
+   target_link_libraries(kv_arena_test PRIVATE model_qwen4exp_engine)
+   basalt_gpu_test(NAME kv_arena_test COMMAND kv_arena_test)
+   set_tests_properties(kv_arena_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
++  # CROWN CR-07: incremental host VMM on the real driver, the mapped gather over it, and HostKvPool's driver backends
++  add_executable(kv_host_vmm_probe tests/core/kv_host_vmm_probe.cu)
++  target_include_directories(kv_host_vmm_probe PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
++  target_link_libraries(kv_host_vmm_probe PRIVATE model_qwen4exp_engine ${_gpu_runtime_target})
++  basalt_gpu_test(NAME kv_host_vmm_probe COMMAND kv_host_vmm_probe)
++  set_tests_properties(kv_host_vmm_probe PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+   endif()
+ endif()
+ 
+@@ -2468,7 +2488,7 @@ if(BUILD_TESTING)
+     tests/program/batch_plan_test.cpp
+     tests/program/media_cache_test.cpp)
+   target_include_directories(program_header_tests PRIVATE src include)
+-  target_link_libraries(program_header_tests PRIVATE warnings)
++  target_link_libraries(program_header_tests PRIVATE warnings platform)
+   basalt_cpu_test(NAME program_header_tests COMMAND program_header_tests)
+   # header-only kernel bit/rule tests (CPU)
+   add_executable(kernels_header_tests
+diff --git a/include/basalt/core/conversation_cache.hpp b/include/basalt/core/conversation_cache.hpp
+index b9ab16506..44bb1f813 100644
+--- a/include/basalt/core/conversation_cache.hpp
++++ b/include/basalt/core/conversation_cache.hpp
+@@ -245,6 +245,38 @@ struct ConversationImageKey {
+     bool operator==(const ConversationImageKey&) const = default;
+ };
+ 
++/// CROWN CR-08: what must agree before one conversation's K/V and running state stand for another's prefix.  A textual match
++/// with a different key never shares KV.  `have` is what a parked image or checkpoint was taken under, `want` what the request
++/// runs under.
++struct PrefixKey {
++    uint64_t model = 0;       ///< the model identity (weights file and architecture)
++    uint64_t tokenizer = 0;   ///< the tokenizer (vocabulary) the ids belong to
++    uint64_t kv_repr = 0;     ///< the K/V representation: code format, indexer storage, hot-window independence
++    uint64_t rope = 0;        ///< rope scaling and position base
++    bool cvec = true;         ///< the control-vector state
++    std::vector<ConversationImageKey> images;   ///< the pictures below the matched length (start and hash)
++    int64_t state_at = -1;    ///< the length the running state (recurrent, indexer spare row) was captured at; -1: not asked
++    bool operator==(const PrefixKey&) const = default;
++};
++/// The first field of `want` that `have` was not taken under (the build's own fields: model, tokenizer, K/V representation,
++/// rope, control vector), or nullptr.  An unset key (model 0) is the legacy image: nothing to compare.
++inline const char* prefix_key_build_mismatch(const PrefixKey& have, const PrefixKey& want) {
++    if (have.model == 0 || want.model == 0) return nullptr;
++    if (have.model != want.model) return "model";
++    if (have.tokenizer != want.tokenizer) return "tokenizer";
++    if (have.kv_repr != want.kv_repr) return "kv_repr";
++    if (have.rope != want.rope) return "rope";
++    if (have.cvec != want.cvec) return "cvec";
++    return nullptr;
++}
++/// As above plus the picture keys and the capture length: the whole check a share needs.
++inline const char* prefix_key_mismatch(const PrefixKey& have, const PrefixKey& want) {
++    if (const char* f = prefix_key_build_mismatch(have, want)) return f;
++    if (have.images != want.images) return "images";
++    if (want.state_at >= 0 && have.state_at != want.state_at) return "state_at";
++    return nullptr;
++}
++
+ struct ConversationCheckpoint {
+     /// What took the checkpoint: the end of a prompt, a fixed stride inside a long one, or the end of the system prompt.
+     enum Source : uint8_t { kTurnEnd = 0, kPeriodic = 1, kRoot = 2 };
+@@ -372,6 +404,7 @@ struct SavedConversation {
+     std::vector<ConversationCheckpoint> checkpoints;
+     std::vector<ConversationKv> kv; // main layers followed by the draft layer
+     bool cvec = true;
++    PrefixKey key;   ///< what it was taken under (ConversationCache::put stamps it); unset: a legacy image
+     /// an idle batch slot's conversation moved out of VRAM (ConversationCache::put_slot): outside the byte budget
+     bool from_slot = false;
+     bool recycle_segments = false; // an untiered park with an interchangeable fresh-capture layout
+@@ -535,13 +568,15 @@ public:
+     }
+ 
+     template<class Token>
+-    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec) const {
++    Match best(const std::vector<Token>& prompt, const std::vector<ConversationImageKey>& images, bool cvec,
++               const PrefixKey* want = nullptr) const {
+         Match best;
+         // Ties prefer the most recently parked branch. The caller prefers its
+         // already-active state when that offers the same prefix length.
+         for (size_t i = entries_.size(); i-- > 0;) {
+             const auto& e = entries_[i];
+             if (e.cvec != cvec) continue;
++            if (want != nullptr && prefix_key_build_mismatch(e.key, *want) != nullptr) continue;   // another build's K/V: never shared
+             auto consider = [&](const ConversationCheckpoint& c, bool live) {
+                 const int64_t n = conversation_prefix(c, prompt, images);
+                 if (n > best.tokens) best = {i, n, live};
+@@ -635,6 +670,7 @@ public:
+     /// distinct conversations within `budget_` so serial multi-session workflows (e.g. planner/worker hand-offs with
+     /// `max-running=1`) keep waiting conversations parked; the longest parked leaves first (to disk when spilling).
+     void put_slot(SavedConversation&& image, size_t keep, size_t recycle_limit = 0) {
++        if (image.key.model == 0) { image.key = stamp_; image.key.cvec = image.cvec; }
+         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec, recycle_limit);
+         const size_t limit = keep == 0 ? 0 : (enabled() ? std::max(keep, slots_) : keep);
+         const size_t n = image.bytes();
+@@ -735,7 +771,11 @@ public:
+         return freed;
+     }
+ 
++    /// The key every image put from now on is taken under (the engine's own build; a put image that has one keeps it).
++    void set_stamp(PrefixKey k) { stamp_ = std::move(k); }
++    const PrefixKey& stamp() const { return stamp_; }
+     bool put(SavedConversation&& image, size_t held = 0) {
++        if (image.key.model == 0) { image.key = stamp_; image.key.cvec = image.cvec; }
+         const size_t n = image.bytes();
+         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first
+         drop_superseded(image.live.ids, image.live.imgs, image.checkpoints, image.cvec);
+@@ -748,6 +788,7 @@ public:
+     }
+ 
+ private:
++    PrefixKey stamp_;
+     size_t budgeted_bytes() const { return bytes_ - slot_bytes_ + reuse_.bytes(); }
+     std::shared_ptr<std::atomic<size_t>> prefault_reserved_;
+     // the bookkeeping of an entry that has left `entries_`
+diff --git a/include/basalt/core/vmm.hpp b/include/basalt/core/vmm.hpp
+index 676de5e6c..2153b2d4d 100644
+--- a/include/basalt/core/vmm.hpp
++++ b/include/basalt/core/vmm.hpp
+@@ -20,6 +20,23 @@ uint64_t host_granularity();
+ /// Returns the padded mapping size for free_host; no portable registration is involved.
+ uint8_t* alloc_host(uint64_t bytes, uint64_t& mapped);
+ void free_host(uint8_t* ptr, uint64_t mapped);
++/// Incremental host mapping (CROWN CR-07): one reserved range backed chunk by chunk with pinned host-NUMA memory that
++/// both the CPU and the current GPU read and write through the same address, so a range can grow and shrink while
++/// captured graphs and kernel arguments keep their pointers.  Sizes and offsets are multiples of host_granularity().
++/// Reserves `bytes` of address space for host mappings; null on failure.
++uint8_t* host_reserve(uint64_t bytes);
++bool host_release_range(uint8_t* va, uint64_t bytes);
++/// Backs `[va, va + bytes)` with a new pinned host allocation (host NUMA node of the current device), readable and
++/// writable by the CPU and the current device.  Returns the handle (0 on failure); `out_of_memory` as for map.
++unsigned long long host_map(uint8_t* va, uint64_t bytes, bool* out_of_memory = nullptr);
++/// Unmaps what host_map mapped there and frees it.  The caller has made sure no work reads it.
++bool host_unmap(uint8_t* va, uint64_t bytes, unsigned long long handle);
++/// A pinned host allocation mapped nowhere yet (0 on failure), for sharing one backing under several ranges.
++unsigned long long host_create(uint64_t bytes);
++/// Maps the first `bytes` of a host_create handle at `va`, readable and writable by the CPU and the current device.
++bool host_map_handle(uint8_t* va, uint64_t bytes, unsigned long long handle);
++/// Unmaps `[va, va + bytes)` without releasing any handle.
++bool host_unmap_only(uint8_t* va, uint64_t bytes);
+ /// Reserves `bytes` of address space (a multiple of the granularity); null on failure.
+ uint8_t* reserve(uint64_t bytes);
+ bool release_range(uint8_t* va, uint64_t bytes);
+diff --git a/include/basalt/model/adapter.hpp b/include/basalt/model/adapter.hpp
+index adb56b9b1..d4d3d7b64 100644
+--- a/include/basalt/model/adapter.hpp
++++ b/include/basalt/model/adapter.hpp
+@@ -464,6 +464,8 @@ public:
+     /// An elastic KV's ceiling (core/elastic_kv.hpp): the positions the session can back before the expert cache would go below
+     /// the slots a prompt chunk needs; -1 without an elastic KV.
+     virtual int64_t kv_ceiling() { return -1; }
++    /// CROWN CR-07 (--slot-contexts): this slot session's own context ceiling in positions; 0: the run's --max-context.
++    virtual int64_t slot_ceiling() const { return 0; }
+     /// True when an elastic-KV session backs cells past its start base.
+     virtual bool kv_above_base() const { return false; }
+     /// Trim an elastic KV down to at least `keep` positions (0: down to its start base) and return freed VRAM to the expert
+diff --git a/include/basalt/models/qwen4exp/decode/conversation_snapshot.hpp b/include/basalt/models/qwen4exp/decode/conversation_snapshot.hpp
+index a82d61fe3..e71047d94 100644
+--- a/include/basalt/models/qwen4exp/decode/conversation_snapshot.hpp
++++ b/include/basalt/models/qwen4exp/decode/conversation_snapshot.hpp
+@@ -56,8 +56,10 @@ bool conversation_kv_restore(ConversationKvRead& kv, const std::vector<Conversat
+                              const ModelGeometry& g, int64_t upto, std::string& error);
+ // The K/V up to `upto` of `from` into `to` (the same layout) without a host copy: what a save of `from` and a
+ // restore of it into `to` leave there.
++// `host_done`: the host arrays (K and V) were shared through the pool (qsa_kv_host_share): only the GPU-side rows (the
++// indexer's pooled keys) are copied, and the hot map is reset as ever.
+ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, int64_t upto,
+-                          bool include_index, std::string& error);
++                          bool include_index, std::string& error, bool host_done = false);
+ // Diagnostic read-back after a synchronized restore. Uses 64 KiB of stack
+ // workspace, compares authoritative bytes and resident draft-ring pages, and
+ // fingerprints the authoritative payload only. Never changes model state.
+diff --git a/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp b/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+new file mode 100644
+index 000000000..abcab64f3
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+@@ -0,0 +1,523 @@
++// include/basalt/models/qwen4exp/decode/host_kv_pool.hpp - CROWN CR-07: the host K/V of the streamed QSA layers backed on
++// demand from one shared budget.
++//
++// LV-01 BASIN pins every streamed layer's whole host copy at start (cudaHostAlloc at the state's max_cells).  With a pool
++// (--kv-ram-pool-mib M) each layer state opens a RANGE instead: one reserved address range sized for its ceiling, laid out
++// exactly like the legacy copy (the identity layout, one array per K/V part, [block][kv_head][page_size][...]), of which
++// only a prefix is backed.  The serve layer commits a slot's ranges before any window, prompt chunk, copy or restore writes
++// them (all-or-rollback over the ranges it names) and trims them when the slot lets its cells go.  The addresses never
++// move, so captured graphs and the GPU-initiated mapped gathers (kv_stream.cu) are unchanged; only the backing grows.
++//
++// The commit unit is a CHUNK: the backend's allocation granularity (host VMM: the driver's minimum host granularity).  The
++// 4-cell block is a layout unit only: a block may straddle two chunks, and a commit backs the byte extent of every block
++// it names (plus a small pad, as the legacy copy had), so both chunks are there before any read or write.
++//
++// Physical chunks are refcounted handles, so a chunk can sit under two ranges at once (share: CR-08 prefix reuse); a range
++// whose chunk is shared refuses writes into it (write_guard).  Generations make a stale range reference harmless.
++//
++// The accounting below is host-only C++ (no CUDA headers) so the host test runs it against a fake backend; the driver
++// backends (host VMM, whole cudaHostAlloc) live in src/models/qwen4exp/decode/host_kv_pool.cpp.
++#pragma once
++#include <algorithm>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <string>
++#include <vector>
++namespace basalt::core {
++/// Where host K/V physically comes from.  Every handle is a physical allocation; `map` puts it under an address.
++class HostKvBackend {
++public:
++    virtual ~HostKvBackend() = default;
++    virtual const char* name() const = 0;
++    /// The commit unit in bytes (every chunk, size and offset is a multiple of it).
++    virtual uint64_t chunk_bytes() const = 0;
++    /// True: a range is one allocation backed whole at open (the legacy pinning, accounted by the pool); no chunk maps.
++    virtual bool whole() const = 0;
++    /// Address space for a range (device-accessible once mapped); whole backends allocate and pin it all here.
++    virtual uint8_t* reserve(uint64_t bytes) = 0;
++    virtual void release_va(uint8_t* va, uint64_t bytes) = 0;
++    /// A physical allocation of `bytes` (0 on failure; `out_of_memory` set when the failure was no memory).
++    virtual uint64_t create(uint64_t bytes, bool& out_of_memory) = 0;
++    /// Maps handle `h` at `va`, readable and writable by the CPU and the GPU (the pool zeroes a fresh chunk itself).
++    virtual bool map(uint8_t* va, uint64_t bytes, uint64_t h) = 0;
++    virtual bool unmap(uint8_t* va, uint64_t bytes) = 0;
++    virtual void destroy(uint64_t h) = 0;
++};
++/// The driver backends (host_kv_pool.cpp).  host_vmm: null when the device has no host-NUMA VMM.
++std::unique_ptr<HostKvBackend> host_kv_vmm_backend();
++std::unique_ptr<HostKvBackend> host_kv_pinned_backend();
++enum class HostCommit { ok, short_ram, error };
++/// What a share did (CR-08): chunks mapped under the destination without a copy, bytes copied for the boundary.
++struct HostKvShare {
++    int64_t shared_chunks = 0;   ///< chunk mappings added (all arrays)
++    uint64_t copied_bytes = 0;   ///< bytes copied into the destination's own chunks
++};
++/// A range as its owner holds it: stale once the range is closed (the generation moved on).
++struct HostKvRange {
++    int id = -1;
++    uint32_t gen = 0;
++    bool valid() const { return id >= 0; }
++};
++/// The pool's ledger (all bytes physical, except used_bytes which is what the committed blocks lay out).
++struct HostKvLedger {
++    int64_t ranges = 0;            ///< open ranges
++    int64_t committed_cells = 0;   ///< cells backed, summed over ranges (a slot of L layers counts L times)
++    int64_t committed_tokens = 0;  ///< cells backed per group (the slot), summed over groups: tokens actually held
++    int64_t ceiling_cells = 0;     ///< sum of the ranges' ceilings (cells), the logical capacity times layers
++    uint64_t budget_bytes = 0;
++    uint64_t committed_bytes = 0;  ///< physical chunks in use (a shared chunk once)
++    uint64_t used_bytes = 0;       ///< blocks committed x their bytes, summed over ranges
++    uint64_t fragmentation_bytes = 0;   ///< committed - used where positive (chunk tails, pads)
++    uint64_t peak_bytes = 0;
++    int64_t shared_chunks = 0;     ///< chunks under more than one range
++    int64_t failed_commits = 0;
++    int64_t short_commits = 0;
++};
++class HostKvPool {
++public:
++    /// `budget_bytes`: the most physical host memory all ranges may hold (0: none - every commit is short).
++    HostKvPool(std::unique_ptr<HostKvBackend> backend, uint64_t budget_bytes)
++        : be_(std::move(backend)), budget_(budget_bytes) {
++        if (const char* f = std::getenv("BASALT_QWEN4_BASIN_FAIL_HOSTCOMMIT")) fail_at_ = std::atoll(f);
++    }
++    ~HostKvPool() {
++        for (size_t i = 0; i < ranges_.size(); ++i)
++            if (ranges_[i].open) close_locked((int) i);
++    }
++    HostKvPool(const HostKvPool&) = delete;
++    HostKvPool& operator=(const HostKvPool&) = delete;
++    const HostKvBackend& backend() const { return *be_; }
++    uint64_t chunk_bytes() const { return be_->chunk_bytes(); }
++    /// Fault injection: the `n`th chunk create from now (1-based) fails as if the host had no memory (0: off).
++    /// BASALT_QWEN4_BASIN_FAIL_HOSTCOMMIT=N sets it at construction.
++    void fail_commit_at(int64_t n) {
++        std::lock_guard<std::mutex> l(mu_);
++        fail_at_ = n;
++        creates_ = 0;
++    }
++    /// A range of `ceiling_blocks` blocks of `cells_per_block` cells; array i holds `block_bytes[i]` bytes a block, at
++    /// its own chunk-aligned offset.  `pad_bytes` past the last committed block of each array are backed too.  `group`
++    /// ties the ranges of one slot for committed_tokens (-1: the range is its own group).  `base_blocks` are committed
++    /// at open and never trimmed (0: none).  Fails (invalid range, `err`) when the address space or the base cannot be had.
++    HostKvRange open(int64_t ceiling_blocks, int cells_per_block, const std::vector<uint64_t>& block_bytes,
++                     uint64_t pad_bytes, int64_t group, int64_t base_blocks, std::string& err) {
++        std::lock_guard<std::mutex> l(mu_);
++        if (ceiling_blocks <= 0 || cells_per_block <= 0 || block_bytes.empty()) { err = "host KV pool: an empty range"; return {}; }
++        Range r;
++        r.open = true;
++        r.ceiling = ceiling_blocks;
++        r.cells_per_block = cells_per_block;
++        r.pad = pad_bytes;
++        r.group = group;
++        uint64_t va_bytes = 0;
++        for (const uint64_t b : block_bytes) {
++            Array a;
++            a.block_bytes = b;
++            a.offset = va_bytes;
++            a.bytes = round_up((uint64_t) ceiling_blocks * b + pad_bytes);
++            va_bytes += a.bytes;
++            r.arrays.push_back(a);
++        }
++        r.va_bytes = va_bytes;
++        const bool whole = be_->whole();
++        if (whole && committed_ + va_bytes > budget_) {
++            ++stats_.short_commits;
++            err = "host KV pool: " + std::to_string(va_bytes >> 20) + " MiB for a whole range does not fit the " +
++                  std::to_string(budget_ >> 20) + " MiB budget (" + std::to_string(committed_ >> 20) + " MiB held)";
++            return {};
++        }
++        r.va = be_->reserve(va_bytes);
++        if (r.va == nullptr) { err = std::string("host KV pool: ") + be_->name() + " cannot reserve " + std::to_string(va_bytes) + " B"; return {}; }
++        int id = -1;
++        for (size_t i = 0; i < ranges_.size(); ++i)
++            if (!ranges_[i].open) { id = (int) i; break; }
++        if (id < 0) { id = (int) ranges_.size(); ranges_.emplace_back(); }
++        r.gen = ranges_[(size_t) id].gen + 1;
++        if (whole) {   // the legacy pinning: all of it is committed and counted
++            r.blocks = ceiling_blocks;
++            committed_ += va_bytes;
++            peak_ = std::max(peak_, committed_);
++        }
++        ranges_[(size_t) id] = std::move(r);
++        const HostKvRange ref{id, ranges_[(size_t) id].gen};
++        if (!whole && base_blocks > 0) {
++            int ids[1] = {id};
++            const HostCommit c = commit_locked(ids, 1, std::min(base_blocks, ceiling_blocks));
++            if (c != HostCommit::ok) {
++                close_locked(id);
++                err = "host KV pool: the first " + std::to_string(base_blocks) + " blocks of a range cannot be backed";
++                return {};
++            }
++        }
++        ranges_[(size_t) id].base = whole ? ceiling_blocks : std::min(base_blocks, ceiling_blocks);
++        return ref;
++    }
++    /// The range's address (array i at base + offset(i)); null for a stale range.
++    uint8_t* base(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return live(r) ? ranges_[(size_t) r.id].va : nullptr;
++    }
++    uint64_t offset(HostKvRange r, size_t array) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return live(r) && array < ranges_[(size_t) r.id].arrays.size() ? ranges_[(size_t) r.id].arrays[array].offset : 0;
++    }
++    int64_t committed_blocks(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return live(r) ? ranges_[(size_t) r.id].blocks : 0;
++    }
++    int64_t ceiling_blocks(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return live(r) ? ranges_[(size_t) r.id].ceiling : 0;
++    }
++    uint32_t generation(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        return r.id >= 0 && (size_t) r.id < ranges_.size() ? ranges_[(size_t) r.id].gen : 0;
++    }
++    bool live(HostKvRange r) const {
++        return r.id >= 0 && (size_t) r.id < ranges_.size() && ranges_[(size_t) r.id].open && ranges_[(size_t) r.id].gen == r.gen;
++    }
++    /// Backs the first `blocks` blocks (capped at each ceiling) of every range in `rs`, or none of what this call mapped:
++    /// short_ram when the budget or the host has no memory for it (the caller refuses or waits, nothing running is hurt),
++    /// error for a stale range or a driver failure.
++    HostCommit commit(const std::vector<HostKvRange>& rs, int64_t blocks, std::string* err = nullptr) {
++        std::lock_guard<std::mutex> l(mu_);
++        std::vector<int> ids;
++        for (const HostKvRange& r : rs) {
++            if (!live(r)) { if (err) *err = "host KV pool: a stale range"; ++stats_.failed_commits; return HostCommit::error; }
++            ids.push_back(r.id);
++        }
++        const HostCommit c = commit_locked(ids.data(), ids.size(), blocks);
++        if (c != HostCommit::ok && err)
++            *err = c == HostCommit::short_ram ? "host KV pool: short of host RAM (" + std::to_string(committed_ >> 20) + " of " +
++                                                    std::to_string(budget_ >> 20) + " MiB held)"
++                                              : std::string("host KV pool: ") + be_->name() + " failed to map a chunk";
++        return c;
++    }
++    /// Gives back every chunk wholly above the first `keep_blocks` blocks (never below the range's base).  The caller
++    /// passes the committed length plus the pending speculative rows and has drained the device: nothing reads them.
++    /// Returns the bytes given back (a shared chunk's bytes only when its last mapping goes).
++    uint64_t trim(HostKvRange r, int64_t keep_blocks) {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!live(r) || be_->whole()) return 0;
++        Range& g = ranges_[(size_t) r.id];
++        keep_blocks = std::max(std::max<int64_t>(keep_blocks, 0), g.base);
++        if (keep_blocks >= g.blocks) return 0;
++        const uint64_t before = committed_;
++        for (Array& a : g.arrays) {
++            const size_t keep = (size_t) chunks_for(a, keep_blocks, g.pad);
++            while (a.chunks.size() > keep) {
++                const size_t c = a.chunks.size() - 1;
++                drop_chunk(g, a, c);
++                a.chunks.pop_back();
++            }
++        }
++        g.blocks = keep_blocks;
++        g.shared_below = std::min(g.shared_below, keep_blocks);
++        return before - committed_;
++    }
++    /// Ends the range: every chunk unmapped (a shared one freed with its last mapping), the address space released, the
++    /// generation moved on.  The caller has drained the device.
++    void close(HostKvRange r) {
++        std::lock_guard<std::mutex> l(mu_);
++        if (live(r)) close_locked(r.id);
++    }
++    /// CR-08: maps the source's whole chunks below `prefix_blocks` blocks under the destination too (refcounted, no copy),
++    /// and copies the rest of the prefix (the boundary chunk's part) into the destination's own chunks.  The ranges must
++    /// have the same layout.  `dst` is committed to at least `prefix_blocks`.  The caller has drained the device.
++    /// Blocks from `writable_from` on may still be written by their owner (the partly filled last block of a prefix): a chunk
++    /// is shared only when it ends at or below that block's first byte (-1: `prefix_blocks`, every block of the prefix is
++    /// final).  `out` gets what the share did.
++    HostCommit share(HostKvRange src, HostKvRange dst, int64_t prefix_blocks, std::string* err = nullptr,
++                     int64_t writable_from = -1, HostKvShare* out = nullptr) {
++        std::lock_guard<std::mutex> l(mu_);
++        const auto fail = [&](const char* why) { if (err) *err = why; ++stats_.failed_commits; return HostCommit::error; };
++        if (!live(src) || !live(dst) || src.id == dst.id) return fail("host KV pool: share needs two live ranges");
++        if (be_->whole()) return fail("host KV pool: the whole backend cannot share chunks");
++        Range& s = ranges_[(size_t) src.id];
++        Range& d = ranges_[(size_t) dst.id];
++        if (s.arrays.size() != d.arrays.size() || s.cells_per_block != d.cells_per_block) return fail("host KV pool: share across layouts");
++        for (size_t i = 0; i < s.arrays.size(); ++i)
++            if (s.arrays[i].block_bytes != d.arrays[i].block_bytes) return fail("host KV pool: share across layouts");
++        prefix_blocks = std::min(std::min(prefix_blocks, s.blocks), d.ceiling);
++        if (prefix_blocks <= 0) return HostCommit::ok;
++        const int64_t final_blocks = writable_from < 0 ? prefix_blocks : std::min(writable_from, prefix_blocks);
++        HostKvShare done_share;
++        const uint64_t cb = be_->chunk_bytes();
++        for (size_t i = 0; i < s.arrays.size(); ++i) {
++            Array& sa = s.arrays[i];
++            Array& da = d.arrays[i];
++            const size_t whole_chunks = std::min<size_t>((size_t) ((uint64_t) final_blocks * sa.block_bytes / cb), sa.chunks.size());
++            for (size_t c = 0; c < whole_chunks; ++c) {
++                if (c < da.chunks.size() && da.chunks[c] == sa.chunks[c]) continue;
++                uint8_t* at = d.va + da.offset + c * cb;
++                if (c < da.chunks.size()) drop_chunk(d, da, c);
++                if (!be_->map(at, cb, sa.chunks[c])) {
++                    // the destination ends where its mapping stopped: its chunks past c go too
++                    while (da.chunks.size() > c + 1) {
++                        drop_chunk(d, da, da.chunks.size() - 1);
++                        da.chunks.pop_back();
++                    }
++                    da.chunks.resize(c);
++                    d.blocks = std::min<int64_t>(d.blocks, (int64_t) (c * cb / da.block_bytes));
++                    return fail("host KV pool: mapping a shared chunk failed");
++                }
++                ++phys_[sa.chunks[c]].refs;
++                ++done_share.shared_chunks;
++                if (c < da.chunks.size()) da.chunks[c] = sa.chunks[c];
++                else da.chunks.push_back(sa.chunks[c]);
++            }
++        }
++        // the boundary: the destination's own chunks, then the bytes of the prefix past the shared chunks
++        int ids[1] = {dst.id};
++        if (const HostCommit c = commit_locked(ids, 1, prefix_blocks); c != HostCommit::ok) {
++            if (err) *err = "host KV pool: the boundary chunk of a share cannot be backed";
++            return c;
++        }
++        for (size_t i = 0; i < s.arrays.size(); ++i) {
++            const Array& sa = s.arrays[i];
++            const Array& da = d.arrays[i];
++            const uint64_t pre = (uint64_t) prefix_blocks * sa.block_bytes;
++            const uint64_t from = (uint64_t) final_blocks * sa.block_bytes / cb * cb;
++            if (pre > from) {
++                std::memcpy(d.va + da.offset + from, s.va + sa.offset + from, (size_t) (pre - from));
++                done_share.copied_bytes += pre - from;
++            }
++        }
++        int64_t shared = final_blocks;
++        for (const Array& a : d.arrays) shared = std::min<int64_t>(shared, (int64_t) ((uint64_t) final_blocks * a.block_bytes / cb * cb / a.block_bytes));
++        d.shared_below = std::max(d.shared_below, shared);
++        if (out) *out = done_share;
++        return HostCommit::ok;
++    }
++    /// Gives the range chunks of its own wherever it shares one that holds block `from_block` or later (the write guard of
++    /// an append or a restore below a shared boundary).  `keep` copies the bytes into the new chunk; false starts it zeroed
++    /// (the caller overwrites the range).  Returns the chunks made private (-1: the pool cannot back them, nothing changed
++    /// for the chunk that failed).  The caller has drained the device.
++    int64_t unshare(HostKvRange r, int64_t from_block, bool keep, std::string* err = nullptr) {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!live(r)) { if (err) *err = "host KV pool: a stale range"; return -1; }
++        if (be_->whole()) return 0;
++        Range& g = ranges_[(size_t) r.id];
++        const uint64_t cb = be_->chunk_bytes();
++        int64_t made = 0;
++        std::vector<uint8_t> hold;
++        for (Array& a : g.arrays) {
++            for (size_t c = (size_t) ((uint64_t) std::max<int64_t>(from_block, 0) * a.block_bytes / cb); c < a.chunks.size(); ++c) {
++                const auto it = phys_.find(a.chunks[c]);
++                if (it == phys_.end() || it->second.refs <= 1) continue;
++                if (committed_ + cb > budget_) { ++stats_.short_commits; if (err) *err = "host KV pool: short of host RAM for a private chunk"; return -1; }
++                uint8_t* at = g.va + a.offset + c * cb;
++                const uint64_t old = a.chunks[c];
++                if (keep) hold.assign(at, at + cb);
++                bool oom = false;
++                const uint64_t h = be_->create(cb, oom);
++                if (h == 0) { ++stats_.failed_commits; if (err) *err = "host KV pool: no private chunk"; return -1; }
++                be_->unmap(at, cb);
++                if (!be_->map(at, cb, h)) {
++                    be_->destroy(h);
++                    be_->map(at, cb, old);   // back as it was
++                    ++stats_.failed_commits;
++                    if (err) *err = "host KV pool: mapping a private chunk failed";
++                    return -1;
++                }
++                if (keep) std::memcpy(at, hold.data(), (size_t) cb);
++                else std::memset(at, 0, (size_t) cb);
++                --it->second.refs;
++                phys_[h] = Phys{cb, 1};
++                committed_ += cb;
++                peak_ = std::max(peak_, committed_);
++                a.chunks[c] = h;
++                ++made;
++            }
++        }
++        g.shared_below = std::min(g.shared_below, std::max<int64_t>(from_block, 0));
++        return made;
++    }
++    /// Chunks of `r` that another range maps too (all arrays).
++    int64_t shared_chunks(HostKvRange r) const {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!live(r)) return 0;
++        int64_t n = 0;
++        for (const Array& a : ranges_[(size_t) r.id].arrays)
++            for (const uint64_t h : a.chunks) {
++                const auto it = phys_.find(h);
++                if (it != phys_.end() && it->second.refs > 1) ++n;
++            }
++        return n;
++    }
++    /// Whether a write to block `block` of `r` lands only in chunks no other range maps (false: a write below a shared
++    /// boundary, which is a bug the caller reports).
++    bool write_guard(HostKvRange r, int64_t block) const {
++        std::lock_guard<std::mutex> l(mu_);
++        if (!live(r)) return false;
++        const Range& g = ranges_[(size_t) r.id];
++        if (block < 0 || block >= g.blocks) return false;
++        const uint64_t cb = be_->chunk_bytes();
++        for (const Array& a : g.arrays) {
++            const size_t c0 = (size_t) ((uint64_t) block * a.block_bytes / cb);
++            const size_t c1 = (size_t) (((uint64_t) (block + 1) * a.block_bytes - 1) / cb);
++            for (size_t c = c0; c <= c1 && c < a.chunks.size(); ++c) {
++                const auto it = phys_.find(a.chunks[c]);
++                if (it != phys_.end() && it->second.refs > 1) return false;
++            }
++        }
++        return true;
++    }
++    /// The physical bytes committed now (cheap: no walk over the ranges, unlike ledger()).
++    uint64_t committed_bytes() const {
++        std::lock_guard<std::mutex> l(mu_);
++        return committed_;
++    }
++    HostKvLedger ledger() const {
++        std::lock_guard<std::mutex> l(mu_);
++        HostKvLedger x = stats_;
++        x.budget_bytes = budget_;
++        x.committed_bytes = committed_;
++        x.peak_bytes = peak_;
++        std::map<int64_t, int64_t> per_group;
++        for (size_t i = 0; i < ranges_.size(); ++i) {
++            const Range& g = ranges_[i];
++            if (!g.open) continue;
++            ++x.ranges;
++            const int64_t cells = g.blocks * g.cells_per_block;
++            x.committed_cells += cells;
++            x.ceiling_cells += g.ceiling * g.cells_per_block;
++            for (const Array& a : g.arrays) x.used_bytes += (uint64_t) g.blocks * a.block_bytes;
++            const int64_t grp = g.group >= 0 ? g.group : -1 - (int64_t) i;
++            per_group[grp] = std::max(per_group[grp], cells);
++        }
++        for (const auto& kv : per_group) x.committed_tokens += kv.second;
++        x.fragmentation_bytes = committed_ > x.used_bytes ? committed_ - x.used_bytes : 0;
++        for (const auto& kv : phys_)
++            if (kv.second.refs > 1) ++x.shared_chunks;
++        return x;
++    }
++private:
++    struct Array {
++        uint64_t block_bytes = 0;
++        uint64_t offset = 0;              ///< from the range's base
++        uint64_t bytes = 0;               ///< the array's reserved bytes
++        std::vector<uint64_t> chunks;     ///< the handles under chunk 0, 1, ... (a prefix of the array)
++    };
++    struct Range {
++        bool open = false;
++        uint32_t gen = 0;
++        uint8_t* va = nullptr;
++        uint64_t va_bytes = 0;
++        int64_t ceiling = 0, blocks = 0, base = 0, group = -1, shared_below = 0;
++        int cells_per_block = 4;
++        uint64_t pad = 0;
++        std::vector<Array> arrays;
++    };
++    struct Phys {
++        uint64_t bytes = 0;
++        int refs = 0;
++    };
++    uint64_t round_up(uint64_t b) const {
++        const uint64_t c = be_->chunk_bytes();
++        return c == 0 ? b : (b + c - 1) / c * c;
++    }
++    uint64_t chunks_for(const Array& a, int64_t blocks, uint64_t pad) const {
++        if (blocks <= 0) return 0;
++        const uint64_t c = be_->chunk_bytes();
++        const uint64_t want = std::min<uint64_t>((uint64_t) blocks * a.block_bytes + pad, a.bytes);
++        return (want + c - 1) / c;
++    }
++    void drop_chunk(Range& g, Array& a, size_t c) {
++        const uint64_t h = a.chunks[c];
++        const uint64_t cb = be_->chunk_bytes();
++        be_->unmap(g.va + a.offset + c * cb, cb);
++        auto it = phys_.find(h);
++        if (it != phys_.end() && --it->second.refs <= 0) {
++            committed_ -= it->second.bytes;
++            be_->destroy(h);
++            phys_.erase(it);
++        }
++    }
++    HostCommit commit_locked(const int* ids, size_t n, int64_t blocks) {
++        if (be_->whole()) {
++            for (size_t k = 0; k < n; ++k)
++                if (blocks > ranges_[(size_t) ids[k]].ceiling) { ++stats_.short_commits; return HostCommit::short_ram; }
++            return HostCommit::ok;
++        }
++        const uint64_t cb = be_->chunk_bytes();
++        struct Done { int id; size_t array; size_t chunk; };
++        std::vector<Done> done;
++        HostCommit result = HostCommit::ok;
++        for (size_t k = 0; k < n && result == HostCommit::ok; ++k) {
++            Range& g = ranges_[(size_t) ids[k]];
++            const int64_t want = std::min(blocks, g.ceiling);
++            if (want <= g.blocks) continue;
++            for (size_t i = 0; i < g.arrays.size() && result == HostCommit::ok; ++i) {
++                Array& a = g.arrays[i];
++                const size_t need = (size_t) chunks_for(a, want, g.pad);
++                while (a.chunks.size() < need) {
++                    if (committed_ + cb > budget_) { result = HostCommit::short_ram; break; }
++                    bool oom = false;
++                    ++creates_;
++                    const uint64_t h = fail_at_ > 0 && creates_ == fail_at_ ? (oom = true, 0) : be_->create(cb, oom);
++                    if (h == 0) { result = oom ? HostCommit::short_ram : HostCommit::error; break; }
++                    if (!be_->map(g.va + a.offset + a.chunks.size() * cb, cb, h)) {
++                        be_->destroy(h);
++                        result = HostCommit::error;
++                        break;
++                    }
++                    // a fresh chunk is zeroed on the CPU (the driver does not promise zeroed host pages): the stale-tail
++                    // bytes a whole block copy carries past the end are then the same in every backend and every run
++                    std::memset(g.va + a.offset + a.chunks.size() * cb, 0, (size_t) cb);
++                    phys_[h] = Phys{cb, 1};
++                    committed_ += cb;
++                    peak_ = std::max(peak_, committed_);
++                    done.push_back({ids[k], i, a.chunks.size()});
++                    a.chunks.push_back(h);
++                }
++            }
++        }
++        if (result != HostCommit::ok) {   // all or nothing: what this call mapped goes back, newest first
++            for (auto it = done.rbegin(); it != done.rend(); ++it) {
++                Range& g = ranges_[(size_t) it->id];
++                Array& a = g.arrays[it->array];
++                drop_chunk(g, a, it->chunk);
++                a.chunks.pop_back();
++            }
++            if (result == HostCommit::short_ram) ++stats_.short_commits;
++            else ++stats_.failed_commits;
++            return result;
++        }
++        for (size_t k = 0; k < n; ++k) {
++            Range& g = ranges_[(size_t) ids[k]];
++            g.blocks = std::max(g.blocks, std::min(blocks, g.ceiling));
++        }
++        return HostCommit::ok;
++    }
++    void close_locked(int id) {
++        Range& g = ranges_[(size_t) id];
++        if (be_->whole()) {
++            committed_ -= g.va_bytes;
++        } else {
++            for (Array& a : g.arrays) {
++                while (!a.chunks.empty()) {
++                    drop_chunk(g, a, a.chunks.size() - 1);
++                    a.chunks.pop_back();
++                }
++            }
++        }
++        be_->release_va(g.va, g.va_bytes);
++        const uint32_t gen = g.gen;
++        g = Range{};
++        g.gen = gen;   // the next open of this slot takes gen + 1: a reference to this one is stale
++    }
++    std::unique_ptr<HostKvBackend> be_;
++    uint64_t budget_ = 0;
++    uint64_t committed_ = 0, peak_ = 0;
++    int64_t fail_at_ = 0, creates_ = 0;
++    std::vector<Range> ranges_;
++    std::map<uint64_t, Phys> phys_;
++    HostKvLedger stats_;
++    mutable std::mutex mu_;
++};
++}  // namespace basalt::core
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index 0e6aaaf50..f34094f0f 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -30,6 +30,7 @@
+ // all five would be a percent-level error on the three that matter (`s_gemv_q8k_parity`, `bf16_gemv_parity`).
+ #pragma once
+ 
++#include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
+ #include "basalt/models/qwen4exp/decode/layout.hpp"
+ #include "basalt/core/weights.hpp"
+ 
+@@ -284,6 +285,9 @@ struct QsaState {
+     int32_t* host_pos = nullptr;     ///< (n_head,) pinned
+     uint64_t kv_block_b = 0;         ///< bytes of one streamed block (K+V, one layer): the basin summary's H2D unit
+     void* host_pinned = nullptr;     ///< pinned backing for `host` pools (kv_mode != 0)
++    /// CROWN CR-07 (--kv-ram-pool-mib): a streamed state's host copy is a range of the host K/V pool instead (host_pinned
++    /// null), backed on demand by qsa_kv_host_commit; invalid without the pool.
++    HostKvRange host_range;
+ };
+ 
+ /// The state's K/V format as the `kv_mode` codes of the attention kernels (`kernels/qsa_dec_attn_body.inc`'s
+@@ -311,6 +315,36 @@ int64_t qsa_kv_resident_min();
+ uint64_t qsa_kv_resident_extra_bytes(const ModelGeometry& g, int64_t max_cells);
+ /// Pinned host bytes the streamed states hold (their host copies).
+ uint64_t qsa_kv_host_bytes();
++/// CROWN CR-07: the shared host K/V pool (--kv-ram-pool-mib).  Opened before any session state; streamed states (kv_mode 1)
++/// initialized while it is open take a range of it instead of pinning their whole host copy, with only the first chunk
++/// backed.  `backend` "vmm" (host VMM), "pinned" (whole cudaHostAlloc, accounted) or "" (host VMM when the device has it,
++/// else pinned; BASALT_QWEN4_KV_HOST_BACKEND overrides).  False: refused, `err` says why.  Without it the legacy path is
++/// unchanged.
++bool qsa_kv_host_pool_open(uint64_t budget_bytes, const std::string& backend, std::string& err);
++HostKvPool* qsa_kv_host_pool();
++/// The slot's states' host copies backed for their first `cells` cells (capped at each ceiling), all or none: short_ram
++/// when the pool's budget or the host is short (the serve layer refuses or waits as for VRAM), error otherwise.  States
++/// without a pool range are skipped.
++HostCommit qsa_kv_host_commit(QsaState* const* states, size_t n, int64_t cells, std::string& err);
++/// Gives back the host chunks of `st` above its first `cells` cells (never below its first chunk).  The caller has drained
++/// the device and passes the committed length plus any pending speculative rows.
++void qsa_kv_host_trim(QsaState& st, int64_t cells);
++/// The cells of `st`'s host copy that are backed (its ceiling without a pool range).
++int64_t qsa_kv_host_cells(const QsaState& st);
++/// CROWN CR-08: `dst` maps the whole host chunks of `src`'s first `cells` cells (refcounted, no copy) and copies the rest of
++/// that prefix (the chunk that holds the cut, and any block still being filled).  Both states hold pool ranges of one layout;
++/// `dst` backs at least `cells` already.  The caller has drained the device.  Not ok: nothing was shared (the whole backend,
++/// a range of another layout, no memory for the boundary chunk), and the caller copies the cells as it did without the pool.
++HostCommit qsa_kv_host_share(const QsaState& src, QsaState& dst, int64_t cells, HostKvShare* out, std::string& err);
++/// The write guard of an append or a restore: `st` gets private chunks wherever it shares one that holds a cell at or after
++/// `from_cell` (`keep`: the bytes are carried over, else the chunk starts zeroed because the caller overwrites it).  Returns
++/// the chunks made private, 0 for a state that shares nothing there, -1 when the pool cannot back them.
++int64_t qsa_kv_host_unshare(QsaState& st, int64_t from_cell, bool keep, std::string& err);
++/// CROWN CR-07 ledger: the hot cells (per layer) and the K/V pool bytes of a streamed state (kv_mode 1; 0 for any other), and the
++/// bytes one hot cell costs (the pool's block bytes over the page size).
++int64_t qsa_kv_hot_cells(const QsaState& st, const ModelGeometry& g);
++uint64_t qsa_kv_hot_bytes(const QsaState& st, const ModelGeometry& g);
++uint64_t qsa_kv_hot_bytes_per_cell(const QsaState& st, const ModelGeometry& g);
+ /// Store K/V as INT8 with FP16 scales per 64 values (half the VRAM of FP16). Set before sizing and initializing the
+ /// session; default off.
+ void qsa_set_kv_int8(bool enabled);
+diff --git a/include/basalt/models/qwen4exp/options.hpp b/include/basalt/models/qwen4exp/options.hpp
+index 514aa26c2..edbd40d11 100644
+--- a/include/basalt/models/qwen4exp/options.hpp
++++ b/include/basalt/models/qwen4exp/options.hpp
+@@ -38,6 +38,17 @@ struct Options : CommonOptions {
+     /// the official engines' indexer cache (vLLM's indexer_kv_dtype fp8, SGLang's fp8_e4m3).  The raw tail
+     /// and spare key stay FP32; the scores decode and run the FP32 arithmetic unchanged.
+     bool indexer_fp8 = false;
++    /// CROWN CR-07 `--kv-resident auto`: kv_resident is picked at the start (serve/kv_auto.hpp) from the sessions, the widest window
++    /// and the VRAM the experts leave; it is a number from then on (no live migration).
++    bool kv_resident_auto = false;
++    int64_t kv_resident_floor = 0;   ///< the least cells per layer auto may step down to (the widest window's union, serve/kv_auto.hpp)
++    /// CROWN CR-07 --kv-ram-pool-mib M: the streamed layers' host K/V (--kv-resident) comes from one shared budget of M MiB
++    /// backed on demand as conversations grow (decode/host_kv_pool.hpp) instead of being pinned whole per state at start;
++    /// 0 (the default) keeps the LV-01 pinning byte for byte.
++    int64_t kv_ram_pool_mib = 0;
++    /// CROWN CR-07 --slot-contexts CxN[,CxN...]: independent per-slot context ceilings (N slots of C tokens each, in order,
++    /// summing to --batch); empty: every slot gets --max-context.
++    std::string slot_contexts;
+     /// Per-stage CUDA-event timings inside the layer halves.  `--no-capture` only: an event recorded inside a
+     /// stream capture is silently dropped, so the captured path cannot carry this.
+     bool stage_timing = false;
+diff --git a/include/basalt/models/qwen4exp/serve/kv_auto.hpp b/include/basalt/models/qwen4exp/serve/kv_auto.hpp
+new file mode 100644
+index 000000000..2e154866e
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/serve/kv_auto.hpp
+@@ -0,0 +1,58 @@
++// include/basalt/models/qwen4exp/serve/kv_auto.hpp - CROWN CR-07 `--kv-resident auto`: the hot cells per streamed layer a start
++// picks from its own accounting, no live migration (host only, no CUDA).
++//
++// The pick is made once, at the start, before any session state exists:
++//   * a few sessions (<= kKvAutoFewSessions, e.g. 4 x 256K) get kKvAutoCap cells: the hot window the LV-01 matrix measured
++//     best, and the whole VRAM they can use is theirs;
++//   * more sessions get kKvAutoMany cells, the class the 28 to 36 session configurations were fitted at;
++//   * never fewer than the widest verification union (kv_stream_refusal's own minimum) and never fewer than the engine's
++//     smallest streamed pool. A union wider than the class allows is REFUSED with the cells it needs; it is not silently
++//     given a pool it could overflow, and the experts are never evicted to make it fit.
++// After the expert cache is sized, kv_auto_step_down() turns an expert shortfall into a smaller pick (one restart), or into a
++// refusal when even the smallest legal pick would not keep every expert resident.
++#pragma once
++#include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
++#include <algorithm>
++#include <cstdint>
++#include <string>
++namespace basalt::models::qwen4exp::serve {
++inline constexpr int64_t kKvAutoCap = 81920;    ///< the most cells per layer `auto` picks
++inline constexpr int64_t kKvAutoMany = 20480;   ///< the pick for many sessions (and the engine's smallest streamed pool)
++inline constexpr int kKvAutoFewSessions = 4;
++struct KvAutoPick {
++    bool ok = false;
++    int64_t cells = 0;   ///< per streamed layer, a multiple of page_size
++    int64_t floor = 0;   ///< the least cells that hold the widest window (and the smallest pool)
++    std::string why;     ///< the refusal when !ok
++};
++/// The cells `--kv-resident auto` picks for `sessions` streamed sessions whose widest window is `rows` rows, each selecting at
++/// most `selection_cells` cells in blocks of `page_size`; `min_cells` is the engine's smallest streamed pool.
++inline KvAutoPick kv_auto_pick(int sessions, int64_t rows, int64_t selection_cells, int64_t page_size, int64_t min_cells) {
++    KvAutoPick p;
++    const int64_t page = std::max<int64_t>(page_size, 1);
++    const int64_t union_cells = basalt::kernels::kv_stream_window_slots(std::max<int64_t>(rows, 1), selection_cells, page) * page;
++    p.floor = std::max(union_cells, (min_cells + page - 1) / page * page);
++    const int64_t limit = sessions <= kKvAutoFewSessions ? kKvAutoCap : kKvAutoMany;
++    if (p.floor > limit) {
++        p.why = "basin: --kv-resident auto: a " + std::to_string(rows) + "-row window can select " + std::to_string(union_cells / page) +
++                " blocks at once and needs at least " + std::to_string(p.floor) + " cells per layer, more than the " +
++                std::to_string(limit) + " cells auto gives " + std::to_string(sessions) + " session" + (sessions == 1 ? "" : "s") +
++                "; give --kv-resident " + std::to_string(p.floor) + " or more explicitly, or use a narrower window (smaller draft depth)";
++        return p;
++    }
++    p.cells = limit;
++    p.ok = true;
++    return p;
++}
++/// After the expert cache was sized `shortfall_bytes` short of holding every expert: the smaller pick (cells per layer) that
++/// frees that VRAM, `bytes_per_cell` being the hot bytes of one cell summed over every streamed state and layer. A 5% margin
++/// covers the maps; -1 when even `floor_cells` would not free enough (the start then refuses: experts are not evicted for K/V).
++inline int64_t kv_auto_step_down(int64_t cur_cells, uint64_t shortfall_bytes, uint64_t bytes_per_cell, int64_t page_size, int64_t floor_cells) {
++    if (shortfall_bytes == 0) return cur_cells;
++    if (bytes_per_cell == 0 || page_size <= 0) return -1;
++    const uint64_t need = shortfall_bytes + shortfall_bytes / 20;
++    const int64_t cut = (int64_t) ((need + bytes_per_cell - 1) / bytes_per_cell);
++    const int64_t next = cur_cells - (cut + page_size - 1) / page_size * page_size;
++    return next >= floor_cells ? next : -1;
++}
++}  // namespace basalt::models::qwen4exp::serve
+diff --git a/include/basalt/models/qwen4exp/serve/kv_line.hpp b/include/basalt/models/qwen4exp/serve/kv_line.hpp
+index c90a8ec17..51c53efc5 100644
+--- a/include/basalt/models/qwen4exp/serve/kv_line.hpp
++++ b/include/basalt/models/qwen4exp/serve/kv_line.hpp
+@@ -29,4 +29,51 @@ inline std::string kv_line_text(int64_t cells, int b, int64_t slots, int64_t ful
+     return out;
+ }
+ 
++/// CROWN CR-07: what the engine holds for its conversations, as separate quantities (one is never inferred from another).
++///   admitted   conversations the slots hold (a slot with positions backed), not the ones decoding now
++///   active     slots in the latest decode window
++///   logical    tokens the slots' ceilings promise (sum of the slot contexts)
++///   committed  tokens the host K/V backs now (per slot, not per layer)
++///   physical   host bytes held for it (pool chunks, or the whole pinned copy without the pool), its budget and the part of it no block uses
++///   hot        cells per streamed layer kept on the card and the VRAM they take over every streamed state
++///   workspace  the VRAM in use that is neither the expert cache nor the hot K/V (measured: used - cache - hot)
++struct KvLedger {
++    int64_t admitted = 0, active = 0, slots = 0;
++    int64_t logical_tokens = 0, committed_tokens = 0;
++    uint64_t host_bytes = 0, host_budget_bytes = 0, host_fragmentation_bytes = 0;
++    int64_t hot_cells = 0;
++    uint64_t hot_bytes = 0, workspace_bytes = 0;
++    bool pool = false;   ///< the host bytes are the pool's committed chunks (false: the whole pinned copy at the ceilings)
++};
++inline std::string kv_ledger_text(const KvLedger& x) {
++    char line[420];
++    std::snprintf(line, sizeof line,
++                  "KV ledger: admitted %lld of %lld slots, active %lld, logical %lld tokens, committed %lld tokens, host %.1f MiB %s "
++                  "(budget %.1f MiB, fragmentation %.1f MiB), hot %lld cells per layer = %.1f MiB, workspace %.1f MiB",
++                  (long long) x.admitted, (long long) x.slots, (long long) x.active, (long long) x.logical_tokens,
++                  (long long) x.committed_tokens, (double) x.host_bytes / 1048576.0, x.pool ? "committed" : "pinned",
++                  (double) x.host_budget_bytes / 1048576.0, (double) x.host_fragmentation_bytes / 1048576.0, (long long) x.hot_cells,
++                  (double) x.hot_bytes / 1048576.0, (double) x.workspace_bytes / 1048576.0);
++    return line;
++}
++/// The same quantities as INFO words (read by tools/leviathan/basin_capacity.py).
++inline std::string kv_ledger_info(const KvLedger& x) {
++    char line[420];
++    std::snprintf(line, sizeof line,
++                  "kv_admitted=%lld kv_active=%lld kv_slots=%lld kv_logical_tokens=%lld kv_committed_tokens=%lld "
++                  "kv_host_mib=%lld kv_host_budget_mib=%lld kv_host_frag_mib=%lld kv_hot_cells=%lld kv_hot_mib=%lld "
++                  "kv_workspace_mib=%lld kv_host_pool=%d ",
++                  (long long) x.admitted, (long long) x.active, (long long) x.slots, (long long) x.logical_tokens,
++                  (long long) x.committed_tokens, (long long) (x.host_bytes >> 20), (long long) (x.host_budget_bytes >> 20),
++                  (long long) (x.host_fragmentation_bytes >> 20), (long long) x.hot_cells, (long long) (x.hot_bytes >> 20),
++                  (long long) (x.workspace_bytes >> 20), x.pool ? 1 : 0);
++    return line;
++}
++/// Whether the ledger line is said again: the admitted count changed, the committed tokens moved by `token_step` or more, or the
++/// host bytes by `byte_step` or more since the line last said. (The active count moves every window and never triggers it.)
++inline bool kv_ledger_moved(const KvLedger& said, const KvLedger& now, int64_t token_step, uint64_t byte_step) {
++    const int64_t dt = now.committed_tokens - said.committed_tokens;
++    const uint64_t db = now.host_bytes > said.host_bytes ? now.host_bytes - said.host_bytes : said.host_bytes - now.host_bytes;
++    return now.admitted != said.admitted || (dt < 0 ? -dt : dt) >= token_step || db >= byte_step;
++}
+ }  // namespace basalt::models::qwen4exp::serve
+diff --git a/include/basalt/models/qwen4exp/serve/slot_contexts.hpp b/include/basalt/models/qwen4exp/serve/slot_contexts.hpp
+new file mode 100644
+index 000000000..ddbb72485
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/serve/slot_contexts.hpp
+@@ -0,0 +1,68 @@
++// include/basalt/models/qwen4exp/serve/slot_contexts.hpp - CROWN CR-07: independent per-slot context ceilings.
++//
++// --slot-contexts CxN[,CxN...] gives N slots of C tokens each, in slot order (`262144x16,1048576x4`: slots 0-15 hold
++// 262,144 tokens, 16-19 hold 1,048,576).  Each slot's state (indexer rows, RoPE, scores, host K/V range) is sized from its
++// own ceiling, and the total is whatever the ceilings sum to: no constant total exists anywhere.  Host only.
++#pragma once
++#include <cstdint>
++#include <string>
++#include <vector>
++namespace basalt::models::qwen4exp::serve {
++/// Parses `spec` into one ceiling per slot.  False (and `err`) for a malformed spec, a ceiling below `min_ceiling`, more
++/// than `max_slots` slots in all, or a ceiling above `max_context` (0: unbounded).
++inline bool parse_slot_contexts(const std::string& spec, std::vector<int64_t>& out, std::string& err, int64_t min_ceiling = 1,
++                                int max_slots = 1 << 16, int64_t max_context = 0) {
++    out.clear();
++    size_t at = 0;
++    if (spec.empty()) { err = "--slot-contexts: empty"; return false; }
++    while (at <= spec.size()) {
++        const size_t end = std::min(spec.find(',', at), spec.size());
++        const std::string part = spec.substr(at, end - at);
++        const size_t x = part.find('x');
++        if (part.empty() || x == std::string::npos || x == 0 || x + 1 >= part.size()) {
++            err = "--slot-contexts: '" + part + "' is not CONTEXTxSLOTS";
++            return false;
++        }
++        long long c = 0, n = 0;
++        for (size_t i = 0; i < x; ++i) {
++            if (part[i] < '0' || part[i] > '9' || c > (1ll << 40)) { err = "--slot-contexts: bad context in '" + part + "'"; return false; }
++            c = c * 10 + (part[i] - '0');
++        }
++        for (size_t i = x + 1; i < part.size(); ++i) {
++            if (part[i] < '0' || part[i] > '9' || n > (1 << 20)) { err = "--slot-contexts: bad slot count in '" + part + "'"; return false; }
++            n = n * 10 + (part[i] - '0');
++        }
++        if (n < 1) { err = "--slot-contexts: '" + part + "' has no slots"; return false; }
++        if (c < min_ceiling) {
++            err = "--slot-contexts: " + std::to_string(c) + " tokens is below the smallest slot context " + std::to_string(min_ceiling);
++            return false;
++        }
++        if (max_context > 0 && c > max_context) {
++            err = "--slot-contexts: " + std::to_string(c) + " tokens is above --max-context " + std::to_string(max_context) +
++                  " (raise --max-context to the largest slot context)";
++            return false;
++        }
++        if ((long long) out.size() + n > max_slots) { err = "--slot-contexts: more than " + std::to_string(max_slots) + " slots"; return false; }
++        out.insert(out.end(), (size_t) n, (int64_t) c);
++        if (end == spec.size()) break;
++        at = end + 1;
++    }
++    return true;
++}
++/// The free slot whose ceiling holds `need` positions with the least to spare (the lowest index among equals); -1 when
++/// none does.  `free[b]` false: the slot is busy.
++inline int best_fit_slot(const std::vector<int64_t>& ceilings, const std::vector<bool>& free, int64_t need) {
++    int best = -1;
++    for (size_t b = 0; b < ceilings.size(); ++b) {
++        if (b >= free.size() || !free[b] || ceilings[b] < need) continue;
++        if (best < 0 || ceilings[b] < ceilings[(size_t) best]) best = (int) b;
++    }
++    return best;
++}
++/// The sum of the ceilings: the run's logical capacity in tokens.
++inline int64_t logical_capacity(const std::vector<int64_t>& ceilings) {
++    int64_t n = 0;
++    for (const int64_t c : ceilings) n += c;
++    return n;
++}
++}  // namespace basalt::models::qwen4exp::serve
+diff --git a/serve/engine/process.py b/serve/engine/process.py
+index cb551cf75..fcf551e65 100644
+--- a/serve/engine/process.py
++++ b/serve/engine/process.py
+@@ -1748,7 +1748,7 @@ class ProcessEngine:
+                             if slot_gen != born:                # engine restarted while waiting: re-pick on new gen
+                                 slot, slot_gen = None, None
+                                 continue
+-                        slot_ctx = int((self.info or {}).get("slot_context") or 0) or self.max_context
++                        slot_ctx = self.slot_ceiling(slot) or int((self.info or {}).get("slot_context") or 0) or self.max_context
+                         room = slot_ctx - size() - SLOT_MARGIN
+                         if left < 1 or room < 1:
+                             if out or left < 1:
+@@ -2034,6 +2034,17 @@ class ProcessEngine:
+         with self.slot_cv:
+             return self.waiting + len(self.admission)
+ 
++    def slot_ceiling(self, slot) -> int:
++        """CROWN CR-07: a slot's own context ceiling from the engine's INFO slot_contexts=C0,C1,... (0 when every slot has the
++        run's context)."""
++        words = str((getattr(self, "info", None) or {}).get("slot_contexts") or "")
++        if not words or slot is None:
++            return 0
++        try:
++            caps = [int(w) for w in words.split(",")]
++        except ValueError:
++            return 0
++        return caps[slot] if 0 <= slot < len(caps) else 0
+     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False) -> int | None:
+         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
+         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
+@@ -2049,6 +2060,10 @@ class ProcessEngine:
+             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
+                 return None
+         free = [b for b in self.slot_order if not self.slot_busy[b]]
++        # CROWN CR-07 (--slot-contexts): only a slot whose own ceiling holds the prompt and an answer token, and among the
++        # empty ones the smallest ceiling first (best fit), so a short prompt does not take a long slot
++        if any(self.slot_ceiling(b) for b in free):
++            free = [b for b in free if (self.slot_ceiling(b) or self.max_context) >= size + SLOT_MARGIN + 1]
+         if not free:
+             return None
+ 
+@@ -2076,7 +2091,7 @@ class ProcessEngine:
+             head = max(pool, key=lambda b: (shared_head(b), is_cancelled(b), -self.slot_used[b]))
+             if shared_head(head) > 0:
+                 return head
+-            return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
++            return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_ceiling(b), self.slot_used[b]))
+ 
+         mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]
+         if mine:
+diff --git a/serve/tests/test_parallel.py b/serve/tests/test_parallel.py
+index 2e9e7d0da..7745347a3 100644
+--- a/serve/tests/test_parallel.py
++++ b/serve/tests/test_parallel.py
+@@ -350,6 +350,22 @@ class PickSlot(unittest.TestCase):
+         e.claim_slot(0, "s1")
+         self.assertEqual(e.pick_slot([6700, 0, 0], 6750, "s1"), 1)
+ 
++    def test_per_slot_contexts_best_fit(self):
++        # CROWN CR-07: INFO slot_contexts=...: a prompt goes to the smallest empty slot whose own ceiling holds it
++        e = self.engine(4)
++        e.max_context = 1048576
++        e.info = {"slot_contexts": "262144,262144,1048576,1048576"}
++        self.assertEqual(e.slot_ceiling(1), 262144)
++        self.assertEqual(e.slot_ceiling(3), 1048576)
++        e.slot_used = [0.0, 0.0, 0.0, 0.0]
++        self.assertEqual(e.pick_slot([0, 0, 0, 0], 1000), 0)          # a short prompt: a 256K slot
++        self.assertEqual(e.pick_slot([0, 0, 0, 0], 300000), 2)        # a long prompt: a 1M slot
++        e.slot_busy = [False, False, True, True]
++        self.assertIsNone(e.pick_slot([0, 0, 0, 0], 300000))          # no free slot holds it: it waits
++        e.slot_busy = [True, True, False, False]
++        self.assertEqual(e.pick_slot([0, 0, 0, 0], 1000), 2)          # a short prompt takes a 1M slot when no small one is free
++        e.info = {}
++        self.assertEqual(e.slot_ceiling(0), 0)                        # without the word every slot has the run's context
+     def test_a_cancelled_slot_reuses_its_checkpoint(self):
+         e = self.engine(3)
+         e.slot_held = [400, 0, 400]                 # below SHARED_HEAD_MIN: slot 0 ended cancelled, slot 2 ended normally
+diff --git a/src/core/vmm.cpp b/src/core/vmm.cpp
+index 68ff904ef..f9d20a9c9 100644
+--- a/src/core/vmm.cpp
++++ b/src/core/vmm.cpp
+@@ -171,6 +171,71 @@ void free_host(uint8_t* ptr, uint64_t mapped) {
+     fns().address_free(p, mapped);
+ }
+ 
++uint8_t* host_reserve(uint64_t bytes) {
++    CUmemAllocationProp prop{};
++    size_t g = 0;
++    if (!bytes || !host_prop(prop, g) || bytes % g != 0) return nullptr;
++    CUdeviceptr va = 0;
++    if (fns().reserve(&va, (size_t) bytes, g, 0, 0) != CUDA_SUCCESS) return nullptr;
++    return reinterpret_cast<uint8_t*>(va);
++}
++bool host_release_range(uint8_t* va, uint64_t bytes) { return release_range(va, bytes); }
++namespace {
++bool host_access(CUdeviceptr p, uint64_t bytes, const CUmemAllocationProp& prop, CUresult& r) {
++    CUmemAccessDesc a[] = {{prop.location, CU_MEM_ACCESS_FLAGS_PROT_READWRITE},
++        {{CU_MEM_LOCATION_TYPE_DEVICE, current_device()}, CU_MEM_ACCESS_FLAGS_PROT_READWRITE}};
++    r = fns().set_access(p, (size_t) bytes, a, 2);
++    return r == CUDA_SUCCESS;
++}
++}
++unsigned long long host_map(uint8_t* va, uint64_t bytes, bool* out_of_memory) {
++    if (out_of_memory) *out_of_memory = false;
++    const Fns& v = fns();
++    CUmemAllocationProp prop{};
++    size_t g = 0;
++    if (va == nullptr || !bytes || !host_prop(prop, g) || bytes % g != 0) return 0;
++    const CUdeviceptr p = reinterpret_cast<CUdeviceptr>(va);
++    CUmemGenericAllocationHandle h = 0;
++    if (const CUresult r = v.create(&h, (size_t) bytes, &prop, 0); r != CUDA_SUCCESS) {
++        if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
++        return 0;
++    }
++    if (const CUresult r = v.map(p, (size_t) bytes, 0, h, 0); r != CUDA_SUCCESS) {
++        if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
++        basalt::log::warn("basalt memory", "host cuMemMap failed: %s (%d) for %llu B", error_name(r), (int) r,
++                          (unsigned long long) bytes);
++        v.release(h);
++        return 0;
++    }
++    if (CUresult r; !host_access(p, bytes, prop, r)) {
++        if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
++        basalt::log::warn("basalt memory", "host cuMemSetAccess failed: %s (%d) for %llu B", error_name(r), (int) r,
++                          (unsigned long long) bytes);
++        v.unmap(p, (size_t) bytes);
++        v.release(h);
++        return 0;
++    }
++    return (unsigned long long) h;
++}
++bool host_unmap(uint8_t* va, uint64_t bytes, unsigned long long handle) { return unmap(va, bytes, handle); }
++unsigned long long host_create(uint64_t bytes) {
++    CUmemAllocationProp prop{};
++    size_t g = 0;
++    if (!bytes || !host_prop(prop, g) || bytes % g != 0) return 0;
++    CUmemGenericAllocationHandle h = 0;
++    return fns().create(&h, (size_t) bytes, &prop, 0) == CUDA_SUCCESS ? (unsigned long long) h : 0;
++}
++bool host_map_handle(uint8_t* va, uint64_t bytes, unsigned long long handle) {
++    CUmemAllocationProp prop{};
++    size_t g = 0;
++    if (va == nullptr || handle == 0 || !host_prop(prop, g)) return false;
++    const CUdeviceptr p = reinterpret_cast<CUdeviceptr>(va);
++    if (fns().map(p, (size_t) bytes, 0, (CUmemGenericAllocationHandle) handle, 0) != CUDA_SUCCESS) return false;
++    if (CUresult r; host_access(p, bytes, prop, r)) return true;
++    fns().unmap(p, (size_t) bytes);
++    return false;
++}
++bool host_unmap_only(uint8_t* va, uint64_t bytes) { return unmap_only(va, bytes); }
+ uint8_t* reserve(uint64_t bytes) {
+     const Fns& v = fns();
+     CUdeviceptr va = 0;
+diff --git a/src/models/qwen4exp/cli/options.cpp b/src/models/qwen4exp/cli/options.cpp
+index 2deec90df..6f7bcaae7 100644
+--- a/src/models/qwen4exp/cli/options.cpp
++++ b/src/models/qwen4exp/cli/options.cpp
+@@ -6,9 +6,11 @@
+ #include "basalt/model/rope_flags.hpp"
+ #include "basalt/kernels/sampler.hpp"
+ #include "basalt/log.hpp"
++#include "basalt/platform/memory.hpp"
+ #include "basalt/models/qwen4exp/options.hpp"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <cmath>
+ 
+ namespace basalt::models::qwen4exp::cli {
+@@ -141,6 +143,27 @@ std::optional<int> validate_kv_streaming(const Options& o) {
+         basalt::log::error("basalt generate", "--kv %s does not support --kv-resident streaming (yet)", o.kv.c_str());
+         return 2;
+     }
++    if (o.kv_ram_pool_mib < 0) {
++        basalt::log::error("basalt generate", "--kv-ram-pool-mib must be >= 0");
++        return 2;
++    }
++    if (o.kv_ram_pool_mib > 0) {
++        // the pool backs only what the serve layer commits ahead of each write: no other path commits
++        // a fully resident bypass (basin_bypass.hpp) re-executes with --kv-resident 0: nothing is streamed, the pool is unused
++        const bool bypassed = o.kv_resident == 0 && std::getenv("BASALT_QWEN4_BASIN_BYPASSED") != nullptr;
++        if ((o.kv_resident <= 0 && !bypassed) || !o.serve) {
++            basalt::log::error("basalt generate", "--kv-ram-pool-mib backs the streamed K/V of --serve slots: it needs --serve and --kv-resident N");
++            return 2;
++        }
++        const uint64_t total = basalt::platform::total_physical_memory();
++        const uint64_t reserve = o.ram_reserve_mib > 0 ? (uint64_t) o.ram_reserve_mib << 20 : 0;
++        const uint64_t want = (uint64_t) o.kv_ram_pool_mib << 20;
++        if (total > 0 && want + reserve > total) {
++            basalt::log::error("basalt generate", "--kv-ram-pool-mib %lld: %.1f GiB cannot be pinned above the %.1f GiB RAM reserve of "
++                               "%.1f GiB of RAM", (long long) o.kv_ram_pool_mib, want / 1073741824.0, reserve / 1073741824.0, total / 1073741824.0);
++            return 2;
++        }
++    }
+     return std::nullopt;
+ }
+ 
+diff --git a/src/models/qwen4exp/conversation/conversation_snapshot.cpp b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+index 1e970a675..50ccf37de 100644
+--- a/src/models/qwen4exp/conversation/conversation_snapshot.cpp
++++ b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+@@ -440,7 +440,7 @@ bool conversation_kv_restore(ConversationKvRead& kv, const std::vector<Conversat
+ }
+ 
+ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, int64_t upto, bool index,
+-                          std::string& error) {
++                          std::string& error, bool host_done) {
+     Layout a{}, b{};
+     if (!layout(from, g, upto, index, a, error) || !valid(from, a, upto, error) || !backed(from, a, error) ||
+         !layout(to, g, upto, index, b, error) || !valid(to, b, upto, error) || !backed(to, b, error))
+@@ -455,6 +455,7 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
+     const auto dst = pools(to);
+     const std::array<size_t,5> sizes = {a.data, a.value_data, a.scales, a.value_scales, a.pooled};
+     for (size_t i = 0; i < sizes.size(); ++i) {
++        if (host_done && i < 4) continue;   // K, V and their scales are the shared host chunks
+         if (sizes[i] && !dst[i]) { error = "conversation snapshot: missing target state buffer"; return false; }
+         size_t page = 0, from_stride = 0, to_stride = 0;
+         page_span(from, a, sizes[i], i, page, from_stride);
+diff --git a/src/models/qwen4exp/decode/host_kv_pool.cpp b/src/models/qwen4exp/decode/host_kv_pool.cpp
+new file mode 100644
+index 000000000..bfdfe9c79
+--- /dev/null
++++ b/src/models/qwen4exp/decode/host_kv_pool.cpp
+@@ -0,0 +1,66 @@
++// src/models/qwen4exp/decode/host_kv_pool.cpp - the driver backends of the host K/V pool (read the header first).
++#include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
++#include "basalt/core/vmm.hpp"
++#include <cuda_runtime.h>
++#include <cstring>
++namespace basalt::core {
++namespace {
++// Host VMM (CROWN CR-07, D1): one reserved range, backed chunk by chunk with pinned host-NUMA memory that the CPU and
++// the GPU read and write through the same address.
++class VmmHost final : public HostKvBackend {
++public:
++    explicit VmmHost(uint64_t g) : g_(g) {}
++    const char* name() const override { return "host VMM"; }
++    uint64_t chunk_bytes() const override { return g_; }
++    bool whole() const override { return false; }
++    uint8_t* reserve(uint64_t bytes) override { return vmm::host_reserve(bytes); }
++    void release_va(uint8_t* va, uint64_t bytes) override { vmm::host_release_range(va, bytes); }
++    uint64_t create(uint64_t bytes, bool& out_of_memory) override {
++        out_of_memory = false;
++        const unsigned long long h = vmm::host_create(bytes);
++        if (h == 0) out_of_memory = true;   // the driver's create fails for want of pinnable memory
++        return h;
++    }
++    bool map(uint8_t* va, uint64_t bytes, uint64_t h) override { return vmm::host_map_handle(va, bytes, h); }
++    bool unmap(uint8_t* va, uint64_t bytes) override { return vmm::host_unmap_only(va, bytes); }
++    void destroy(uint64_t h) override { vmm::release(h); }
++private:
++    uint64_t g_;
++};
++// The legacy pinning (LV-01: cudaHostAlloc Mapped|Portable of the whole ceiling), accounted by the pool.
++class PinnedWhole final : public HostKvBackend {
++public:
++    const char* name() const override { return "cudaHostAlloc"; }
++    uint64_t chunk_bytes() const override { return 4096; }
++    bool whole() const override { return true; }
++    uint8_t* reserve(uint64_t bytes) override {
++        void* h = nullptr;
++        void* d = nullptr;
++        if (cudaHostAlloc(&h, (size_t) bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
++            (void) cudaGetLastError();
++            return nullptr;
++        }
++        if (cudaHostGetDevicePointer(&d, h, 0) != cudaSuccess || d != h) {   // UVA: the host and device addresses agree
++            (void) cudaGetLastError();
++            cudaFreeHost(h);
++            return nullptr;
++        }
++        std::memset(h, 0, (size_t) bytes);   // as the pool zeroes a fresh VMM chunk: the backends hold the same bytes
++        return (uint8_t*) h;
++    }
++    void release_va(uint8_t* va, uint64_t) override {
++        if (va != nullptr) cudaFreeHost(va);
++    }
++    uint64_t create(uint64_t, bool& out_of_memory) override { out_of_memory = false; return 0; }
++    bool map(uint8_t*, uint64_t, uint64_t) override { return false; }
++    bool unmap(uint8_t*, uint64_t) override { return true; }
++    void destroy(uint64_t) override {}
++};
++}  // namespace
++std::unique_ptr<HostKvBackend> host_kv_vmm_backend() {
++    const uint64_t g = vmm::host_granularity();
++    if (g == 0) return nullptr;
++    return std::make_unique<VmmHost>(g);
++}
++std::unique_ptr<HostKvBackend> host_kv_pinned_backend() { return std::make_unique<PinnedWhole>(); }
++}  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index a1f4863e2..d56b675fa 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -568,7 +568,61 @@ uint64_t kv_pool_bytes(const QsaShapes& s, int64_t pages, bool k8v5, bool hybrid
+ void qsa_set_kv_resident(int64_t cells) { g_kv_resident = cells > 0 ? cells : 0; }
+ int64_t qsa_kv_resident_min() { return 20480; }
+ uint64_t qsa_kv_host_bytes() { return g_kv_host_bytes; }
++namespace {
++HostKvPool* g_host_pool = nullptr;   // lives for the process (no driver calls at exit)
++}  // namespace
++bool qsa_kv_host_pool_open(uint64_t budget_bytes, const std::string& backend, std::string& err) {
++    if (g_host_pool != nullptr) { err = "the host K/V pool is open already"; return false; }
++    std::string want = backend;
++    if (const char* e = std::getenv("BASALT_QWEN4_KV_HOST_BACKEND"); e && *e) want = e;
++    std::unique_ptr<HostKvBackend> be;
++    if (want.empty() || want == "vmm") be = host_kv_vmm_backend();
++    if (!be && want == "vmm") { err = "host VMM is not supported on this device (BASALT_QWEN4_KV_HOST_BACKEND=vmm)"; return false; }
++    if (!be && !want.empty() && want != "pinned") { err = "unknown host K/V backend '" + want + "' (vmm or pinned)"; return false; }
++    if (!be) {
++        if (want.empty()) basalt::log::warn("basalt", "host K/V pool: no host VMM on this device; whole cudaHostAlloc ranges instead");
++        be = host_kv_pinned_backend();
++    }
++    g_host_pool = new HostKvPool(std::move(be), budget_bytes);
++    basalt::log::info("basalt", "host K/V pool: %.0f MiB budget, backend %s, chunk %llu B", budget_bytes / 1048576.0,
++                      g_host_pool->backend().name(), (unsigned long long) g_host_pool->chunk_bytes());
++    return true;
++}
++HostKvPool* qsa_kv_host_pool() { return g_host_pool; }
++HostCommit qsa_kv_host_commit(QsaState* const* states, size_t n, int64_t cells, std::string& err) {
++    if (g_host_pool == nullptr || cells <= 0) return HostCommit::ok;
++    std::vector<HostKvRange> rs;
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    for (size_t i = 0; i < n; ++i)
++        if (states[i] != nullptr && states[i]->host_range.valid()) rs.push_back(states[i]->host_range);
++    if (rs.empty()) return HostCommit::ok;
++    return g_host_pool->commit(rs, (cells + page - 1) / page, &err);
++}
++void qsa_kv_host_trim(QsaState& st, int64_t cells) {
++    if (g_host_pool == nullptr || !st.host_range.valid()) return;
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    g_host_pool->trim(st.host_range, (std::max<int64_t>(cells, 0) + page - 1) / page);
++}
++int64_t qsa_kv_host_cells(const QsaState& st) {
++    if (g_host_pool == nullptr || !st.host_range.valid()) return st.max_cells;
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    return std::min<int64_t>(g_host_pool->committed_blocks(st.host_range) * page, st.max_cells);
++}
+ 
++HostCommit qsa_kv_host_share(const QsaState& src, QsaState& dst, int64_t cells, HostKvShare* out, std::string& err) {
++    if (g_host_pool == nullptr || !src.host_range.valid() || !dst.host_range.valid() || cells <= 0) {
++        err = "host KV pool: no pool ranges to share";
++        return HostCommit::error;
++    }
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    // blocks from cells / page on may still be written (the partly filled one): no chunk that holds a byte of them is shared
++    return g_host_pool->share(src.host_range, dst.host_range, (cells + page - 1) / page, &err, cells / page, out);
++}
++int64_t qsa_kv_host_unshare(QsaState& st, int64_t from_cell, bool keep, std::string& err) {
++    if (g_host_pool == nullptr || !st.host_range.valid()) return 0;
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    return g_host_pool->unshare(st.host_range, std::max<int64_t>(from_cell, 0) / page, keep, &err);
++}
+ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells) {
+     const QsaShapes s = qsa_shapes(g);
+     const KvPlan p = kv_plan(s, max_cells, ring_cells);
+@@ -876,7 +930,46 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+     }
+     // KV streaming: the authoritative K/V of every cell, pinned and device-mapped, in the identity layout
+     st.host = basalt::kernels::KvHostPools{};
+-    if (p.mode != 0) {
++    st.host_range = HostKvRange{};
++    if (p.mode == 1 && g_host_pool != nullptr) {
++        // CROWN CR-07: a range of the host K/V pool at this state's ceiling, the same arrays in the same identity layout
++        // (each at its own chunk-aligned offset), only the first chunk backed; the serve layer commits the rest ahead
++        // of every write (qsa_kv_host_commit)
++        st.kv_block_b = basalt::kernels::kv_block_bytes(s, qsa_kv_format(st));
++        const uint64_t pr = (uint64_t) s.n_head_kv * s.page_size;
++        const uint64_t scale = pr * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2;
++        std::vector<uint64_t> bb;
++        if (st.kv_k8v5) bb = {pr * k80_row, pr * q51_row};
++        else if (st.kv_q4) bb = {pr * q4_row, pr * q4_row};
++        else if (st.kv_int8) bb = {pr * s.head_dim, pr * s.head_dim, scale, scale};
++        else bb = {pr * s.head_dim * 2, pr * s.head_dim * 2};
++        std::string err = "injected (BASALT_QWEN4_BASIN_FAIL_HOSTALLOC)";
++        const HostKvRange r = basin_fail_hostalloc() ? HostKvRange{} : g_host_pool->open(pages, (int) s.page_size, bb, 4 * 256, -1, 1, err);
++        if (!r.valid()) {
++            qsa_state_release(st);
++            basalt::log::error("basalt", "KV streaming: the host K/V pool cannot open a range of %lld cells: %s",
++                               (long long) max_cells, err.c_str());
++            return 0;
++        }
++        st.host_range = r;
++        uint8_t* d = g_host_pool->base(r);
++        const auto at = [&](size_t i) { return d + g_host_pool->offset(r, i); };
++        if (st.kv_k8v5) {
++            st.host.k_q80 = at(0);
++            st.host.v_q51 = at(1);
++        } else if (st.kv_q4) {
++            st.host.k_q4 = at(0);
++            st.host.v_q4 = at(1);
++        } else if (st.kv_int8) {
++            st.host.k_q = (int8_t*) at(0);
++            st.host.v_q = (int8_t*) at(1);
++            st.host.k_scale = (uint16_t*) at(2);
++            st.host.v_scale = (uint16_t*) at(3);
++        } else {
++            st.host.k_pool = (uint16_t*) at(0);
++            st.host.v_pool = (uint16_t*) at(1);
++        }
++    } else if (p.mode != 0) {
+         const uint64_t hrows = (uint64_t) pages * s.n_head_kv * s.page_size;
+         st.kv_block_b = basalt::kernels::kv_block_bytes(s, qsa_kv_format(st));
+         const uint64_t bytes = (uint64_t) pages * st.kv_block_b + 4 * 256;
+@@ -957,6 +1050,13 @@ void qsa_state_release(QsaState& st) {
+         st.host_pinned = nullptr;
+         st.host = basalt::kernels::KvHostPools{};
+     }
++    if (st.host_range.valid()) {   // CROWN CR-07: the pool's range, after the same drain
++        basin_report(st, "release");
++        cudaDeviceSynchronize();
++        if (g_host_pool != nullptr) g_host_pool->close(st.host_range);
++        st.host_range = HostKvRange{};
++        st.host = basalt::kernels::KvHostPools{};
++    }
+ }
+ 
+ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
+@@ -1185,6 +1285,16 @@ basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st) {
+     return pools;
+ }
+ 
++int64_t qsa_kv_hot_cells(const QsaState& st, const ModelGeometry& g) {
++    return st.kv_mode == 1 ? st.n_slots * qsa_shapes(g).page_size : 0;
++}
++uint64_t qsa_kv_hot_bytes(const QsaState& st, const ModelGeometry& g) {
++    return st.kv_mode == 1 ? (uint64_t) st.n_slots * basalt::kernels::kv_block_bytes(qsa_shapes(g), qsa_kv_format(st)) : 0;
++}
++uint64_t qsa_kv_hot_bytes_per_cell(const QsaState& st, const ModelGeometry& g) {
++    const QsaShapes s = qsa_shapes(g);
++    return st.kv_mode == 1 ? basalt::kernels::kv_block_bytes(s, qsa_kv_format(st)) / (uint64_t) s.page_size : 0;
++}
+ std::string qsa_kv_stream_refusal(const QsaState& st, const ModelGeometry& g, int64_t rows) {
+     if (st.kv_mode != 1) return std::string();
+     const QsaShapes s = qsa_shapes(g);
+diff --git a/src/models/qwen4exp/flags.cpp b/src/models/qwen4exp/flags.cpp
+index 74312dbfb..06db971d9 100644
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -33,7 +33,13 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
+     else if (a == "--ple-inflight") o.ple_inflight = std::atoi(args.next("--ple-inflight"));
+     else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(args.next("--ple-delay-us"));
+     else if (a == "--kv") o.kv = args.next("--kv");
+-    else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
++    else if (a == "--kv-resident") {
++        const std::string v = args.next("--kv-resident");
++        if (v == "auto") { o.kv_resident_auto = true; o.kv_resident = 0; }   // picked by run_engine before anything is sized
++        else { o.kv_resident_auto = false; o.kv_resident = std::atoll(v.c_str()); }
++    }
++    else if (a == "--kv-ram-pool-mib") o.kv_ram_pool_mib = std::atoll(args.next("--kv-ram-pool-mib"));
++    else if (a == "--slot-contexts") o.slot_contexts = args.next("--slot-contexts");
+     else if (a == "--no-capture") o.no_capture = true;
+     else if (a == "--no-pool") o.no_pool = true;
+     else if (a == "--indexer-fp8") o.indexer_fp8 = true;
+diff --git a/src/models/qwen4exp/load/cache_size.cpp b/src/models/qwen4exp/load/cache_size.cpp
+index 6a3c5d5e6..5a18dfa1d 100644
+--- a/src/models/qwen4exp/load/cache_size.cpp
++++ b/src/models/qwen4exp/load/cache_size.cpp
+@@ -11,6 +11,8 @@
+ #include "context.hpp"
+ #include "pin_plan.hpp"
+ #include "basin_bypass.hpp"
++#include "basalt/models/qwen4exp/serve/kv_auto.hpp"
++#include <cstring>
+ #include <chrono>
+ #include <thread>
+ 
+@@ -265,6 +267,34 @@ int cache_size(Context& context) {
+                              "%d slots",
+                      (double) free_b / 1073741824.0, o.vram_reserve_mib, (long long) (draft_bind >> 20),
+                      (long long) ((late_b - first_b) >> 20), (long long) (first_b >> 20), o.expert_cache);
++        // CROWN CR-07 --kv-resident auto: experts are never evicted for K/V. When the pick left the cache short of every expert, the
++        // start restarts once with the smaller pick that frees the shortfall (never below the widest window's union), or refuses.
++        if (o.kv_resident_auto && o.kv_resident > 0 && stages.empty() && !profile.empty() && o.expert_cache < (int64_t) profile.size()) {
++            uint64_t per_cell = 0;
++            const auto add_cell = [&](const basalt::core::SessionState& u) {
++                if (u.qsa_states != nullptr)
++                    for (int64_t i = 0; i < u.qsa_alloc; ++i) per_cell += basalt::core::qsa_kv_hot_bytes_per_cell(u.qsa_states[u.qsa_ord0 + i], g);
++            };
++            if (!slot0_is_solo) add_cell(ss);
++            if (!bslot_ss.empty()) for (const auto& u : bslot_ss[0]) add_cell(*u);
++            const uint64_t shortfall = (uint64_t) ((int64_t) profile.size() - o.expert_cache) * (uint64_t) blob;
++            const bool stepped = std::getenv("BASALT_QWEN4_BASIN_KV_AUTO_CELLS") != nullptr;
++            const int64_t next = stepped ? -1 : serve::kv_auto_step_down(o.kv_resident, shortfall, per_cell, basalt::kernels::qsa_real_shapes().page_size,
++                                                                          o.kv_resident_floor);
++            if (next < 0) {
++                basalt::log::error("basalt generate", "basin: --kv-resident auto: %lld cells per layer leave %lld of %zu expert slots (%.2f GiB short)%s; "
++                                   "refusing rather than evicting experts: lower --max-context or --batch, or give --kv-resident explicitly",
++                                   (long long) o.kv_resident, (long long) std::max<int64_t>(o.expert_cache, 0), profile.size(), (double) shortfall / 1073741824.0,
++                                   stepped ? " even after stepping down" : ", and the smallest pool that holds the widest window would not free enough");
++                return 1;
++            }
++            basalt::log::info("basalt generate", "basin: --kv-resident auto: %lld cells leave the cache %.2f GiB short of every expert: restarting with %lld cells",
++                              (long long) o.kv_resident, (double) shortfall / 1073741824.0, (long long) next);
++            const std::string cells = std::to_string(next);
++            basin_reexec("auto", {{"BASALT_QWEN4_BASIN_KV_AUTO_CELLS", cells}}, {});
++            basalt::log::error("basalt generate", "basin: --kv-resident auto: the restart failed (%s); refusing rather than evicting experts", std::strerror(errno));
++            return 1;
++        }
+         // LV-01 BASIN fully resident bypass: --kv-resident streams K/V only when the configured sessions x context do not fit
+         // resident. With the streamed sessions in place, the engine's own accounting above gives the slots; the resident start
+         // would take every streamed state's whole K/V and pooled keys on top (full occupancy). If all experts still fit, the
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 5bd055d53..28bc6f6de 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -11,6 +11,7 @@
+ #include "basalt/kernels/cpu/exl3_cpu.hpp"
+ #include "basalt/kernels/exl3_kernels.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
++#include "basalt/models/qwen4exp/serve/kv_auto.hpp"
+ #include "basalt/platform/compiler.hpp"
+ #include "basalt/platform/file.hpp"
+ #include "context.hpp"
+@@ -278,8 +279,36 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+     // rows' bytes.  The raw tail and spare key stay FP32, as the official engines' own (bf16) ring does.
+     // With the KV formats above: before any session or drafter state is sized or created.
+     basalt::core::qsa_set_indexer_fp8(o.indexer_fp8);
++    if (o.kv_resident_auto) {   // CROWN CR-07 --kv-resident auto: picked here, once, before any state is sized (serve/kv_auto.hpp)
++        const basalt::kernels::QsaShapes qs = basalt::kernels::qsa_real_shapes();
++        const int sessions = std::max(o.batch, 1);
++        const int64_t rows = std::max<int64_t>(1, o.batch > 0 ? o.spec : std::max(o.spec, window_rows(o)));
++        const auto pick = serve::kv_auto_pick(sessions, rows, basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, qs),
++                                              qs.page_size, basalt::core::qsa_kv_resident_min());
++        if (!pick.ok) {
++            basalt::log::error("basalt generate", "%s", pick.why.c_str());
++            return 2;
++        }
++        int64_t cells = pick.cells;
++        if (const char* st = std::getenv("BASALT_QWEN4_BASIN_KV_AUTO_CELLS"); st != nullptr) {   // the step-down's own restart
++            const int64_t v = std::atoll(st);
++            if (v >= pick.floor && v < cells) cells = v;
++        }
++        o.kv_resident = cells;
++        o.kv_resident_floor = pick.floor;
++        basalt::log::info("basalt generate", "basin: --kv-resident auto -> %lld cells per layer (%d session%s, %lld-row window needs at least %lld)%s",
++                          (long long) cells, sessions, sessions == 1 ? "" : "s", (long long) rows, (long long) pick.floor,
++                          cells < pick.cells ? ": stepped down so every expert stays resident" : "");
++    }
+     if (const auto code = cli::validate_kv_streaming(o)) return *code;
+     basalt::core::qsa_set_kv_resident(o.kv_resident);
++    if (o.kv_ram_pool_mib > 0 && o.kv_resident > 0) {   // CROWN CR-07: before any session state is created
++        std::string pe;
++        if (!basalt::core::qsa_kv_host_pool_open((uint64_t) o.kv_ram_pool_mib << 20, std::string(), pe)) {
++            basalt::log::error("basalt generate", "--kv-ram-pool-mib: %s", pe.c_str());
++            return 2;
++        }
++    }
+     if (const char* und = std::getenv("BASALT_QWEN4_BASIN_UNDONE"); o.kv_resident > 0 && und != nullptr)
+         basalt::log::info("basalt generate", "basin: bypass undone: the resident start found %s, so this start keeps the tier", und);
+     if (const char* byp = std::getenv("BASALT_QWEN4_BASIN_BYPASSED"); o.kv_resident == 0 && byp != nullptr)
+diff --git a/src/models/qwen4exp/load/sessions.cpp b/src/models/qwen4exp/load/sessions.cpp
+index 70d58a813..66f519fff 100644
+--- a/src/models/qwen4exp/load/sessions.cpp
++++ b/src/models/qwen4exp/load/sessions.cpp
+@@ -1,3 +1,4 @@
++#include "basalt/models/qwen4exp/serve/slot_contexts.hpp"
+ #include "basalt/models/qwen4exp/as04_memlog.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/core/device_copy.hpp"
+@@ -342,6 +343,19 @@ int sessions(Context& context) {
+     if (o.batch > 0) {
+         bslot_ss.resize(1 + stages.size());
+         slot_cap.assign((size_t) o.batch, o.max_context);
++        if (!o.slot_contexts.empty()) {   // CROWN CR-07: each slot's own ceiling; slot 0 (the solo session) keeps --max-context's state
++            std::vector<int64_t> caps;
++            std::string se;
++            if (!basalt::models::qwen4exp::serve::parse_slot_contexts(o.slot_contexts, caps, se, 1024, 1 << 16, o.max_context) ||
++                (int) caps.size() != o.batch) {
++                basalt::log::error("basalt generate", "%s", se.empty() ? ("--slot-contexts names " + std::to_string(caps.size()) +
++                                   " slots for --batch " + std::to_string(o.batch)).c_str() : se.c_str());
++                return 2;
++            }
++            slot_cap = caps;
++            basalt::log::info("basalt generate", "slots: per-slot contexts %s, %lld tokens in all", o.slot_contexts.c_str(),
++                              (long long) basalt::models::qwen4exp::serve::logical_capacity(caps));
++        }
+         slot0_is_solo = stages.empty();   // one GPU: the solo session's state is slot 0's
+         int fit = o.batch;   // the slots every stage could carve
+         for (size_t k = 0; k < bslot_ss.size(); ++k) {
+diff --git a/src/models/qwen4exp/qwen4exp.cmake b/src/models/qwen4exp/qwen4exp.cmake
+index 46b15a1d8..ddf5f160c 100644
+--- a/src/models/qwen4exp/qwen4exp.cmake
++++ b/src/models/qwen4exp/qwen4exp.cmake
+@@ -80,7 +80,7 @@ target_link_libraries(model_qwen4exp_kernels PUBLIC kernels kernels_cpu model_qw
+ # The composed layer: layer and session, the verify windows, the MTP drafter, the conversation state.
+ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp src/models/qwen4exp/decode/expert_dispatch.cpp
+   src/models/qwen4exp/decode/session.cpp
+-  src/models/qwen4exp/decode/kv_arena.cpp
++  src/models/qwen4exp/decode/kv_arena.cpp src/models/qwen4exp/decode/host_kv_pool.cpp
+   src/models/qwen4exp/decode/layout.cpp
+   src/models/qwen4exp/decode/native_head.cpp
+   src/models/qwen4exp/decode/native_dense.cpp
+diff --git a/src/models/qwen4exp/serve/batch.cpp b/src/models/qwen4exp/serve/batch.cpp
+index ffed5b13c..f661db55b 100644
+--- a/src/models/qwen4exp/serve/batch.cpp
++++ b/src/models/qwen4exp/serve/batch.cpp
+@@ -159,6 +159,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
+     int64_t pos[MR] = {};
+     int32_t tok[MR] = {};
+     int R = 0, pen_h = 0;
++    ledger_active_ = n;
+     for (int i = 0; i < n; ++i)
+         if (!df_rings(ss[i]->b_, e)) return false;
+     for (int i = 0; i < n; ++i) {
+diff --git a/src/models/qwen4exp/serve/qfn_commands.cpp b/src/models/qwen4exp/serve/qfn_commands.cpp
+index d937a29d0..3359d5afb 100644
+--- a/src/models/qwen4exp/serve/qfn_commands.cpp
++++ b/src/models/qwen4exp/serve/qfn_commands.cpp
+@@ -227,7 +227,7 @@ std::string QfnEngine::info_words() {
+                   // the experts held in RAM: the pinned copy, or the arena of all of them; none when the file's pages are read
+                   (long long) ((srcp == &src ? (src.complement_ready() ? src.resident_bytes() : 0)
+                                              : basalt::kernels::cpu::expert_layout().total) >> 20));
+-    return line + kv_room_info;
++    return line + kv_room_info + (kv_room_info.empty() ? "" : " ") + kv_ledger_info(kv_ledger());
+ }
+ 
+ // The engine's start: what loaded stays where it is; the verifier, the prompt path, the tiers and the slots' sessions are made
+diff --git a/src/models/qwen4exp/serve/qfn_engine.hpp b/src/models/qwen4exp/serve/qfn_engine.hpp
+index a2f3bc838..a70fd20a4 100644
+--- a/src/models/qwen4exp/serve/qfn_engine.hpp
++++ b/src/models/qwen4exp/serve/qfn_engine.hpp
+@@ -10,6 +10,7 @@
+ #include "loan_moves.hpp"
+ #include "tier_rank.hpp"
+ #include "basalt/models/qwen4exp/options.hpp"
++#include "basalt/models/qwen4exp/serve/kv_line.hpp"
+ #include "basalt/program/community_row.hpp"
+ #include "basalt/models/qwen4exp/kernels/cvec.hpp"
+ #include "basalt/core/logit_bias.hpp"
+@@ -419,6 +420,14 @@ private:
+     std::chrono::steady_clock::time_point kv_mapped_at{};   // last session_kv_map timestamp (paged-driver telemetry settles after)
+     int64_t kv_ceiling_sent = -1;   // the elastic KV's ceiling the server was last told (INFO elastic_kv_ceiling)
+     std::string kv_room_info;       // the elastic KV's ceiling as the start stated it (state_kv_ceiling), for the INFO facts
++    // CROWN CR-07 ledger: the positions each slot last backed (0: no conversation held), the slots in the latest decode window,
++    // and the ledger the last line said
++    std::vector<int64_t> slot_held_;
++    int ledger_active_ = 0;
++    basalt::models::qwen4exp::serve::KvLedger ledger_said_;
++    bool ledger_said_any_ = false;
++    basalt::models::qwen4exp::serve::KvLedger kv_ledger(bool full = true);   ///< full: the host pool walk, the hot bytes and the measured workspace
++    void kv_ledger_say(bool force);   ///< the ledger line, when forced or when the admitted slots, committed tokens or host bytes moved
+     /// the last kv_fit, graph_room or df_rings refused for want of room (it waits or is refused), not for an error
+     bool kv_short{};
+     bool kv_keep_routed{};   // an admission while slots decode: a shrink keeps their routed experts
+@@ -649,7 +658,11 @@ private:
+     bool cards_idle(const char* what, std::string& e);
+     bool zero_slot(int b, std::string& e);
+     basalt::model::Result slot_kv_back(int b, int64_t positions);
++    basalt::model::Result slot_host_back(int b, int64_t positions);
+     void slot_kv_trim(int b, int64_t positions);
++    /// CROWN CR-08 write guard: slot b's host K/V gets private chunks wherever it shares them at or after cell `from` (see
++    /// qsa_kv_host_unshare); `keep` carries the bytes over.  False: the pool cannot back them.
++    bool slot_host_unshare(int b, int64_t from, bool keep, std::string& e);
+     void room_take();
+     uint64_t slot_room_wanted(int b, int64_t positions);
+     uint64_t read_room_wanted(int64_t tokens);   ///< qfn_read.cpp: what a read of `tokens` lacks for buffers of its own
+diff --git a/src/models/qwen4exp/serve/qfn_serve.cpp b/src/models/qwen4exp/serve/qfn_serve.cpp
+index 74c93129e..618713310 100644
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -41,6 +41,7 @@ private:
+ }  // namespace
+ 
+ int QfnEngine::init_slots() {
++    slot_held_.assign((size_t) std::max(o.batch, 1), 0);
+     rviews = std::vector<basalt::core::SessionState>((size_t) std::max(o.batch, 1));
+     sviews.assign(stages.size(), std::vector<basalt::core::SessionState>((size_t) std::max(o.batch, 1)));
+     // stage_evicted is sized in init_verify; kv_side() hands out pointers into it, so keep it here
+@@ -74,6 +75,7 @@ int QfnEngine::init_slots() {
+     drive.d.fixed_costs = o.reproducible;
+     // (the idle link; the windows measure what the copies reach beside the pool)
+     drive.d.bus_gbps = main_link_gbps;   // the probe seeds it; the batch windows' own copies then set it (QfnEngine::measure_link)
++    kv_ledger_say(true);   // CROWN CR-07: what the start holds, in separate quantities
+     return 0;
+ }
+ 
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index e1535fadc..926f27fff 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include <cstdlib>
+ // src/models/qwen4exp/serve/qfn_session.cpp - a slot as a session of the shared engine: its windows on the verifier, its kept
+ // rows committed at once, its drafts from the drafter's store of the slot, its cells, state and prompt reads.
+@@ -65,7 +66,17 @@ int QfnSession::batch_rows() const {
+     return std::min(e_.ver.zero_doorbell() ? basalt::kernels::kVerifyMaxT : basalt::kernels::kVerifyHostMaxT, e_.ver.max_t());
+ }
+ int QfnSession::max_window() const { return e_.solo() ? (e_.mtp_on || e_.df_on ? e_.S : 1) : e_.batch_spec ? e_.S : 1; }
+-int64_t QfnSession::batch_context() const { return e_.slot_cap[(size_t) b_]; }
++// a batch window runs on its first session with every slot's rows: the bound is the largest slot context (CROWN CR-07
++// --slot-contexts: each slot's own ceiling is the serve layer's slot_context(b), and its state is sized for it)
++int64_t QfnSession::batch_context() const {
++    int64_t c = e_.slot_cap[(size_t) b_];
++    if (!e_.o.slot_contexts.empty())
++        for (const int64_t x : e_.slot_cap) c = std::max(c, x);
++    return c;
++}
++int64_t QfnSession::slot_ceiling() const {
++    return e_.o.batch > 0 && !e_.o.slot_contexts.empty() && (size_t) b_ < e_.slot_cap.size() ? e_.slot_cap[(size_t) b_] : 0;
++}
+ basalt::model::BatchShared& QfnSession::batch_shared() { return e_.slot_shared; }
+ cudaStream_t QfnSession::batch_stream() const { return e_.ver.stream(); }
+ 
+@@ -106,6 +117,8 @@ Result QfnSession::decode_window(const basalt::model::DecodeRequest& r) {
+     if (e_.turns) return {Status::Error, "qwen4exp: the slot's solo windows could not start (no room for their graphs?)"};
+     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
+     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
++    // CROWN CR-08 write guard: a read that starts below a boundary this slot shares with a fork gets private chunks first
++    if (!e_.slot_host_unshare(b_, r.pos, true, err)) return {Status::Refused, err};
+     if (!e_.slot_windows(&self, &r, 1, err)) return {Status::Error, err};
+     if (r.row_tokens != nullptr) std::copy(e_.win_out, e_.win_out + r.n_tokens, r.row_tokens);
+     if (r.next_token != nullptr) *r.next_token = e_.win_out[r.n_tokens - 1];
+diff --git a/src/models/qwen4exp/serve/qfn_session.hpp b/src/models/qwen4exp/serve/qfn_session.hpp
+index a93d4104e..870a2e726 100644
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -108,6 +108,7 @@ public:
+ protected:
+     const char* batch_name() const override { return "qwen4exp"; }
+     int64_t batch_context() const override;
++    int64_t slot_ceiling() const override;
+     basalt::model::BatchShared& batch_shared() override;
+     cudaStream_t batch_stream() const override;
+     bool batch_reserve(const basalt::model::DecodeRequest& r, std::string& err) override;
+diff --git a/src/models/qwen4exp/serve/qfn_slots.cpp b/src/models/qwen4exp/serve/qfn_slots.cpp
+index 156a5c436..15349de19 100644
+--- a/src/models/qwen4exp/serve/qfn_slots.cpp
++++ b/src/models/qwen4exp/serve/qfn_slots.cpp
+@@ -1,6 +1,7 @@
+ // src/models/qwen4exp/serve/qfn_slots.cpp - what a slot's session asks of the engine: its state, cells, running state, prompt
+ // reads and the facts the shared server reports.
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
+ #include "basalt/models/qwen4exp/serve/kv_line.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+@@ -86,9 +87,125 @@ int64_t QfnEngine::slot_cells(const basalt::core::SessionState& u, int64_t posit
+     return std::min<int64_t>(std::max<int64_t>(cells_needed(u, positions), grown), u.max_cells);
+ }
+ 
++// CROWN CR-07: the host K/V pool's ranges of slot b's streamed states on every side
++static void slot_host_states(basalt::core::SessionState& u, std::vector<basalt::core::QsaState*>& out) {
++    if (u.qsa_states == nullptr) return;
++    for (int64_t i = 0; i < u.qsa_alloc; ++i) {
++        basalt::core::QsaState& st = u.qsa_states[u.qsa_ord0 + i];
++        if (st.host_range.valid()) out.push_back(&st);
++    }
++}
++// Before any window, prompt chunk, copy or restore writes slot b's host K/V: every streamed layer of every side backs the
++// positions and the next window (cells_needed: the window's rows and the pending speculative rows), all or none.  A pool
++// short of host RAM refuses (the serve layer waits or parks idle conversations as for VRAM); a running slot is not hurt.
++Result QfnEngine::slot_host_back(int b, int64_t positions) {
++    if (basalt::core::qsa_kv_host_pool() == nullptr) return {};
++    std::vector<basalt::core::QsaState*> sts;
++    int64_t need = 0;
++    for (int k = 0; k <= (int) stages.size(); ++k) {
++        basalt::core::SessionState& u = stage_state((size_t) k, b);
++        slot_host_states(u, sts);
++        need = std::max(need, cells_needed(u, positions));
++    }
++    std::string e;
++    const int64_t held = sts.empty() ? 0 : basalt::core::qsa_kv_host_cells(*sts[0]);
++    const uint64_t bytes0 = basalt::core::qsa_kv_host_pool()->committed_bytes();
++    const basalt::core::HostCommit c = basalt::core::qsa_kv_host_commit(sts.data(), sts.size(), need, e);
++    if (c == basalt::core::HostCommit::ok) {
++        if (basalt::core::qsa_kv_host_pool()->committed_bytes() != bytes0) {   // a new chunk: said once per chunk, not once per window
++            const basalt::core::HostKvLedger x = basalt::core::qsa_kv_host_pool()->ledger();
++            basalt::log::info("basalt serve", "host K/V: slot %d backs %lld cells (was %lld) in %zu ranges; pool %.1f of %.0f MiB committed, %lld commits short",
++                              b, (long long) basalt::core::qsa_kv_host_cells(*sts[0]), (long long) held, sts.size(),
++                              x.committed_bytes / 1048576.0, x.budget_bytes / 1048576.0, (long long) x.short_commits);
++        }
++        return {};
++    }
++    basalt::log::info("basalt serve", "host K/V: slot %d cannot back %lld positions: %s", b, (long long) need, e.c_str());
++    return {c == basalt::core::HostCommit::short_ram ? Status::Refused : Status::Error, e};
++}
++// CROWN CR-08: the write guard.  A slot's host K/V that shares chunks with another slot (a fork's prefix) is never written
++// below the shared boundary: a restore writes the whole prefix (private chunks first, no bytes kept), a read that starts
++// before it (a rewind) keeps the bytes it does not overwrite.
++bool QfnEngine::slot_host_unshare(int b, int64_t from, bool keep, std::string& e) {
++    basalt::core::HostKvPool* pool = basalt::core::qsa_kv_host_pool();
++    if (pool == nullptr) return true;
++    std::vector<basalt::core::QsaState*> sts;
++    for (int k = 0; k <= (int) stages.size(); ++k) slot_host_states(stage_state((size_t) k, b), sts);
++    int64_t made = 0;
++    bool any = false;
++    for (basalt::core::QsaState* st : sts) any = any || pool->shared_chunks(st->host_range) > 0;
++    if (!any) return true;
++    cudaDeviceSynchronize();
++    for (basalt::core::QsaState* st : sts) {
++        const int64_t m = basalt::core::qsa_kv_host_unshare(*st, from, keep, e);
++        if (m < 0) return false;
++        made += m;
++    }
++    if (made > 0)
++        basalt::log::info("basalt serve", "host K/V: slot %d writes from cell %lld: %lld shared chunks made private (%s)", b,
++                          (long long) from, (long long) made, keep ? "bytes kept" : "overwritten");
++    return true;
++}
++// CROWN CR-07: the ledger, every quantity read from its own source (see KvLedger)
++basalt::models::qwen4exp::serve::KvLedger QfnEngine::kv_ledger(bool full) {
++    KvLedger x;
++    const int n = std::max(o.batch, 1);
++    x.slots = n;
++    x.active = ledger_active_;
++    basalt::core::HostKvPool* pool = basalt::core::qsa_kv_host_pool();
++    x.pool = pool != nullptr;
++    for (int b = 0; b < n; ++b) {
++        if ((size_t) b < slot_held_.size() && slot_held_[(size_t) b] > 0) ++x.admitted;
++        const int64_t cap = o.batch > 0 && (size_t) b < slot_cap.size() ? slot_cap[(size_t) b] : o.max_context;
++        x.logical_tokens += cap;
++        std::vector<basalt::core::QsaState*> sts;
++        slot_host_states(stage_state((size_t) 0, b), sts);
++        x.committed_tokens += pool != nullptr ? (sts.empty() ? 0 : basalt::core::qsa_kv_host_cells(*sts[0])) : (sts.empty() ? 0 : cap);
++        for (int k = 0; full && k <= (int) stages.size(); ++k) {
++            basalt::core::SessionState& u = stage_state((size_t) k, b);
++            if (u.qsa_states == nullptr) continue;
++            for (int64_t i = 0; i < u.qsa_alloc; ++i) {
++                const basalt::core::QsaState& st = u.qsa_states[u.qsa_ord0 + i];
++                x.hot_cells = std::max<int64_t>(x.hot_cells, basalt::core::qsa_kv_hot_cells(st, g));
++                x.hot_bytes += basalt::core::qsa_kv_hot_bytes(st, g);
++            }
++        }
++    }
++    if (!full) {   // the cheap fields the line's trigger reads (a decode window asks this)
++        x.host_bytes = pool != nullptr ? pool->committed_bytes() : basalt::core::qsa_kv_host_bytes();
++        return x;
++    }
++    if (pool != nullptr) {
++        const basalt::core::HostKvLedger h = pool->ledger();
++        x.host_bytes = h.committed_bytes;
++        x.host_budget_bytes = h.budget_bytes;
++        x.host_fragmentation_bytes = h.fragmentation_bytes;
++    } else {
++        x.host_bytes = x.host_budget_bytes = basalt::core::qsa_kv_host_bytes();
++    }
++    size_t free_b = 0, total_b = 0;
++    basalt::core::gpu_mem_info(&free_b, &total_b);
++    uint64_t cache_b = xcache.bytes();
++    for (const auto& st : stages) cache_b += st->cache.bytes();
++    const uint64_t used = total_b > free_b ? (uint64_t) (total_b - free_b) : 0;
++    x.workspace_bytes = used > cache_b + x.hot_bytes ? used - cache_b - x.hot_bytes : 0;
++    return x;
++}
++void QfnEngine::kv_ledger_say(bool force) {
++    constexpr int64_t kTokenStep = 65536;
++    constexpr uint64_t kByteStep = 512ull << 20;
++    if (!force && ledger_said_any_ && !kv_ledger_moved(ledger_said_, kv_ledger(false), kTokenStep, kByteStep)) return;
++    const KvLedger x = kv_ledger(true);
++    basalt::log::info("basalt serve", "%s", kv_ledger_text(x).c_str());
++    ledger_said_ = x;
++    ledger_said_any_ = true;
++}
+ Result QfnEngine::slot_kv_back(int b, int64_t positions) {
+     // a slot's first request brings its drafter ring set at admission: short of room it waits or is refused like its KV
+     if (std::string re; !df_rings(b, re)) return {kv_short ? Status::Refused : Status::Error, re};
++    if (Result h = slot_host_back(b, positions); !h.ok()) return h;
++    if ((size_t) b < slot_held_.size()) slot_held_[(size_t) b] = std::max<int64_t>(positions, 1);
++    kv_ledger_say(false);
+     if (kv_floor <= 0) return {};
+     const int n_sides = (int) stages.size() + 1;   // side 0 is CUDA0, k >= 1 the stages
+     if (stages.empty()) {   // one card: no side to agree with, so no vectors unless a grow is due
+@@ -142,6 +259,27 @@ Result QfnEngine::slot_kv_back(int b, int64_t positions) {
+ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
+     std::string e;
+     if (positions <= 0 && !mrope_host.empty()) vis_set(b, {}, false, e);
++    if (basalt::core::qsa_kv_host_pool() != nullptr) {
++        // CROWN CR-07: the host chunks above what the slot keeps (its positions and the next window, or none) go back to the
++        // pool, once the device has drained (a graph or a copy kernel may still read them)
++        std::vector<basalt::core::QsaState*> sts;
++        for (int k = 0; k <= (int) stages.size(); ++k) slot_host_states(stage_state((size_t) k, b), sts);
++        if (!sts.empty()) {
++            const int64_t held = basalt::core::qsa_kv_host_cells(*sts[0]);
++            const uint64_t before = basalt::core::qsa_kv_host_pool()->committed_bytes();
++            cudaDeviceSynchronize();
++            for (basalt::core::QsaState* st : sts)
++                basalt::core::qsa_kv_host_trim(*st, positions <= 0 ? 0 : cells_needed(stage_state((size_t) 0, b), positions));
++            if (basalt::core::qsa_kv_host_pool()->committed_bytes() < before) {
++                const basalt::core::HostKvLedger x = basalt::core::qsa_kv_host_pool()->ledger();
++                basalt::log::info("basalt serve", "host K/V: slot %d gives back %.1f MiB (%lld -> %lld cells); pool %.1f of %.0f MiB committed",
++                                  b, (before - x.committed_bytes) / 1048576.0, (long long) held,
++                                  (long long) basalt::core::qsa_kv_host_cells(*sts[0]), x.committed_bytes / 1048576.0, x.budget_bytes / 1048576.0);
++            }
++        }
++    }
++    if ((size_t) b < slot_held_.size()) slot_held_[(size_t) b] = std::max<int64_t>(positions, 0);
++    kv_ledger_say(false);
+     if (kv_floor <= 0) return;
+     for (int k = 0; k <= (int) stages.size(); ++k) {
+         e.clear();
+@@ -399,6 +537,7 @@ bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::Conver
+     size_t layers = 0;
+     for (size_t k = 0; k <= stages.size(); ++k) layers += (size_t) stage_state(k, b).qsa_alloc;
+     if (kv.size() != layers + (draft_cells() ? 1 : 0)) { e = "cells of another layout"; return false; }
++    if (!slot_host_unshare(b, 0, false, e)) return false;   // the image overwrites the whole prefix: no chunk another slot maps
+     if (const Result r = slot_kv_back(b, positions); !r.ok()) {   // the cells come in where the slot backs them
+         e = r.message;
+         return false;
+@@ -441,14 +580,46 @@ bool QfnEngine::slot_copy_cells(int from, int to, int64_t positions, std::string
+         return false;
+     }
+     if (draft_cells() && !mtp.copy_store(from, to, positions, e, true)) return false;
++    // CROWN CR-08: with the host pool the target maps the source's whole host chunks below `positions` (no copy), the chunk
++    // that holds the cut is copied, and the rest (the indexer's rows, the hot map's reset) is as before.  Without the pool,
++    // or when the pool cannot share (the whole backend, no memory for the boundary chunk), the cells are copied as ever.
++    basalt::core::HostKvPool* pool = basalt::core::qsa_kv_host_pool();
++    basalt::core::HostKvShare total;
++    int64_t shared_layers = 0, layers = 0;
++    uint64_t pool0 = pool != nullptr ? pool->committed_bytes() : 0;
++    if (pool != nullptr && !slot_host_unshare(to, 0, false, e)) return false;
+     for (size_t k = 0; k <= stages.size(); ++k) {
+         const basalt::core::SessionState& s = stage_state(k, from);
+-        const basalt::core::SessionState& t = stage_state(k, to);
++        basalt::core::SessionState& t = stage_state(k, to);
+         if (s.qsa_alloc != t.qsa_alloc) { e = "cells of another layout"; return false; }
+         const basalt::core::OnDevice on(k == 0 ? 0 : stages[k - 1]->dev);
+-        for (int64_t j = 0; j < t.qsa_alloc; ++j)
+-            if (!basalt::core::conversation_kv_copy(s.qsa_states[s.qsa_ord0 + j], t.qsa_states[t.qsa_ord0 + j], g, positions, true, e))
+-                return false;
++        for (int64_t j = 0; j < t.qsa_alloc; ++j) {
++            const basalt::core::QsaState& ss = s.qsa_states[s.qsa_ord0 + j];
++            basalt::core::QsaState& tt = t.qsa_states[t.qsa_ord0 + j];
++            bool host_done = false;
++            if (pool != nullptr && ss.host_range.valid() && tt.host_range.valid()) {
++                basalt::core::HostKvShare one;
++                std::string se;
++                if (basalt::core::qsa_kv_host_share(ss, tt, positions, &one, se) == basalt::core::HostCommit::ok) {
++                    host_done = true;
++                    ++shared_layers;
++                    total.shared_chunks += one.shared_chunks;
++                    total.copied_bytes += one.copied_bytes;
++                } else {
++                    basalt::log::warn("basalt serve", "host K/V: slot %d does not share slot %d's cells (%s); copying them", to, from, se.c_str());
++                }
++            }
++            ++layers;
++            if (!basalt::core::conversation_kv_copy(ss, tt, g, positions, true, e, host_done)) return false;
++        }
++    }
++    if (shared_layers > 0) {
++        const basalt::core::HostKvLedger x = pool->ledger();
++        basalt::log::info("basalt serve", "host K/V share: slot %d reuses %lld positions of slot %d's checkpoint: %lld of %lld layers shared, "
++                          "%lld chunk mappings without a copy, %.2f MiB of boundary copied, pool %+.1f MiB (%.1f of %.0f MiB committed, %lld chunks shared)",
++                          to, (long long) positions, from, (long long) shared_layers, (long long) layers, (long long) total.shared_chunks,
++                          total.copied_bytes / 1048576.0, ((double) pool->committed_bytes() - (double) pool0) / 1048576.0,
++                          x.committed_bytes / 1048576.0, x.budget_bytes / 1048576.0, (long long) x.shared_chunks);
+     }
+     if (!cards_idle("copying cells", e)) return false;
+     if (df_on) dflash2.forget_before(to, positions);
+@@ -486,6 +657,7 @@ bool QfnEngine::slot_restore_cells_read(int b, const std::vector<basalt::core::C
+     basalt::core::SessionState& u = slot_state(b);
+     const size_t layers = (size_t) u.qsa_alloc + (draft_cells() ? 1 : 0);
+     if (shapes.size() != layers || kv.layers() != layers) { e = "cells of another layout"; return false; }
++    if (!slot_host_unshare(b, 0, false, e)) return false;
+     if (const Result r = slot_kv_back(b, positions); !r.ok()) {
+         e = r.message;
+         return false;
+diff --git a/src/program/serve/prefix_anchor.hpp b/src/program/serve/prefix_anchor.hpp
+index cf5c5fc42..216628a27 100644
+--- a/src/program/serve/prefix_anchor.hpp
++++ b/src/program/serve/prefix_anchor.hpp
+@@ -28,18 +28,17 @@ inline bool respell_before_media(const HeldMeet& meet, int64_t media_start) {
+     return meet.respelled() && (media_start < 0 || meet.resume <= media_start);
+ }
+ 
+-/// The held ids past the common prefix that may be respelled: a reply's worth.
+-constexpr int64_t kRespellMax = 1 << 17;
+-
+ /// `bytes(id)` is the raw bytes a token stands for (empty when it has none). An exact prefix meets a prompt only when it is
+ /// shorter than it: the prompt's last token always starts the first window. With `respell` false only an exact
+-/// prefix meets the prompt.
++/// prefix meets the prompt. The held ids past the first respelled reply are walked to their end, however many (#2167): every
++/// later turn of a chat continues the respelled ids, so that span grows with the conversation, not with one reply; the walk
++/// is linear and stops at the first byte that differs.
+ template <class Bytes>
+ HeldMeet meet_held(const int32_t* prompt, int64_t n, const int32_t* held, int64_t h, bool respell, Bytes bytes) {
+     if (h < 1 || n < 1) return {};
+     const int64_t k = std::mismatch(held, held + std::min(h, n), prompt).first - held;
+     if (k == h) return h < n ? HeldMeet{h, h, true} : HeldMeet{};
+-    if (!respell || k == 0 || h - k > kRespellMax) return {};
++    if (!respell || k == 0) return {};
+     int64_t i = k, j = k;
+     std::string want;
+     while (i < h) {
+diff --git a/src/program/serve/request_restore.cpp b/src/program/serve/request_restore.cpp
+index 692faafb7..80f89e0b7 100644
+--- a/src/program/serve/request_restore.cpp
++++ b/src/program/serve/request_restore.cpp
+@@ -26,16 +26,23 @@ void Request::respell_prompt() {
+     const std::vector<int32_t>* best = nullptr;
+     HeldMeet meet;
+     int from_slot = -1;
+-    const auto offer = [&](const std::vector<int32_t>& held, int slot) {
++    bool from_check = false;
++    const auto offer = [&](const std::vector<int32_t>& held, int slot, bool check = false) {
+         if ((int64_t) held.size() <= meet.held) return;
+         const HeldMeet m = meet_held(ids32.data(), n, held.data(), (int64_t) held.size(), true, bytes);
+         if (m.held > 0) {
+             best = &held;
+             meet = m;
+             from_slot = slot;
++            from_check = check;
+         }
+     };
+     if (runtime_.live_ok && runtime_.live_imgs.empty()) offer(runtime_.live, own_slot);
++    // the live chain's checkpoints (#2167): a prompt that leaves the conversation at an earlier turn (a client's fork that
++    // shares its history up to there) meets one of them, not the live end
++    if (runtime_.live_ok)
++        for (const ConvCheckpoint& c : runtime_.checks)
++            if (c.imgs.empty()) offer(c.ids, own_slot, true);
+     if (!in_slot && runtime_.slots_share_cells())
+         for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
+             const BSlot& sl = runtime_.bs[(size_t) b];
+@@ -52,8 +59,9 @@ void Request::respell_prompt() {
+     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
+     runtime_.cur = ids;
+     basalt::log::info("basalt serve", "prompt kept the ids of %s from token %lld on: the same bytes in other pieces "
+-                      "(%+lld tokens)", from_slot < 0 ? "the live conversation" : ("slot " + std::to_string(from_slot)).c_str(),
+-                      (long long) from, (long long) (grown - n));
++                      "(%+lld tokens; %lld held ids, %lld of them past the first difference)", (std::string(from_check ? "a checkpoint of " : "") +
++                      (from_slot < 0 ? "the live conversation" : "slot " + std::to_string(from_slot))).c_str(),
++                      (long long) from, (long long) (grown - n), (long long) meet.held, (long long) (meet.held - from));
+     n = grown;
+ }
+ 
+@@ -178,7 +186,8 @@ Flow Request::restore() {
+     slot_tokens = from.tokens;
+     slot_ck = from.at;
+     slot_chain = from.chain;
+-    parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
++    const basalt::core::PrefixKey key = runtime_.prefix_key(want_cvec);   // another build's or another state's K/V never matches
++    parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, &key);
+ 
+     in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
+     in_live = parked.live;
+@@ -313,7 +322,7 @@ Flow Request::restore() {
+             in_live = true;
+         }
+         if (!incoming) {   // not read: the RAM tier's match, when the shed left one
+-            const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
++            const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, &key);
+             if (again.tokens > std::max(resume, slot_tokens)) {
+                 incoming_lent = runtime_.conversations->shares_start_only(again);
+                 runtime_.conversations->note_hit(again.index);
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index 47f162c70..4e6d1de3c 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -28,6 +28,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cerrno>
++#include <filesystem>
+ #include <iterator>
+ #include <limits>
+ #include <sstream>
+@@ -73,6 +74,18 @@ public:
+         }
+         conversations.emplace((size_t) o.conversation_cache_mib << 20, (size_t) o.conversation_cache_slots,
+                               o.conversation_cache_eviction == CommonOptions::ConversationEviction::Value);
++        {   // CROWN CR-08: the key a parked image is shared under; the K/V cell layout itself is checked by the image's geometry
++            const auto h = [](const std::string& t) { return basalt::core::conversation_store_hash(t.data(), t.size(), 1); };
++            std::error_code ec;
++            const auto sz = std::filesystem::file_size(o.model, ec);
++            basalt::core::PrefixKey k;
++            k.model = h("model " + model_.desc().arch + " " + o.model + " " + std::to_string(ec ? 0ull : (unsigned long long) sz)) | 1;
++            k.tokenizer = h("vocab " + std::to_string((long long) n_vocab) + " " + model_.desc().arch) | 1;
++            k.kv_repr = h("kv " + o.kv) | 1;
++            k.rope = h("rope " + basalt::model::rope_flag_words(o.rope)) | 1;
++            prefix_base = k;
++            conversations->set_stamp(prefix_key(true));
++        }
+         if (o.conversation_cache_mib > 0 && o.conversation_cache_eviction == CommonOptions::ConversationEviction::Value)
+             basalt::log::info("basalt serve", "conversation cache: value eviction, the least expected prefill saved per MiB kept leaves first");
+         if (o.conversation_cache_disk_mib > 0) {
+@@ -164,13 +177,25 @@ public:
+         std::fflush(stdout);
+         return 0;
+     }
++    /// CROWN CR-07: " slot_contexts=C0,C1,..." when any slot's ceiling differs from the run's context (else empty).
++    std::string slot_contexts_word() const {
++        std::string w;
++        bool differs = false;
++        for (int b = 0; b < o.batch; ++b) {
++            const int64_t c = slot_context(b);
++            differs = differs || c != o.max_context;
++            w += (b ? "," : "") + std::to_string(c);
++        }
++        return differs ? " slot_contexts=" + w : std::string();
++    }
+     void print_info() override {
+         // continuous: the slots are state slots over a KV pool; every request runs in a slot, a lone one too (its window is
+         // the solo window), so no request moves between the solo session and a slot
+         const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
+         const std::string slots = o.batch > 0 ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
+                                                     std::to_string(o.prompt_cache > 0 ? 1 : 0) + " slot0_solo=1 solo_any_slot=1" +
+-                                                    (continuous ? " continuous=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "")
++                                                    (continuous ? " continuous=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "") +
++                                                    slot_contexts_word()
+                                               : std::string();
+         std::printf("INFO logit_bias=%lld context=%lld spec=%d mtp_max=0 lookup=0%s engine=" BASALT_VERSION "\n",
+                     (long long) n_vocab, (long long) o.max_context, o.spec, slots.c_str());
+@@ -892,7 +917,11 @@ public:
+     bool slot_copy_possible(int b, int64_t positions) override {
+         return !bs[(size_t) b].swapped && session().can_copy_cells_from(*sessions_[(size_t) b], positions);
+     }
+-    int64_t slot_context(int) const override { return o.max_context; }
++    int64_t slot_context(int b) const override {
++        // CROWN CR-07: a slot's own ceiling (--slot-contexts), else the run's context
++        const int64_t c = b >= 0 && (size_t) b < sessions_.size() ? sessions_[(size_t) b]->slot_ceiling() : 0;
++        return c > 0 ? std::min<int64_t>(c, o.max_context) : o.max_context;
++    }
+     bool slot0_solo() const override { return o.batch > 0; }
+ 
+     /// The running state at `to`, kept in the chain; the oldest goes first past --prompt-cache.
+diff --git a/src/program/serve/state.hpp b/src/program/serve/state.hpp
+index caefdce33..1f01ae66e 100644
+--- a/src/program/serve/state.hpp
++++ b/src/program/serve/state.hpp
+@@ -303,6 +303,10 @@ public:
+     uint64_t check_clock{};
+     bool cvec_cached{};
+     std::optional<basalt::core::ConversationCache> conversations;
++    /// CROWN CR-08: what this engine's K/V and running state are taken under (stamped on every parked image); `prefix_key`
++    /// is the key a request with control-vector state `cvec` matches parked images against.
++    basalt::core::PrefixKey prefix_base;
++    basalt::core::PrefixKey prefix_key(bool cvec) const { basalt::core::PrefixKey k = prefix_base; k.cvec = cvec; return k; }
+     // Only the serve thread handles the live model and the recycle pool. The worker publishes storage in its job.
+     std::shared_ptr<basalt::core::ConversationPrefault> park_prefault_;
+     std::atomic<std::shared_ptr<basalt::core::ConversationPrefault>> park_prefault_job_;
+diff --git a/tests/core/conversation_cache_test.cpp b/tests/core/conversation_cache_test.cpp
+index 4e5978309..3bcd67458 100644
+--- a/tests/core/conversation_cache_test.cpp
++++ b/tests/core/conversation_cache_test.cpp
+@@ -5,6 +5,7 @@
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstdlib>
++#include <string>
+ #include <vector>
+ 
+ using namespace basalt::core;
+@@ -1102,6 +1103,53 @@ int run_conversation_cache_test() {
+         std::vector<int32_t> dense{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 99};
+         check(cache.best(dense, {}, true).tokens == 16, "slot value: the dense old slot survived");
+     }
++    {   // CROWN CR-08 PrefixKey: a mismatch in any field never shares KV
++        PrefixKey base;
++        base.model = 11; base.tokenizer = 12; base.kv_repr = 13; base.rope = 14; base.cvec = true;
++        base.images = {{5, 77}};
++        base.state_at = 64;
++        check(prefix_key_mismatch(base, base) == nullptr, "equal keys share");
++        const auto differs = [&](const char* field, auto&& change) {
++            PrefixKey other = base;
++            change(other);
++            const char* got = prefix_key_mismatch(base, other);
++            const bool ok = got != nullptr && std::string(got) == field;
++            if (!ok) std::fprintf(stderr, "PrefixKey field %s: got %s\n", field, got ? got : "(match)");
++            check(ok, field);
++        };
++        differs("model", [](PrefixKey& k) { k.model = 99; });
++        differs("tokenizer", [](PrefixKey& k) { k.tokenizer = 99; });
++        differs("kv_repr", [](PrefixKey& k) { k.kv_repr = 99; });
++        differs("rope", [](PrefixKey& k) { k.rope = 99; });
++        differs("cvec", [](PrefixKey& k) { k.cvec = false; });
++        differs("images", [](PrefixKey& k) { k.images = {{5, 78}}; });
++        differs("images", [](PrefixKey& k) { k.images = {{6, 77}}; });
++        differs("images", [](PrefixKey& k) { k.images.clear(); });
++        differs("state_at", [](PrefixKey& k) { k.state_at = 63; });
++        PrefixKey unset;
++        check(prefix_key_mismatch(unset, base) == nullptr || std::string(prefix_key_mismatch(unset, base)) == "images",
++              "an unset (legacy) key defers to the image and length checks");
++        // the cache: an image taken under another build is never matched, one under the same build is
++        ConversationCache cache(1 << 20, 4);
++        PrefixKey build = base;
++        build.images.clear();
++        build.state_at = -1;
++        cache.set_stamp(build);
++        cache.put(image({1, 2, 3, 4, 5}));
++        const std::vector<int32_t> prompt{1, 2, 3, 4, 5, 6, 7};
++        PrefixKey want = build;
++        check(cache.best(prompt, {}, true, &want).tokens == 5, "the same build's image matches");
++        for (int f = 0; f < 5; ++f) {
++            PrefixKey w = build;
++            if (f == 0) w.model = 99;
++            if (f == 1) w.tokenizer = 99;
++            if (f == 2) w.kv_repr = 99;
++            if (f == 3) w.rope = 99;
++            if (f == 4) w.cvec = false;
++            check(cache.best(prompt, {}, f == 4 ? false : true, &w).tokens == 0, "another build's or state's image never matches");
++        }
++        check(cache.best(prompt, {}, true).tokens == 5, "no key asked: the legacy match");
++    }
+     std::printf("conversation_cache_test: %d checks passed\n", checks);
+     return 0;
+ }
+diff --git a/tests/core/kv_host_vmm_probe.cu b/tests/core/kv_host_vmm_probe.cu
+new file mode 100644
+index 000000000..6ea21c2b9
+--- /dev/null
++++ b/tests/core/kv_host_vmm_probe.cu
+@@ -0,0 +1,255 @@
++// tests/core/kv_host_vmm_probe.cu - CROWN CR-07 gate for the host K/V pool's default backend (decision D1).
++//
++// On the real driver: does incremental host VMM work (reserve a large range, back it 2 MiB chunk by chunk with pinned
++// host-NUMA memory, unmap and map again while the addresses stay), does a GPU-initiated mapped gather (uint4 loads of
++// whole 2,304 B blocks, the copy kernel of kv_stream.cu) read exactly the bytes the CPU wrote, and how fast is that
++// zero-copy read against cudaHostAlloc(Mapped) memory.  Then the same through HostKvPool with both driver backends
++// (commit, GPU write, trim, regrow, share), byte-compared to each other.
++// Prints one "probe ..." line per measurement and "VERDICT pass|fail"; the default backend follows from the numbers:
++// host VMM unless it is unsupported or its gather is slower than the pinned one by more than the pinned runs' spread.
++// Exits 77 without a CUDA device.
++#include "basalt/core/vmm.hpp"
++#include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
++#include <cuda_runtime.h>
++#include <algorithm>
++#include <chrono>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <vector>
++namespace {
++constexpr uint64_t kBlock = 2304;   // one NVFP4 block of K and V: 4 cells x 576 B
++int failures = 0;
++void check(bool ok, const char* what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) ++failures;
++}
++// dst[k] = src block ids[k], 16 B per thread, one CUDA block per gathered block (as copy_misses)
++__global__ void gather(const uint8_t* __restrict__ src, uint8_t* __restrict__ dst, const int32_t* __restrict__ ids, int n) {
++    for (int k = blockIdx.x; k < n; k += gridDim.x) {
++        const uint4* s = reinterpret_cast<const uint4*>(src + (uint64_t) ids[k] * kBlock);
++        uint4* d = reinterpret_cast<uint4*>(dst + (uint64_t) k * kBlock);
++        for (int i = threadIdx.x; i < (int) (kBlock / 16); i += blockDim.x) d[i] = s[i];
++    }
++}
++// the GPU writes block b with a pattern of b (as kv_append writes the host copy)
++__global__ void write_blocks(uint8_t* dst, int64_t b0, int64_t b1, uint32_t salt) {
++    for (int64_t b = b0 + blockIdx.x; b < b1; b += gridDim.x)
++        for (int i = threadIdx.x; i < (int) (kBlock / 4); i += blockDim.x)
++            reinterpret_cast<uint32_t*>(dst + (uint64_t) b * kBlock)[i] = (uint32_t) (b * 2654435761u) ^ (uint32_t) i ^ salt;
++}
++uint32_t pattern(int64_t b, int i, uint32_t salt) { return (uint32_t) (b * 2654435761u) ^ (uint32_t) i ^ salt; }
++void fill_cpu(uint8_t* p, int64_t b0, int64_t b1, uint32_t salt) {
++    for (int64_t b = b0; b < b1; ++b)
++        for (int i = 0; i < (int) (kBlock / 4); ++i) reinterpret_cast<uint32_t*>(p + (uint64_t) b * kBlock)[i] = pattern(b, i, salt);
++}
++bool gathered_ok(const std::vector<uint8_t>& out, const std::vector<int32_t>& ids, uint32_t salt) {
++    for (size_t k = 0; k < ids.size(); ++k)
++        for (int i = 0; i < (int) (kBlock / 4); ++i)
++            if (reinterpret_cast<const uint32_t*>(out.data() + k * kBlock)[i] != pattern(ids[k], i, salt)) return false;
++    return true;
++}
++// one gather of `ids` from `src` into `dev`; returns ms (event-timed) and copies the result to `out`
++float run_gather(const uint8_t* src, uint8_t* dev, int32_t* dids, const std::vector<int32_t>& ids, std::vector<uint8_t>* out) {
++    cudaMemcpy(dids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice);
++    cudaEvent_t a, b;
++    cudaEventCreate(&a);
++    cudaEventCreate(&b);
++    cudaEventRecord(a);
++    gather<<<1024, 128>>>(src, dev, dids, (int) ids.size());
++    cudaEventRecord(b);
++    cudaEventSynchronize(b);
++    float ms = 0;
++    cudaEventElapsedTime(&ms, a, b);
++    cudaEventDestroy(a);
++    cudaEventDestroy(b);
++    if (out) {
++        out->resize(ids.size() * kBlock);
++        cudaMemcpy(out->data(), dev, out->size(), cudaMemcpyDeviceToHost);
++    }
++    return ms;
++}
++std::vector<int32_t> random_ids(int64_t n_blocks, int n, uint32_t seed) {
++    std::mt19937 rng(seed);
++    std::uniform_int_distribution<int64_t> d(0, n_blocks - 1);
++    std::vector<int32_t> v((size_t) n);
++    for (int32_t& x : v) x = (int32_t) d(rng);
++    std::sort(v.begin(), v.end());
++    return v;
++}
++struct Bw { double median = 0, lo = 0, hi = 0; };
++Bw bandwidth(const uint8_t* src, int64_t n_blocks, uint8_t* dev, int32_t* dids, int n, int reps) {
++    std::vector<double> gbs;
++    run_gather(src, dev, dids, random_ids(n_blocks, n, 99), nullptr);   // warm
++    for (int r = 0; r < reps; ++r) {
++        const float ms = run_gather(src, dev, dids, random_ids(n_blocks, n, 1000 + r), nullptr);
++        gbs.push_back((double) n * kBlock / (ms * 1e6));
++    }
++    std::sort(gbs.begin(), gbs.end());
++    return {gbs[gbs.size() / 2], gbs.front(), gbs.back()};
++}
++}  // namespace
++int main() {
++    int n = 0;
++    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
++        std::puts("no CUDA device: skipped");
++        return 77;
++    }
++    cudaSetDevice(0);
++    int numa = -1;
++    cudaDeviceGetAttribute(&numa, cudaDevAttrHostNumaId, 0);
++    // host_granularity() is non-zero only when the driver reports host-NUMA VMM support (vmm.cpp host_prop)
++    const uint64_t g = basalt::core::vmm::host_granularity();
++    const int host_vmm_attr = g != 0;
++    std::printf("probe device_vmm=%d host_numa_vmm=%d host_numa_id=%d host_granularity=%llu device_granularity=%llu\n",
++                (int) basalt::core::vmm::supported(), host_vmm_attr, numa, (unsigned long long) g,
++                (unsigned long long) basalt::core::vmm::granularity());
++    const bool vmm_ok = g != 0;
++    check(vmm_ok, "host VMM is supported");
++    constexpr int kGather = 65536;   // blocks per gather: 151 MB
++    uint8_t* dev = nullptr;
++    int32_t* dids = nullptr;
++    cudaMalloc(&dev, (size_t) kGather * kBlock);
++    cudaMalloc(&dids, (size_t) kGather * 4);
++    // 1. incremental mapping of an 8 GiB range, 1 GiB backed chunk by chunk, gathers between maps and unmaps
++    Bw vmm_bw{}, pin_bw{};
++    double map_us_med = 0, map_us_max = 0, unmap_us_med = 0;
++    if (vmm_ok) {
++        const uint64_t range = 8ull << 30, backed = 1ull << 30;
++        uint8_t* va = basalt::core::vmm::host_reserve(range);
++        check(va != nullptr, "reserve 8 GiB of host VA");
++        std::vector<unsigned long long> hs;
++        std::vector<double> map_us, unmap_us;
++        bool mapped = va != nullptr;
++        for (uint64_t off = 0; mapped && off < backed; off += g) {
++            const auto t0 = std::chrono::steady_clock::now();
++            const unsigned long long h = basalt::core::vmm::host_map(va + off, g);
++            map_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
++            if (h == 0) mapped = false;
++            hs.push_back(h);
++        }
++        check(mapped, "map 1 GiB chunk by chunk");
++        if (mapped) {
++            std::sort(map_us.begin(), map_us.end());
++            map_us_med = map_us[map_us.size() / 2];
++            map_us_max = map_us.back();
++            const int64_t nb = (int64_t) (backed / kBlock);
++            fill_cpu(va, 0, nb, 0x5a5a);
++            std::vector<uint8_t> out;
++            std::vector<int32_t> ids = random_ids(nb, 4096, 7);
++            run_gather(va, dev, dids, ids, &out);
++            check(gathered_ok(out, ids, 0x5a5a), "the GPU gather reads what the CPU wrote (1 GiB mapped)");
++            // the GPU writes, the CPU reads
++            write_blocks<<<512, 128>>>(va, 0, 1000, 0x77);
++            cudaDeviceSynchronize();
++            bool cpu_sees = true;
++            for (int64_t b = 0; b < 1000; ++b)
++                for (int i = 0; i < (int) (kBlock / 4); i += 37) cpu_sees = cpu_sees && reinterpret_cast<uint32_t*>(va + b * kBlock)[i] == pattern(b, i, 0x77);
++            check(cpu_sees, "the CPU reads what the GPU wrote");
++            fill_cpu(va, 0, 1000, 0x5a5a);
++            // give the top half back, gather from the bottom half, map it again, gather everywhere
++            const size_t half = hs.size() / 2;
++            cudaDeviceSynchronize();
++            for (size_t c = half; c < hs.size(); ++c) {
++                const auto t0 = std::chrono::steady_clock::now();
++                basalt::core::vmm::host_unmap(va + c * g, g, hs[c]);
++                unmap_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
++            }
++            std::sort(unmap_us.begin(), unmap_us.end());
++            unmap_us_med = unmap_us[unmap_us.size() / 2];
++            const int64_t nb_half = (int64_t) (half * g / kBlock);
++            ids = random_ids(nb_half, 4096, 8);
++            run_gather(va, dev, dids, ids, &out);
++            check(gathered_ok(out, ids, 0x5a5a), "after unmapping the top half, the bottom half reads the same bytes");
++            bool remapped = true;
++            for (size_t c = half; c < hs.size(); ++c) {
++                hs[c] = basalt::core::vmm::host_map(va + c * g, g);
++                remapped = remapped && hs[c] != 0;
++            }
++            check(remapped, "the top half maps again at the same addresses");
++            fill_cpu(va, nb_half, nb, 0x5a5a);
++            ids = random_ids(nb, 4096, 9);
++            run_gather(va, dev, dids, ids, &out);
++            check(gathered_ok(out, ids, 0x5a5a), "after remapping, the whole 1 GiB reads right");
++            vmm_bw = bandwidth(va, nb, dev, dids, kGather, 7);
++            cudaDeviceSynchronize();
++            for (size_t c = 0; c < hs.size(); ++c) basalt::core::vmm::host_unmap(va + c * g, g, hs[c]);
++        }
++        if (va) basalt::core::vmm::host_release_range(va, range);
++        std::printf("probe map_us_median=%.1f map_us_max=%.1f unmap_us_median=%.1f chunks=%zu\n", map_us_med, map_us_max,
++                    unmap_us_med, hs.size());
++    }
++    // 2. the same gather from cudaHostAlloc(Mapped) memory
++    {
++        const uint64_t backed = 1ull << 30;
++        uint8_t* h = nullptr;
++        check(cudaHostAlloc((void**) &h, backed, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess, "cudaHostAlloc 1 GiB");
++        if (h) {
++            const int64_t nb = (int64_t) (backed / kBlock);
++            fill_cpu(h, 0, nb, 0x5a5a);
++            std::vector<uint8_t> out;
++            const std::vector<int32_t> ids = random_ids(nb, 4096, 7);
++            run_gather(h, dev, dids, ids, &out);
++            check(gathered_ok(out, ids, 0x5a5a), "the GPU gather reads cudaHostAlloc memory right");
++            pin_bw = bandwidth(h, nb, dev, dids, kGather, 7);
++            cudaFreeHost(h);
++        }
++    }
++    std::printf("probe gather_gbps vmm_median=%.2f vmm_min=%.2f vmm_max=%.2f pinned_median=%.2f pinned_min=%.2f pinned_max=%.2f\n",
++                vmm_bw.median, vmm_bw.lo, vmm_bw.hi, pin_bw.median, pin_bw.lo, pin_bw.hi);
++    // 3. HostKvPool over both driver backends: commit, GPU write, trim, regrow, share; the two backends' bytes compared
++    std::vector<uint8_t> bytes[2];
++    for (int k = 0; k < 2; ++k) {
++        auto be = k == 0 ? basalt::core::host_kv_vmm_backend() : basalt::core::host_kv_pinned_backend();
++        if (!be) { check(k == 1 && !vmm_ok, "a backend"); continue; }
++        const char* nm = be->name();
++        basalt::core::HostKvPool pool(std::move(be), 4ull << 30);
++        std::string err;
++        const std::vector<uint64_t> arrays = {kBlock};
++        const int64_t ceil_blocks = (int64_t) ((2ull << 30) / kBlock);
++        const basalt::core::HostKvRange a = pool.open(ceil_blocks, 4, arrays, 1024, 0, 1, err);
++        const basalt::core::HostKvRange b = pool.open(ceil_blocks, 4, arrays, 1024, 1, 1, err);
++        char what[160];
++        std::snprintf(what, sizeof what, "%s: open two 2 GiB ranges (%s)", nm, err.c_str());
++        check(a.valid() && b.valid(), what);
++        if (!a.valid() || !b.valid()) continue;
++        bool ok = pool.commit({a}, 200000) == basalt::core::HostCommit::ok;
++        write_blocks<<<512, 128>>>(pool.base(a), 0, 200000, 0x11);
++        cudaDeviceSynchronize();
++        pool.trim(a, 50000);   // device drained above
++        ok = ok && pool.commit({a}, 150000) == basalt::core::HostCommit::ok;   // regrow: blocks past 50000 are fresh
++        write_blocks<<<512, 128>>>(pool.base(a), 50000, 150000, 0x22);
++        cudaDeviceSynchronize();
++        std::snprintf(what, sizeof what, "%s: commit, GPU write, trim and regrow", nm);
++        check(ok, what);
++        if (!pool.backend().whole()) {
++            ok = pool.share(a, b, 120000) == basalt::core::HostCommit::ok;
++            std::vector<uint8_t> out;
++            std::vector<int32_t> ids = random_ids(120000, 4096, 3);
++            run_gather(pool.base(b), dev, dids, ids, &out);
++            std::vector<uint8_t> ref;
++            run_gather(pool.base(a), dev, dids, ids, &ref);
++            std::snprintf(what, sizeof what, "%s: a shared prefix gathers the source's bytes through the destination", nm);
++            check(ok && out == ref, what);
++            std::snprintf(what, sizeof what, "%s: writes into the shared chunks are refused", nm);
++            check(!pool.write_guard(b, 0) && pool.write_guard(b, 119999), what);
++            const basalt::core::HostKvLedger x = pool.ledger();
++            std::printf("probe pool %s committed_mib=%.1f used_mib=%.1f shared_chunks=%lld\n", nm, x.committed_bytes / 1048576.0,
++                        x.used_bytes / 1048576.0, (long long) x.shared_chunks);
++        }
++        bytes[k].resize(150000 * kBlock);
++        std::memcpy(bytes[k].data(), pool.base(a), bytes[k].size());   // the CPU reads the host copy directly
++        pool.close(a);
++        pool.close(b);
++        std::snprintf(what, sizeof what, "%s: closing gives everything back", nm);
++        check(pool.ledger().committed_bytes == 0, what);
++    }
++    if (!bytes[0].empty() && !bytes[1].empty()) check(bytes[0] == bytes[1], "host VMM and cudaHostAlloc backends hold identical bytes");
++    check(cudaGetLastError() == cudaSuccess, "no CUDA error");
++    const bool vmm_default = vmm_ok && vmm_bw.median >= pin_bw.median - (pin_bw.hi - pin_bw.lo);
++    std::printf("probe default_backend=%s\n", vmm_default ? "host_vmm" : "pinned_whole");
++    std::printf("VERDICT %s (%d failures)\n", failures == 0 ? "pass" : "fail", failures);
++    cudaFree(dev);
++    cudaFree(dids);
++    return failures == 0 ? 0 : 1;
++}
+diff --git a/tests/models/qwen4exp/host_kv_pool_test.cpp b/tests/models/qwen4exp/host_kv_pool_test.cpp
+new file mode 100644
+index 000000000..9ecd7afb6
+--- /dev/null
++++ b/tests/models/qwen4exp/host_kv_pool_test.cpp
+@@ -0,0 +1,246 @@
++// tests/models/qwen4exp/host_kv_pool_test.cpp - CROWN CR-07: the host K/V pool's accounting and policy against a fake
++// backend (host only; the driver backends are covered by the kv_host_vmm_probe GPU job).
++#include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
++#include <sys/mman.h>
++#include <cstdio>
++#include <cstring>
++#include <map>
++#include <set>
++#include <vector>
++namespace {
++int failures = 0;
++void check(bool ok, const char* what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) ++failures;
++}
++// Address space from mmap (untouched pages cost nothing), handles counted, mappings tracked so a double map or an unmap
++// of nothing is seen.
++struct Fake {
++    int64_t live = 0, created = 0;
++    std::map<uint8_t*, uint64_t> maps;   // va -> handle
++    bool fail_create = false;
++};
++class FakeBackend final : public basalt::core::HostKvBackend {
++public:
++    FakeBackend(Fake& f, uint64_t chunk, bool whole = false) : f_(f), chunk_(chunk), whole_(whole) {}
++    const char* name() const override { return "fake"; }
++    uint64_t chunk_bytes() const override { return chunk_; }
++    bool whole() const override { return whole_; }
++    uint8_t* reserve(uint64_t bytes) override {
++        void* p = mmap(nullptr, (size_t) bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
++        return p == MAP_FAILED ? nullptr : (uint8_t*) p;
++    }
++    void release_va(uint8_t* va, uint64_t bytes) override { munmap(va, (size_t) bytes); }
++    uint64_t create(uint64_t, bool& oom) override {
++        oom = false;
++        if (f_.fail_create) { oom = true; return 0; }
++        ++f_.live;
++        return (uint64_t) ++f_.created;
++    }
++    bool map(uint8_t* va, uint64_t, uint64_t h) override {
++        if (f_.maps.count(va)) { ++bad; return false; }
++        f_.maps[va] = h;
++        return true;
++    }
++    bool unmap(uint8_t* va, uint64_t) override {
++        if (!f_.maps.erase(va)) ++bad;
++        return true;
++    }
++    void destroy(uint64_t) override { --f_.live; }
++    static inline int bad = 0;
++private:
++    Fake& f_;
++    uint64_t chunk_;
++    bool whole_;
++};
++using basalt::core::HostCommit;
++using basalt::core::HostKvPool;
++using basalt::core::HostKvRange;
++constexpr uint64_t kChunk = 64 << 10;
++const std::vector<uint64_t> kNvfp4 = {1152, 1152};   // one block of K and of V (4 cells x 288 B)
++}  // namespace
++int main() {
++    std::string err;
++    {   // growth in chunks, fragmentation, trim, base
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange r = p.open(10000, 4, kNvfp4, 1024, -1, 8, err);
++        check(r.valid(), "open a range");
++        check(p.committed_blocks(r) == 8 && f.live == 2, "the base: one chunk per array");
++        check(p.commit({r}, 100) == HostCommit::ok, "commit 100 blocks");
++        const uint64_t per = (100 * 1152 + 1024 + kChunk - 1) / kChunk;
++        check(f.live == (int64_t) (2 * per) && p.ledger().committed_bytes == 2 * per * kChunk, "chunks for 100 blocks + pad per array");
++        check(p.ledger().used_bytes == 100 * 2304, "used = blocks x bytes");
++        check(p.ledger().fragmentation_bytes == 2 * per * kChunk - 100 * 2304, "fragmentation = committed - used");
++        check(p.ledger().committed_cells == 400 && p.ledger().committed_tokens == 400, "committed cells and tokens");
++        check(p.base(r) + p.offset(r, 1) >= p.base(r) + 10000 * 1152, "array 1 sits past array 0's ceiling");
++        check(p.commit({r}, 50) == HostCommit::ok && p.committed_blocks(r) == 100, "a smaller commit is a no-op");
++        check(p.commit({r}, 20000) == HostCommit::ok && p.committed_blocks(r) == 10000, "a commit stops at the ceiling");
++        check(p.trim(r, 100) > 0 && p.committed_blocks(r) == 100 && f.live == (int64_t) (2 * per), "trim gives back the tail chunks");
++        check(p.trim(r, 0) > 0 && p.committed_blocks(r) == 8 && f.live == 2, "trim never goes below the base");
++        check(p.commit({r}, 3000) == HostCommit::ok && p.committed_blocks(r) == 3000, "regrow after a trim");
++        p.close(r);
++        check(f.live == 0 && f.maps.empty() && p.ledger().committed_bytes == 0, "close frees every chunk");
++    }
++    {   // budget exhaustion and all-or-rollback across the layers of one slot
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 20 * kChunk);
++        std::vector<HostKvRange> layers;
++        for (int i = 0; i < 3; ++i) layers.push_back(p.open(100000, 4, kNvfp4, 0, 0, 0, err));
++        check(p.commit(layers, 100) == HostCommit::ok, "three layers commit 100 blocks");
++        const int64_t live0 = f.live;
++        const uint64_t bytes0 = p.ledger().committed_bytes;
++        std::string why;
++        check(p.commit(layers, 2000, &why) == HostCommit::short_ram, "a commit over the budget is short");
++        check(f.live == live0 && p.ledger().committed_bytes == bytes0, "nothing leaked by the short commit");
++        bool same = true;
++        for (const HostKvRange& r : layers) same = same && p.committed_blocks(r) == 100;
++        check(same, "every layer keeps what it had (all or nothing)");
++        check(p.ledger().short_commits == 1 && !why.empty(), "the short commit is counted and said");
++    }
++    {   // the generation: a closed range's reference is stale
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange r = p.open(1000, 4, kNvfp4, 0, -1, 0, err);
++        const uint32_t g = p.generation(r);
++        p.close(r);
++        const HostKvRange r2 = p.open(1000, 4, kNvfp4, 0, -1, 0, err);
++        check(r2.id == r.id && p.generation(r2) == g + 1, "a reopened slot takes the next generation");
++        check(p.commit({r}, 10) == HostCommit::error && p.base(r) == nullptr, "a stale reference commits nothing");
++        check(p.trim(r, 0) == 0 && !p.write_guard(r, 0), "a stale reference trims and writes nothing");
++    }
++    {   // injected commit failure (FAIL_HOSTCOMMIT semantics)
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange a = p.open(10000, 4, kNvfp4, 0, 0, 0, err), b = p.open(10000, 4, kNvfp4, 0, 0, 0, err);
++        p.fail_commit_at(3);
++        check(p.commit({a, b}, 10) == HostCommit::short_ram, "the 3rd chunk create fails: short");
++        check(f.live == 0 && p.committed_blocks(a) == 0 && p.committed_blocks(b) == 0, "the failed commit left nothing");
++        check(p.commit({a, b}, 10) == HostCommit::ok, "the next commit succeeds");
++        f.fail_create = true;
++        check(p.commit({a, b}, 5000) == HostCommit::short_ram && p.committed_blocks(a) == 10, "a host with no memory is short, not an error");
++    }
++    {   // share: whole chunks below the prefix by reference, the boundary copied, writes into shared chunks refused
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange s = p.open(10000, 4, kNvfp4, 0, 1, 0, err), d = p.open(10000, 4, kNvfp4, 0, 2, 0, err);
++        check(p.commit({s}, 500) == HostCommit::ok, "source commits 500 blocks");
++        uint8_t* sb = p.base(s);
++        for (uint64_t i = 0; i < 500 * 1152; ++i) { sb[i] = (uint8_t) (i * 7); sb[p.offset(s, 1) + i] = (uint8_t) (i * 13); }
++        const int64_t live0 = f.live;
++        check(p.share(s, d, 300) == HostCommit::ok, "share 300 blocks");
++        const uint64_t whole = 300 * 1152 / kChunk;   // whole chunks below the prefix, per array
++        check(p.ledger().shared_chunks == (int64_t) (2 * whole), "the whole chunks are shared");
++        check(f.live == live0 + 2, "only the boundary chunk of each array is new");
++        bool copied = true;
++        uint8_t* db = p.base(d);
++        for (uint64_t i = whole * kChunk; i < 300 * 1152; ++i)
++            copied = copied && db[i] == (uint8_t) (i * 7) && db[p.offset(d, 1) + i] == (uint8_t) (i * 13);
++        check(copied, "the boundary bytes are copied");
++        check(p.committed_blocks(d) == 300, "the destination holds the prefix");
++        check(!p.write_guard(d, 0) && !p.write_guard(s, 0), "a write into a shared chunk is refused (both sides)");
++        check(p.write_guard(d, 299), "a write into the boundary chunk is allowed");
++        check(p.write_guard(s, 499), "the source's own tail is writable");
++        p.close(s);
++        check(p.ledger().shared_chunks == 0 && p.write_guard(d, 0), "the source gone, the destination owns the chunks");
++        check(f.live == (int64_t) (2 * ((300 * 1152 + kChunk - 1) / kChunk)), "only the destination's chunks are left");
++        p.close(d);
++        check(f.live == 0 && f.maps.empty(), "every chunk freed with its last mapping");
++    }
++    {   // a partly filled last block that straddles a chunk edge keeps that chunk out of the share (writable_from)
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange s = p.open(10000, 4, kNvfp4, 0, 1, 0, err), d = p.open(10000, 4, kNvfp4, 0, 2, 0, err);
++        check(p.commit({s}, 200) == HostCommit::ok, "source commits 200 blocks");
++        uint8_t* sb = p.base(s);
++        for (uint64_t i = 0; i < 200 * 1152; ++i) { sb[i] = (uint8_t) (i * 5 + 1); sb[p.offset(s, 1) + i] = (uint8_t) (i * 3 + 2); }
++        basalt::core::HostKvShare st;
++        // block 56 spans bytes 64,512..65,664: chunk 0 ends inside it; 57 blocks are the prefix, block 56 is still written
++        check(p.share(s, d, 57, &err, 56, &st) == HostCommit::ok, "share 57 blocks with block 56 writable");
++        check(st.shared_chunks == 0 && p.ledger().shared_chunks == 0, "no chunk is shared: chunk 0 holds the start of a writable block");
++        check(st.copied_bytes == 2 * 57 * 1152 && p.write_guard(d, 56) && p.write_guard(d, 0), "the prefix is copied and the destination's own");
++        bool same = true;
++        uint8_t* db = p.base(d);
++        for (uint64_t i = 0; i < 57 * 1152; ++i) same = same && db[i] == (uint8_t) (i * 5 + 1) && db[p.offset(d, 1) + i] == (uint8_t) (i * 3 + 2);
++        check(same, "the copied prefix is the source's bytes");
++        p.close(d);
++        const HostKvRange e = p.open(10000, 4, kNvfp4, 0, 3, 0, err);
++        check(p.share(s, e, 200, &err, 150, &st) == HostCommit::ok && st.shared_chunks == 2 * (150 * 1152 / kChunk),
++              "share 200 blocks, 150 final: the chunks below block 150 are shared");
++        check(!p.write_guard(e, 0) && !p.write_guard(s, 0), "a write below the shared boundary is refused on both sides");
++        check(p.shared_chunks(e) == st.shared_chunks, "shared_chunks counts what the range maps with others");
++        // write guard on append: a write below the boundary gets private chunks first
++        db = p.base(e);
++        // the fake backend does not alias memory: put the shared chunks' bytes where the driver's mapping would show them
++        for (size_t a = 0; a < 2; ++a) std::memcpy(db + p.offset(e, a), sb + p.offset(s, a), 2 * kChunk);
++        check(p.unshare(e, 0, true, &err) == st.shared_chunks && p.write_guard(e, 0) && p.write_guard(s, 0) && p.shared_chunks(e) == 0,
++              "unshare gives the destination private chunks; both sides may write");
++        same = true;
++        for (uint64_t i = 0; i < 200 * 1152; ++i) same = same && db[i] == (uint8_t) (i * 5 + 1) && db[p.offset(e, 1) + i] == (uint8_t) (i * 3 + 2);
++        check(same, "unshare keeps the bytes");
++        db[0] = 99;
++        check(sb[0] == (uint8_t) 1 && p.write_guard(e, 0), "a write into the unshared destination is allowed and leaves the source alone");
++        check(p.unshare(e, 0, true, &err) == 0, "nothing shared: unshare is a no-op");
++        p.close(e);
++        const HostKvRange g = p.open(10000, 4, kNvfp4, 0, 4, 0, err);
++        check(p.share(s, g, 200, &err, 150, &st) == HostCommit::ok, "share again");
++        check(p.unshare(g, 0, false, &err) == st.shared_chunks && p.base(g)[0] == 0, "unshare without keep starts the chunk zeroed");
++        check(f.live > 0 && p.ledger().shared_chunks == 0, "reclaimed: no chunk under two ranges");
++        p.close(g);
++        p.close(s);
++        check(f.live == 0 && f.maps.empty() && p.ledger().committed_bytes == 0, "refcounts reach zero: every chunk freed");
++    }
++    {   // a private chunk the pool cannot back leaves the share in place
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 12 * kChunk);
++        const HostKvRange s = p.open(10000, 4, kNvfp4, 0, 1, 0, err), d = p.open(10000, 4, kNvfp4, 0, 2, 0, err);
++        check(p.commit({s}, 200) == HostCommit::ok, "source commits (8 chunks)");
++        check(p.share(s, d, 200, &err, 150) == HostCommit::ok, "share");
++        std::string why;
++        check(p.commit({s}, 5000, &why) == HostCommit::short_ram, "the budget is used up");
++        check(p.unshare(d, 0, true, &why) == -1 && !why.empty() && p.shared_chunks(d) > 0, "unshare short of RAM fails and changes nothing");
++        p.close(s);
++        p.close(d);
++        check(f.live == 0, "everything freed");
++    }
++    {   // mixed ceilings on one budget: 16 x 262,144 + 4 x 1,048,576 cells, each slot a group of two layers
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 1ull << 30);
++        std::vector<std::vector<HostKvRange>> slots;
++        std::vector<int64_t> ceilings, held;
++        for (int i = 0; i < 16; ++i) ceilings.push_back(262144);
++        for (int i = 0; i < 4; ++i) ceilings.push_back(1048576);
++        int64_t want_ceiling = 0, want_tokens = 0;
++        bool opened = true;
++        for (size_t i = 0; i < ceilings.size(); ++i) {
++            std::vector<HostKvRange> ls;
++            for (int l = 0; l < 2; ++l) ls.push_back(p.open(ceilings[i] / 4, 4, kNvfp4, 0, (int64_t) i, 0, err));
++            for (const HostKvRange& r : ls) opened = opened && r.valid();
++            const int64_t tokens = 4 * (int64_t) (100 + 37 * i);
++            opened = opened && p.commit(ls, tokens / 4) == HostCommit::ok;
++            want_ceiling += 2 * ceilings[i];
++            want_tokens += tokens;
++            slots.push_back(ls);
++        }
++        check(opened, "twenty slots of two ceilings open and commit");
++        const basalt::core::HostKvLedger x = p.ledger();
++        check(x.ranges == 40 && x.ceiling_cells == want_ceiling, "the logical capacity is the sum of the ceilings");
++        check(x.committed_tokens == want_tokens && x.committed_cells == 2 * want_tokens, "committed tokens are what the slots hold");
++        check(x.committed_bytes < (16ull << 20) * 4, "a few MiB back what twenty slots hold, not their ceilings");
++        check(p.commit(slots[19], 1048576 / 4) == HostCommit::short_ram, "one slot cannot take its whole 1M ceiling from a 1 GiB budget");
++        check(p.ledger().committed_tokens == want_tokens, "and the refusal took nothing");
++    }
++    {   // the whole backend: the legacy pinning, accounted
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, 4096, true), 4ull << 20);
++        const HostKvRange r = p.open(1000, 4, kNvfp4, 1024, -1, 0, err);
++        check(r.valid() && p.committed_blocks(r) == 1000, "a whole range is committed at open");
++        check(p.commit({r}, 1000) == HostCommit::ok && p.commit({r}, 1001) == HostCommit::short_ram, "a whole range cannot grow past its ceiling");
++        check(!p.open(1000, 4, kNvfp4, 1024, -1, 0, err).valid() && !err.empty(), "a second range over the budget is refused at open");
++        p.close(r);
++        check(p.ledger().committed_bytes == 0, "close gives its bytes back");
++    }
++    check(FakeBackend::bad == 0, "no double map and no unmap of nothing");
++    std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
++    return failures == 0 ? 0 : 1;
++}
+diff --git a/tests/models/qwen4exp/serve/kv_auto_test.cpp b/tests/models/qwen4exp/serve/kv_auto_test.cpp
+new file mode 100644
+index 000000000..43eccf6e0
+--- /dev/null
++++ b/tests/models/qwen4exp/serve/kv_auto_test.cpp
+@@ -0,0 +1,53 @@
++// tests/models/qwen4exp/serve/kv_auto_test.cpp - `--kv-resident auto` (serve/kv_auto.hpp): the pick, the refusal and the step-down (host only).
++#include "basalt/models/qwen4exp/serve/kv_auto.hpp"
++#include <cstdio>
++namespace {
++int failures = 0;
++void check(bool ok, const char* what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) ++failures;
++}
++}  // namespace
++int main() {
++    using namespace basalt::models::qwen4exp::serve;
++    constexpr int64_t kSel = 2051, kPage = 4, kMin = 20480;   // the engine's selection width and block, its smallest streamed pool
++    // 4 sessions of 256K (or fewer): the cap
++    for (int n : {1, 2, 4}) {
++        const KvAutoPick p = kv_auto_pick(n, 8, kSel, kPage, kMin);
++        check(p.ok && p.cells == 81920, "<= 4 sessions: 81,920 cells per layer");
++    }
++    // 28 sessions (and 36, 12): the many-session class
++    for (int n : {5, 12, 28, 36}) {
++        const KvAutoPick p = kv_auto_pick(n, 8, kSel, kPage, kMin);
++        check(p.ok && p.cells == 20480, "many sessions: 20,480 cells per layer");
++    }
++    // what it picks always holds the widest window: kv_stream_refusal is empty
++    for (int n : {1, 4, 5, 28, 36})
++        for (int64_t rows : {1, 4, 8, 9}) {
++            const KvAutoPick p = kv_auto_pick(n, rows, kSel, kPage, kMin);
++            check(p.ok && basalt::kernels::kv_stream_refusal(p.cells / kPage, rows, kSel, kPage).empty(),
++                  "the pick holds the widest window (never overflows)");
++        }
++    // a 10-row window needs 5,140 blocks = 20,560 cells: refused at the many-session 20,480, naming the cells it needs
++    const KvAutoPick wide = kv_auto_pick(28, 10, kSel, kPage, kMin);
++    check(!wide.ok && wide.floor == 20560 && wide.why.find("20560") != std::string::npos && wide.why.find("20480") != std::string::npos,
++          "a 10-row window at 20,480 is refused with its minimum (20,560) named");
++    check(!basalt::kernels::kv_stream_refusal(20480 / kPage, 10, kSel, kPage).empty(), "which agrees with kv_stream_refusal");
++    // the same window with few sessions: raised to the cap, not refused
++    const KvAutoPick few = kv_auto_pick(2, 10, kSel, kPage, kMin);
++    check(few.ok && few.cells == 81920 && few.floor == 20560, "a 10-row window with 2 sessions: 81,920 holds it");
++    // a window nothing can hold: refused even with few sessions
++    const KvAutoPick huge = kv_auto_pick(1, 40, kSel, kPage, kMin);
++    check(!huge.ok && huge.floor > kKvAutoCap, "a window wider than the cap is refused");
++    // the smallest pool is a floor of its own
++    const KvAutoPick tiny = kv_auto_pick(28, 1, kSel, kPage, kMin);
++    check(tiny.ok && tiny.floor == 20480, "a 1-row window still keeps the engine's smallest pool");
++    // step-down: the bytes of one hot cell over every streamed state and layer (576 B x 10 layers x 5 states)
++    const uint64_t per_cell = 576ull * 10 * 5;
++    check(kv_auto_step_down(81920, 0, per_cell, kPage, 20480) == 81920, "no shortfall: no step-down");
++    const int64_t n1 = kv_auto_step_down(81920, 1ull << 30, per_cell, kPage, 20480);
++    check(n1 > 0 && n1 < 81920 && n1 % kPage == 0 && (81920 - n1) * (int64_t) per_cell >= (int64_t) (1ull << 30), "a 1 GiB shortfall: cuts at least 1 GiB of hot cells");
++    check(kv_auto_step_down(81920, 100ull << 30, per_cell, kPage, 20480) == -1, "a shortfall the floor cannot free: refused (-1), experts not evicted");
++    check(kv_auto_step_down(20480, 1, per_cell, kPage, 20480) == -1, "already at the floor with any shortfall: refused");
++    return failures ? 1 : 0;
++}
+diff --git a/tests/models/qwen4exp/serve/kv_line_test.cpp b/tests/models/qwen4exp/serve/kv_line_test.cpp
+index fbebbfc8f..2ccf89e62 100644
+--- a/tests/models/qwen4exp/serve/kv_line_test.cpp
++++ b/tests/models/qwen4exp/serve/kv_line_test.cpp
+@@ -35,5 +35,35 @@ int main() {
+     check(!usage_counts_wanted(1, 1, true, true, 0), "split, all experts resident, no elastic KV: no usage counts");
+     check(usage_counts_wanted(1, 1, false, false, 0), "one card, experts not all resident: usage counted (upstream)");
+     check(!usage_counts_wanted(1, 0, true, true, 64), "split with elastic KV, no adaptive swaps: no usage counts");
++    // CROWN CR-07 ledger: seven separate quantities in one line and the same ones as INFO words
++    using basalt::models::qwen4exp::serve::KvLedger;
++    using basalt::models::qwen4exp::serve::kv_ledger_info;
++    using basalt::models::qwen4exp::serve::kv_ledger_moved;
++    using basalt::models::qwen4exp::serve::kv_ledger_text;
++    KvLedger x;
++    x.admitted = 3; x.active = 2; x.slots = 36; x.logical_tokens = 36 * 262144; x.committed_tokens = 150000;
++    x.host_bytes = 2048ull << 20; x.host_budget_bytes = 8192ull << 20; x.host_fragmentation_bytes = 16ull << 20;
++    x.hot_cells = 20480; x.hot_bytes = 5120ull << 20; x.workspace_bytes = 3000ull << 20; x.pool = true;
++    check(kv_ledger_text(x) ==
++              "KV ledger: admitted 3 of 36 slots, active 2, logical 9437184 tokens, committed 150000 tokens, host 2048.0 MiB committed "
++              "(budget 8192.0 MiB, fragmentation 16.0 MiB), hot 20480 cells per layer = 5120.0 MiB, workspace 3000.0 MiB",
++          "ledger line: admitted, active, logical, committed, physical (+budget, fragmentation), hot, workspace");
++    check(kv_ledger_info(x) ==
++              "kv_admitted=3 kv_active=2 kv_slots=36 kv_logical_tokens=9437184 kv_committed_tokens=150000 kv_host_mib=2048 "
++              "kv_host_budget_mib=8192 kv_host_frag_mib=16 kv_hot_cells=20480 kv_hot_mib=5120 kv_workspace_mib=3000 kv_host_pool=1 ",
++          "ledger INFO words carry the same quantities");
++    KvLedger y = x;
++    y.active = 7;
++    check(!kv_ledger_moved(x, y, 65536, 512ull << 20), "the active count alone does not trigger the line");
++    y.committed_tokens += 65536;
++    check(kv_ledger_moved(x, y, 65536, 512ull << 20), "committed tokens moving by the step trigger it");
++    y = x; y.committed_tokens -= 65536;
++    check(kv_ledger_moved(x, y, 65536, 512ull << 20), "a give-back of the step triggers it too");
++    y = x; y.admitted = 4;
++    check(kv_ledger_moved(x, y, 65536, 512ull << 20), "a new admitted conversation triggers it");
++    y = x; y.host_bytes += 512ull << 20;
++    check(kv_ledger_moved(x, y, 65536, 512ull << 20), "host bytes moving by the byte step trigger it");
++    y = x; y.committed_tokens += 100; y.host_bytes += 2ull << 20;
++    check(!kv_ledger_moved(x, y, 65536, 512ull << 20), "small moves stay quiet");
+     return failures ? 1 : 0;
+ }
+diff --git a/tests/models/qwen4exp/serve/slot_contexts_test.cpp b/tests/models/qwen4exp/serve/slot_contexts_test.cpp
+new file mode 100644
+index 000000000..15a4b2776
+--- /dev/null
++++ b/tests/models/qwen4exp/serve/slot_contexts_test.cpp
+@@ -0,0 +1,42 @@
++// tests/models/qwen4exp/serve/slot_contexts_test.cpp - CROWN CR-07: --slot-contexts parsing and best-fit admission (host only).
++#include "basalt/models/qwen4exp/serve/slot_contexts.hpp"
++#include <cstdio>
++namespace {
++int failures = 0;
++void check(bool ok, const char* what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) ++failures;
++}
++}  // namespace
++int main() {
++    using namespace basalt::models::qwen4exp::serve;
++    std::vector<int64_t> c;
++    std::string err;
++    check(parse_slot_contexts("262144x16,1048576x4", c, err) && c.size() == 20, "16 + 4 slots");
++    check(c[0] == 262144 && c[15] == 262144 && c[16] == 1048576 && c[19] == 1048576, "in slot order");
++    int64_t want = 0;
++    for (int i = 0; i < 16; ++i) want += 262144;
++    for (int i = 0; i < 4; ++i) want += 1048576;
++    check(logical_capacity(c) == want, "the capacity is the sum of the ceilings");
++    check(parse_slot_contexts("65536x1", c, err) && c.size() == 1 && c[0] == 65536, "one slot");
++    check(!parse_slot_contexts("", c, err), "empty refused");
++    check(!parse_slot_contexts("262144", c, err) && !err.empty(), "no slot count refused");
++    check(!parse_slot_contexts("x4", c, err), "no context refused");
++    check(!parse_slot_contexts("262144x0", c, err), "zero slots refused");
++    check(!parse_slot_contexts("262144x2,", c, err), "a trailing comma refused");
++    check(!parse_slot_contexts("26a144x2", c, err), "a bad digit refused");
++    check(!parse_slot_contexts("1024x2", c, err, 4096), "below the smallest context refused");
++    check(!parse_slot_contexts("1048576x2", c, err, 1, 1 << 16, 262144) && err.find("--max-context") != std::string::npos,
++          "above --max-context refused, naming it");
++    check(!parse_slot_contexts("4096x40", c, err, 1, 32), "more slots than allowed refused");
++    // best fit
++    const std::vector<int64_t> ceil = {262144, 262144, 1048576, 1048576};
++    check(best_fit_slot(ceil, {true, true, true, true}, 100000) == 0, "a short prompt takes the smallest slot");
++    check(best_fit_slot(ceil, {false, true, true, true}, 100000) == 1, "the next smallest when that is busy");
++    check(best_fit_slot(ceil, {true, true, true, true}, 300000) == 2, "a long prompt takes a 1M slot");
++    check(best_fit_slot(ceil, {false, false, true, true}, 100000) == 2, "a short prompt takes a 1M slot when no small one is free");
++    check(best_fit_slot(ceil, {true, true, false, false}, 300000) == -1, "a long prompt waits when no 1M slot is free");
++    check(best_fit_slot(ceil, {true, true, true, true}, 2000000) == -1, "a prompt no slot holds is refused");
++    std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
++    return failures == 0 ? 0 : 1;
++}
+diff --git a/tests/program/prefix_anchor_test.cpp b/tests/program/prefix_anchor_test.cpp
+index a0a0b2047..60b58500d 100644
+--- a/tests/program/prefix_anchor_test.cpp
++++ b/tests/program/prefix_anchor_test.cpp
+@@ -1,6 +1,7 @@
+ // tests/program/prefix_anchor_test.cpp - a held conversation met against a prompt: the model's own pieces stand for
+ // the bytes the prompt spells (header-only, CPU).
+ #include "program/serve/prefix_anchor.hpp"
++#include "basalt/core/conversation_cache.hpp"
+ 
+ #include <climits>
+ #include <cstdio>
+@@ -111,13 +112,64 @@ int run_prefix_anchor_test() {
+         // a marker at the end of held still leaves room for the prompt's last token
+         check(meet({10, 11, 3, 12}, {10, 11, 1, 2, 12}).held == 0, "a trailing marker at the prompt's end does not meet");
+     }
+-    {   // a reply of 1<<17 + 1 pieces is another conversation, not a reply sent back
+-        Ids held = {10, 11}, prompt = {10, 11};
+-        for (int i = 0; i < (1 << 17) + 1; ++i) held.push_back(5);
+-        for (int i = 0; i < (1 << 17) + 1; ++i) prompt.push_back(5);
+-        prompt[2] = 3;
++    {   // a reply respelled early in a long chat: every later turn continues the respelled ids, so the span from the
++        // first respelled reply to the held end grows with the chat (here past 2^17 tokens, the old cap) and still meets
++        Ids held = {10, 11, 1, 2}, prompt = {10, 11, 3};
++        for (int i = 0; i < (1 << 17) + 1; ++i) held.push_back(6);
++        for (int i = 0; i < (1 << 17) + 1; ++i) prompt.push_back(6);
+         prompt.push_back(4);
+-        check(meet(prompt, held).held == 0, "more than a reply's worth past the shared start: as it is");
++        const HeldMeet m = meet(prompt, held);
++        check(m.held == (int64_t) held.size() && m.resume == (int64_t) prompt.size() - 1 && m.respelled(),
++              "a respelled reply more than 2^17 tokens back still meets");
++        Ids other = prompt;
++        other[other.size() - 2] = 1;
++        check(meet(other, held).held == 0, "other bytes at the end of a long respelled span: as it is");
++        // 3 x 2^17 held ids past the first difference, and a respelled reply in the middle of them
++        Ids big = {10, 11, 1, 2}, bigp = {10, 11, 3};
++        for (int i = 0; i < 3 * (1 << 17); ++i) { big.push_back(i % 5 == 0 ? 1 : 6); bigp.push_back(i % 5 == 0 ? 1 : 6); }
++        bigp.push_back(4);
++        const HeldMeet mb = meet(bigp, big);
++        check(mb.held == (int64_t) big.size() && mb.respelled(), "393,216 held ids past the first difference meet");
++        check(big.size() > 131072, "the held conversation is longer than the old 131,072 limit");
++    }
++    {   // a fork of a chat with a respelled reply: the prompt shares the chat up to an earlier turn end, then asks
++        // something else. The live ids go on past the fork and do not meet; the turn-end checkpoint does, and once
++        // respelled the prompt reaches it by ids (13 is a turn marker, no bytes)
++        const Ids live = {10, 11, 1, 2, 13, 6, 13, 1, 1};
++        basalt::core::ConversationCheckpoint turn;
++        turn.ids = {10, 11, 1, 2, 13, 6};
++        const Ids prompt = {10, 11, 3, 13, 6, 13, 2, 4};
++        check(meet(prompt, live).held == 0, "a fork: the live ids past the fork do not meet");
++        check(basalt::core::conversation_prefix(turn, prompt, {}) == 0, "unrespelled, the fork misses the turn checkpoint");
++        const HeldMeet m = meet(prompt, turn.ids);
++        check(m.held == 6 && m.resume == 5 && m.respelled(), "the turn checkpoint before the fork meets it");
++        Ids out;
++        splice_held(turn.ids.data(), m, prompt.data(), (int64_t) prompt.size(), out);
++        check(basalt::core::conversation_prefix(turn, out, {}) == 6, "respelled, the fork resumes at the turn checkpoint");
++        check(out == Ids({10, 11, 1, 2, 13, 6, 13, 2, 4}), "the fork's own tail follows the held ids");
++    }
++    {   // a fork far past 2^17 ids: the checkpoint at a turn end holds 140,000 ids, the live end 150,000; the fork asks at the checkpoint
++        Ids turn = {10, 11, 1, 2}, prompt = {10, 11, 3};
++        for (int i = 0; i < 140000; ++i) turn.push_back(6);
++        for (int i = 0; i < 140000; ++i) prompt.push_back(6);
++        Ids live = turn;
++        for (int i = 0; i < 10000; ++i) live.push_back(5);
++        prompt.push_back(7);
++        prompt.push_back(4);
++        check(meet(prompt, live).held == 0, "past 2^17: the live end beyond the fork does not meet");
++        const HeldMeet m = meet(prompt, turn);
++        check(m.held == (int64_t) turn.size() && m.respelled(), "past 2^17: the checkpoint meets");
++        basalt::core::ConversationCheckpoint c;
++        c.ids = turn;
++        Ids out;
++        splice_held(turn.data(), m, prompt.data(), (int64_t) prompt.size(), out);
++        check(basalt::core::conversation_prefix(c, out, {}) == (int64_t) turn.size(), "past 2^17: the fork resumes at the checkpoint");
++    }
++    {   // pictures: a respell ends before the first image
++        const HeldMeet m = meet({10, 11, 3, 4}, {10, 11, 1, 2});
++        check(respell_before_media(m, -1) && respell_before_media(m, 3) && !respell_before_media(m, 2),
++              "the respelled span ends at or before the first picture");
++        check(!respell_before_media(meet({10, 11, 1, 2, 4}, {10, 11, 1, 2}), 1), "an exact meet is no respell");
+     }
+     {   // the slot that holds the conversation is told from one that does not
+         const Ids prompt = {10, 11, 3, 4, 5, 6};
+-- 
+2.56.1
+

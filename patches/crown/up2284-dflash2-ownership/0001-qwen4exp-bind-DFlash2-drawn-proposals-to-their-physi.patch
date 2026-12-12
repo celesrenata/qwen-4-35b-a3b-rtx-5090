@@ -1,0 +1,822 @@
+From cc0dada246d6f5b71f3d64c9434767e9bcf1cd86 Mon Sep 17 00:00:00 2001
+From: diverHansun26-desktop <drummondsamantha12@gmail.com>
+Date: Fri, 11 Dec 2026 16:49:16 +0800
+Subject: [PATCH 1/2] qwen4exp: bind DFlash2 drawn proposals to their physical
+ slots
+
+(cherry picked from commit 9b7e43d1eb7db00ad148edd556ed294b18d9a632)
+---
+ .../basalt/models/qwen4exp/decode/dflash2.hpp | 69 ++++++++++----
+ src/models/qwen4exp/decode/dflash2.cpp        | 93 ++++++++++++-------
+ .../decode/verify/batch_execution.cpp         | 15 +--
+ src/models/qwen4exp/serve/batch.cpp           | 20 ++--
+ src/models/qwen4exp/serve/qfn_engine.hpp      |  8 +-
+ src/models/qwen4exp/serve/qfn_session.cpp     | 91 ++++++++++++------
+ src/models/qwen4exp/serve/qfn_session.hpp     | 11 ++-
+ src/models/qwen4exp/serve/qfn_solo.cpp        | 23 +++--
+ src/models/qwen4exp/serve/qfn_vision.cpp      |  1 +
+ 9 files changed, 221 insertions(+), 110 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2.hpp b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+index 96025a8a3..74c03538c 100644
+--- a/include/basalt/models/qwen4exp/decode/dflash2.hpp
++++ b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+@@ -29,6 +29,7 @@
+ 
+ #include "basalt/core/model_file.hpp"
+ #include "basalt/kernels/dense_ops.hpp"
++#include "basalt/kernels/sampler.hpp"
+ #include "basalt/kernels/window_gemm.hpp"
+ #include "basalt/models/qwen4exp/decode/dflash2_vocab.hpp"
+ #include "basalt/models/qwen4exp/decode/layout.hpp"
+@@ -45,6 +46,19 @@ namespace basalt::core {
+ 
+ class NativeHead;
+ 
++inline void bind_batch_drawn_row(kernels::SamplerParams& sp, int t, int j, int n, const int32_t* tokens) {
++    if (sp.n_drawn > 0 && j < sp.n_drawn && j + 1 < n && sp.q_ids && sp.q_p && sp.q_n > 0) {
++        sp.n_drawn = 1;
++        sp.drafts = tokens + t + 1;
++        sp.q_ids += (size_t) j * sp.q_n;
++        sp.q_p += (size_t) j * sp.q_n;
++    } else {
++        sp.n_drawn = sp.q_n = 0;
++        sp.drafts = sp.q_ids = nullptr;
++        sp.q_p = nullptr;
++    }
++}
++
+ struct Dflash2Config {
+     int layers = 0, block = 0, mask_id = 0, window = 0, n_head = 0, n_kv = 0, head_dim = 0, ff = 0, conv_group = 0;
+     int rank = 0, top_k = 0;
+@@ -128,30 +142,42 @@ public:
+                        std::string& err);
+     /// A block from `anchor` at `pos` for session `sess`: its drafts land in pinned memory, read by `take` once `s` has run.
+     /// When `draw` is non-null with temperature > 0, draws drafts from softmax(score / draw->temperature) and writes the
+-    /// exact top-k proposal distribution into last_q_ids_dev() / last_q_p_dev() for speculative rejection sampling.
++    /// exact top-k proposal distribution and tokens into the dedicated solo bank.
+     bool draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s, std::string& err,
+                const kernels::CandidateDraw* draw = nullptr);
+-    const int32_t* last_ids_dev() const { return ids_; }
+-    const int32_t* last_q_ids_dev() const { return q_ids_; }
+-    const float* last_q_p_dev() const { return q_p_; }
+-    const int32_t* batch_ids_dev(int i) const { return ids_ + (size_t) i * (size_t) drafts(); }
+-    const int32_t* batch_q_ids_dev(int i) const { return q_ids_ + (size_t) i * (size_t) drafts() * (size_t) c_.top_k; }
+-    const float* batch_q_p_dev(int i) const { return q_p_ + (size_t) i * (size_t) drafts() * (size_t) c_.top_k; }
+-    /// The last draft's tokens and chances (block - 1 of them, at most max_n); syncs `s`.
+-    int take(cudaStream_t s, int32_t* ids, float* conf, int max_n);
+-    /// Blocks for `count` sessions (count <= kBatchSlots), in passes of pass_slots() sessions: session sess[i]'s block
+-    /// from anchor[i] at pos[i] takes rows [i * block, +block) of its pass's projections, its own rings in the attention.
+-    /// Every pass's drafts land in their own part of pinned memory, read by `take_batch` once `s` has run: the host
+-    /// never waits between passes.
+     static constexpr int kBatchSlots = 64;
++    static size_t bank_offset(int bank, int drafts, int top_k) { return (size_t) bank * drafts * top_k; }
++    const int32_t* slot_q_ids_dev(int sess) const { return q_ids_ + bank_offset(sess, drafts(), c_.top_k); }
++    const float* slot_q_p_dev(int sess) const { return q_p_ + bank_offset(sess, drafts(), c_.top_k); }
++    const int32_t* solo_ids_dev() const { return solo_ids_; }
++    const int32_t* solo_q_ids_dev() const { return slot_q_ids_dev(kBatchSlots); }
++    const float* solo_q_p_dev() const { return slot_q_p_dev(kBatchSlots); }
++    static void bind_draw_bank(kernels::CandidateDraw& draw, const int* sess, int i, int drafts, int top_k, int32_t* ids, float* p) {
++        const size_t off = bank_offset(sess ? sess[i] : kBatchSlots, drafts, top_k);
++        draw.q_ids = draw.temperature > 0.0f ? ids + off : nullptr;
++        draw.q_p = draw.temperature > 0.0f ? p + off : nullptr;
++    }
++    /// The last draft's tokens and chances (block - 1 of them, at most max_n); syncs `s`.
++    bool take(cudaStream_t s, int32_t* ids, float* conf, int max_n, int& out_n, std::string& err);
++    static bool batch_plan_valid(const int* sess, int count) {
++        if (count < 1 || count > kBatchSlots) return false;
++        bool seen[kBatchSlots] = {};
++        for (int i = 0; i < count; ++i) {
++            if (sess[i] < 0 || sess[i] >= kBatchSlots || seen[sess[i]]) return false;
++            seen[sess[i]] = true;
++        }
++        return true;
++    }
+     /// The slots one pass takes: the projections' activation quantize holds at most kPassRows rows (a block each).
+     static constexpr int kPassRows = 320;
+     int pass_slots() const { return std::max(1, std::min(kBatchSlots, kPassRows / c_.block)); }
++    /// Each session drafts from anchor[i] at pos[i] using its own rings and proposal bank sess[i].
++    /// Passes stage readbacks in compact launch order without waiting between passes.
+     bool draft_batch(const int* sess, const int32_t* anchor, const int64_t* pos, int count, cudaStream_t s, std::string& err,
+                      const kernels::CandidateDraw* draws = nullptr);
+-    /// Session i's drafts of the last draft_batch (i its index in that call; block - 1 of them, at most max_n); the
+-    /// first call syncs `s`.
+-    int take_batch(int i, cudaStream_t s, int32_t* ids, float* conf, int max_n);
++    uint64_t launch_gen() const { return launch_gen_; }
++    /// Read compact row i of launch gen. Its first read waits for the entire batch.
++    bool take_batch(uint64_t gen, int i, cudaStream_t s, int32_t* ids, float* conf, int max_n, int& out_n, std::string& err);
+ 
+     double ms_draft = 0;
+     int64_t rounds = 0;
+@@ -176,6 +202,7 @@ private:
+     /// One pass of draft_batch: its sessions are slots out0 .. out0 + count - 1 of the call.
+     bool draft_pass(const int* sess, const int32_t* anchor, const int64_t* pos, int count, int out0, cudaStream_t s,
+                     std::string& err, const kernels::CandidateDraw* draws = nullptr);
++    bool retire_scratch(std::string& err);
+ 
+     Dflash2Config c_;
+     int64_t n_embd_ = 0, n_vocab_ = 0, cap_ = 0;
+@@ -247,8 +274,9 @@ private:
+     cudaEvent_t stage_done_ = nullptr;  ///< recorded after the staging's last copies
+     bool stage_pending_ = false;        ///< stage_done_ is recorded and the staging is not yet released
+     int32_t *tok_ = nullptr, *picks_ = nullptr, *ids_ = nullptr;
+-    int32_t* q_ids_ = nullptr;   // [kBatchSlots][block-1][top_k] proposal ids on device (drawn drafts)
+-    float* q_p_ = nullptr;       // [kBatchSlots][block-1][top_k] proposal probs on device (drawn drafts)
++    int32_t* solo_ids_ = nullptr;
++    int32_t* q_ids_ = nullptr;   // [physical slots + solo][block-1][top_k]
++    float* q_p_ = nullptr;
+     kernels::CandidateDraw* d_draws_ = nullptr;   // [kBatchSlots] per-slot CandidateDraw on device
+     kernels::CandidateDraw* h_draws_ = nullptr;   // pinned host staging for d_draws_
+     int64_t sel_rows_ = 0;
+@@ -257,7 +285,10 @@ private:
+     float* h_conf_ = nullptr;
+     int64_t att_cells_ = 0;
+     int rows_max_ = 0;          // the rows the draft scratch holds (block x batch slots)
+-    bool batch_synced_ = true;
++    uint64_t launch_gen_ = 0;
++    int batch_count_ = 0;
++    bool batch_synced_ = true, batch_failed_ = false, scratch_in_flight_ = false;
++    cudaStream_t scratch_stream_ = nullptr;
+ };
+ 
+ }  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/dflash2.cpp b/src/models/qwen4exp/decode/dflash2.cpp
+index 3dcfb2cc5..2c383273e 100644
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -32,6 +32,12 @@ namespace {
+ 
+ constexpr int kGgmlQ8_0 = 8;
+ 
++bool draft_ok(cudaError_t rc, std::string& err) {
++    if (rc == cudaSuccess) return true;
++    err = std::string("dflash2: draft: ") + cudaGetErrorString(rc);
++    return false;
++}
++
+ // A lane's buffers: `rows` tap rows (a commit's rows), lane 0's also a draft of `draft_rows` rows.  act: bf16 values, the
+ // widest of a commit's packed taps and a draft's rows (its normed input, attention output and SwiGLU rows); kv: the K (and
+ // V) rows kv_layers' layers take at once, or a draft's.
+@@ -490,8 +496,10 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
+     picks_ = (int32_t*) dev((size_t) (RB + 64) * 4, ok);
+     ids_ = (int32_t*) dev((size_t) (RB + 64) * 4, ok);
+     conf_ = (float*) dev((size_t) (RB + 64) * 4, ok);
+-    q_ids_ = (int32_t*) dev((size_t) kBatchSlots * (size_t) (B - 1) * (size_t) c_.top_k * 4, ok);
+-    q_p_ = (float*) dev((size_t) kBatchSlots * (size_t) (B - 1) * (size_t) c_.top_k * 4, ok);
++    solo_ids_ = (int32_t*) dev((size_t) (B - 1) * sizeof(int32_t), ok);
++    const size_t q_cells = bank_offset(kBatchSlots + 1, B - 1, c_.top_k);
++    q_ids_ = (int32_t*) dev(q_cells * sizeof(int32_t), ok);
++    q_p_ = (float*) dev(q_cells * sizeof(float), ok);
+     d_draws_ = (kernels::CandidateDraw*) dev((size_t) kBatchSlots * sizeof(kernels::CandidateDraw), ok);
+     if (!ok || cudaHostAlloc((void**) &h_meta_, (size_t) (4 * RB + 64) * 4, cudaHostAllocDefault) != cudaSuccess ||
+         cudaHostAlloc((void**) &h_ids_, (size_t) (RB + 64) * 4, cudaHostAllocDefault) != cudaSuccess ||
+@@ -934,8 +942,19 @@ bool Dflash2Drafter::commit_window(const int* sess, const int* row0, const int*
+     return true;
+ }
+ 
++bool Dflash2Drafter::retire_scratch(std::string& err) {
++    if (!scratch_in_flight_) return true;
++    scratch_in_flight_ = false;
++    batch_failed_ = !draft_ok(cudaStreamSynchronize(scratch_stream_), err);
++    return !batch_failed_;
++}
++
+ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s, std::string& err,
+                            const kernels::CandidateDraw* draw_in) {
++    if (!retire_scratch(err)) return false;
++    ++launch_gen_;
++    batch_count_ = 0;
++    batch_failed_ = false;
+     if (sess < 0 || (size_t) sess >= rings_.size() || head_ == nullptr) {
+         err = "dflash2: a draft for a session the drafter does not hold";
+         return false;
+@@ -945,20 +964,22 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+     const int B = c_.block, D1 = B - 1;
+     const int64_t N = n_embd_, AQ = (int64_t) c_.n_head * c_.head_dim, KV = (int64_t) c_.n_kv * c_.head_dim;
+     const int groups = (int) (N / c_.conv_group);
++    scratch_in_flight_ = true;
++    scratch_stream_ = s;
+     h_meta_[0] = anchor;
+     for (int t = 0; t < B; ++t) h_meta_[1 + 3 * t] = h_meta_[2 + 3 * t] = h_meta_[3 + 3 * t] = (int32_t) (pos + t);
+     if (!mask_x_set_) {   // the mask rows once: a draft gathers only its anchor
+         const std::vector<int32_t> mk((size_t) D1, c_.mask_id);
+-        cudaMemcpyAsync(tok_ + 1, mk.data(), (size_t) D1 * 4, cudaMemcpyHostToDevice, s);
++        if (!draft_ok(cudaMemcpyAsync(tok_ + 1, mk.data(), (size_t) D1 * 4, cudaMemcpyHostToDevice, s), err)) return false;
+         native_embed()->gather_dev(tok_ + 1, D1, mask_x_, s);
+         mask_x_set_ = true;
+     }
+     // the anchor, then 3 positions a row, in one copy (the mask rows' ids at tok_ + 1 are used once, above)
+-    cudaMemcpyAsync(tok_, h_meta_, (size_t) (1 + 3 * B) * 4, cudaMemcpyHostToDevice, s);
++    if (!draft_ok(cudaMemcpyAsync(tok_, h_meta_, (size_t) (1 + 3 * B) * 4, cudaMemcpyHostToDevice, s), err)) return false;
+     const int32_t* pos3 = tok_ + 1;
+     // a window keeps drafts (scored tokens), then the anchor: the one kept token the rows may lack
+     if (map_ != nullptr && !ctx_send(&anchor, 1, s, err)) return false;
+-    cudaMemcpyAsync(x_ + N, mask_x_, (size_t) D1 * N * 4, cudaMemcpyDeviceToDevice, s);
++    if (!draft_ok(cudaMemcpyAsync(x_ + N, mask_x_, (size_t) D1 * N * 4, cudaMemcpyDeviceToDevice, s), err)) return false;
+     native_embed()->gather_dev(tok_, 1, x_, s);
+     kernels::WindowSegs segs;
+     segs.n = 1;
+@@ -1051,14 +1072,13 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+     kernels::CandidateDraw draw;
+     if (draw_in != nullptr && draw_in->temperature > 0.0f) {
+         draw = *draw_in;
+-        draw.q_ids = q_ids_;
+-        draw.q_p = q_p_;
++        bind_draw_bank(draw, nullptr, 0, D1, c_.top_k, q_ids_, q_p_);
+     }
+-    kernels::candidate_path(lp_, kernels::kLogprobStride, c_.top_k, selh_, pred_, succ_, c_.rank, tok_, D1, ids_, conf_, draw, s,
++    kernels::candidate_path(lp_, kernels::kLogprobStride, c_.top_k, selh_, pred_, succ_, c_.rank, tok_, D1, solo_ids_, conf_, draw, s,
+                             nullptr, nullptr, pairs_, {col_of_, pred_all_, succ_all_});
+     pdl.reset();
+-    cudaMemcpyAsync(h_ids_, ids_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s);
+-    cudaMemcpyAsync(h_conf_, conf_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s);
++    if (!draft_ok(cudaMemcpyAsync(h_ids_, solo_ids_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s), err) ||
++        !draft_ok(cudaMemcpyAsync(h_conf_, conf_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s), err)) return false;
+     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: draft failed on the device"; return false; }
+     ms_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+     ++rounds;
+@@ -1067,15 +1087,21 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+ 
+ bool Dflash2Drafter::draft_batch(const int* sess, const int32_t* anchor, const int64_t* pos, int count, cudaStream_t s,
+                                  std::string& err, const kernels::CandidateDraw* draws) {
+-    if (count < 1 || count > kBatchSlots || head_ == nullptr) {
+-        err = "dflash2: a batch draft past the drafter's slots";
++    if (head_ == nullptr || !batch_plan_valid(sess, count)) {
++        err = "dflash2: invalid batch draft slots or missing head";
+         return false;
+     }
+     for (int i = 0; i < count; ++i)
+-        if (sess[i] < 0 || (size_t) sess[i] >= rings_.size() || !has_rings(sess[i])) {
++        if (!has_rings(sess[i])) {
+             err = "dflash2: a draft for a session without its rings";
+             return false;
+         }
++    if (!retire_scratch(err)) return false;
++    ++launch_gen_;
++    batch_count_ = 0;
++    batch_failed_ = batch_synced_ = false;
++    scratch_in_flight_ = true;
++    scratch_stream_ = s;
+     const auto t0 = std::chrono::steady_clock::now();
+     if (map_ != nullptr && !ctx_send(anchor, count, s, err)) return false;   // every pass's anchors in one upload
+     const int pass = pass_slots();
+@@ -1083,7 +1109,7 @@ bool Dflash2Drafter::draft_batch(const int* sess, const int32_t* anchor, const i
+         if (!draft_pass(sess + i0, anchor + i0, pos + i0, std::min(pass, count - i0), i0, s, err,
+                         draws != nullptr ? draws + i0 : nullptr))
+             return false;
+-    batch_synced_ = false;
++    batch_count_ = count;
+     ms_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+     rounds += count;
+     return true;
+@@ -1110,7 +1136,7 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
+             int32_t* p3 = hp + (size_t) (i * B + t) * 3;
+             p3[0] = p3[1] = p3[2] = (int32_t) (pos[i] + t);
+         }
+-    cudaMemcpyAsync(tok_, ht, (size_t) RB * 4 * 4, cudaMemcpyHostToDevice, s);   // tokens, then positions (3 a row)
++    if (!draft_ok(cudaMemcpyAsync(tok_, ht, (size_t) RB * 4 * 4, cudaMemcpyHostToDevice, s), err)) return false;   // tokens, then positions (3 a row)
+     native_embed()->gather_dev(tok_, RB, x_, s);
+     const int32_t* pos3 = tok_ + RB;
+     kernels::WindowSegs segs;
+@@ -1215,15 +1241,9 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
+         kernels::CandidateDraw* hd = h_draws_ + out0;
+         for (int i = 0; i < count; ++i) {
+             hd[i] = draws[i];
+-            if (hd[i].temperature > 0.0f) {
+-                hd[i].q_ids = q_ids_ + (size_t) (out0 + i) * (size_t) D1 * (size_t) c_.top_k;
+-                hd[i].q_p = q_p_ + (size_t) (out0 + i) * (size_t) D1 * (size_t) c_.top_k;
+-            } else {
+-                hd[i].q_ids = nullptr;
+-                hd[i].q_p = nullptr;
+-            }
++            bind_draw_bank(hd[i], sess, i, D1, c_.top_k, q_ids_, q_p_);
+         }
+-        cudaMemcpyAsync(d_draws_ + out0, hd, (size_t) count * sizeof(kernels::CandidateDraw), cudaMemcpyHostToDevice, s);
++        if (!draft_ok(cudaMemcpyAsync(d_draws_ + out0, hd, (size_t) count * sizeof(*hd), cudaMemcpyHostToDevice, s), err)) return false;
+         d_draws = d_draws_ + out0;
+     }
+     int32_t* pass_ids = ids_ + (size_t) out0 * (size_t) D1;
+@@ -1232,29 +1252,40 @@ bool Dflash2Drafter::draft_pass(const int* sess, const int32_t* anchor, const in
+                                   pred_, succ_, c_.rank, tok_, D1, pass_ids, pass_conf, count, (int64_t) B * kernels::kLogprobStride,
+                                   (int64_t) B * c_.rank, B, D1, s, {col_of_, pred_all_, succ_all_}, d_draws);
+     pdl.reset();
+-    cudaMemcpyAsync(h_ids_ + (size_t) out0 * D1, pass_ids, (size_t) count * D1 * 4, cudaMemcpyDeviceToHost, s);
+-    cudaMemcpyAsync(h_conf_ + (size_t) out0 * D1, pass_conf, (size_t) count * D1 * 4, cudaMemcpyDeviceToHost, s);
++    if (!draft_ok(cudaMemcpyAsync(h_ids_ + (size_t) out0 * D1, pass_ids, (size_t) count * D1 * 4, cudaMemcpyDeviceToHost, s), err) ||
++        !draft_ok(cudaMemcpyAsync(h_conf_ + (size_t) out0 * D1, pass_conf, (size_t) count * D1 * 4, cudaMemcpyDeviceToHost, s), err)) return false;
+     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: batch draft failed on the device"; return false; }
+     return true;
+ }
+ 
+-int Dflash2Drafter::take_batch(int i, cudaStream_t s, int32_t* ids, float* conf, int max_n) {
++bool Dflash2Drafter::take_batch(uint64_t gen, int i, cudaStream_t s, int32_t* ids, float* conf, int max_n, int& out_n, std::string& err) {
++    out_n = 0;
++    if (gen == 0 || gen != launch_gen_ || batch_failed_ || i < 0 || i >= batch_count_) {
++        err = "dflash2: unavailable batch draft readback";
++        return false;
++    }
+     if (!batch_synced_) {
+-        cudaStreamSynchronize(s);
++        scratch_in_flight_ = false;
++        batch_failed_ = !draft_ok(cudaStreamSynchronize(s), err);
++        if (batch_failed_) return false;
+         batch_synced_ = true;
+     }
+     const int D1 = drafts(), n = std::min(D1, max_n);
+     std::copy(h_ids_ + (size_t) i * D1, h_ids_ + (size_t) i * D1 + n, ids);
+     std::copy(h_conf_ + (size_t) i * D1, h_conf_ + (size_t) i * D1 + n, conf);
+-    return n;
++    out_n = n;
++    return true;
+ }
+ 
+-int Dflash2Drafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n) {
+-    cudaStreamSynchronize(s);
++bool Dflash2Drafter::take(cudaStream_t s, int32_t* ids, float* conf, int max_n, int& out_n, std::string& err) {
++    out_n = 0;
++    scratch_in_flight_ = false;
++    if (!draft_ok(cudaStreamSynchronize(s), err)) return false;
+     const int n = std::min(drafts(), max_n);
+     std::copy(h_ids_, h_ids_ + n, ids);
+     std::copy(h_conf_, h_conf_ + n, conf);
+-    return n;
++    out_n = n;
++    return true;
+ }
+ 
+ }  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/verify/batch_execution.cpp b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+index f21b4c8a1..7b8798043 100644
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -4,6 +4,7 @@
+ #include "diagnostics.hpp"
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/core/load_progress.hpp"
++#include "basalt/models/qwen4exp/decode/dflash2.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+ #include "basalt/core/on_device.hpp"
+ #include "basalt/platform/compiler.hpp"
+@@ -317,19 +318,7 @@ bool Verifier::sample_rows(int S, std::string& err, bool sync) {
+     bool pen_any = false;
+     for (int t = 0; t < S; ++t) {
+         basalt::kernels::SamplerParams sp = slot_sp_[(size_t) last_rows_[t]];
+-        const int j = h_segb_[t].j;
+-        if (sp.n_drawn > 0 && j < sp.n_drawn) {
+-            sp.n_drawn = 1;
+-            sp.drafts = sp.drafts + j;
+-            sp.q_ids = sp.q_ids + (size_t) j * (size_t) sp.q_n;
+-            sp.q_p = sp.q_p + (size_t) j * (size_t) sp.q_n;
+-        } else {
+-            sp.n_drawn = 0;
+-            sp.drafts = nullptr;
+-            sp.q_ids = nullptr;
+-            sp.q_p = nullptr;
+-            sp.q_n = 0;
+-        }
++        bind_batch_drawn_row(sp, t, h_segb_[t].j, h_segb_[t].n, tok_);
+         const bool pen = bh_d_ != nullptr && sp.penalty_last_n > 0;
+         sp.counter = (uint64_t) last_pos_b_[t];   // Philox(seed, position): the solo window's draw for this position
+         if (!pen) sp.penalty_last_n = 0;
+diff --git a/src/models/qwen4exp/serve/batch.cpp b/src/models/qwen4exp/serve/batch.cpp
+index c2f3bcf72..ffed5b13c 100644
+--- a/src/models/qwen4exp/serve/batch.cpp
++++ b/src/models/qwen4exp/serve/batch.cpp
+@@ -146,13 +146,19 @@ bool QfnEngine::round_begin(int running, std::string& e) {
+ // commit lands first; each row's pick goes to win_out.
+ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeRequest* reqs, int n, std::string& e) {
+     constexpr int MR = basalt::kernels::kVerifyMaxT;
++    struct SlotDrawn { bool valid; int64_t pos; int32_t anchor; int n; } drawn[MR];
++    for (int i = 0; i < n; ++i) {
++        QfnSession& s = *ss[i];
++        if (i < MR) drawn[i] = {s.drawn_valid_, s.drawn_pos_, s.drawn_anchor_, s.drawn_n_};
++        s.clear_drawn();
++    }
++    if (n < 1 || n > MR) { e = "a batch window of " + std::to_string(n) + " segments"; return false; }
+     solo_leave(e);
+     if (!commit_settle(e)) return false;
+     int slots[MR] = {}, lens[MR] = {};
+     int64_t pos[MR] = {};
+     int32_t tok[MR] = {};
+     int R = 0, pen_h = 0;
+-    if (n < 1 || n > MR) { e = "a batch window of " + std::to_string(n) + " segments"; return false; }
+     for (int i = 0; i < n; ++i)
+         if (!df_rings(ss[i]->b_, e)) return false;
+     for (int i = 0; i < n; ++i) {
+@@ -170,20 +176,17 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
+             sp.q_ids = nullptr;
+             sp.q_p = nullptr;
+             sp.q_n = 0;
+-            const int drawn_idx = s.drawn_idx_;
+-            s.drawn_idx_ = -1;   // single-use: never pair an older proposal with a later window
+             const float draw_scale = (float) basalt::core::exp_flag("df2_draw_temp", 0.4);
+             if (df_on && draw_scale > 0.0f && sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && r.drawn_drafts &&
+-                r.n_tokens > 1 && drawn_idx >= 0 && s.drawn_pos_ == r.pos && s.drawn_anchor_ == r.tokens[0] &&
+-                r.n_tokens - 1 <= s.n_dr_) {
++                r.n_tokens > 1 && drawn[i].valid && drawn[i].pos == r.pos && drawn[i].anchor == r.tokens[0] &&
++                r.n_tokens - 1 <= drawn[i].n && r.n_tokens - 1 <= s.n_dr_) {
+                 bool match = true;
+                 for (int j = 0; j < r.n_tokens - 1; ++j)
+                     if (r.tokens[j + 1] != s.dr_[j]) { match = false; break; }
+                 if (match) {
+                     sp.n_drawn = r.n_tokens - 1;
+-                    sp.drafts = dflash2.batch_ids_dev(drawn_idx);
+-                    sp.q_ids = dflash2.batch_q_ids_dev(drawn_idx);
+-                    sp.q_p = dflash2.batch_q_p_dev(drawn_idx);
++                    sp.q_ids = dflash2.slot_q_ids_dev(s.b_);
++                    sp.q_p = dflash2.slot_q_p_dev(s.b_);
+                     sp.q_n = dflash2.config().top_k;
+                 }
+             }
+@@ -263,6 +266,7 @@ bool QfnEngine::commit_settle(std::string& e) {
+     commit_open = false;
+     const Clock::time_point c0 = Clock::now();
+     const bool ok = ver.commit_slots_end(e);
++    if (!ok && df_on) df_settle_failed_gen_ = dflash2.launch_gen();
+     bt_commit += std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
+     return ok;
+ }
+diff --git a/src/models/qwen4exp/serve/qfn_engine.hpp b/src/models/qwen4exp/serve/qfn_engine.hpp
+index f0fec400a..a2f3bc838 100644
+--- a/src/models/qwen4exp/serve/qfn_engine.hpp
++++ b/src/models/qwen4exp/serve/qfn_engine.hpp
+@@ -626,7 +626,13 @@ private:
+     basalt::kernels::SamplerParams solo_sp_{};
+     int64_t solo_drawn_pos_ = -1;
+     int32_t solo_drawn_anchor_ = -1;
+-    int solo_drawn_n_ = 0;
++    int solo_drawn_n_ = 0, solo_drawn_slot_ = -1;
++    uint64_t df_settle_failed_gen_ = 0;
++    void clear_solo_proposal() {
++        solo_n_ = solo_drawn_n_ = 0;
++        solo_drawn_slot_ = solo_drawn_anchor_ = -1;
++        solo_drawn_pos_ = -1;
++    }
+     basalt::core::DraftCumAdapt solo_cum_{draft_table()};
+     // --exp mtp_rule=1: the cost-aware draft rule (DraftRule) for the solo windows' chains and windows
+     bool solo_rule_on_ = false;
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index ad4a137be..e1535fadc 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -30,10 +30,7 @@ void QfnSession::reset() {
+     acc_ = 0.6;
+     since_draft_ = 0;
+     n_dr_ = 0;
+-    take_i_ = -1;
+-    drawn_pos_ = -1;
+-    drawn_anchor_ = -1;
+-    drawn_idx_ = -1;
++    clear_drawn();
+ }
+ 
+ // a start without slots (a KV format whose windows cannot batch) runs the verifier's solo windows: no batch rows
+@@ -74,6 +71,7 @@ cudaStream_t QfnSession::batch_stream() const { return e_.ver.stream(); }
+ 
+ // the last window's commit lands before this window's rows are staged
+ bool QfnSession::batch_reserve(const basalt::model::DecodeRequest& r, std::string& err) {
++    if (r.pos == 0) clear_drawn();
+     if (!e_.commit_settle(err)) return false;
+     return r.pos > 0 || e_.zero_slot(b_, err);
+ }
+@@ -103,6 +101,7 @@ Result QfnSession::decode_window(const basalt::model::DecodeRequest& r) {
+     std::string err;
+     // a lone running slot takes the verifier's solo windows (captured graphs, no segment tables): faster than a batch window of one
+     solo_win_ = e_.solo() || e_.solo_enter(b_, r.pos);
++    if (solo_win_ || r.pos == 0) clear_drawn();
+     if (solo_win_) return e_.solo_window(b_, r);
+     if (e_.turns) return {Status::Error, "qwen4exp: the slot's solo windows could not start (no room for their graphs?)"};
+     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
+@@ -178,12 +177,15 @@ Result QfnSession::draft_begin(int32_t anchor, int64_t pos, int n) {
+ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const int32_t* anchors, const int64_t* pos, const int*, int count) {
+     constexpr int MR = basalt::kernels::kVerifyMaxT;
+     QfnEngine& rt = e_;
+-    if (count == 1 && static_cast<QfnSession*>(peers[0])->solo_now()) return rt.solo_draft(anchors[0], pos[0], 1);
+-    if (!rt.batch_spec) return {Status::NotImplemented, "qwen4exp: the slots draft nothing"};
+     if (count < 1 || count > MR) return {Status::Error, "qwen4exp: drafts for more slots than a window holds"};
+     QfnSession* ss[MR] = {};
+     for (int i = 0; i < count; ++i) {
+         ss[i] = static_cast<QfnSession*>(peers[i]);
++        ss[i]->clear_drawn();
++    }
++    if (count == 1 && ss[0]->solo_now()) return rt.solo_draft(anchors[0], pos[0], 1);
++    if (!rt.batch_spec) return {Status::NotImplemented, "qwen4exp: the slots draft nothing"};
++    for (int i = 0; i < count; ++i) {
+         if (pos[i] != ss[i]->pos0_ + ss[i]->kept_)
+             return {Status::Error, "qwen4exp: drafts after a window the slot did not keep (slot " + std::to_string(ss[i]->b_) + ", asked " + std::to_string((long long) pos[i]) + ", window " + std::to_string((long long) ss[i]->pos0_) + "+" + std::to_string(ss[i]->kept_) + ", " + std::to_string(i) + " of " + std::to_string(count) + ")"};
+     }
+@@ -236,11 +238,12 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const
+         int32_t an[MR];
+         int64_t ps[MR];
+         int nd = 0;
+-        bool deferred = false;
++        static const bool check = basalt::core::exp_flag("dflash2_batch_check", 0) != 0;
++        basalt::kernels::CandidateDraw dr_cfg[MR];
++        int checked_n = 0;
+         for (int ci = 0; ci < count; ++ci) {
+             QfnSession& s = *ss[ord[ci]];
+             s.n_dr_ = 0;
+-            s.take_i_ = -1;
+             if (ci < nfull) {
+                 sb[nd] = s.b_;
+                 an[nd] = anchors != nullptr ? anchors[ord[ci]] : rt.win_out[s.r0_ + s.kept_ - 1];
+@@ -253,48 +256,45 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const
+         }
+         if (nd > 0) {
+             const float draw_scale = (float) basalt::core::exp_flag("df2_draw_temp", 0.4);
+-            basalt::kernels::CandidateDraw dr_cfg[MR];
+             bool any_draw = false;
+             for (int ci = 0; ci < nd; ++ci) {
+                 QfnSession& s = *ss[ord[ci]];
+-                s.drawn_pos_ = -1;
+-                s.drawn_anchor_ = -1;
+-                s.drawn_idx_ = -1;
+-                dr_cfg[ci] = {};
+                 if (draw_scale > 0.0f && s.last_sp_.draw_drafts && !s.last_sp_.greedy && s.last_sp_.temperature > 0.0f) {
+                     dr_cfg[ci].temperature = s.last_sp_.temperature * draw_scale;
+                     dr_cfg[ci].seed = s.last_sp_.seed;
+                     dr_cfg[ci].pos0 = ps[ci];
+                     s.drawn_pos_ = ps[ci];
+                     s.drawn_anchor_ = an[ci];
+-                    s.drawn_idx_ = ci;
+                     any_draw = true;
+                 }
+             }
+             if (!rt.dflash2.draft_batch(sb, an, ps, nd, st, err, any_draw ? dr_cfg : nullptr)) return {Status::Error, err};
+-            // --exp dflash2_batch_check: each slot drafted again alone; the drafts that differ from the batch's, logged
+-            static const bool check = basalt::core::exp_flag("dflash2_batch_check", 0) != 0;
++            const uint64_t gen = rt.dflash2.launch_gen();
+             // the drafts stay in the pinned buffer for draft_end to read (the first read waits for the GPU), so the
+             // host's per-slot work between the windows runs while the drafter does
+             for (int ci = 0; ci < nd; ++ci) {
+                 QfnSession& s = *ss[ord[ci]];
+-                if (check) s.n_dr_ = rt.dflash2.take_batch(ci, st, s.dr_, s.dp_, MR);
+-                else s.take_i_ = ci;
++                if (check) {
++                    if (!rt.dflash2.take_batch(gen, ci, st, s.dr_, s.dp_, MR, checked_n, err)) return {Status::Error, err};
++                } else {
++                    s.take_i_ = ci;
++                    s.take_gen_ = gen;
++                    s.drawn_pending_ = dr_cfg[ci].temperature > 0.0f;
++                }
+             }
+-            deferred = !check;
+             if (check && nd > 1) {
+                 static int64_t seen = 0, differ = 0, slots = 0, slots_differ = 0;
+                 for (int ci = 0; ci < nd; ++ci) {
+                     QfnSession& s = *ss[ord[ci]];
+-                    s.drawn_idx_ = -1;   // solo check reuses device draft buffers
+                     int32_t ids[MR];
+                     float conf[MR];
+                     const basalt::kernels::CandidateDraw* solo_dr =
+                         (any_draw && dr_cfg[ci].temperature > 0.0f) ? &dr_cfg[ci] : nullptr;
+                     if (!rt.dflash2.draft(sb[ci], an[ci], ps[ci], st, err, solo_dr)) return {Status::Error, err};
+-                    const int n = rt.dflash2.take(st, ids, conf, MR);
++                    int n = 0;
++                    if (!rt.dflash2.take(st, ids, conf, MR, n, err)) return {Status::Error, err};
+                     int d = 0;
+-                    for (int k = 0; k < std::min(n, s.n_dr_); ++k) d += ids[k] != s.dr_[k];
++                    for (int k = 0; k < std::min(n, checked_n); ++k) d += ids[k] != s.dr_[k];
+                     seen += n;
+                     differ += d;
+                     ++slots;
+@@ -307,7 +307,17 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const
+             }
+         }
+         rt.bt_draft += std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+-        if (!deferred && !rt.commit_settle(err)) return {Status::Error, err};   // (deferred: the first draft_end settles it)
++        if ((check || nd == 0) && !rt.commit_settle(err)) return {Status::Error, err};
++        if (check) {
++            for (int ci = 0; ci < nd; ++ci) {
++                QfnSession& s = *ss[ord[ci]];
++                s.n_dr_ = checked_n;
++                if (dr_cfg[ci].temperature > 0.0f) {
++                    s.drawn_valid_ = true;
++                    s.drawn_n_ = s.n_dr_;
++                }
++            }
++        }
+         return {};
+     }
+     const float* Rw = rt.mtp.keep_rows(rt.ver.final_R_all(), rt.win_rows, err);
+@@ -344,10 +354,22 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const
+ Result QfnSession::draft_end(int32_t* ids, float* conf, int max_n, int& n, const DraftNeed&) {
+     if (solo_now()) return e_.solo_draft_end(ids, conf, max_n, n);
+     if (take_i_ >= 0) {   // the block drafter's pass: the first read waits for the GPU, then the last window's commit lands
+-        n_dr_ = e_.dflash2.take_batch(take_i_, e_.ver.stream(), dr_, dp_, basalt::kernels::kVerifyMaxT);
+-        take_i_ = -1;
++        const int idx = std::exchange(take_i_, -1);
++        const uint64_t gen = std::exchange(take_gen_, 0);
++        const bool pending = std::exchange(drawn_pending_, false);
+         std::string err;
+-        if (!e_.commit_settle(err)) return {Status::Error, err};
++        if (gen == e_.df_settle_failed_gen_ ||
++            !e_.dflash2.take_batch(gen, idx, e_.ver.stream(), dr_, dp_, basalt::kernels::kVerifyMaxT, n_dr_, err) ||
++            !e_.commit_settle(err)) {
++            clear_drawn();
++            n = n_dr_ = 0;
++            if (err.empty()) err = "qwen4exp: the draft batch's commit failed";
++            return {Status::Error, err};
++        }
++        if (pending) {
++            drawn_valid_ = true;
++            drawn_n_ = n_dr_;
++        }
+     }
+     n = std::min(n_dr_, max_n);
+     std::copy(dr_, dr_ + n, ids);
+@@ -408,7 +430,13 @@ Result QfnSession::set_logit_bias(const float* bias) {
+ 
+ Result QfnSession::kv_back(int64_t positions) { return e_.slot_kv_back(b_, positions); }
+ 
+-void QfnSession::kv_trim(int64_t positions) { e_.slot_kv_trim(b_, positions); }
++void QfnSession::kv_trim(int64_t positions) {
++    if (positions == 0) {
++        clear_drawn();
++        if (e_.solo_b_ == b_ || (b_ == 0 && e_.solo_b_ < 0)) e_.clear_solo_proposal();
++    }
++    e_.slot_kv_trim(b_, positions);
++}
+ 
+ std::string QfnSession::kv_pool_line() const { return e_.kv_line(b_); }
+ 
+@@ -426,12 +454,14 @@ std::string QfnSession::take_vram_line() { return std::exchange(e_.vram_line_, s
+ size_t QfnSession::running_bytes() const { return e_.running_bytes(b_); }
+ 
+ Result QfnSession::running_state(int64_t pos, bool save, basalt::core::RunningState& s) {
++    if (!save) clear_drawn();
+     std::string err;
+     if (!e_.slot_running_state(b_, pos, save, s, err)) return {Status::Error, err};
+     return {};
+ }
+ 
+ Result QfnSession::running_restored(int64_t pos, const uint8_t* head) {
++    clear_drawn();
+     std::string err;
+     if (!e_.slot_running_restored(b_, pos, head, err)) return {Status::Error, err};
+     return {};
+@@ -491,6 +521,7 @@ Result QfnSession::save_reusing_cells(std::vector<basalt::core::ConversationKv>&
+ }
+ 
+ Result QfnSession::restore_cells(const std::vector<basalt::core::ConversationKv>& kv, int64_t positions) {
++    clear_drawn();
+     std::string err;
+     if (!e_.slot_restore_cells(b_, kv, positions, err)) return {Status::Error, err};
+     return {};
+@@ -506,7 +537,8 @@ bool QfnSession::can_copy_cells_from(const basalt::model::ModelSession& from, in
+            (!e_.draft_cells() || e_.mtp.can_copy_store(f->b_, positions));
+ }
+ 
+-Result QfnSession::copy_cells_from(basalt::model::ModelSession& from, int64_t positions) {
++Result QfnSession::copy_cells_from(basalt::model::ModelQfnSession& from, int64_t positions) {
++    clear_drawn();
+     const QfnSession* f = dynamic_cast<const QfnSession*>(&from);
+     if (f == nullptr || &f->e_ != &e_) return {Status::Error, "cells copy only from another slot of this engine"};
+     std::string err;
+@@ -526,6 +558,7 @@ Result QfnSession::cells_source(std::vector<basalt::core::ConversationKvSource>&
+ 
+ Result QfnSession::restore_cells_read(const std::vector<basalt::core::ConversationKv>& shapes,
+                                       basalt::core::ConversationKvRead& kv, int64_t positions) {
++    clear_drawn();
+     std::string err;
+     if (!streams_cells()) return {Status::NotImplemented, "a layer split's cells are copied"};
+     if (!e_.slot_restore_cells_read(b_, shapes, kv, positions, err)) return {Status::Error, err};
+@@ -533,6 +566,7 @@ Result QfnSession::restore_cells_read(const std::vector<basalt::core::Conversati
+ }
+ 
+ Result QfnSession::set_history(const int32_t* tokens, int64_t n) {
++    clear_drawn();
+     e_.slot_set_history(b_, tokens, n);
+     return {};
+ }
+@@ -554,6 +588,7 @@ int QfnSession::prefill_window_rows() const {
+ // Positions [pos, pos + n) read into the slot, on the main card (or across the cards): the prompt path's buffers are
+ // lent from the expert cache for the part and stay lent until end_prompt, while the read goes on in more parts.
+ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
++    clear_drawn();
+     std::string err;
+     // any read that is not beside a round settles the last window's commit first: on a layer split the later stages commit at
+     // the settle, and a commit that lands after a read writes the old window into the slot's state (at position 0 it zeroes it)
+diff --git a/src/models/qwen4exp/serve/qfn_session.hpp b/src/models/qwen4exp/serve/qfn_session.hpp
+index a2a873bbb..a93d4104e 100644
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -139,7 +139,16 @@ private:
+     basalt::kernels::SamplerParams last_sp_{};
+     int64_t drawn_pos_ = -1;
+     int32_t drawn_anchor_ = -1;
+-    int drawn_idx_ = -1;
++    uint64_t take_gen_ = 0;
++    bool drawn_pending_ = false, drawn_valid_ = false;
++    int drawn_n_ = 0;
++    void clear_drawn() {
++        take_i_ = -1;
++        take_gen_ = 0;
++        drawn_pending_ = drawn_valid_ = false;
++        drawn_pos_ = drawn_anchor_ = -1;
++        drawn_n_ = 0;
++    }
+     bool solo_now() const { return e_.solo() || solo_win_; }
+     bool solo_win_ = false;   ///< the last window ran on the verifier's solo path
+     bool reading_ = false;   ///< a prompt read of this slot is open (its parts after the first, end_prompt)
+diff --git a/src/models/qwen4exp/serve/qfn_solo.cpp b/src/models/qwen4exp/serve/qfn_solo.cpp
+index 821fa208b..8259e3008 100644
+--- a/src/models/qwen4exp/serve/qfn_solo.cpp
++++ b/src/models/qwen4exp/serve/qfn_solo.cpp
+@@ -21,6 +21,7 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
+     if (solo_off_ || bslot_ss.empty() || !stages.empty() || ((slots_running_ > 1 || read_others_) && !turns)) return false;
+     std::string e;
+     if (solo_bound_ != nullptr && solo_b_ == b) return true;
++    clear_solo_proposal();
+     if (!commit_settle(e) || !ver.wait_commit(e)) return false;
+     // the slot's own state under the solo windows: a view carrying it, slot 0's too (bound to the solo session itself, a slot-0
+     // window differs from the same window in a batch)
+@@ -92,6 +93,7 @@ void QfnEngine::warm_dflash2_commit() {
+ 
+ // the batch windows run again: the verifier on the stage's own session, the PLE window the solo commits advanced back in the slot
+ void QfnEngine::solo_leave(std::string& e) {
++    clear_solo_proposal();
+     if (solo_bound_ == nullptr) {   // without slot sessions the windows ran on the main session: their commit lands now
+         if (solo()) (void) ver.wait_commit(e);
+         return;
+@@ -107,11 +109,12 @@ void QfnEngine::solo_leave(std::string& e) {
+     if (mtp_on) mtp.set_ple_session(&ss);
+     solo_bound_ = nullptr;
+     solo_b_ = -1;
+-    solo_drawn_n_ = 0;
+ }
+ 
+ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
+     constexpr int MR = basalt::kernels::kVerifySegMaxT;
++    const int owner = solo_b_ >= 0 ? solo_b_ : b;
++    const int drawn_n = std::exchange(solo_drawn_n_, 0);
+     std::string e;
+     if (r.n_tokens < 1 || r.n_tokens > MR) return {Status::Error, "a window of " + std::to_string(r.n_tokens) + " rows"};
+     if (!df_rings(b, e)) return {kv_short ? Status::Refused : Status::Error, e};
+@@ -134,20 +137,18 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
+     sp.q_ids = nullptr;
+     sp.q_p = nullptr;
+     sp.q_n = 0;
+-    const int drawn_n = solo_drawn_n_;
+-    solo_drawn_n_ = 0;   // single-use: never pair an older proposal with a later window
+     const float draw_scale = (float) basalt::core::exp_flag("df2_draw_temp", 0.4);
+     if (df_on && draw_scale > 0.0f && sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f && r.drawn_drafts &&
+-        r.n_tokens > 1 && solo_drawn_pos_ == r.pos && solo_drawn_anchor_ == r.tokens[0] &&
++        r.n_tokens > 1 && solo_drawn_slot_ == owner && solo_drawn_pos_ == r.pos && solo_drawn_anchor_ == r.tokens[0] &&
+         r.n_tokens - 1 <= drawn_n) {
+         bool match = true;
+         for (int j = 0; j < r.n_tokens - 1; ++j)
+             if (r.tokens[j + 1] != solo_draft_[j]) { match = false; break; }
+         if (match) {
+             sp.n_drawn = r.n_tokens - 1;
+-            sp.drafts = dflash2.last_ids_dev();
+-            sp.q_ids = dflash2.last_q_ids_dev();
+-            sp.q_p = dflash2.last_q_p_dev();
++            sp.drafts = dflash2.solo_ids_dev();
++            sp.q_ids = dflash2.solo_q_ids_dev();
++            sp.q_p = dflash2.solo_q_p_dev();
+             sp.q_n = dflash2.config().top_k;
+         }
+     }
+@@ -298,10 +299,10 @@ Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
+ // the block drafter: the window's kept rows join its context, then one block from the anchor
+ Result QfnEngine::solo_draft_block(int32_t anchor, int64_t pos) {
+     std::string e, ce;
++    clear_solo_proposal();
+     if (pos != solo_pos_ + solo_kept_) return {Status::Error, "qwen4exp: drafts after a window the session did not keep"};
+     const int sess = solo_b_ >= 0 ? solo_b_ : 0;
+     const cudaStream_t s = ver.stream();
+-    solo_drawn_n_ = 0;
+     const float draw_scale = (float) basalt::core::exp_flag("df2_draw_temp", 0.4);
+     basalt::kernels::CandidateDraw draw{};
+     const basalt::kernels::CandidateDraw* draw_ptr = nullptr;
+@@ -318,9 +319,13 @@ Result QfnEngine::solo_draft_block(int32_t anchor, int64_t pos) {
+     const bool flushed = ver.commit_flush(ce);
+     if (solo_hook_ != nullptr) (*solo_hook_)();
+     if (!flushed) return {Status::Error, ce};
+-    solo_n_ = dflash2.take(s, solo_draft_, solo_conf_, basalt::core::kMtpChainMax);
++    if (!dflash2.take(s, solo_draft_, solo_conf_, basalt::core::kMtpChainMax, solo_n_, e)) {
++        clear_solo_proposal();
++        return {Status::Error, e};
++    }
+     Host::mark(Host::kDraftWait);
+     if (draw_ptr != nullptr) {
++        solo_drawn_slot_ = sess;
+         solo_drawn_pos_ = pos;
+         solo_drawn_anchor_ = anchor;
+         solo_drawn_n_ = solo_n_;
+diff --git a/src/models/qwen4exp/serve/qfn_vision.cpp b/src/models/qwen4exp/serve/qfn_vision.cpp
+index 58688441a..e74dc5abe 100644
+--- a/src/models/qwen4exp/serve/qfn_vision.cpp
++++ b/src/models/qwen4exp/serve/qfn_vision.cpp
+@@ -294,6 +294,7 @@ Result QfnSession::encode_patches(const std::vector<float>& patches, int w, int
+ void QfnSession::images_done() { e_.vis_detach(); }
+ 
+ Result QfnSession::prefill_embeddings(const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid) {
++    clear_drawn();
+     reading_ = true;
+     return e_.slot_embeddings(b_, rows, n_rows, pos, grid);
+ }
+-- 
+2.56.1
+
