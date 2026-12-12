@@ -18,6 +18,7 @@ ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", requir
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18461)
 ap.add_argument("--sessions", type=int, default=0); ap.add_argument("--ctx", type=int, default=0); ap.add_argument("--total", type=int, default=0, help="default ctx - 8")
 ap.add_argument("--spec", default="native", choices=["native", "dflash8", "dflash4"]); ap.add_argument("--indexer", default="fp8", choices=["fp32", "fp8"])
+ap.add_argument("--kv", default="nvfp4", choices=["nvfp4", "k8v5", "int8"], help="CROWN K8V5: the KV format (the engine's fmt= name; its bytes come from data_gpu_model.json)")
 ap.add_argument("--kv-resident", default="0", help="hot cells per QSA layer per slot (>= 20480); 0 = the resident reference (arm F behaviour); auto = the engine picks (serve/kv_auto.hpp)")
 ap.add_argument("--kv-ram-pool-mib", type=int, default=0, help="CROWN CR-07: the host K/V from one shared pool of this many MiB, backed on demand (0: LV-01 whole pinning)")
 ap.add_argument("--slot-contexts", default="", help="CROWN CR-07: per-slot ceilings CxN[,CxN...]; sessions = the sum of the N and --ctx the largest C (--sessions/--ctx are then derived)")
@@ -67,7 +68,7 @@ def smi_free_mib():
 # ------------------------------------------------------------------ pre-flight
 def preflight():
     m = meminfo(); tiered = a.kv_resident > 0 and not a.expect_bypass
-    hst = bm.host(json.load(open(a.model)) if a.model and pathlib.Path(a.model).exists() else MODEL_DEFAULT, CTXS, [a.committed_tokens or t for t in TOTALS] if a.kv_ram_pool_mib else None, a.kv_ram_pool_mib) \
+    hst = bm.host(json.load(open(a.model)) if a.model and pathlib.Path(a.model).exists() else MODEL_DEFAULT, CTXS, [a.committed_tokens or t for t in TOTALS] if a.kv_ram_pool_mib else None, a.kv_ram_pool_mib, kv=a.kv) \
         if tiered else {"pinned_kv_bytes": 0, "pool_budget_bytes": 0, "pool_fits": True, "committed_tokens": 0}
     pinned_kv = hst["pinned_kv_bytes"]
     r = {"sessions": S, "ctx": a.ctx, "ctxs": CTXS, "kv_resident": a.kv_resident, "kv_resident_auto": KV_AUTO, "indexer": a.indexer, "spec": a.spec, "reserve_mib": a.reserve,
@@ -85,7 +86,7 @@ def preflight():
     r["host_fits_without_dropping_cache_gib"] = round((m["MemAvailable"] - need_min) / GIB, 2)
     if a.model and pathlib.Path(a.model).exists() and tiered:
         g = json.load(open(a.model))
-        p = bm.predict(g, [(c, a.kv_resident) for c in CTXS], a.spec, a.indexer, a.reserve)
+        p = bm.predict(g, [(c, a.kv_resident) for c in CTXS], a.spec, a.indexer, a.reserve, kv=a.kv)
         r["gpu"] = {"model": a.model, "model_version": g.get("version"), **p}
         r["gpu_fits"] = p["feasible"]
     else: r["gpu_fits"] = None
@@ -216,7 +217,7 @@ class Samplers:
         return r
 
 # ------------------------------------------------------------------ engine log parsing
-STATE = re.compile(r"basin: kv stream \((new sequence|release)\) fmt=nvfp4 slots=(\d+) calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)")
+STATE = re.compile(r"basin: kv stream \((new sequence|release)\) fmt=" + re.escape(a.kv) + r" slots=(\d+) calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)")
 CRASH = re.compile(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access|CUDA error|terminate called|out of memory|cudaErrorMemoryAllocation")
 def parse_boot(txt):
     g = lambda pat, cast=str: (lambda m: cast(m.group(1 if m.re.groups else 0)) if m else None)(re.search(pat, txt))
@@ -251,7 +252,7 @@ if not a.no_preflight and not pre["feasible"]:
     finish(3, "infeasible_by_accounting", {"host_fits": pre["host_fits"], "gpu_fits": pre.get("gpu_fits"), "host": pre["host"], "gpu": pre.get("gpu")})
 home = OUT / "home"; home.mkdir(exist_ok=True)
 cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.ctx), "--greedy", "--gpu", "0",
-       "--eos-ids", a.eos_ids, "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", str(S), "--prefill", str(a.prefill), "--vram-reserve-mib", str(a.reserve)]
+       "--eos-ids", a.eos_ids, "--kv", a.kv, "--expert-profile", a.prof, "--max-running", str(S), "--prefill", str(a.prefill), "--vram-reserve-mib", str(a.reserve)]
 cmd += {"native": ["--spec", "0"], "dflash8": ["--spec", "8", "--drafter", "dflash2"], "dflash4": ["--spec", "4", "--drafter", "dflash2"]}[a.spec]
 if a.indexer == "fp8": cmd += ["--indexer-fp8"]
 if a.kv_resident > 0: cmd += ["--kv-resident", "auto" if KV_AUTO else str(a.kv_resident)]

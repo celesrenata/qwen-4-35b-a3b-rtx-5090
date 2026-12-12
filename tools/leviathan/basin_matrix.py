@@ -13,6 +13,7 @@ import argparse, concurrent.futures as cf, hashlib, json, os, pathlib, random, r
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", default="")
 ap.add_argument("--out", required=True); ap.add_argument("--mode", choices=["native", "dflash"], required=True); ap.add_argument("--port", type=int, default=18521)
+ap.add_argument("--kv", default="nvfp4", choices=["nvfp4", "k8v5", "int8"], help="CROWN K8V5: the KV format of both variants (the engine's fmt= name)")
 ap.add_argument("--cases", default="all"); ap.add_argument("--scale", type=float, default=1.0, help="scale the long prompt sizes (debug only; the job uses 1.0)")
 # CROWN CR-07: the tiered servers' host K/V from a shared pool (--kv-ram-pool-mib); 0 runs LV-01's whole pinning. The pool cases c16..c20 need it.
 ap.add_argument("--pool-mib", type=int, default=0); ap.add_argument("--tier-env", default="", help="KEY=VAL,... for every tiered server (e.g. BASALT_QWEN4_KV_HOST_BACKEND=pinned)")
@@ -90,7 +91,7 @@ class Server:
     def __init__(self, tag, cfg, tiered, env=None, expect_exit=False):
         self.d = OUT / tag; self.d.mkdir(parents=True, exist_ok=True); (self.d / "home").mkdir(exist_ok=True)
         cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(cfg["ctx"]), "--max-running", str(cfg["running"]),
-               "--kv", "nvfp4", "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--prompt-cache", "2", "--conversation-cache-mib", "1024",
+               "--kv", a.kv, "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--prompt-cache", "2", "--conversation-cache-mib", "1024",
                "--eos-ids", EOS, "--prefill", "16384"] + SPEC + (["--expert-profile", a.prof] if a.prof else [])
         if tiered: cmd += ["--kv-resident", str(cfg["resident"])]
         pool = cfg.get("pool_mib", a.pool_mib)
@@ -129,7 +130,7 @@ class Server:
     def log(self):
         return (self.d / "server.out").read_text(errors="replace") + "".join(p.read_text(errors="replace") for p in sorted((self.d / "home").glob(".cache/basalt/*/engine.log")))
 CRASH = re.compile(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access|CUDA error|terminate called")
-STATE = re.compile(r"basin: kv stream \((new sequence|release)\) fmt=nvfp4 slots=(\d+) calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)")
+STATE = re.compile(r"basin: kv stream \((new sequence|release)\) fmt=" + re.escape(a.kv) + r" slots=(\d+) calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)")
 def evidence(log, ctx):
     st = [dict(when=m[0], slots=int(m[1]), calls=int(m[2]), lookups=int(m[3]), misses=int(m[4]), hits=int(m[5]), overflow=int(m[6])) for m in STATE.findall(log)]
     sl = re.search(r"KV streaming: (\d+) of (\d+) cells per QSA layer in VRAM, the K/V in ([\d.]+) GiB of pinned RAM", log)
