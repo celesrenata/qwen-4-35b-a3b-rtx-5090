@@ -4,8 +4,8 @@ One engine, one pack, arms are `--kv-f6` policies (NAME=none|k|v|kv, the value a
 inside a round and the order reversed on odd rounds; each boot answers one warm-up request (a different document: graph capture) and one measured request:
 a fresh prompt of about --target-tokens (a per-boot nonce makes the prompt cache miss), greedy, max_tokens N, streamed with usage.
   prefill_s  time from sending the request to the first content chunk (the whole prompt prefill plus the first token)
-  tok_s      (completion_tokens - 1) / (last chunk - first chunk), decode at that context: spec0 = plain decode, dflash8 = DFlash2 depth 8 (speculative verification
-             appends every verified row through the writer)
+  tok_s      (completion_tokens - 1) / (last chunk - first chunk), decode at that context: spec0 = plain decode, mtp3 = MTP depth 3, dflash8 = DFlash2 depth 8 (speculative verification
+             appends every verified row through the writer; R0-dense-q8 has no dflash2 section, so DFlash2 runs on the NVFP4 KV pack)
 Evidence is the server's own: usage.prompt_tokens >= --min-prompt, the engine log shows the process loaded and (for a policy arm) its `kv-f6: NVFP4 writer policy` line,
 and an arm with policy none has no such line. Greedy output must be equal across rounds of one (mode, arm) (determinism); across arms it may differ (F6 changes what is stored).
   cr02b_overhead.py --arm f0=none --arm f3=kv --engine E --serve-py P --pack K --prof F --out DIR [--rounds 3] [--modes spec0,dflash8]
@@ -26,7 +26,7 @@ def parse_ncu(path):
     rd = list(csv.DictReader(rows)); out = {}
     for r in rd:
         if r.get("Metric Name") != "gpu__time_duration.sum": continue
-        v = float(r["Metric Value"].replace(",", "")); u = {"nsecond": 1e-3, "usecond": 1.0, "msecond": 1e3, "second": 1e6}[r["Metric Unit"]]
+        v = float(r["Metric Value"].replace(",", "")); u = {"ns": 1e-3, "nsecond": 1e-3, "us": 1.0, "usecond": 1.0, "ms": 1e3, "msecond": 1e3, "s": 1e6, "second": 1e6}[r["Metric Unit"]]
         k = re.sub(r"\(.*", "", r["Kernel Name"]); o = out.setdefault(k, {"launches": 0, "total_us": 0.0}); o["launches"] += 1; o["total_us"] += v * u
     for o in out.values(): o["mean_us"] = round(o["total_us"] / o["launches"], 3); o["total_us"] = round(o["total_us"], 2)
     return out
@@ -68,9 +68,9 @@ def main():
                "--eos-ids", "248046,248044", "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", "1", "--prefill", "16384"]
         if mode == "spec0": cmd += ["--spec", "0"]
         else:
-            m = re.match(r"dflash(\d+)$", mode); cmd += ["--spec", m.group(1), "--drafter", "dflash2"]
+            m = re.match(r"(mtp|dflash)(\d+)$", mode); cmd += ["--spec", m.group(2), "--drafter", {"mtp": "mtp", "dflash": "dflash2"}[m.group(1)]]
         if policy != "none": cmd += ["--kv-f6", policy]
-        if a.ncu: cmd = [a.ncu, "--target-processes", "all", "-k", "regex:kv_append_q4", "--metrics", "gpu__time_duration.sum", "--csv", "--log-file", str(d / "ncu.csv")] + cmd
+        if a.ncu: cmd = [a.ncu, "--target-processes", "all", "-k", "regex:kv_append_q4", "--graph-profiling", "node", "--metrics", "gpu__time_duration.sum", "--csv", "--log-file", str(d / "ncu.csv")] + cmd
         out = open(d / "server.out", "w")
         env = {k: v for k, v in os.environ.items() if k != "BASALT_QWEN4_KV_F6"}
         p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, env=dict(env, HOME=str(home)), start_new_session=True)
@@ -116,7 +116,7 @@ def main():
                             _, _, _, u = ask(400, "calib", 1); lines = int(a.target_tokens / (u["prompt_tokens"] / 400.0))
                             print(f"calibration -> {lines} lines", file=sys.stderr)
                         ask(lines, f"warm-{tag}", 64)
-                        t_req, chunks, text, u = ask(lines, f"meas-{tag}-{time.time_ns()}", a.max_tokens)
+                        t_req, chunks, text, u = ask(lines, f"meas-{mode}", a.max_tokens)   # the same prompt for every arm and round of a mode
                         row.update(prompt_tokens=u.get("prompt_tokens"), completion_tokens=u.get("completion_tokens"), prefill_s=round(chunks[0][0] - t_req, 3) if chunks else None,
                                    tok_s=decode_rate(chunks, u.get("completion_tokens") or 0), sha=hashlib.sha256(text.encode()).hexdigest())
                         if row["tok_s"]: row["tok_s"] = round(row["tok_s"], 2)
