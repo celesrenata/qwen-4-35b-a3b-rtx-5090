@@ -1,4 +1,4 @@
-From 12dde62267c0a3c867c0c9d54e74e58d5895e653 Mon Sep 17 00:00:00 2001
+From 4c84edce93353b482c92e6aec94001c0aa862628 Mon Sep 17 00:00:00 2001
 From: aleka07 <alikhan.amirkhan@gmail.com>
 Date: Fri, 11 Dec 2026 17:00:39 +0500
 Subject: [PATCH] qwen4exp: enable cost-aware DraftRule for solo DFlash2
@@ -10,13 +10,13 @@ Subject: [PATCH] qwen4exp: enable cost-aware DraftRule for solo DFlash2
  CMakeLists.txt                            |   1 +
  include/basalt/core/draft_cum.hpp         |  41 +++--
  src/models/qwen4exp/serve/qfn_engine.hpp  |   4 +-
- src/models/qwen4exp/serve/qfn_serve.cpp   |  12 +-
+ src/models/qwen4exp/serve/qfn_serve.cpp   |  11 +-
  src/models/qwen4exp/serve/qfn_session.cpp |   5 +-
  src/models/qwen4exp/serve/qfn_slots.cpp   |  15 ++
  src/models/qwen4exp/serve/qfn_solo.cpp    |  39 +++--
  tests/core/core_header_suite_main.cpp     |   2 +
  tests/core/draft_cum_test.cpp             | 193 ++++++++++++++++++++++
- 9 files changed, 283 insertions(+), 29 deletions(-)
+ 9 files changed, 282 insertions(+), 29 deletions(-)
  create mode 100644 tests/core/draft_cum_test.cpp
 
 diff --git a/CMakeLists.txt b/CMakeLists.txt
@@ -170,18 +170,10 @@ index a2f3bc838..eea99cdd9 100644
      bool solo_skip_on_ = false;   // mtp_skip: a round makes no drafts when the rule expects none to pay
      bool solo_skipped_ = false;   // the last solo round made none (its rows wait in the drafter's store)
 diff --git a/src/models/qwen4exp/serve/qfn_serve.cpp b/src/models/qwen4exp/serve/qfn_serve.cpp
-index 74c93129e..6bdfbc2ea 100644
+index 97983ea27..f36790d72 100644
 --- a/src/models/qwen4exp/serve/qfn_serve.cpp
 +++ b/src/models/qwen4exp/serve/qfn_serve.cpp
-@@ -8,6 +8,7 @@
- #include "basalt/model/batch_check.hpp"
- #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
- #include "basalt/models/qwen4exp/shared_names.hpp"
-+#include "basalt/models/qwen4exp/up2.hpp"
- #include "../../../program/serve/session_engine.hpp"
- #include "qfn_session.hpp"
- 
-@@ -56,9 +57,14 @@ int QfnEngine::init_slots() {
+@@ -57,9 +57,14 @@ int QfnEngine::init_slots() {
      bt_dr_acc = 0;
      // concur9_logit_hash: a hash of the head logits of every accepted row, on stderr
      logit_hash = basalt::core::exp_flag("concur9_logit_hash", 0) != 0;
