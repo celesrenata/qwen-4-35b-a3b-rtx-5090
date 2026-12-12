@@ -523,10 +523,10 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
-      # CROWN upstream track 3 (rc2): crown-rc + accepted upstream ports (#2378 tools, #2436 prefill cancel sync, #2418 XML optional params, #2415 verifier width); announced in docs/crown/CR04C_UPSTREAM.md, must not change afterwards
+      # CROWN upstream track 3 (rc2): crown-rc + accepted upstream ports (#2378 tools, #2436 prefill cancel sync, #2415 verifier width; #2418 not applicable: it needs aa9651e3f); announced in docs/crown/CR04C_UPSTREAM.md, must not change afterwards
       # (the RECLAMATION probe engine formerly called basalt-crown-rc2 is crownRecl above; same pname, same store path)
       crownRc2 = crownRc ++ [
-        ./patches/crown/up2378-batch-identity ./patches/crown/up2436-prefill-cancel-sync ./patches/crown/up2418-xml-optional-params ./patches/crown/up2415-verifier-width
+        ./patches/crown/up2378-batch-identity ./patches/crown/up2436-prefill-cancel-sync ./patches/crown/up2415-verifier-width
       ];
       engineCrownRc2 = ocEngine "basalt-qwen4-crown-rc2" ocU072Src (ocDirs crownRc2);
       engineCrownRc2Tests = (mkCandidate {
