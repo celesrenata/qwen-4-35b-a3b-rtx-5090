@@ -146,14 +146,14 @@ def evidence(log, ctx):
           "host_backs": len(re.findall(r"host K/V: slot \d+ backs \d+ cells", log)), "host_gives": len(re.findall(r"host K/V: slot \d+ gives back", log)),
           "host_short": len(re.findall(r"host K/V: slot \d+ cannot back", log)), "host_regrow": host_regrow(log),
           "share_lines": len(SHARE.findall(log)), "share_chunks": sum(int(x[5]) for x in SHARE.findall(log)), "share_positions": [int(x[1]) for x in SHARE.findall(log)],
-          "respell_lines": len(RESPELL.findall(log)), "respell_max_past": max([int(x[2]) for x in RESPELL.findall(log)] or [0]),
+          "respell_lines": len(RESPELL.findall(log)), "respell_max_past": max([int(x[4]) for x in RESPELL.findall(log)] or [0]),
           "ledger_boot_mib": ledger_boot(log), "pool_last_mib": pool_last(log),
           "pool_line": (re.search(r"host K/V pool: [^\n]*", log) or [None])[0], "slot_ctx_line": (re.search(r"slots: per-slot contexts [^\n]*", log) or [None])[0],
           "resets_after": [resets_after(log, i) for i in range(1, 8)], "cancelled_request": cancelled_index(log), "bypass": bypass_evidence(log), "restore_lines": [l[:200] for l in log.splitlines() if re.search(r"park|restor", l, re.I) and "cache" in l.lower()][:6]}
     if ev["hot_cells"] is not None: ev["hot_lt_total"] = ev["hot_cells"] < ev["total_cells"]
     return ev
 SHARE = re.compile(r"host K/V share: slot (\d+) reuses (\d+) positions of slot (\d+)'s checkpoint: (\d+) of (\d+) layers shared, (\d+) chunk mappings without a copy, ([\d.]+) MiB of boundary copied")
-RESPELL = re.compile(r"prompt kept the ids of ([^\n]*?) from token \d+ on: the same bytes in other pieces \([+-]\d+ tokens; (\d+) held ids, (\d+) of them past the first difference\)")
+RESPELL = re.compile(r"prompt kept the ids of ([^\n]*?) from token (\d+) on: the same bytes in other pieces \(([+-]\d+) tokens; (\d+) held ids, (\d+) of them past the first difference\)")
 def ledger_boot(log):
     """the pool's committed host MiB at the engine's first ledger line (the start: one base chunk per range)"""
     m = re.search(r"KV ledger: [^\n]*?host ([\d.]+) MiB committed", log)

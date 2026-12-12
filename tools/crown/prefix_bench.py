@@ -34,9 +34,7 @@ EOS = "248046,248044"
 SPEC = ["--spec", "8", "--drafter", "dflash2"] if a.spec == "dflash" else ["--spec", "0"]
 TIER_ENV = dict(kv.split("=", 1) for kv in a.tier_env.split(",") if "=" in kv)
 CRASH = re.compile(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access|CUDA error|terminate called")
-DONE = re.compile(r"basalt serve: prompt (\d+) tokens = (\d+) reused \+ (\d+)(?: of (\d+))? read in ([\d.]+) ms \(([\d.]+) tok/s\), (\d+) generated in ([\d.]+) ms \(([\d.]+) tok/s\)")
-SHARE = re.compile(r"host K/V share: slot (\d+) reuses (\d+) positions of slot (\d+)'s checkpoint: (\d+) of (\d+) layers shared, (\d+) chunk mappings without a copy, ([\d.]+) MiB of boundary copied")
-RESPELL = re.compile(r"prompt kept the ids of ([^\n]*?) from token (\d+) on: the same bytes in other pieces \(([+-]\d+) tokens; (\d+) held ids, (\d+) of them past the first difference\)")
+from prefix_log import DONE, SHARE, RESPELL  # noqa: E402
 ERRLINE = re.compile(r"^ERR |basalt serve: error|failed to|cannot back", re.M)
 
 
