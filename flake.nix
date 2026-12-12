@@ -448,7 +448,9 @@ engineUp07R0dCpuTests = mk {
       });
       # CROWN release candidate (Amendment III, step 1): crown-up + #2284 DFlash2 proposal ownership + crown-mem (CR-07 elastic memory, CR-08 prefix reuse)
       # patches/crown/rc is basalt crown-rc (git -C /tmp/wt-crown-rc) minus crown-up2, one squashed commit; tree id checked against crown-rc
-      crownRc = crownUp ++ [ ./patches/crown/up2284-dflash2-ownership ./patches/crown/rc ];
+      crownRc0 = crownUp ++ [ ./patches/crown/up2284-dflash2-ownership ./patches/crown/rc ];   # the step 1 candidate (engine gpchdg6m, the control of step 2)
+      # step 2 (RECLAMATION) keeps bundle B (#2385, #2387): +3.9% on the mixed-context point, neutral elsewhere, parity and greedy identity unchanged (docs/crown/CR10_RECLAMATION.md)
+      crownRc = crownRc0 ++ [ ./patches/crown/rc-b-hc ];
       engineCrownRc = ocEngine "basalt-qwen4-crown-rc" ocU072Src (ocDirs crownRc);
       engineCrownRcTests = (mkCandidate {
         src = ocU072Src; patches = ocDirs crownRc; withTests = true; pname = "basalt-qwen4-crown-rc-tests"; version = "0.7.2";
@@ -466,7 +468,7 @@ engineUp07R0dCpuTests = mk {
       # CROWN step 2 (RECLAMATION): crown-rc + bundle B (#2385, #2387: exact, on by default) + the up2 env gates (default off) + C #2323 + E #2331, #2380
       # patches/crown/rc-* are cherry-picks (-x) of basalt crown-up2 f8f9f2f28..7e4144b81 onto basalt crown-rc (qfn_serve.cpp: the gates' log lines kept next to crown-mem's kv_ledger_say)
       crownRc2 = crownRc ++ [
-        ./patches/crown/rc-b-hc ./patches/crown/rc-gates ./patches/crown/rc-c-depth ./patches/crown/rc-e-yield ./patches/crown/rc-e-reply
+        ./patches/crown/rc-gates ./patches/crown/rc-c-depth ./patches/crown/rc-e-yield ./patches/crown/rc-e-reply
       ];
       engineCrownRc2 = ocEngine "basalt-qwen4-crown-rc2" ocU072Src (ocDirs crownRc2);
       engineCrownRc2Tests = (mkCandidate {
