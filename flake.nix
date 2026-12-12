@@ -464,8 +464,7 @@ engineUp07R0dCpuTests = mk {
       });
       # CROWN CR-07/CR-08 (elastic heterogeneous memory, prefix reuse): arm F + lv01 BASIN + lv05up (#2148/#2149) + crown/mem
       # (git -C /tmp/wt-crown-mem format-patch lv01-basin..crown-mem). Only *.patch files count, so the dir may hold just .keep.
-      # CROWN base (docs/crown/CROWN_BASE.md, flake ef27147 attr basalt-crown-base): the same list, the same patch trees (checked by git tree ids)
-      crownBase = asF ++ [ ./patches/overclock/lv01 ./patches/overclock/lv05up ];
+      # crownBase (docs/crown/CROWN_BASE.md, flake ef27147 attr basalt-crown-base) is defined above: the same list, the same patch trees (checked by git tree ids)
       crownMemPatches = ocDirs crownBase
         ++ builtins.filter (f: lib.hasSuffix ".patch" (toString f)) (ocDirs [ ./patches/crown/mem ]);
       engineCrownMem = ocEngine "basalt-qwen4-crown-mem" ocU072Src crownMemPatches;
