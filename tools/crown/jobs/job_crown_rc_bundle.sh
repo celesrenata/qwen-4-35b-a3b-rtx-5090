@@ -5,6 +5,7 @@
 #   par   #2385/#2387 parity programs, mid_chain_parity and dec_moe_parity bitwise, kv_stream_parity (programs' own final lines)
 #   b     bundle B: crown-rc vs crown-rc2 (B on by default, gates off): greedy hashes equal and tok/s, native c1 (spec0) and six-session DFlash2 (dflash8 c6), 2 repeats each
 #   c     bundle C on crown-rc2: plain vs BASALT_QWEN4_COST_DEPTH=1 (#2323) vs --draft-vocab 24K (#2177/#2194), dflash8 c1 and c6, 2 repeats; the engine's own lines are required
+#   q     B and the 24K list (mtp3) on the deployment pack R0-dense-q8 (spec0 and mtp3, c1 and c6)
 #   e     bundle E on crown-rc2: #2331 PREFILL_YIELD and #2380 REPLY_REUSE, switch off vs on, 2 repeats, request hashes must be equal, the engine's own lines are required when on
 # The decision (kept/excluded/deferred) is made from decision.json by the reader against the rule in docs/crown/CR10_RECLAMATION.md; the job verdict is pass when every identity and load check holds.
 HERE=/var/lib/foxfire/crown/rc/jobs
@@ -141,6 +142,49 @@ print("fail" if bad else "pass")
 PY
 echo "e verdict: $(cat $O/e.verdict)"
 else skip e; fi
+if has q; then
+# the deployment pack (R0-dense-q8, Q8_0 dense, no dflash2 section): B and the 24K list (mtp drafter) on the pack the release would use
+R0Q8=/var/lib/foxfire/packs-candidates/crown-acc/R0-dense-q8.basalt
+R0Q8_SHA=def0a9161a3766cfaf92e0ccdc69d4c8b02c78b4438d3c3912bc11ddde0389c8
+Q=$O/q; mkdir -p $Q
+gotp=$(sha256sum $R0Q8 | cut -d" " -f1); echo "pack $R0Q8 sha256 $gotp" | tee $Q/pack.txt
+[ "$gotp" = "$R0Q8_SHA" ] || { echo "pack hash mismatch" | tee -a $Q/pack.txt; exit 2; }
+qprobe() { $SERVE_PY/bin/python3 $HERE/spec_probe_crown.py --engine $2 --serve-py $SERVE_PY --pack $R0Q8 --prof $PROF --out $1 --modes $3 --kinds ${6:-text,code,reasoning,json,tool} --conc $4 --nreq $5 --extra "${7:-}" || true; }
+$SERVE_PY/bin/python3 $HERE/draft_vocab_bin.py $HERE/basalt-tree/data/draft-vocab/qwen4-mtp-24k.txt $Q/24k.bin | tee $Q/24k.bin.txt
+for r in 1 2; do
+  for arm in ctl:$CROWN_RC new:$CROWN_RC2; do
+    n=${arm%%:*}; e=${arm#*:}
+    qprobe $Q/$n-r$r/spec0 $e spec0 1 4
+    qprobe $Q/$n-r$r/mtp3 $e mtp3 1,6 12 text,code,json
+  done
+  qprobe $Q/vocab24k-r$r/mtp3 $CROWN_RC2 mtp3 1,6 12 text,code,json "--draft-vocab $Q/24k.bin"
+done
+for m in spec0 mtp3; do for r in 1 2; do for n in ctl new; do mkdir -p $Q/g-$m/$n-r$r; cp $Q/$n-r$r/$m/probe.json $Q/g-$m/$n-r$r/probe.json 2>/dev/null; done; done; done
+$SERVE_PY/bin/python3 $GR $Q/g-spec0 --ctl ctl --new new --mode spec0 > $Q/spec0.grade.json
+for c in 1 6; do
+  $SERVE_PY/bin/python3 $GR $Q/g-mtp3 --ctl ctl --new new --mode mtp3 --conc $c > $Q/mtp3.c$c.grade.json
+  mkdir -p $Q/g-v$c; for r in 1 2; do mkdir -p $Q/g-v$c/new-r$r $Q/g-v$c/vocab24k-r$r; cp $Q/new-r$r/mtp3/probe.json $Q/g-v$c/new-r$r/probe.json; cp $Q/vocab24k-r$r/mtp3/probe.json $Q/g-v$c/vocab24k-r$r/probe.json; done
+  $SERVE_PY/bin/python3 $GR $Q/g-v$c --ctl new --new vocab24k --mode mtp3 --conc $c > $Q/vocab24k.c$c.grade.json
+done
+grep -h -E "draft vocabulary: [0-9]+ tokens|draft head over [0-9]+ listed" $Q/vocab24k-r*/mtp3/mtp3/server.out $Q/vocab24k-r*/mtp3/mtp3/home/.cache/basalt/*/engine.log 2>/dev/null | sort -u | head -4 > $Q/engine_lines.txt; cat $Q/engine_lines.txt
+$SERVE_PY/bin/python3 - $Q <<'PY' > $O/q.verdict
+import json, sys, re
+q = sys.argv[1]; bad = []
+for name in ("spec0.grade.json", "mtp3.c1.grade.json", "mtp3.c6.grade.json"):
+    g = json.load(open(f"{q}/{name}"))
+    if not g["ok"]: bad += [f"{name}: " + w for w in g["why"]]; continue
+    if not g["identity"]: bad.append(f"{name}: greedy hashes differ between crown-rc and crown-rc2 or across repeats: {g['identity_detail']}")
+    print(name, "gain_pct", g["gain_pct"], "noise_pct", g["noise_pct"], "repeatable", g["repeatable"], "ctl", g["arms"]["ctl"]["rates"], "new", g["arms"]["new"]["rates"], file=sys.stderr)
+for c in (1, 6):
+    g = json.load(open(f"{q}/vocab24k.c{c}.grade.json"))
+    if not g["ok"]: bad += [f"vocab24k c{c}: " + w for w in g["why"]]; continue
+    print("vocab24k", f"c{c}", "gain_pct", g["gain_pct"], "noise_pct", g["noise_pct"], "repeatable", g["repeatable"], "identity", g["identity"], "plain", g["arms"]["new"]["rates"], "24k", g["arms"]["vocab24k"]["rates"], "acc", g["arms"]["vocab24k"]["acc_pct"], "tpw", g["arms"]["vocab24k"]["tokens_per_window"], "plain_tpw", g["arms"]["new"]["tokens_per_window"], file=sys.stderr)
+if not re.search(r"draft (vocabulary: 24000 tokens|head over 24000 listed)", open(f"{q}/engine_lines.txt").read()): bad.append("no engine line for the 24K draft list")
+for x in bad: print("grader:", x, file=sys.stderr)
+print("fail" if bad else "pass")
+PY
+echo "q verdict: $(cat $O/q.verdict)"
+else skip q; fi
 R=pass; sum=""
 for part in $(echo $STEPS | tr , ' '); do
   v=$(cat $O/$part.verdict 2>/dev/null || echo fail); sum="$sum $part=$v"
