@@ -1,0 +1,33 @@
+
+## The pack
+
+- `convert.py --sections-from BASE` takes a deepseek41 pack's DSpark and vision sections from BASE, and its Engram table too when the shard holding it stops after its header, so a new pack that shares the table needs no second copy of it.
+- `dspark/gguf` is a new optional section: `convert.py --dspark FILE --into PACK --undo-dir DIR` appends it without moving any other section, and `--roll-back` undoes it. No format version change: an engine that does not know the section ignores it. [model file](../model-file.md#deepseek-pack), [format changelog](../model-file.md)
+
+## Recent
+
+Changes since 0.2.1.
+
+### New
+
+- `basalt-bench --quality` scores DeepSeek-V4.1-Flash too, against its BF16 reference (reference by @giveen); each model names the flags and the window of its gate.
+- The stats page's header is a model picker: choosing a model loads it, and the header shows the load's progress.
+- `/health`, `/metrics` and `/v1/status` report swaps and each model; `/v1/models` lists every configured model with its status.
+- `--lazy` keeps `--vision dynamic`, which encodes inside the engine a request loads first; only a sidecar encoder is dropped (@polygizer, D_remi).
+- Images in tool results reach the prompt on every API; what cannot be placed is refused and logged.
+
+### Fixed
+
+- An engine line with broken UTF-8 no longer stops the server's reader thread.
+- Grammar: a closing tag with non-ASCII characters parses.
+- An idle sleep the engine refused warns once and waits for the next request.
+- The first SIGTERM ignores later ones, so the engine's exit and its spill to disk are not cut short.
+- `/metrics` reports the GPU on Windows: NVML is read from `nvml.dll` (@polygizer).
+
+### Removed
+
+- `basalt-overlap` and `basalt-concurrent`, and code nothing could reach, among it the naive S2 decode and S2 GEMV kernels and the verify window's S2 expert branch.
+
+## Checked
+
+On this release's engine code, once each, at 400 W + 180 W:

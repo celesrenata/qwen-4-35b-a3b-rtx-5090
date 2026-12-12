@@ -1,0 +1,16 @@
+- **`--reasoning-effort`** (or `"reasoning-effort"` in a model entry) sets the effort for requests that name none (#364, @mitalbert).
+- Responses API usage carries the engine's prompt count (#381, @JimJafar). `/v1/models` entries carry `created` and `owned_by`.
+
+## Fixes and platforms
+
+- A `--resident-budget-gib` between the experts and the experts plus the adaptive swaps' free places keeps those places, as in 0.3.3; since 0.4.0 decode on a 16 GB card halved there (#366, #369, @giveen).
+- In a container, the RAM readings follow the cgroup's limit, and the cgroup's shared memory (page-locked buffers among it) no longer counts as reclaimable cache: a 46 GiB container that was OOM-killed after the load now loads (#339 in containers).
+- A `-march=native` build on an AVX-512 CPU no longer emits AVX10.2 encodings in the AVX-VNNI-INT8 NVFP4 rows (#323).
+- The shipped executables land in `bin/` with every generator (#373); test targets build only with `BUILD_TESTING` (#370, @giveen); the DeepSeek TIER line says where file reads go through the file cache (#372); a Windows macro no longer breaks the dense build.
+- The 27B's per-card weights are one allocation, so the layer split's plan is what the load takes.
+- Community rows from @edicristofaro (#380), @Suppressor72 (#362) and @hronoas (#371).
+
+## Upgrading
+
+- New flags only: the 27B takes `--rope-scaling`, `--rope-scale`, `--yarn-*` and `--kv-resident`. No flag or config key is removed or renamed.
+- **Flash-Next's RAM copy is about 2 GiB smaller** on a box where RAM bounds it (the plan leaves 2 GiB beside `--ram-reserve-mib`). `--ram-reserve-mib` still sets the guard.

@@ -1,0 +1,19 @@
+Valoarea implicită `KillMode=process` a runnerului lasă `Runner.Worker → npm → next-build`
+în viață atunci când o unitate este oprită sau repornită — un build orfan continuă să consume RAM și
+CPU fără niciun job atașat. Fiecare unitate OmniRoute include un drop-in
+(`/etc/systemd/system/actions.runner.diegosouzapw-OmniRoute.<name>.service.d/10-killmode.conf`)
+cu `KillMode=mixed`: SIGTERM mai întâi către listener, apoi SIGKILL către întregul cgroup la
+`TimeoutStop`. Acesta intră în vigoare la următoarea repornire a unității — reporniți **câte un runner,
+numai când este inactiv**, cu verificarea stării de inactivitate și repornirea în aceeași comandă.
+
+## Reguli de operare
+
+- **Limita pentru build-uri grele: UNUL singur simultan — impusă prin etichetă (din 2026-08-29).** Fiecare job
+  care execută un `next build` complet vizează `[self-hosted, omni-build]`, iar numai
+  **`omniroute-113-5`** are această etichetă (adăugată prin API-ul runnerilor — fără
+  reînregistrare): `ci.yml` `Build`, `npm-publish.yml` `publish`, ambele
+  validări `nightly-release-green` și **amd64** din `docker-publish.yml` (runnerul găzduit
+  de 7 GB a întâmpinat ResourceExhausted pe acest arbore — #11976). Ramura Docker arm64 rămâne pe
+  `ubuntu-24.04-arm` (nu există o mașină ARM) cu webpack. Docker amd64 folosește, de asemenea, webpack:
+  Turbopack a intrat în panică pe acest arbore în interiorul BuildKit (`TurbopackInternalError:
+there must be a path to a root`, execuția 33253576569), chiar și cu 31 GB; build-ul

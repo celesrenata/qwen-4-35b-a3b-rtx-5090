@@ -1,0 +1,27 @@
+            blk = np.zeros(32, dtype=np.float32)
+            blk[0] = np.float32(-127.0)
+            blk[1] = np.nextafter(m32, np.float32(-np.inf))
+            blk[2] = m32
+            blk[3] = np.nextafter(m32, np.float32(np.inf))
+            blk[4] = np.float32(127.0)
+            blocks.append(blk)
+        # Signed zeros, near-zero threshold around 1e-15, and subnormals
+        blocks.append(np.zeros(32, dtype=np.float32))
+        blocks.append(np.full(32, np.float32(-0.0), dtype=np.float32))
+        mix0 = np.zeros(32, dtype=np.float32)
+        mix0[::2] = np.float32(-0.0)
+        blocks.append(mix0)
+        blocks.append(np.full(32, np.float32(1e-16), dtype=np.float32))
+        blocks.append(np.full(32, np.nextafter(np.float32(1e-15), np.float32(0.0)), dtype=np.float32))
+        blocks.append(np.full(32, np.float32(1e-15), dtype=np.float32))
+        blocks.append(np.full(32, np.float32(-1e-15), dtype=np.float32))
+        blocks.append(np.full(32, np.float32(1e-40), dtype=np.float32))
+        # Blocks whose squares overflow float32 (> 1.84e19), forcing NaN scales and code-15 searchsorted fallback
+        for scale in (1.9e19, 1e20, 1e30, float(np.finfo(np.float32).max)):
+            ov = rng.uniform(-0.9, 0.9, 32).astype(np.float32) * np.float32(scale)
+            ov[0] = np.float32(scale)
+            ov[1] = np.float32(0.0)
+            blocks.append(ov)
+            ov_neg = ov.copy()
+            ov_neg[0] = np.float32(-scale)
+            blocks.append(ov_neg)

@@ -1,0 +1,25 @@
+                .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+              const last = human[human.length - 1];
+              const lastActivity = last ? last.created_at : issue.created_at;
+
+              let rule;
+              let why;
+              if (last && MAINTAINERS.has(last.author_association) && Date.parse(last.created_at) <= cutoff) {
+                rule = 'waiting-on-reporter';
+                why = `last human comment by ${last.user.login} (${last.author_association}) at ${last.created_at}, no reply since`;
+              } else if (Date.parse(lastActivity) <= staleCutoff) {
+                rule = 'stale-90d';
+                why = last
+                  ? `last human comment by ${last.user.login} (${last.author_association}) at ${last.created_at}`
+                  : `no human comments since it was opened at ${issue.created_at}`;
+              } else {
+                continue;
+              }
+              const prs = await openPrRefs(issue.number);
+              if (prs.length) {
+                const refs = prs.map((n) => `#${n}`).join(', ');
+                core.info(`Skipping #${issue.number}: [${rule}] would apply, but open PR ${refs} references it`);
+                continue;
+              }
+              why = `[${rule}] ${why}`;
+              if (dryRun) {

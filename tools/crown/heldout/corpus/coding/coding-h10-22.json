@@ -1,0 +1,17 @@
+{
+ "category": "text",
+ "family": "h10",
+ "files": {
+  "unescape.py": "def decode_willow(s):\n    return s.replace(\"\\\\n\", \"\\n\").replace(\"\\\\t\", \"\\t\").replace(\"\\\\\\\\\", \"\\\\\")\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h10.py": "import unittest\nfrom unescape import decode_willow\n\n\nclass Check_h10(unittest.TestCase):\n    def test_case_0(self):\n        got = decode_willow('a\\\\\\\\nb')\n        assert got == 'a\\\\nb', got\n\n    def test_case_1(self):\n        got = decode_willow('x\\\\\\\\\\\\\\\\ty')\n        assert got == 'x\\\\\\\\ty', got\n\n    def test_case_2(self):\n        got = decode_willow('p\\\\\\\\wq')\n        assert got == 'p\\\\wq', got\n\n    def test_case_3(self):\n        got = decode_willow('tab\\\\\\\\there\\\\\\\\nnew')\n        assert got == 'tab\\\\there\\\\nnew', got\n\n    def test_case_4(self):\n        got = decode_willow('\\\\\\\\\\\\\\\\w')\n        assert got == '\\\\\\\\w', got\n\n    def test_case_5(self):\n        got = decode_willow('plain \\\\\\\\d stays')\n        assert got == 'plain \\\\d stays', got\n\n    def test_case_6(self):\n        got = decode_willow('end\\\\\\\\')\n        assert got == 'end\\\\', got\n"
+ },
+ "id": "coding-h10-22",
+ "prompt": "decode_willow(s) in unescape.py undoes backslash escapes but reads them in the wrong order: the text `\\\\n` (an escaped backslash followed by n) becomes a newline. Handle escapes in a single left-to-right pass. Supported: \\n, \\t, \\\\ and \\w (which stands for '[BELL]'); a backslash before any other character, or at the end, stays as it is.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "unescape.py": "import re\n\nESC = {\"n\": \"\\n\", \"t\": \"\\t\", \"\\\\\": \"\\\\\", \"w\": '[BELL]'}\nPATTERN = re.compile(r\"\\\\([nt\\\\w])\")\n\n\ndef decode_willow(s):\n    return PATTERN.sub(lambda m: ESC[m.group(1)], s)\n"
+ }
+}

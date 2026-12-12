@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass KelpQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import KelpQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 1), ('beta1', 3), ('zeta2', 2), ('omega3', 3), ('omega4', 2), ('alpha5', 3), ('kappa6', 3)]], [q.pop() for _ in range(7)])[1])(KelpQueue())\n        assert got == ['omega0', 'zeta2', 'omega4', 'beta1', 'omega3', 'alpha5', 'kappa6'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 3), ('beta1', 1), ('mid2', 1), ('mid3', 1), ('alpha4', 3), ('alpha5', 1)]], [q.pop() for _ in range(6)])[1])(KelpQueue())\n        assert got == ['beta1', 'mid2', 'mid3', 'alpha5', 'kappa0', 'alpha4'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 2), ('kappa1', 2), ('omega2', 1), ('alpha3', 3), ('alpha4', 1)]], [q.pop() for _ in range(5)])[1])(KelpQueue())\n        assert got == ['omega2', 'alpha4', 'mid0', 'kappa1', 'alpha3'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('mid1', 3), ('alpha2', 3), ('kappa3', 3), ('kappa4', 2), ('beta5', 1)]], [q.pop() for _ in range(6)])[1])(KelpQueue())\n        assert got == ['beta5', 'kappa4', 'alpha0', 'mid1', 'alpha2', 'kappa3'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 1), ('kappa1', 2), ('kappa2', 1), ('omega3', 1), ('zeta4', 3), ('zeta5', 2), ('alpha6', 2)]], [q.pop() for _ in range(7)])[1])(KelpQueue())\n        assert got == ['beta0', 'kappa2', 'omega3', 'kappa1', 'zeta5', 'alpha6', 'zeta4'], got\n"
+ },
+ "id": "coding-h7-10",
+ "prompt": "KelpQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass KelpQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

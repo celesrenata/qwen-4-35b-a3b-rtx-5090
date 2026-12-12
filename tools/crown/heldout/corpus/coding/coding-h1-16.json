@@ -1,0 +1,17 @@
+{
+ "category": "algorithms",
+ "family": "h1",
+ "files": {
+  "spans.py": "def join_quartz_spans(spans, gap=4):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in spans:\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h1.py": "import unittest\nfrom spans import join_quartz_spans\n\n\nclass Check_h1(unittest.TestCase):\n    def test_case_0(self):\n        got = join_quartz_spans([[797, 803], [800, 806], [793, 795], [786, 788]])\n        assert got == [(786, 788), (793, 806)], got\n\n    def test_case_1(self):\n        got = join_quartz_spans([[521, 521], [547, 553], [525, 530]])\n        assert got == [(521, 530), (547, 553)], got\n\n    def test_case_2(self):\n        got = join_quartz_spans([[168, 169], [179, 181], [169, 169], [175, 176], [181, 186], [161, 167]])\n        assert got == [(161, 169), (175, 186)], got\n\n    def test_case_3(self):\n        got = join_quartz_spans([[792, 792], [795, 795], [761, 763], [782, 787], [785, 788], [770, 774]])\n        assert got == [(761, 763), (770, 774), (782, 795)], got\n\n    def test_case_4(self):\n        got = join_quartz_spans([[419, 425], [403, 404], [432, 438], [421, 423], [412, 413]])\n        assert got == [(403, 404), (412, 413), (419, 425), (432, 438)], got\n\n    def test_case_5(self):\n        got = join_quartz_spans([[117, 118], [104, 109], [108, 112]])\n        assert got == [(104, 112), (117, 118)], got\n"
+ },
+ "id": "coding-h1-16",
+ "prompt": "join_quartz_spans in spans.py gives wrong output whenever the input spans are not already ordered by their start. Spans closer than 4 apart (distance <= 4) must be joined, and the result lists tuples in ascending order. Fix it.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "spans.py": "def join_quartz_spans(spans, gap=4):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in sorted(spans):\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ }
+}

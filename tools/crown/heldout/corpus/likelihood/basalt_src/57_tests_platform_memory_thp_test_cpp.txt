@@ -1,0 +1,28 @@
+
+    // 3. ThpBudgetTracker across sequential unfaulted allocations (40 layers x 2 GiB with 30 GiB safe pool).
+    ThpBudgetTracker tr;
+    uint64_t total_granted = 0;
+    ThpBudgetInput layer = base;
+    layer.request = 2 * GiB;
+    layer.ready_huge = 34 * GiB;   // safe = 30 GiB
+    uint64_t rss = 1 * GiB, vsize = 2 * GiB;
+    for (int l = 0; l < 40; ++l) {
+        vsize += 2 * GiB;
+        total_granted += tr.reserve(layer, rss, vsize);
+    }
+    check("tracker caps 40 unfaulted 2 GiB layers to 30 GiB", total_granted == 30 * GiB && tr.outstanding == 30 * GiB);
+
+    // After LoadPlan faults 30 GiB into RSS, outstanding retires to 0 and fresh buddyinfo grants new THP.
+    rss += 30 * GiB;
+    ThpBudgetInput ple = base;
+    ple.request = 10 * GiB;
+    ple.ready_huge = 20 * GiB;     // safe = 16 GiB
+    const uint64_t ple_grant = tr.reserve(ple, rss, vsize);
+    check("tracker retires outstanding on RSS growth", ple_grant == 10 * GiB && tr.outstanding == 10 * GiB);
+
+    // Failed madvise rolls back outstanding budget cleanly.
+    tr.release(4 * GiB);
+    check("tracker release rolls back failed grant", tr.outstanding == 6 * GiB);
+
+    // Unmapping an unfaulted region shrinks vsize and retires its outstanding grant.
+    vsize -= 10 * GiB;

@@ -1,0 +1,29 @@
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=121 -DBASALT_MODELS=all -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build -L cpu -LE avx512 -j 8 --output-on-failure
+```
+
+`-DBASALT_MODELS="inkling2;qwen4exp"` builds only the models named, which is much quicker for a first build; `all` builds every model.
+
+`CUDACXX` names the toolkit's own `nvcc`: the `nvcc` of a distribution's CUDA package can stop on an SVE declaration in
+`math-vector.h` from the system's glibc. CMake picks Arm64 from the machine and defaults the architecture to 121 there, so
+`-DCMAKE_CUDA_ARCHITECTURES=121` only says it. `-DCMAKE_CUDA_ARCHITECTURES=120` on an Arm64 host builds for a discrete card.
+A binary holds the code of one capability and refuses a card of another at start.
+
+The tests that need a GPU run on the machine as they do on x86. The AVX tests and benches of the x86 kernels are not built on Arm64.
+
+### Windows on Arm
+
+Needs CUDA 13.4 or newer (CUDA's support for Windows on Arm begins with 13.4, its `windows-arm64` packages with 13.4.1; 13.5 and
+MSVC 19.52 are tested) and an MSVC toolchain with the Arm64 compilers. From an Arm64 developer prompt, or after
+`vcvarsarm64.bat`, as in [building on Windows](platforms.md#building-on-windows):
+
+```bat
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=121 -DBASALT_MODELS=all -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build -L cpu -LE avx512 -j 8 --output-on-failure
+```
+
+The prompt is what chooses the architecture on Windows: an x64 prompt builds an x86-64 binary, which then refuses this GPU at
+start. The NEON kernels are the same sources under MSVC as under GCC, and CMake finds the toolkit's `lib/arm64` import libraries
+itself. Serve it with an Arm64 Python.

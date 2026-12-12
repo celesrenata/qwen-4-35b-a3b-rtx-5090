@@ -1,0 +1,19 @@
+{
+ "category": "multifile",
+ "family": "h8",
+ "files": {
+  "settings/__init__.py": "",
+  "settings/defaults.py": "DEFAULTS = {\n    \"log\": {\"size\": 1, \"ttl\": 40},\n    \"auth\": {\"host\": \"reef.local\", \"port\": 1912, \"tls\": {\"on\": False, \"min\": \"1.2\"}},\n    \"cache\": [\"stdout\"],\n}\n",
+  "settings/loader.py": "from settings.defaults import DEFAULTS\n\n\ndef load(overrides):\n    merged = dict(DEFAULTS)\n    merged.update(overrides)\n    return merged\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h8.py": "import unittest\nimport copy\nfrom settings.loader import load\nfrom settings.defaults import DEFAULTS\n\n\nclass Check_h8(unittest.TestCase):\n    def test_case_0(self):\n        got = load({'auth': {'port': 1}})\n        assert got == {'log': {'size': 1, 'ttl': 40}, 'auth': {'host': 'reef.local', 'port': 1, 'tls': {'on': False, 'min': '1.2'}}, 'cache': ['stdout']}, got\n\n    def test_case_1(self):\n        got = load({'auth': {'tls': {'on': True}}})\n        assert got == {'log': {'size': 1, 'ttl': 40}, 'auth': {'host': 'reef.local', 'port': 1912, 'tls': {'on': True, 'min': '1.2'}}, 'cache': ['stdout']}, got\n\n    def test_case_2(self):\n        got = load({'log': {'ttl': 5}, 'cache': ['file']})\n        assert got == {'log': {'size': 1, 'ttl': 5}, 'auth': {'host': 'reef.local', 'port': 1912, 'tls': {'on': False, 'min': '1.2'}}, 'cache': ['file']}, got\n\n    def test_case_3(self):\n        got = load({})\n        assert got == {'log': {'size': 1, 'ttl': 40}, 'auth': {'host': 'reef.local', 'port': 1912, 'tls': {'on': False, 'min': '1.2'}}, 'cache': ['stdout']}, got\n\n    def test_case_4(self):\n        got = load({'auth': {'tls': {'min': '1.3'}, 'host': 'x'}})\n        assert got == {'log': {'size': 1, 'ttl': 40}, 'auth': {'host': 'x', 'port': 1912, 'tls': {'on': False, 'min': '1.3'}}, 'cache': ['stdout']}, got\n\n\nclass Check_h8_isolation(unittest.TestCase):\n    def test_defaults_untouched(self):\n        before = copy.deepcopy(DEFAULTS)\n        load({'auth': {'tls': {'on': True}}})\n        assert DEFAULTS == before\n"
+ },
+ "id": "coding-h8-17",
+ "prompt": "settings.loader.load(overrides) replaces whole sections: overriding one key of 'auth' loses its other keys. Overrides should be merged recursively into the defaults from settings/defaults.py (dicts merge, anything else, including lists, is replaced), and the DEFAULTS object must never be modified.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "settings/loader.py": "import copy\n\nfrom settings.defaults import DEFAULTS\n\n\ndef _merge(base, extra):\n    out = copy.deepcopy(base)\n    for k, val in extra.items():\n        if isinstance(val, dict) and isinstance(out.get(k), dict):\n            out[k] = _merge(out[k], val)\n        else:\n            out[k] = copy.deepcopy(val)\n    return out\n\n\ndef load(overrides):\n    return _merge(DEFAULTS, overrides)\n"
+ }
+}

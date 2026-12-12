@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass GarnetQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import GarnetQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 3), ('zeta1', 3), ('zeta2', 2), ('beta3', 1), ('beta4', 3)]], [q.pop() for _ in range(5)])[1])(GarnetQueue())\n        assert got == ['beta3', 'zeta2', 'mid0', 'zeta1', 'beta4'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 1), ('mid1', 1), ('beta2', 3), ('mid3', 3), ('mid4', 2), ('kappa5', 1)]], [q.pop() for _ in range(6)])[1])(GarnetQueue())\n        assert got == ['beta0', 'mid1', 'kappa5', 'mid4', 'beta2', 'mid3'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 1), ('kappa1', 1), ('omega2', 2), ('omega3', 1), ('alpha4', 2), ('kappa5', 2), ('beta6', 1)]], [q.pop() for _ in range(7)])[1])(GarnetQueue())\n        assert got == ['kappa0', 'kappa1', 'omega3', 'beta6', 'omega2', 'alpha4', 'kappa5'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 2), ('alpha1', 3), ('kappa2', 1), ('mid3', 3), ('mid4', 3), ('alpha5', 1), ('alpha6', 1), ('kappa7', 1)]], [q.pop() for _ in range(8)])[1])(GarnetQueue())\n        assert got == ['kappa2', 'alpha5', 'alpha6', 'kappa7', 'omega0', 'alpha1', 'mid3', 'mid4'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 3), ('mid1', 2), ('beta2', 3), ('zeta3', 2), ('mid4', 2), ('beta5', 1)]], [q.pop() for _ in range(6)])[1])(GarnetQueue())\n        assert got == ['beta5', 'mid1', 'zeta3', 'mid4', 'kappa0', 'beta2'], got\n"
+ },
+ "id": "coding-h7-30",
+ "prompt": "GarnetQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass GarnetQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

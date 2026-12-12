@@ -1,0 +1,28 @@
+        else if (a == "--diag-teacher") o.diag_teacher = true;
+        else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");
+        else return false;
+        return true;
+    }
+
+    // A context the pack refuses is refused with the flags, before anything loads; the memory check needs the card.
+    std::optional<int> finish_flags(program::CommonOptions& o) const override {
+        CacheFormat fmt = CacheFormat::Fp8;
+        if (o.kv.empty()) o.kv = "fp8";
+        if (!ctxp::cache_format(o.kv, fmt)) {
+            basalt::log::error("basalt deepseek41", "--kv %s: DeepSeek's caches are fp8 (the default: FP8 window rows, FP4 "
+                               "compressed rows and index keys) or fp16", o.kv.c_str());
+            return 2;
+        }
+        if (o.ple_io != "direct" && o.ple_io != "ram") {
+            basalt::log::error("basalt deepseek41", "--ple-io %s: direct (the default) or ram", o.ple_io.c_str());
+            return 2;
+        }
+        if (o.draft_experts < 0 || o.draft_experts > 128 || o.draft_experts % 32 != 0) {
+            basalt::log::error("basalt deepseek41", "--draft-experts %d: 32, 64, 96 or 128, or 0 for all", o.draft_experts);
+            return 2;
+        }
+        core::ModelFile file;
+        std::string err;
+        const bool opened = !o.model.empty() && file.open(o.model, err);
+        const bool drafter = opened && file.find("dspark/gguf") != nullptr;
+        // the pack's drafter offers a whole block (the window policy takes the rows that pay) unless --spec caps it;

@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass XenonQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import XenonQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 2), ('zeta1', 1), ('alpha2', 2), ('mid3', 2), ('alpha4', 2), ('omega5', 1)]], [q.pop() for _ in range(6)])[1])(XenonQueue())\n        assert got == ['omega0', 'alpha2', 'mid3', 'alpha4', 'zeta1', 'omega5'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 3), ('mid1', 2), ('alpha2', 3), ('kappa3', 3), ('alpha4', 3), ('mid5', 2), ('mid6', 3), ('alpha7', 1)]], [q.pop() for _ in range(8)])[1])(XenonQueue())\n        assert got == ['zeta0', 'alpha2', 'kappa3', 'alpha4', 'mid6', 'mid1', 'mid5', 'alpha7'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 1), ('omega1', 2), ('alpha2', 1), ('omega3', 1), ('omega4', 3), ('omega5', 1), ('beta6', 3), ('kappa7', 1)]], [q.pop() for _ in range(8)])[1])(XenonQueue())\n        assert got == ['omega4', 'beta6', 'omega1', 'kappa0', 'alpha2', 'omega3', 'omega5', 'kappa7'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('omega1', 2), ('zeta2', 2), ('mid3', 2), ('alpha4', 2), ('beta5', 3), ('omega6', 3)]], [q.pop() for _ in range(7)])[1])(XenonQueue())\n        assert got == ['beta5', 'omega6', 'zeta0', 'omega1', 'zeta2', 'mid3', 'alpha4'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 3), ('alpha1', 2), ('mid2', 1), ('beta3', 1), ('omega4', 3)]], [q.pop() for _ in range(5)])[1])(XenonQueue())\n        assert got == ['beta0', 'omega4', 'alpha1', 'mid2', 'beta3'], got\n"
+ },
+ "id": "coding-h7-23",
+ "prompt": "XenonQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass XenonQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

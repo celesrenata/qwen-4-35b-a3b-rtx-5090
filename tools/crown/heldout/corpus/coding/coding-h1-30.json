@@ -1,0 +1,17 @@
+{
+ "category": "algorithms",
+ "family": "h1",
+ "files": {
+  "spans.py": "def join_garnet_spans(spans, gap=4):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in spans:\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h1.py": "import unittest\nfrom spans import join_garnet_spans\n\n\nclass Check_h1(unittest.TestCase):\n    def test_case_0(self):\n        got = join_garnet_spans([[807, 810], [809, 812], [820, 823], [803, 809], [821, 823]])\n        assert got == [(803, 812), (820, 823)], got\n\n    def test_case_1(self):\n        got = join_garnet_spans([[820, 825], [801, 802], [810, 815], [825, 829], [800, 805], [831, 833]])\n        assert got == [(800, 805), (810, 815), (820, 833)], got\n\n    def test_case_2(self):\n        got = join_garnet_spans([[188, 193], [179, 184], [184, 187], [191, 195], [176, 176], [180, 184]])\n        assert got == [(176, 195)], got\n\n    def test_case_3(self):\n        got = join_garnet_spans([[711, 716], [699, 700], [696, 701], [694, 694], [726, 727], [706, 711]])\n        assert got == [(694, 701), (706, 716), (726, 727)], got\n\n    def test_case_4(self):\n        got = join_garnet_spans([[599, 600], [607, 609], [596, 601], [592, 595]])\n        assert got == [(592, 601), (607, 609)], got\n\n    def test_case_5(self):\n        got = join_garnet_spans([[541, 547], [533, 538], [508, 512]])\n        assert got == [(508, 512), (533, 547)], got\n"
+ },
+ "id": "coding-h1-30",
+ "prompt": "join_garnet_spans in spans.py gives wrong output whenever the input spans are not already ordered by their start. Spans closer than 4 apart (distance <= 4) must be joined, and the result lists tuples in ascending order. Fix it.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "spans.py": "def join_garnet_spans(spans, gap=4):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in sorted(spans):\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ }
+}

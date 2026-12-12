@@ -1,0 +1,28 @@
+
+        // Ticket validation: unknown ticket and double-collect must both fail.
+        std::string terr;
+        CHECK(!rd.collect(ng::PleReader::Ticket{0}, terr) && !terr.empty(), "rb=%u: collect(0) must fail", rb);
+        std::vector<uint8_t> one(rb);
+        const uint32_t row0 = 0;
+        const auto tk = rd.issue(&row0, 1, one.data());
+        CHECK(rd.collect(tk, terr), "rb=%u: first collect must succeed: %s", rb, terr.c_str());
+        terr.clear();
+        CHECK(!rd.collect(tk, terr) && !terr.empty(), "rb=%u: double collect must fail", rb);
+
+        // Concurrent issue/collect across threads.
+        std::atomic<int> bad{0};
+        std::vector<std::thread> threads;
+        for (int t = 0; t < 4; ++t) {
+            threads.emplace_back([&, t] {
+                std::mt19937 trng(1000u + (uint32_t) t * 97u + rb);
+                std::vector<uint32_t> batch(32);
+                std::vector<uint8_t> buf(batch.size() * rb);
+                std::vector<uint8_t> want(rb);
+                for (int iter = 0; iter < 40; ++iter) {
+                    for (size_t i = 0; i < batch.size(); ++i)
+                        batch[i] = (i % 7 == 0) ? (n_rows + (uint32_t) i) : (trng() % n_rows);
+                    const auto ctk = rd.issue(batch.data(), batch.size(), buf.data());
+                    std::string cerr;
+                    if (!rd.collect(ctk, cerr)) { ++bad; return; }
+                    for (size_t i = 0; i < batch.size(); ++i) {
+                        if (batch[i] >= n_rows) std::memset(want.data(), 0, rb);

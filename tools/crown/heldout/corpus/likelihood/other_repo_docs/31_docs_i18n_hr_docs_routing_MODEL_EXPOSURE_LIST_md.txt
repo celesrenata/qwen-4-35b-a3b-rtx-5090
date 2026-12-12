@@ -1,0 +1,23 @@
+- točan ID iz kataloga — `"gpt-4o"` (samo ID modela) ili `"openai/gpt-4o"` (s prefiksom pružatelja), ili
+- glob uzorak koji upotrebljava `*`/`?` — npr. `"openai/gpt-4*"` ili `"anthropic/*"` — koji se obrađuje
+  istim zajedničkim matcherom `globToRegex()` (`src/shared/utils/globPattern.ts`) koji već upotrebljavaju
+  mapiranja kombinacija po modelu u `ModelRoutingSection` i `freeModels.ts::matchesOnlyPaidModels`.
+
+Prioritet: popis zabrana provjerava se prvi (zabranjeni unos uvijek je skriven, čak i ako se također
+podudara s popisom dopuštenja); kada popis dopuštenja nije prazan, zadržavaju se samo unosi koji se s njim podudaraju.
+
+## Dvije kontrolne točke, ne jedna
+
+Pouka iz #6512 (filtriranje kataloga samo pomoću `hidePaidModels` i dalje je dopuštalo da `auto/*` usmjeri zahtjev
+na plaćeni model jer se skup kandidata kombinacije izrađivao neovisno) jednako se primjenjuje i ovdje.
+Predikat podudaranja `isModelExposureAllowed()` (`src/shared/utils/modelExposureList.ts`) poziva se na OBA mjesta:
+
+- `src/app/api/v1/models/catalog.ts` — sam popis `/v1/models`, na istih 5 kontrolnih točaka po izvoru
+  koje već kontrolira `shouldHidePaid()` (statički `PROVIDER_MODELS`, sinkronizirani retci pružatelja,
+  prilagođeni retci, retci podržani aliasima, retci upravljanih pričuvnih opcija).
+- `open-sse/services/autoCombo/modelExposureFilter.ts::filterModelExposureCandidates()` — poziva se
+  iz `virtualFactory.ts::buildPreparedPool`, neposredno nakon odgovarajućeg poziva
+  `filterPaidOnlyCandidates()`, tako da zabranjeni model nikada ne može biti odabran ni u skup kandidata
+  `auto/*`.
+
+## Što se NE filtrira

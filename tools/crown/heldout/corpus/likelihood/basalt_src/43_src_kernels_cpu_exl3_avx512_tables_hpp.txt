@@ -1,0 +1,39 @@
+        Tables512 t[17];
+        All() {
+            for (int k = 2; k <= 16; ++k)
+                if (exl3_supported(kExl3TypeBase + k)) t[k] = make_tables512(16 * k, k, 2);
+        }
+    };
+    static const All all;
+    return all.t[k2];
+}
+// the PAIR1 tables, one per even rate n in 24 .. 64
+inline const Tables512& pair_tables512(int n) {
+    struct All {
+        Tables512 t[65];
+        All() {
+            for (int r = kStqPairMinN; r <= kStqPairMaxN; r += 2) t[r] = make_tables512(2 * r, r, 16);
+        }
+    };
+    static const All all;
+    return all.t[n];
+}
+
+// 16 states (both halves of a chunk) from 512-bit window v
+inline __m512i states16(__m512i v, const Chunk512& c) {
+    const __m512i s = _mm512_shuffle_epi8(v, _mm512_load_si512((const __m512i*) c.bctl));
+    return _mm512_and_si512(_mm512_srlv_epi32(s, _mm512_load_si512((const __m512i*) c.bshr)), _mm512_set1_epi32(0xffff));
+}
+
+inline __m512i bcast16_512(const uint8_t* p) { return _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*) p)); }
+
+inline __m512i window_pair(const uint8_t* tile, __m128i first128, bool g0, const Chunk512& c) {
+    const __m128i w0 = (g0 && c.boff[0] < 0) ? first128 : _mm_loadu_si128((const __m128i*) (tile + c.boff[0]));
+    const __m128i w1 = (g0 && c.boff[1] < 0) ? first128 : _mm_loadu_si128((const __m128i*) (tile + c.boff[1]));
+    return _mm512_inserti64x4(_mm512_castsi256_si512(_mm256_broadcastsi128_si256(w0)), _mm256_broadcastsi128_si256(w1), 1);
+}
+
+// 32 states of group (lo, hi) in two 512-bit vectors: st0 = [(lo,0)|(lo,1)], st1 = [(hi,0)|(hi,1)].
+template<int SH>
+inline void states32_512(const uint8_t* tp, size_t tile, bool g0, const Chunk512& lo, const Chunk512& hi,
+                         __m512i& st0, __m512i& st1) {

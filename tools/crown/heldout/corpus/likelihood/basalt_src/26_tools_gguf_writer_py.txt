@@ -1,0 +1,37 @@
+
+
+# ------------------------------------------------------------------ writer
+@dataclasses.dataclass
+class _Tensor:
+    name: str
+    shape: list[int]          # GGUF order: dim 0 varies fastest
+    type_name: str
+    data: bytes
+
+
+class GGUFWriter:
+    def __init__(self, alignment: int = DEFAULT_ALIGNMENT):
+        self.alignment = alignment
+        self.metadata: dict[str, tuple[str, object]] = {}
+        self.tensors: list[_Tensor] = []
+
+    # ---- metadata
+    def add(self, key: str, value, type_name: str | None = None) -> None:
+        if type_name is None:
+            type_name = {bool: "bool", int: "i64", float: "f64", str: "string"}.get(type(value))
+        if type_name is None:
+            if isinstance(value, list) and value:
+                elem = {bool: "bool", int: "i32", float: "f32", str: "string"}.get(type(value[0]))
+                if elem is None:
+                    raise TypeError(f"unsupported array element {type(value[0])} for {key}")
+                type_name = "array:" + elem
+            else:
+                raise TypeError(f"cannot infer a GGUF type for {key}")
+        self.metadata[key] = (type_name, value)
+
+    # ---- tensors
+    def add_f32(self, name: str, arr: np.ndarray) -> None:
+        a = np.ascontiguousarray(arr, dtype="<f4")
+        self.tensors.append(_Tensor(name, list(a.shape), "F32", a.tobytes()))
+
+    def add_raw(self, name: str, shape: list[int], type_name: str, data: bytes) -> None:

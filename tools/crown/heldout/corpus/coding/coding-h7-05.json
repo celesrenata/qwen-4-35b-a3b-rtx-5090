@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass FjordQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import FjordQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 3), ('alpha1', 3), ('beta2', 1), ('kappa3', 3), ('alpha4', 3), ('mid5', 2), ('kappa6', 1)]], [q.pop() for _ in range(7)])[1])(FjordQueue())\n        assert got == ['beta2', 'kappa6', 'mid5', 'mid0', 'alpha1', 'kappa3', 'alpha4'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 2), ('omega1', 1), ('zeta2', 3), ('omega3', 2), ('omega4', 1), ('mid5', 2), ('kappa6', 1)]], [q.pop() for _ in range(7)])[1])(FjordQueue())\n        assert got == ['omega1', 'omega4', 'kappa6', 'omega0', 'omega3', 'mid5', 'zeta2'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('alpha1', 2), ('beta2', 1), ('kappa3', 2), ('mid4', 1)]], [q.pop() for _ in range(5)])[1])(FjordQueue())\n        assert got == ['beta2', 'mid4', 'alpha1', 'kappa3', 'alpha0'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('kappa1', 2), ('zeta2', 3), ('kappa3', 2), ('mid4', 1), ('omega5', 1), ('zeta6', 3)]], [q.pop() for _ in range(7)])[1])(FjordQueue())\n        assert got == ['mid4', 'omega5', 'zeta0', 'kappa1', 'kappa3', 'zeta2', 'zeta6'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 3), ('alpha1', 3), ('alpha2', 1), ('omega3', 1), ('omega4', 3), ('beta5', 1), ('mid6', 3), ('beta7', 3)]], [q.pop() for _ in range(8)])[1])(FjordQueue())\n        assert got == ['alpha2', 'omega3', 'beta5', 'beta0', 'alpha1', 'omega4', 'mid6', 'beta7'], got\n"
+ },
+ "id": "coding-h7-05",
+ "prompt": "FjordQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass FjordQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

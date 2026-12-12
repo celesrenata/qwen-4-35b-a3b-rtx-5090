@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass FlintQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import FlintQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 3), ('kappa1', 2), ('beta2', 3), ('mid3', 2), ('alpha4', 1)]], [q.pop() for _ in range(5)])[1])(FlintQueue())\n        assert got == ['kappa0', 'beta2', 'kappa1', 'mid3', 'alpha4'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('kappa1', 2), ('zeta2', 1), ('alpha3', 1), ('omega4', 1), ('mid5', 2)]], [q.pop() for _ in range(6)])[1])(FlintQueue())\n        assert got == ['beta0', 'kappa1', 'mid5', 'zeta2', 'alpha3', 'omega4'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 1), ('omega1', 2), ('beta2', 2), ('beta3', 2), ('alpha4', 3)]], [q.pop() for _ in range(5)])[1])(FlintQueue())\n        assert got == ['alpha4', 'omega1', 'beta2', 'beta3', 'kappa0'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('omega1', 1), ('beta2', 2), ('beta3', 1), ('alpha4', 1), ('omega5', 1), ('beta6', 3)]], [q.pop() for _ in range(7)])[1])(FlintQueue())\n        assert got == ['alpha0', 'beta6', 'beta2', 'omega1', 'beta3', 'alpha4', 'omega5'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('omega1', 2), ('zeta2', 2), ('kappa3', 1), ('beta4', 2), ('alpha5', 3), ('kappa6', 1)]], [q.pop() for _ in range(7)])[1])(FlintQueue())\n        assert got == ['alpha0', 'alpha5', 'omega1', 'zeta2', 'beta4', 'kappa3', 'kappa6'], got\n"
+ },
+ "id": "coding-h7-29",
+ "prompt": "FlintQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass FlintQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

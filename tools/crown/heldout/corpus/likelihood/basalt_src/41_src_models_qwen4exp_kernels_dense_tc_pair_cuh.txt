@@ -1,0 +1,31 @@
+            asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+            issue(i + 2);
+        }
+        if (tid < 16 * kMaxCols) {
+            const int row = tid / kMaxCols, col = tid % kMaxCols;
+            if (col < ncols && row0 + row < m.n_out) {
+                const float* rr = red + row * kMaxCols + col;
+                constexpr int WS = 16 * kMaxCols;   // one warp's sums
+                const float v = ((rr[0] + rr[4 * WS]) + (rr[WS] + rr[5 * WS])) +
+                                ((rr[2 * WS] + rr[6 * WS]) + (rr[3 * WS] + rr[7 * WS]));
+                m.y[(size_t) col * m.n_out + row0 + row] =
+                    LQ && m.type == kNativeI8Row ? i8row_out(v, m.w, m.n_out, row_bytes, row0 + row) : v;
+            }
+        }
+        if (!DB) __syncthreads();   // the sums are read (DB: the next tile writes the other buffer)
+    }
+}
+#endif
+
+template<bool XR, bool DB, bool LQ>
+__global__ void __launch_bounds__(256) dense_tc_pair_kernel(PairMat m0, PairMat m1, const uint8_t* __restrict__ x,
+                                                            int n_in, int ncols) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+    extern __shared__ __align__(128) uint8_t smem[];
+    dense_tc_pair_block<XR, DB, LQ>((int) blockIdx.x, (int) gridDim.x, smem, m0, m1, x, n_in, ncols);
+#elif defined(__CUDA_ARCH__)
+    __trap();
+#endif
+}
+
+// A matrix into L2 for a later kernel: bulk prefetches, then the next kernel let in; the grid ends only after the

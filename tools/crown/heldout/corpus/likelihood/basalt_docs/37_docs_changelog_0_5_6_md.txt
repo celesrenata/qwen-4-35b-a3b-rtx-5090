@@ -1,0 +1,15 @@
+## DeepSeek-V4.1-Flash
+
+- `--vision dynamic` keeps no RAM at rest: a slot's picture and patch rows grow while its pictures are read, which gives the experts' RAM tier back (6 GiB; 18 experts a layer had been homed on the main card in place of 60 copies).
+- An image's encoder buffers are reserved where the tier can lend for them, their work pointers go with them, and a failed allocation leaves no CUDA error behind (#515, @DaRealDaHoodie).
+- `--parallel` slots decode together on the shared batch driver.
+
+## Qwen3.8-Flash-Next and Qwen3.8-27B
+
+- Both batch their slots through the shared driver. Flash-Next's own rounds are gone and its speed matches them at 1, 2, 4 and 8 slots; slots whose drafter sets its own length take max-min fair shares of a round.
+- Flash-Next: the wide QSA threshold selection of long prompts scans with every warp (#486, @LoneFireBlossom).
+
+## Shared engine
+
+- **Batched decoding** (`model/batch_driver.hpp`): a model writes its hooks (stage, forward over the segments, each session's logits and draws), and the driver runs the composition as one graph. `--diag-batch-check` checks every slot's windows alone against batched, bitwise, and `tools/batch_identity.py` checks a model's slots alone and together. A batch's rows go to the drafts likeliest kept. [design](../architecture/batching.md)
+- **`basalt generate --seed`** samples on every model (the CLI path had built no sampler, so every run was greedy): a seed gives one text at any window; `--temperature 0` and no seed stay greedy.

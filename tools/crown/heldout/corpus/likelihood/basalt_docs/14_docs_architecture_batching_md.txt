@@ -1,0 +1,19 @@
+  (the host places experts layer by layer, so the forward runs directly every window). Per segment: the attention through
+  that session's own ops (caches, ring, compressor state: the same call as its solo window of that many rows), the Engram
+  reads and projection, the DSpark feature rows. Every row: the mixes, norms, router, shared and routed experts and the
+  head. `draft_batch` runs each session's DSpark block in turn (one shared drafter) and holds its drafts for `draft_end`.
+- **Experts:** mostly in RAM and in the file on most machines. Batching is slower than the windows in turn when most
+  experts are in RAM (the MoE caveat below): a batch's rows reach a wider union of RAM experts, and past 8 slots the 64-row cap
+  trims each slot's drafts. That is a limit of the hardware, accepted for one batching path. One slot runs its solo window, the
+  same code, so it is unchanged.
+
+### Qwen3.8-Flash-Next
+
+- **State:** per slot a session state carved like the solo session's (on one card slot 0 is the solo session): the GDN
+  recurrences and convolution histories, the QSA layers' INT8 K/V (elastic: cells backed out of the expert cache's tail on
+  demand) with the indexer's tails and pooled rows, and the PLE history. The drafter's K/V is the drafter's store of the
+  slot.
+- **Kernels:** the verifier's batch window (`Verifier::run_slot_segs`) runs segments of several slots over their own
+  states, one graph per row count; a segment's rows are its slot's window.
+- **On the driver:** a slot is a `Session` (`serve/session.cpp`), `batch_captured` false (the host serves each
+  layer's CPU experts). `batch_forward` runs the window on the verifier, which draws every row with its slot's sampling, and

@@ -1,0 +1,21 @@
+- Diffs met alleen tests en PR's met het label `hotfix` draaien al beperkte CI (zie
+  `RELEASE_CHECKLIST.md` → Hotfix Fast-Lane); de wachtrijvoorwaarden accepteren elke
+  daadwerkelijk uitgevoerde set checks (`#check-failure=0` + `#check-pending=0`).
+
+## Terugvalmechanisme: de handmatige merge-train
+
+Te gebruiken wanneer de wachtrij niet beschikbaar is. Dit formaliseert de werkwijze waarmee tijdens
+de v3.8.47-cyclus in één dag 33 PR's zijn weggewerkt:
+
+1. **Stel de batch samen** (~10–30 beoordeelde+goedgekeurde PR's). Controleer op `linked:`-conflicten
+   (dezelfde `tap.testFiles`, dezelfde CHANGELOG-secties) en verwerk die achtereenvolgens.
+2. **Valideer EENMALIG**: merge in een geïsoleerde worktree vanaf de release-tip alle batch-heads
+   lokaal en voer vervolgens de met de release overeenkomende suite uit
+   (`npm run check:release-green`; voeg vóór een release `--with-build` toe).
+   `scripts/release/merge-train.sh <base> <PR#>…` automatiseert stappen 1–2 (conflicterende
+   PR's worden uitgestoten, de train gaat door). De volledige modus voert `npm run test:unit` uit — de
+   op de machine afgestemde runner (`--test-concurrency=20`), **niet** de twee opeenvolgende CI-shards
+   met 4 cores, waardoor de dominante fase op ~25% van een machine met 16 cores draaide (opgelost op
+   2026-07-18). `--fast` (voor het binnen één dag wegwerken van mega-trains, goedgekeurd door de eigenaar op 2026-07-18)
+   behoudt elke statische poort + vitest, maar voert alleen de node:test-bestanden uit die zijn gewijzigd door de
+   opgenomen PR's; de VOLLEDIGE suite moet nog steeds minstens eenmaal per dag op de

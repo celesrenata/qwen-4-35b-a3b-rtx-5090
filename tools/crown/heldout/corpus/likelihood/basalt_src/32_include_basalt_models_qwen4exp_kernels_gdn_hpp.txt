@@ -1,0 +1,22 @@
+///   v     (h_v, S)
+///   gate  (h_v,)      the PRE-exp value; `dec = exp(gate)` is formed here
+///   beta  (h_v,)
+///   o     (h_v, S)
+///
+/// The head pairing is `h % h_k` (MODULO), not `h / (h_v/h_k)` (INTERLEAVE).  The test pins this, because both conventions produce well-formed output.
+void gdn_step(float* state, const float* q, const float* k, const float* v, const float* gate,
+              const float* beta, float* o, const GdnShapes& s, void* stream);
+
+/// `ggml_ssm_conv` with the carried state prepended.  Updates `conv_state` in place.
+///
+///   conv_state (d_conv-1, channels)  the previous d_conv-1 input columns, OLDEST FIRST
+///   x          (channels,)           the new column
+///   kW         (channels, d_conv)    the weight in GGML-NATIVE layout: `kW[c*d_conv + i]` is tap i of
+///                                    channel c.  The manifest gives `ssm_conv1d.weight` ne = [4, 10240],
+///                                    i.e. ne0 = d_conv is the FAST axis, which is this and NOT the
+///                                    reference's row-major (d_conv, channels).
+///   out        (channels,)
+///
+///   out[c] = sum_{i<d_conv} inp[i][c] * kW[c*d_conv + i],  inp = [conv_state | x]
+///
+/// `kernel[0]` reads the OLDEST state row and the new input lands in the LAST state row.

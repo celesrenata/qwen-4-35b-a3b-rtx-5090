@@ -1,0 +1,50 @@
+handoff summary in the background before the account is fully exhausted.
+
+Important details:
+
+- the default warning threshold is `0.85`
+- the hard stop for generation is `0.95`
+- only one in-flight handoff generation is allowed per `sessionId + comboName`
+- if an active handoff already exists for that session/combo, no duplicate summary is generated
+
+### 95% or more quota used
+
+No new handoff is generated. At this point the system is already in or near exhaustion and
+the runtime avoids scheduling another summary request.
+
+### After account rotation
+
+When the next request for the same session resolves to a different authenticated account,
+OmniRoute prepends the stored handoff as a system message. Injection happens only after the
+real account switch is known.
+
+## Handoff Payload
+
+The persisted handoff payload is stored in `context_handoffs` and includes:
+
+- `sessionId`
+- `comboName`
+- `fromAccount`
+- `summary`
+- `keyDecisions`
+- `taskProgress`
+- `activeEntities`
+- `messageCount`
+- `model`
+- `warningThresholdPct`
+- `generatedAt`
+- `expiresAt`
+
+The summary model is instructed to return a JSON object with this structure:
+
+```json
+{
+  "summary": "Dense summary of what matters for continuity",
+  "keyDecisions": ["Decision 1", "Decision 2"],
+  "taskProgress": "What is done, what is pending, and the next step",
+  "activeEntities": ["fileA.ts", "feature X", "provider Y"]
+}
+```
+
+At injection time, OmniRoute converts that payload into a `<context_handoff>` system
+message so the next account can continue with the correct local context.

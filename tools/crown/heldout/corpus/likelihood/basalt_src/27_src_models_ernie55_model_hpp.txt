@@ -1,0 +1,41 @@
+#include "basalt/model/split_hooks.hpp"
+#include "basalt/platform/mapped_file.hpp"
+#include "models/ernie55/context_policy.hpp"
+#include "models/ernie55/dspark.hpp"
+#include "models/ernie55/pack.hpp"
+
+#include <array>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace basalt::kernels::cpu {
+class ExpertPool;
+}
+
+namespace basalt::models::ernie55 {
+
+struct DevTensor {
+    void* ptr = nullptr;
+    int type = 0;
+    uint64_t bytes = 0;
+    std::vector<uint64_t> shape;
+    int device = 0;   ///< the CUDA device it was allocated on (gpu-mode split: the card of its layer)
+};
+
+constexpr int kMaxSecondCards = 3;
+constexpr int64_t kDefaultContext = 8192;
+constexpr uint64_t kExpertLendSegment = 128ull << 20;
+constexpr uint64_t kEmbdMapAlign = 64ull << 10;   ///< a file view's offset alignment (a page on every system)
+
+class ErnieModel final : public model::LoadedModel, public model::SplitHooks {
+public:
+    ErnieModel();
+    ~ErnieModel() override;
+
+    model::Result plan(const model::LoadRequest& req, core::LoadPlan& reads,
+                       std::vector<std::unique_ptr<model::ModelSession>>& sessions) override;
+    model::Result attach(const model::LoadRequest& req,
+                         std::vector<std::unique_ptr<model::ModelSession>>& sessions) override;

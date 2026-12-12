@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass MeadowQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import MeadowQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('alpha1', 1), ('omega2', 2), ('mid3', 3), ('zeta4', 3), ('mid5', 1)]], [q.pop() for _ in range(6)])[1])(MeadowQueue())\n        assert got == ['alpha0', 'alpha1', 'mid5', 'omega2', 'mid3', 'zeta4'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 1), ('kappa1', 2), ('zeta2', 3), ('alpha3', 3), ('kappa4', 2), ('mid5', 3), ('beta6', 1)]], [q.pop() for _ in range(7)])[1])(MeadowQueue())\n        assert got == ['mid0', 'beta6', 'kappa1', 'kappa4', 'zeta2', 'alpha3', 'mid5'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('beta1', 3), ('omega2', 1), ('kappa3', 2), ('beta4', 2), ('kappa5', 3), ('omega6', 2), ('alpha7', 3)]], [q.pop() for _ in range(8)])[1])(MeadowQueue())\n        assert got == ['omega2', 'beta0', 'kappa3', 'beta4', 'omega6', 'beta1', 'kappa5', 'alpha7'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 1), ('alpha1', 2), ('beta2', 3), ('alpha3', 1), ('alpha4', 3), ('omega5', 2), ('omega6', 1), ('beta7', 3)]], [q.pop() for _ in range(8)])[1])(MeadowQueue())\n        assert got == ['mid0', 'alpha3', 'omega6', 'alpha1', 'omega5', 'beta2', 'alpha4', 'beta7'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 1), ('beta1', 2), ('kappa2', 2), ('omega3', 3), ('omega4', 2)]], [q.pop() for _ in range(5)])[1])(MeadowQueue())\n        assert got == ['mid0', 'beta1', 'kappa2', 'omega4', 'omega3'], got\n"
+ },
+ "id": "coding-h7-12",
+ "prompt": "MeadowQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass MeadowQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

@@ -1,0 +1,33 @@
+                    max_value = std::max(max_value, std::fabs(orig));
+                    const double e = got - orig;
+                    quant_l2 += e * e;
+                    value_l2 += orig * orig;
+                }
+            }
+        }
+    }
+    if (bad_decode) {
+        std::fprintf(stderr, "FAIL: %ld gathered values differ from the block's decode (max %.3g)\n", bad_decode,
+                     max_decode_err);
+        ++g_fail;
+    } else {
+        std::printf("  -> gathered rows bitwise equal to the double-precision decode (max diff %.3g)\n", max_decode_err);
+    }
+    std::printf("  -> quantization: max abs %.4f of max |x| %.3f, relative L2 %.2f%%\n", max_quant_err, max_value,
+                100.0 * std::sqrt(quant_l2 / std::max(value_l2, 1e-30)));
+
+    // microbench: the append and the gather, us per call and GB/s over the bytes each moves
+    {
+        cudaEvent_t e0, e1;
+        cudaEventCreate(&e0);
+        cudaEventCreate(&e1);
+        const int iters = 2000;
+        float ms = 0.0f;
+        cudaEventRecord(e0, nullptr);
+        for (int it = 0; it < iters; ++it)
+            k::kv_append_q4_step(d_k4, d_v4, d_table, d_step, d_kcur, d_vcur, s, nullptr, &host, true);
+        cudaEventRecord(e1, nullptr);
+        cudaEventSynchronize(e1);
+        cudaEventElapsedTime(&ms, e0, e1);
+        const double append_bytes = 2.0 * row_floats * sizeof(float) + 2.0 * H * bytes_per_head;
+        std::printf("  append: %6.2f us/call, %.1f GB/s (read the row, write K and V)\n", 1e3 * ms / iters,

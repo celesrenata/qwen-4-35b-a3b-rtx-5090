@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass ZephyrQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import ZephyrQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 3), ('kappa1', 1), ('omega2', 3), ('beta3', 1), ('omega4', 3), ('zeta5', 2), ('alpha6', 2)]], [q.pop() for _ in range(7)])[1])(ZephyrQueue())\n        assert got == ['kappa1', 'beta3', 'zeta5', 'alpha6', 'mid0', 'omega2', 'omega4'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('zeta1', 3), ('omega2', 3), ('alpha3', 2), ('alpha4', 2), ('alpha5', 2), ('mid6', 1)]], [q.pop() for _ in range(7)])[1])(ZephyrQueue())\n        assert got == ['mid6', 'zeta0', 'alpha3', 'alpha4', 'alpha5', 'zeta1', 'omega2'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 3), ('mid1', 3), ('kappa2', 2), ('mid3', 1), ('zeta4', 2), ('beta5', 3), ('beta6', 1), ('mid7', 2)]], [q.pop() for _ in range(8)])[1])(ZephyrQueue())\n        assert got == ['mid3', 'beta6', 'kappa2', 'zeta4', 'mid7', 'kappa0', 'mid1', 'beta5'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('mid1', 3), ('omega2', 2), ('mid3', 2), ('omega4', 1)]], [q.pop() for _ in range(5)])[1])(ZephyrQueue())\n        assert got == ['omega4', 'omega2', 'mid3', 'alpha0', 'mid1'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('alpha1', 3), ('mid2', 2), ('mid3', 2), ('mid4', 3), ('mid5', 3)]], [q.pop() for _ in range(6)])[1])(ZephyrQueue())\n        assert got == ['zeta0', 'mid2', 'mid3', 'alpha1', 'mid4', 'mid5'], got\n"
+ },
+ "id": "coding-h7-25",
+ "prompt": "ZephyrQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass ZephyrQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

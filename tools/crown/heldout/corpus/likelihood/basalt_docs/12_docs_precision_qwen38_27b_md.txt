@@ -1,0 +1,19 @@
+  this path.
+  With the experimental `--kv k8v5` both sides are turned by the normalized Hadamard transform and stored as Q8_0 K blocks
+  (fp16 scale per 32 values) and Q5_1 V blocks (fp16 scale and minimum per 32); every query is turned the same way and the
+  attention output is turned back once after the softmax, before the gate. Decode reads the blocks directly (fp32 dot
+  products and softmax), prompt chunks stage the decoded blocks as fp16 tiles for the tensor cores. Not with `--kv-resident`
+  and one card only.
+- **Residual and norms:** prompt chunks keep the residual stream in BF16 (each add in fp32, rounded once) and pass BF16
+  activations between kernels (qkv, z, the conv output, q/k/v, the normed rows for GDN's a/b); norms and softmax in fp32.
+  Decode windows keep the residual in BF16 by the same rule (every add in fp32, rounded once, in the window gemm's epilogue),
+  and the products read BF16 rows that the producing kernels write.
+
+## Quality against BF16
+
+Reference: [quality](quality.md#the-bf16-reference). 100 chunks, 25,500 rows, one RTX 5090 at 400 W.
+
+| Pack | PPL | KLD mean | KLD median | KLD p99 | Top-1 |
+|---|---:|---:|---:|---:|---:|
+| QUASAR, every projection NVFP4, the head FP8 rows (the published pack), `--kv fp16` | 6.8388 | 0.0262 | 0.0119 | 0.252 | 92.82% |
+| The same, `--kv int8` | 6.8260 | 0.0259 | 0.0118 | 0.252 | 92.89% |

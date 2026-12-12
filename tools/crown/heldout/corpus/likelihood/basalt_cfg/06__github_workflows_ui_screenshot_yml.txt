@@ -1,0 +1,24 @@
+
+          repo, pr = os.environ["REPO"], os.environ["PR"]
+          bot_logins = {x for x in (os.environ.get("BOT_LOGIN"), "github-actions[bot]") if x}
+          marker = "<!-- basalt-ui-screenshot -->"
+          ui = re.compile(r"^serve/web/")
+          # A Markdown or HTML image, or a file GitHub hosts for an upload (images and videos both land there).
+          shot = re.compile(r"!\[[^\]]*\]\([^)]+\)|<img\s|<video\s|github\.com/user-attachments/assets/|"
+                            r"user-images\.githubusercontent\.com/|private-user-images\.githubusercontent\.com/", re.I)
+
+          def api(*args):
+              out = subprocess.check_output(["gh", "api", *args], text=True)
+              return json.loads(out) if out.strip() else None
+
+          info = api(f"repos/{repo}/pulls/{pr}")
+          if info["state"] != "open":
+              raise SystemExit(0)
+          # The comment trigger has no path filter, so the files are checked here for both triggers.
+          pages = api("--paginate", "--slurp", f"repos/{repo}/pulls/{pr}/files?per_page=100")
+          if not any(ui.search(f["filename"]) for page in pages for f in page):
+              print("no UI files changed")
+              raise SystemExit(0)
+          if "ui" not in {l["name"] for l in info.get("labels", [])}:
+              api("-X", "POST", f"repos/{repo}/issues/{pr}/labels", "-f", "labels[]=ui")
+              print("labelled ui")

@@ -1,0 +1,36 @@
+  other two launch sites put a device synchronize first for that reason. #2085 queued the three copies on the launch's own
+  stream and the check passes; no engine path was involved.
+
+## Building on Windows
+
+From any shell, with Visual Studio 2022 or newer (its "Desktop development with C++" workload) and the CUDA toolkit
+installed after it:
+
+```bat
+cmake --workflow --preset release
+```
+
+The preset uses the newest Visual Studio installed and the CUDA toolkit `CUDA_PATH` names (the toolset's `cuda=`), so it
+needs no Developer prompt; the configure stops with one line when the toolkit lacks its Visual Studio integration. A Ninja
+build runs from a Developer command prompt for the architecture being built (or after `vcvarsall.bat x64`,
+`vcvarsall.bat arm64` on an Arm64 machine):
+
+```bat
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build
+ctest --test-dir build -L cpu -j 8 --output-on-failure
+```
+
+On Arm64 the CUDA architecture defaults to 121 and CUDA 13.4 or newer is needed, the first with Windows-on-Arm support
+([arm64](arm64.md)). An x64 prompt on an Arm64 machine builds an x86-64 binary, which then refuses that GPU at start.
+
+The executables land in `bin/` whatever the generator is (a Visual Studio generator would otherwise put them in `bin/Release`, away from `data/`).
+
+`-DBASALT_MODELS` builds some models only, as everywhere ([building](building.md#building-only-some-models)).
+
+If tests fail to create fixtures, point `TEMP` and `TMP` into the build tree. CUDA 13.2+ headers need `/Zc:preprocessor`; the CMakeLists
+passes it to nvcc's host compiler.
+
+## Numerics across the two builds
+
+The CPU expert kernels are compiled by MSVC on Windows and GCC on Linux, AVX2 and AVX-512 on x86-64 and NEON on Arm64. On one

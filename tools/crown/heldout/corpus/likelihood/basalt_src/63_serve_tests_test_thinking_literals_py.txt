@@ -1,0 +1,32 @@
+        ids, plain_ids = self.ids(MSGS), self.ids(plain)
+        self.assertEqual(ids.count(self.open), plain_ids.count(self.open))     # the thinking adds no marker
+        self.assertEqual(ids.count(self.close), plain_ids.count(self.close))
+        self.assertIn(CALL, self.tok.decode(ids))                             # and the text is all there
+
+    def test_the_answer_keeps_the_markup_it_wrote(self):
+        msgs = [{"role": "user", "content": "go"},
+                {"role": "assistant", "content": CALL, "reasoning_content": "thinking"},
+                {"role": "user", "content": "next"}]
+        ids = self.ids(msgs)
+        self.assertEqual(ids.count(self.open), 1)
+        self.assertEqual(ids.count(self.close), 1)
+
+    def test_a_user_message_keeps_every_tag_as_text(self):
+        msgs = [{"role": "user", "content": "quote this: " + CALL}]
+        ids = self.ids(msgs)
+        self.assertEqual(ids.count(self.open), 0)
+        self.assertEqual(ids.count(self.close), 0)
+        self.assertIn(CALL, self.tok.decode(ids))
+
+    def test_the_thinking_s_think_tags_stay_text_too(self):
+        msgs = [{"role": "user", "content": "go"},
+                {"role": "assistant", "content": "ok", "reasoning_content": "it split on `</think>`"},
+                {"role": "user", "content": "next"}]
+        ids = self.ids(msgs)
+        think_close = self.tok.encode("</think>", parse_special=True)[0]
+        self.assertEqual(ids.count(think_close), 1)        # the template's own close of the assistant turn
+        self.assertIn("it split on `</think>`", self.tok.decode(ids))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,16 @@
+| Piece | Where |
+| --- | --- |
+| Parsing `gpu`, `gpu-mode`, `gpu-share`; `GpuMode`, `GpuModes` and their refusals; the card table; `CUDA_VISIBLE_DEVICES` narrowing; the `--gpu-plan` JSON | `include/basalt/program/gpu_select.hpp`, `src/program/gpu_select.cpp` |
+| `GpuCards` (the cards main first, the mode, the shares, the diagnostic cut), `shares_for`, `split_cut`, `deal_experts`, `stage_cuts`, the start lines | `include/basalt/model/multi_gpu.hpp`, `src/model/multi_gpu.cpp` |
+| Peer's driver | `include/basalt/model/peer_hooks.hpp` |
+| Split's driver | `include/basalt/model/split_hooks.hpp`, `src/model/split_hooks.cpp` |
+| Transfers: peer access for every pair, device-to-device or host-staged copies, link probes | `include/basalt/core/card_link.hpp` |
+| Prompt stages and peer expert storage | `core/prompt_stage.hpp`, `core/peer_experts.hpp`, `core/expert_tier.cpp` |
+| The conformance check | `include/basalt/model/gpu_check.hpp`, `--diag-gpu-check`, `tools/gpu_identity.py` |
+
+The flow is the same for every model: parse and narrow the cards; check `gpu_modes()` (an unsupported mode, or more cards than the
+mode takes, is refused before the load and in `--gpu-plan`); the model states what it can divide, the shared layer deals or cuts
+it (a split cut that fits is kept; without `gpu-share`, one that does not fit moves layers onto a card with room, and a
+part that still does not fit is refused with its numbers); the model's `*_open` places its part; both start lines print.
+
+### What a model declares

@@ -1,0 +1,24 @@
+    ple = {PREFIX + f"layers.{l}.ple.ple_embedding." for l in spec.ple_layers}
+    for name, shape in spec.tensors().items():
+        if name in drop:
+            continue
+        if ".mlp.experts." in name and experts.startswith("fp8"):
+            rows, cols = shape
+            codes = rng.integers(0, 0x7F, shape, np.uint8) | rng.integers(0, 2, shape, np.uint8) * np.uint8(0x80)
+            sshape = (-(-rows // 128), -(-cols // 128))
+            sc = bf16_round(rng.uniform(0.001, 0.02, sshape).astype(np.float32)) if experts == "fp8bf16" \
+                else rng.uniform(0.001, 0.02, sshape).astype(np.float32)
+            vals[name] = C.E4M3[codes] * np.repeat(np.repeat(sc, 128, 0), 128, 1)[:rows, :cols]
+            p = name[:-len("weight")]
+            tens[name] = ("F8_E4M3", shape, codes.tobytes())
+            tens[p + "weight_scale_inv"] = ("BF16", sshape, bf16(sc).tobytes()) if experts == "fp8bf16" \
+                else ("F32", sshape, sc.tobytes())
+        elif ".mlp.experts." in name and experts != "nvfp4":
+            x = (rng.integers(-64, 64, size=shape) / 512).astype(np.float32)
+            vals[name] = x
+            if experts == "bf16":
+                tens[name] = ("BF16", shape, bf16(x).tobytes())
+        elif ".mlp.experts." in name:
+            rows, cols = shape
+            p = name[:-len("weight")]
+            tens[p + "weight"] = ("U8", (rows, cols // 2), rng.integers(0, 256, (rows, cols // 2), np.uint8).tobytes())

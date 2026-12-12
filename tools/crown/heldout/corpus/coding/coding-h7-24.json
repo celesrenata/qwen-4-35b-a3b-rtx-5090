@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass YarrowQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import YarrowQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 1), ('omega1', 1), ('beta2', 1), ('omega3', 2), ('kappa4', 3), ('zeta5', 3), ('kappa6', 1), ('mid7', 3)]], [q.pop() for _ in range(8)])[1])(YarrowQueue())\n        assert got == ['mid0', 'omega1', 'beta2', 'kappa6', 'omega3', 'kappa4', 'zeta5', 'mid7'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 2), ('beta1', 3), ('mid2', 1), ('beta3', 2), ('beta4', 3), ('mid5', 2), ('beta6', 3), ('omega7', 3)]], [q.pop() for _ in range(8)])[1])(YarrowQueue())\n        assert got == ['mid2', 'omega0', 'beta3', 'mid5', 'beta1', 'beta4', 'beta6', 'omega7'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 3), ('kappa1', 3), ('kappa2', 3), ('zeta3', 1), ('omega4', 3), ('kappa5', 2), ('zeta6', 1)]], [q.pop() for _ in range(7)])[1])(YarrowQueue())\n        assert got == ['zeta3', 'zeta6', 'kappa5', 'omega0', 'kappa1', 'kappa2', 'omega4'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('beta1', 2), ('mid2', 3), ('mid3', 1), ('zeta4', 1)]], [q.pop() for _ in range(5)])[1])(YarrowQueue())\n        assert got == ['mid3', 'zeta4', 'zeta0', 'beta1', 'mid2'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('alpha1', 2), ('alpha2', 2), ('zeta3', 2), ('kappa4', 2), ('kappa5', 2), ('zeta6', 2), ('alpha7', 1)]], [q.pop() for _ in range(8)])[1])(YarrowQueue())\n        assert got == ['alpha0', 'alpha7', 'alpha1', 'alpha2', 'zeta3', 'kappa4', 'kappa5', 'zeta6'], got\n"
+ },
+ "id": "coding-h7-24",
+ "prompt": "YarrowQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass YarrowQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

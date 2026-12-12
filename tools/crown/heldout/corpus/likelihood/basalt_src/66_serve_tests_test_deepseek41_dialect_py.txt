@@ -1,0 +1,28 @@
+    def test_state_follows_the_reply(self):
+        p = DeepseekParser(thinking=True)
+        self.assertEqual(p.state, "reasoning")
+        p.feed("hmm</think>")
+        self.assertEqual(p.state, "content")
+
+    def test_cut_off_call_is_closed_without_a_tool_call(self):
+        reasoning, content, calls, streamed = parse(CALLS + '<｜DSML｜ invoke name="f">\n'
+                                                    '<｜DSML｜ parameter name="s" string="true">abc', False)
+        self.assertEqual((reasoning, content, calls), ("", "", []))
+        self.assertEqual(streamed, ['{"s":"abc"}'])
+
+    def test_unfinished_block_header_is_text(self):
+        _, content, calls, _ = parse("hello <｜DSML｜ ca", False)
+        self.assertEqual((content, calls), ("hello <｜DSML｜ ca", []))
+
+    def test_matches_the_encoders_own_parser(self):
+        msg = {"role": "assistant", "content": "Looking.", "reasoning_content": "hmm",
+               "tool_calls": [{"function": {"name": "f", "arguments": {"a": "x\ny", "b": [1, {"c": None}], "d": 2.5}}},
+                              {"function": {"name": "g", "arguments": {}}}]}
+        text = enc.encode_messages([{"role": "user", "content": "q"}, msg], thinking_mode="thinking",
+                                   drop_thinking=False)
+        completion = text[text.index(f"{A}<think>") + len(f"{A}<think>"):]
+        ref = enc.parse_message_from_completion_text(completion, "thinking")
+        reasoning, content, calls, _ = parse(completion[:-len(EOS)], True, [7, 40, 90])
+        self.assertEqual((reasoning, content), (ref["reasoning_content"], ref["content"]))
+        self.assertEqual([(c.name, c.arguments) for c in calls],
+                         [(c["function"]["name"], json.loads(c["function"]["arguments"])) for c in ref["tool_calls"]])

@@ -1,0 +1,21 @@
+
+- **The cut** divides every byte by the cards' free VRAM: each layer's weights, cells and state, and what a card holds whatever
+  its layers (the head and the drafter on the main card). A cut that fits is the one two cards already used. When it does not
+  fit, layers move onto a card that has room. `gpu-share` and `--diag-gpu-cut` stay as given and are not moved. A part that
+  still does not fit is refused with its numbers (lower that card's `gpu-share`, `--max-context` or `--max-running`). Nothing is
+  priced: a model that fits one card splits only when you say so.
+- **Checkpoints** do not record which layers each card held. Restoring one after the cut has moved reads each card's GDN state
+  and the drafter rings at the sizes of the old cut, so those bytes are swapped.
+- **Decode:** each card runs its layers of every window as its own CUDA graph; the residual crosses through page-locked RAM that both
+  graphs read and write with kernels, and the main card reads the block drafter's rows of the later layers back. Every product on the
+  second card is planned as on the main card, so the output is the main card's alone to the bit, at every window width, with
+  several slots, checkpoints and parked conversations.
+- **Prompts:** chunks run as a pipeline, the second card reading a chunk's later layers while the main card reads the next chunk's
+  first layers. With the MTP drafter (no block drafter in the pack) a prompt runs chunk by chunk.
+- **`--kv-resident`** applies on both cards: each keeps the first N positions of its attention layers in VRAM.
+
+What a split costs per window on an RTX 5090 (400 W) with an RTX 5060 Ti (180 W), PCIe x8 without GPU-to-GPU access, conversation,
+cold, three runs each: about 0.37 ms per layer the 5060 Ti runs. ms per window, `--spec 0` / drafted (`--spec 16`):
+
+| Layers on the 5060 Ti | `--spec 0` | `--spec 16` |
+| --- | ---: | ---: |

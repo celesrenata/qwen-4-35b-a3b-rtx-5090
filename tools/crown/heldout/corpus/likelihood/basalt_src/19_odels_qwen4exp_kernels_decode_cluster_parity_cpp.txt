@@ -1,0 +1,33 @@
+    const k::QsaShapes s = k::qsa_real_shapes();
+    const int64_t max_blocks = c.capacity / 4 + 2, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
+    std::vector<float> sc((size_t) (c.nq * max_blocks), 0.f);
+    std::vector<int32_t> steps((size_t) c.nq * k::kStepCount);
+    for (int i = 0; i < c.nq; ++i) {
+        const int64_t n_kv = c.ctx - (c.nq - 1 - i);   // the window's queries, one cell apart, the last at ctx
+        int32_t* st = steps.data() + (size_t) i * k::kStepCount;
+        st[k::kStepPos] = (int32_t) (n_kv - 1);
+        st[k::kStepNKv] = (int32_t) n_kv;
+        st[k::kStepNBid] = (int32_t) (n_kv / s.idx_block);
+        st[k::kStepWidth] = (int32_t) k::qsa_selection_width(n_kv, s);
+        fill_row(sc.data() + (size_t) i * max_blocks, n_kv, n_kv / s.idx_block, c.pattern, rng);
+    }
+    Dev<float> d_sc(sc.size());
+    const size_t n_ids = (size_t) (c.nq * cap);
+    Dev<int32_t> d_st(steps.size()), d_new(n_ids), d_old(n_ids), d_ref(n_ids);
+    d_sc.put(sc);
+    d_st.put(steps);
+    ck(cudaMemset(d_new.p, 0xA5, d_new.n * 4), "memset");
+    ck(cudaMemset(d_old.p, 0xA5, d_old.n * 4), "memset");
+    ck(cudaMemset(d_ref.p, 0xA5, d_ref.n * 4), "memset");
+    if (!k::qsa_block_topk_cluster(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_new.p, nullptr)) {
+        std::printf("FAIL topk ctx %lld cap %lld nq %d: the cluster kernel did not run\n", (long long) c.ctx,
+                    (long long) c.capacity, c.nq);
+        return 1;
+    }
+    k::qsa_block_topk_ref(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_old.p, nullptr);
+    k::qsa_block_topk_ref(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_ref.p, nullptr);
+    ck(cudaDeviceSynchronize(), "topk sync");
+    const std::vector<int32_t> a = d_new.get(), b = d_old.get(), r = d_ref.get();
+    int64_t diff_old = 0, diff_ref = 0, first = -1;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (a[i] != b[i]) { ++diff_old; if (first < 0) first = (int64_t) i; }

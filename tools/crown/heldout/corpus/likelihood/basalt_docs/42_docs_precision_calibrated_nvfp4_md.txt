@@ -1,0 +1,24 @@
+   ```
+
+2. Convert with the statistics:
+
+   ```
+   python3 tools/convert/convert.py --checkpoint CHECKPOINT_DIR --out MODEL.basalt --expert-stats stats.npz --expert-device cuda
+   ```
+
+   - The statistics file decides the rule. A file with only `x2`, `h2` and `n` gives weighted scales. One that also holds
+     `cx` and `ch` gives error feedback, and `hh` gives the down matrices their own H.
+   - `--expert-device cuda` rounds a layer at a time on the GPU, `--expert-batch` experts at once (32 by default, which
+     fits a 32 GB card for Qwen4-35B-A3B). It needs torch with CUDA.
+   - Without `--expert-device cuda` the same rule runs on the CPU workers. That route is much slower with error feedback,
+     because the column loop runs in Python for every matrix.
+   - The two routes apply the same rule, but float sums run in a different order. The last bits can then move a near tie
+     between two scales' errors, and the error feedback through H's inverse. So a few bytes differ: on a Qwen4-35B-A3B
+     layer, 99.993% of bytes are equal.
+
+The pack records the rule it was built with in `meta.checkpoint.experts.repack`.
+
+## Qwen4-35B-A3B
+
+The [quality suite](quality-suite.md) subset (chat, multilingual and 20 code conversations, 139,711 rows). The packs differ
+only in their experts' rounding and the n-gram table's format. The reference is the vLLM BF16 model. `unsloth UD-Q4_K_XL` is

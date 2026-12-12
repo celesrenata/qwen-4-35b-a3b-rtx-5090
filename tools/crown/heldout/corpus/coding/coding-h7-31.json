@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass HazelQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import HazelQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 1), ('zeta1', 2), ('omega2', 2), ('mid3', 2), ('kappa4', 3)]], [q.pop() for _ in range(5)])[1])(HazelQueue())\n        assert got == ['omega0', 'zeta1', 'omega2', 'mid3', 'kappa4'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 2), ('beta1', 1), ('beta2', 2), ('zeta3', 2), ('mid4', 1), ('omega5', 2), ('kappa6', 3)]], [q.pop() for _ in range(7)])[1])(HazelQueue())\n        assert got == ['beta1', 'mid4', 'omega0', 'beta2', 'zeta3', 'omega5', 'kappa6'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 2), ('alpha1', 1), ('alpha2', 2), ('zeta3', 1), ('omega4', 1), ('mid5', 2), ('kappa6', 3)]], [q.pop() for _ in range(7)])[1])(HazelQueue())\n        assert got == ['alpha1', 'zeta3', 'omega4', 'kappa0', 'alpha2', 'mid5', 'kappa6'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 3), ('beta1', 2), ('zeta2', 2), ('beta3', 2), ('mid4', 1)]], [q.pop() for _ in range(5)])[1])(HazelQueue())\n        assert got == ['mid4', 'beta1', 'zeta2', 'beta3', 'zeta0'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('beta1', 3), ('omega2', 3), ('kappa3', 3), ('omega4', 3), ('mid5', 2)]], [q.pop() for _ in range(6)])[1])(HazelQueue())\n        assert got == ['zeta0', 'mid5', 'beta1', 'omega2', 'kappa3', 'omega4'], got\n"
+ },
+ "id": "coding-h7-31",
+ "prompt": "HazelQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass HazelQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

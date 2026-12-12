@@ -1,0 +1,26 @@
+
+        // Fill realistic FP8 HCA caches and MXFP4 indexer K cache.
+        std::vector<uint8_t> hcomp((size_t) n_comp_max * layout::kHcaFp8RowBytes, 0);
+        std::vector<uint8_t> hwin((size_t) cap * layout::kHcaFp8RowBytes, 0);
+        std::mt19937 rng(1405);
+        for (int r = 0; r < n_comp_max; ++r) {
+            uint8_t* row = hcomp.data() + (size_t) r * layout::kHcaFp8RowBytes;
+            for (int i = 0; i < 448; ++i) row[i] = (uint8_t) (rng() & 0x7fu);
+            float* sc = reinterpret_cast<float*>(row + 448);
+            for (int g = 0; g < 7; ++g) sc[g] = 0.015625f;
+            uint16_t* rp = reinterpret_cast<uint16_t*>(row + 448 + 28);
+            for (int i = 0; i < 64; ++i) rp[i] = 0x3c00u;
+        }
+        for (int r = 0; r < cap; ++r) {
+            uint8_t* row = hwin.data() + (size_t) r * layout::kHcaFp8RowBytes;
+            for (int i = 0; i < 448; ++i) row[i] = (uint8_t) (rng() & 0x7fu);
+            float* sc = reinterpret_cast<float*>(row + 448);
+            for (int g = 0; g < 7; ++g) sc[g] = 0.015625f;
+            uint16_t* rp = reinterpret_cast<uint16_t*>(row + 448 + 28);
+            for (int i = 0; i < 64; ++i) rp[i] = 0x3c00u;
+        }
+        std::vector<uint8_t> hidxk((size_t) (max_pos + 1) * layout::kIdxFp4RowBytes);
+        for (int r = 0; r <= max_pos; ++r) {
+            uint8_t* row = hidxk.data() + (size_t) r * layout::kIdxFp4RowBytes;
+            for (int i = 0; i < 64; ++i) row[i] = (uint8_t) (rng() & 0xffu);
+            for (int i = 0; i < 4; ++i) row[64 + i] = (uint8_t) (125 + (rng() % 3));

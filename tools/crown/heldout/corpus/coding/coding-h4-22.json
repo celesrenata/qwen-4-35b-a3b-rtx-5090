@@ -1,0 +1,17 @@
+{
+ "category": "algorithms",
+ "family": "h4",
+ "files": {
+  "blobs.py": "def count_willow_blobs(rows, diagonal=False):\n    seen, count = set(), 0\n    for y, row in enumerate(rows):\n        for x, c in enumerate(row):\n            if c != \"#\" or (y, x) in seen:\n                continue\n            count += 1\n            stack = [(y, x)]\n            while stack:\n                cy, cx = stack.pop()\n                if (cy, cx) in seen:\n                    continue\n                seen.add((cy, cx))\n                for dy, dx in [(1, 0), (-1, 0), (0, 1), (0, -1)]:\n                    ny, nx = cy + dy, cx + dx\n                    if 0 <= ny < len(rows) and 0 <= nx < len(rows[ny]) and rows[ny][nx] == \"#\":\n                        stack.append((ny, nx))\n    return count\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h4.py": "import unittest\nfrom blobs import count_willow_blobs\n\n\nclass Check_h4(unittest.TestCase):\n    def test_case_0(self):\n        got = count_willow_blobs(['#.#...', '#..##.', '###.##', '......', '..#.#.'], diagonal=True)\n        assert got == 3, got\n\n    def test_case_1(self):\n        got = count_willow_blobs(['......', '.....#', '...#..', '..#.#.', '....#.'], diagonal=True)\n        assert got == 2, got\n\n    def test_case_2(self):\n        got = count_willow_blobs(['#..#..', '......', '..#...', '#.....', '.#.#..'], diagonal=True)\n        assert got == 5, got\n\n    def test_case_3(self):\n        got = count_willow_blobs(['#...##', '.#...#', '....##', '##....', '.....#'], diagonal=True)\n        assert got == 4, got\n\n    def test_case_4(self):\n        got = count_willow_blobs(['...##.', '....#.', '#...##', '.#..#.', '#.#..#'], diagonal=False)\n        assert got == 6, got\n\n    def test_case_5(self):\n        got = count_willow_blobs(['..#.#.', '.#.#.#', '..#.#.', '.....#', '...###'], diagonal=False)\n        assert got == 8, got\n\n    def test_case_6(self):\n        got = count_willow_blobs(['#..##.', '.#....', '......', '...#.#', '#.##.#'], diagonal=False)\n        assert got == 6, got\n\n    def test_case_7(self):\n        got = count_willow_blobs(['#.', '.#'])\n        assert got == 2, got\n"
+ },
+ "id": "coding-h4-22",
+ "prompt": "count_willow_blobs(rows, diagonal=False) in blobs.py counts connected groups of '#' cells in a list of strings. It ignores the `diagonal` argument: with diagonal=True, cells touching only at a corner are the same group; with False they are separate. Honour the argument and keep the default.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "blobs.py": "def count_willow_blobs(rows, diagonal=False):\n    seen, count = set(), 0\n    for y, row in enumerate(rows):\n        for x, c in enumerate(row):\n            if c != \"#\" or (y, x) in seen:\n                continue\n            count += 1\n            stack = [(y, x)]\n            while stack:\n                cy, cx = stack.pop()\n                if (cy, cx) in seen:\n                    continue\n                seen.add((cy, cx))\n                for dy, dx in [(1, 0), (-1, 0), (0, 1), (0, -1)] + ([(1, 1), (1, -1), (-1, 1), (-1, -1)] if diagonal else []):\n                    ny, nx = cy + dy, cx + dx\n                    if 0 <= ny < len(rows) and 0 <= nx < len(rows[ny]) and rows[ny][nx] == \"#\":\n                        stack.append((ny, nx))\n    return count\n"
+ }
+}

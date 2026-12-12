@@ -1,0 +1,26 @@
+// block does the last three (w ^ 4, w ^ 2, w ^ 1).  So every column is BITWISE the exact layout's, and with it a
+// single-column call's (mmvq_multi_parity checks it).
+//
+// A block owns 16 MT consecutive rows.  Block kbx of those rows (136 bytes each) and the columns' eight q8_1 blocks
+// at kbx are one ring slot, cp.async'd STAGES - 1 slots ahead in the same chain order.
+constexpr int kMvRowBytes = 144;   // a staged row: the 136-byte block, padded so the A loads hit 32 banks
+constexpr int kMvColWords = 76;    // a staged column: eight 9-word q8_1 blocks, padded so the B loads do too
+template<int MT> struct MvCfg {
+    static constexpr int R = 16 * MT;                                    // rows per block
+    static constexpr int STAGES = MT == 1 ? 8 : 6;
+    static constexpr int WBYTES = R * kMvRowBytes;                       // weight bytes of a slot
+    static constexpr int SLOT = WBYTES + MAX_NCOLS * kMvColWords * 4;
+    static constexpr int SMEM = STAGES * SLOT;
+};
+static_assert(sizeof(IQ4XSBlock) == 136 && sizeof(Q81Block) == 36, "the blocks this stages");
+static_assert(MvCfg<1>::SMEM <= 48 * 1024 && MvCfg<2>::SMEM <= 48 * 1024, "static shared memory");
+static_assert(MAX_NCOLS * MvCfg<2>::R * 9 * 4 <= MvCfg<2>::SMEM && MAX_NCOLS * MvCfg<1>::R * 9 * 4 <= MvCfg<1>::SMEM,
+              "the partial sums reuse the ring");
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+template<int N> __device__ __forceinline__ void mv_cp(void* dst, const void* src) {
+    asm volatile("cp.async.ca.shared.global [%0], [%1], %2;\n" ::"r"((unsigned) __cvta_generic_to_shared(dst)),
+                 "l"(src), "n"(N) : "memory");
+}
+__device__ __forceinline__ void mv_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
+template<int N> __device__ __forceinline__ void mv_wait() {

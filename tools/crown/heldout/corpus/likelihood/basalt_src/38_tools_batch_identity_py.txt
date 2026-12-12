@@ -1,0 +1,48 @@
+        f = line.split()
+        if not f:
+            return None
+        if f[0] == "T" and admitting >= 0:
+            toks[admitting].append(int(f[1]))
+        elif f[0] == "BT":
+            toks[int(f[1])].extend(int(x) for x in f[2:])
+        elif f[0] == "BDONE":
+            live.discard(int(f[1]))
+            return "done"
+        elif f[0] == "BADM" and int(f[1]) == admitting:
+            if f[2] != "0":
+                live.add(admitting)
+            return "admitted"
+        elif f[0] == "BWAIT" and int(f[1]) == admitting:
+            return "wait"
+        elif f[0] == "ERR":
+            raise RuntimeError(line)
+        return None
+
+    def admit(b: int, ids: str) -> int:
+        """BGEN, then lines until its answer; the BDONE lines read meanwhile."""
+        eng.send(f"BGEN {b} {max_new} {ids}")
+        ends = 0
+        while True:
+            r = handle(eng.read(), b)
+            if r == "done":
+                ends += 1
+            elif r == "admitted":
+                return ends
+            elif r == "wait":
+                waiting.append((b, ids))
+                return ends
+
+    for b, ids in jobs:
+        admit(b, ids)
+    while live or waiting:
+        if not live:
+            raise RuntimeError(f"slot {waiting[0][0]} waits for room with nothing running")
+        ends = 1 if handle(eng.read(), -1) == "done" else 0
+        while ends and waiting:
+            ends -= 1
+            ends += admit(*waiting.pop(0))
+    return toks, time.monotonic() - t0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

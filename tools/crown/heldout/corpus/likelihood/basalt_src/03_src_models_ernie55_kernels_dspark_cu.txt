@@ -1,0 +1,35 @@
+    uint8_t* sw = smem_raw + (((size_t) rank * sizeof(float) + 15u) & ~size_t(15u));
+    const int tid = threadIdx.x;
+    for (int j = tid; j < rank; j += blockDim.x) sm_me[j] = markov_embed[j];
+    __syncthreads();
+    const float r0 = mmr[0], r1 = mmr[1], r2 = mmr[2], r3 = mmr[3];
+    const float t0 = mmt[0], t1 = mmt[1], t2 = mmt[2], t3 = mmt[3];
+    const int nb = rank >> 5;
+    const int row_bytes = nb * 34;
+
+    float best_v = -INFINITY;
+    int32_t best_i = 0;
+
+    if (nb <= 8) {
+        const int r = tid >> 3;          // 0..31
+        const int sub = tid & 7;         // 0..7 (Q8_0 block index)
+        const int base = (tid & 31) & ~7;
+        const int tile_u4 = (kTileRows * row_bytes) >> 4;   // 32 * 34 * nb is always divisible by 16
+        const int tile_stride = gridDim.x * kTileRows;
+        for (int i0 = blockIdx.x * kTileRows; i0 < n_vocab; i0 += tile_stride) {
+            const int nr = min(kTileRows, n_vocab - i0);
+            const uint8_t* src_b = mw2_q8 + (size_t) i0 * row_bytes;
+            if (nr == kTileRows) {
+                const uint4* src = reinterpret_cast<const uint4*>(src_b);
+                uint4* dst = reinterpret_cast<uint4*>(sw);
+                for (int k = tid; k < tile_u4; k += blockDim.x) dst[k] = __ldcs(src + k);
+            } else {
+                const int nbytes = nr * row_bytes;
+                for (int k = tid; k < nbytes; k += blockDim.x) sw[k] = src_b[k];
+            }
+            __syncthreads();
+            float d_val = 0.0f, s_val = 0.0f;
+            if (r < nr && sub < nb) {
+                const uint8_t* blk = sw + r * row_bytes + sub * 34;
+                d_val = __half2float(*reinterpret_cast<const __half*>(blk));
+                const int8_t* qs = reinterpret_cast<const int8_t*>(blk + 2);

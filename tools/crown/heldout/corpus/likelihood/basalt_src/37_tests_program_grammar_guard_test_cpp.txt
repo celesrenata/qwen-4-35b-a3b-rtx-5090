@@ -1,0 +1,28 @@
+        Draws d{{10}, {}, {}};
+        int32_t tok = -1;
+        CHECK(g.redraw({}, d.draw(), d.read(), tok) == Redraw::drawn);
+        CHECK(d.allows(10) && !d.allows(12));
+    }
+    {   // a reply of blocks: thinking blocks pass, the grammar holds the answer block, the ends wait for the value
+        const PackVocab bv = load_blocks();
+        CHECK(bv.block_header == 5 && bv.think_open == 6 && bv.answer_open == 7 && bv.think_close == 8);
+        CHECK(bv.vocab->end_ids().size() == 2);   // the turn's end and the block's end
+        const int64_t prompt[] = {10, 8};          // the user's turn closed
+        Guard g(bv);
+        CHECK(g.begin(jo, prompt, 2, err));
+        const int32_t think[] = {5, 6, 10, 10, 8, 5, 6, 10, 8, 5, 7, 0, 2, 3};
+        CHECK(g.scan(think, 14, 0) == -1);
+        // mid-object: the turn's end and the block's end are refused, and the redraw's mask has neither
+        const int32_t stop[] = {9};
+        CHECK(g.scan(stop, 1, 0) == 0);
+        Draws d{{4}, {}, {}};
+        int32_t tok = -1;
+        CHECK(g.redraw({}, d.draw(), d.read(), tok) == Redraw::drawn && tok == 4);
+        CHECK(!d.allows(9) && !d.allows(8) && !d.allows(5) && d.allows(4));
+        const int32_t end_early[] = {8};
+        CHECK(g.scan(end_early, 1, 0) == 0);
+        Draws d2{{1}, {}, {}};
+        CHECK(g.redraw({}, d2.draw(), d2.read(), tok) == Redraw::drawn && tok == 1);
+        // complete: the block's end, then only the turn's end
+        const int32_t close[] = {8, 9};
+        CHECK(g.scan(close, 2, 0) == -1);

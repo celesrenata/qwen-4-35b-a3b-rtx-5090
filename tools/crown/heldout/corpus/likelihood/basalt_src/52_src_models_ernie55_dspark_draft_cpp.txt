@@ -1,0 +1,29 @@
+                    *conf_w = p_->req("conf_proj.weight", err);
+    const DevTensor* head = p_->main->tensor("output.weight");
+    if (!hfn || !hsc || !hbs || !onorm || !conf_w) return false;
+    if (!head) {
+        err = "ernie55 dspark: main model missing output.weight";
+        return false;
+    }
+
+    mhc_contract(res, (const float*) hfn->ptr, (const float*) hsc->ptr, (const float*) hbs->ptr, n_gen, H, g.rms_eps,
+                 g.hc_eps, p_->d_mhc_ws, p_->d_mhc_coef, p_->d_hcout, p_->stream);
+    // each row's head side of its confidence, on its way to the host beside the LM head's matmul
+    dspark_conf_h((const float*) conf_w->ptr, p_->d_hcout, n_gen, H, p_->d_conf_h, p_->stream);
+    cudaMemcpyAsync(p_->h_conf_h, p_->d_conf_h, (size_t) n_gen * sizeof(float), cudaMemcpyDeviceToHost, p_->stream);
+    cudaEventRecord(p_->conf_h_ev, p_->stream);
+
+    if (head->type == kTypeQ8_0) {
+        rms_norm_q8(p_->d_hcout, (const float*) onorm->ptr, n_gen, H, g.rms_eps, nullptr, p_->d_xq, p_->stream);
+        const Q8xMat m{head->ptr, p_->d_xq, p_->d_base_logits, g.n_vocab};
+        q8_mmvq(&m, 1, H, n_gen, p_->stream);
+    } else {
+        kernels::rms_norm_rows(p_->d_hcout, (const float*) onorm->ptr, n_gen, H, g.rms_eps, p_->d_hnorm, p_->stream);
+        kernels::bf16_gemv_fp32_mmvf_cols(p_->d_hnorm, (const uint16_t*) head->ptr, p_->d_base_logits, H, g.n_vocab,
+                                          n_gen, p_->stream);
+    }
+
+    // the chain waits for the host: the rows above are still running while the caller works
+    p_->pending_n_gen = n_gen;
+    p_->pending_w = w;
+    p_->pending_anchor = anchor;

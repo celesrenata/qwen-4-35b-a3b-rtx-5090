@@ -1,0 +1,17 @@
+{
+ "category": "algorithms",
+ "family": "h1",
+ "files": {
+  "spans.py": "def join_zephyr_spans(spans, gap=2):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in spans:\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h1.py": "import unittest\nfrom spans import join_zephyr_spans\n\n\nclass Check_h1(unittest.TestCase):\n    def test_case_0(self):\n        got = join_zephyr_spans([[803, 807], [816, 817], [791, 791]])\n        assert got == [(791, 791), (803, 807), (816, 817)], got\n\n    def test_case_1(self):\n        got = join_zephyr_spans([[867, 868], [859, 861], [836, 842], [868, 871], [858, 859]])\n        assert got == [(836, 842), (858, 861), (867, 871)], got\n\n    def test_case_2(self):\n        got = join_zephyr_spans([[303, 308], [277, 279], [308, 308], [306, 308], [283, 286], [293, 298]])\n        assert got == [(277, 279), (283, 286), (293, 298), (303, 308)], got\n\n    def test_case_3(self):\n        got = join_zephyr_spans([[264, 264], [262, 268], [250, 253], [267, 272], [241, 246], [254, 256]])\n        assert got == [(241, 246), (250, 256), (262, 272)], got\n\n    def test_case_4(self):\n        got = join_zephyr_spans([[270, 274], [295, 299], [273, 278], [264, 269], [263, 266]])\n        assert got == [(263, 278), (295, 299)], got\n\n    def test_case_5(self):\n        got = join_zephyr_spans([[904, 904], [913, 918], [900, 901], [914, 919]])\n        assert got == [(900, 901), (904, 904), (913, 919)], got\n"
+ },
+ "id": "coding-h1-25",
+ "prompt": "join_zephyr_spans in spans.py gives wrong output whenever the input spans are not already ordered by their start. Spans closer than 2 apart (distance <= 2) must be joined, and the result lists tuples in ascending order. Fix it.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "spans.py": "def join_zephyr_spans(spans, gap=2):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in sorted(spans):\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ }
+}

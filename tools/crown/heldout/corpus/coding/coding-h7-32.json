@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass IndigoQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import IndigoQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('alpha1', 1), ('alpha2', 3), ('omega3', 2), ('zeta4', 1), ('zeta5', 2), ('omega6', 2), ('zeta7', 3)]], [q.pop() for _ in range(8)])[1])(IndigoQueue())\n        assert got == ['alpha0', 'alpha2', 'zeta7', 'omega3', 'zeta5', 'omega6', 'alpha1', 'zeta4'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('alpha1', 3), ('alpha2', 2), ('kappa3', 1), ('alpha4', 3)]], [q.pop() for _ in range(5)])[1])(IndigoQueue())\n        assert got == ['alpha1', 'alpha4', 'alpha2', 'alpha0', 'kappa3'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 1), ('mid1', 2), ('mid2', 3), ('beta3', 1), ('kappa4', 2)]], [q.pop() for _ in range(5)])[1])(IndigoQueue())\n        assert got == ['mid2', 'mid1', 'kappa4', 'zeta0', 'beta3'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 2), ('alpha1', 3), ('mid2', 1), ('beta3', 2), ('mid4', 1)]], [q.pop() for _ in range(5)])[1])(IndigoQueue())\n        assert got == ['alpha1', 'kappa0', 'beta3', 'mid2', 'mid4'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('alpha1', 2), ('kappa2', 1), ('beta3', 1), ('zeta4', 2), ('beta5', 3), ('omega6', 2)]], [q.pop() for _ in range(7)])[1])(IndigoQueue())\n        assert got == ['beta5', 'alpha1', 'zeta4', 'omega6', 'alpha0', 'kappa2', 'beta3'], got\n"
+ },
+ "id": "coding-h7-32",
+ "prompt": "IndigoQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass IndigoQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

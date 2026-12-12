@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass ValeQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import ValeQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('omega1', 3), ('alpha2', 3), ('beta3', 3), ('zeta4', 2), ('mid5', 3), ('alpha6', 3), ('alpha7', 1)]], [q.pop() for _ in range(8)])[1])(ValeQueue())\n        assert got == ['omega1', 'alpha2', 'beta3', 'mid5', 'alpha6', 'zeta0', 'zeta4', 'alpha7'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 1), ('alpha1', 3), ('zeta2', 3), ('kappa3', 3), ('zeta4', 2), ('zeta5', 3), ('omega6', 1), ('mid7', 1)]], [q.pop() for _ in range(8)])[1])(ValeQueue())\n        assert got == ['alpha1', 'zeta2', 'kappa3', 'zeta5', 'zeta4', 'zeta0', 'omega6', 'mid7'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 2), ('beta1', 3), ('zeta2', 2), ('zeta3', 3), ('omega4', 2)]], [q.pop() for _ in range(5)])[1])(ValeQueue())\n        assert got == ['beta1', 'zeta3', 'omega0', 'zeta2', 'omega4'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 1), ('mid1', 1), ('beta2', 3), ('kappa3', 2), ('zeta4', 3), ('mid5', 3)]], [q.pop() for _ in range(6)])[1])(ValeQueue())\n        assert got == ['beta2', 'zeta4', 'mid5', 'kappa3', 'mid0', 'mid1'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 3), ('mid1', 2), ('omega2', 2), ('alpha3', 3), ('beta4', 2), ('omega5', 2)]], [q.pop() for _ in range(6)])[1])(ValeQueue())\n        assert got == ['beta0', 'alpha3', 'mid1', 'omega2', 'beta4', 'omega5'], got\n"
+ },
+ "id": "coding-h7-21",
+ "prompt": "ValeQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass ValeQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

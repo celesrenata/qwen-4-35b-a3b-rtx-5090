@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass DeltaQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import DeltaQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('zeta1', 3), ('omega2', 1), ('omega3', 2), ('alpha4', 3), ('beta5', 3)]], [q.pop() for _ in range(6)])[1])(DeltaQueue())\n        assert got == ['omega2', 'beta0', 'omega3', 'zeta1', 'alpha4', 'beta5'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('beta1', 1), ('omega2', 2), ('mid3', 1), ('mid4', 2)]], [q.pop() for _ in range(5)])[1])(DeltaQueue())\n        assert got == ['alpha0', 'beta1', 'mid3', 'omega2', 'mid4'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('kappa1', 3), ('alpha2', 1), ('zeta3', 2), ('beta4', 3), ('mid5', 1), ('alpha6', 1)]], [q.pop() for _ in range(7)])[1])(DeltaQueue())\n        assert got == ['alpha2', 'mid5', 'alpha6', 'beta0', 'zeta3', 'kappa1', 'beta4'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('kappa1', 3), ('omega2', 1), ('omega3', 3), ('mid4', 3), ('omega5', 2)]], [q.pop() for _ in range(6)])[1])(DeltaQueue())\n        assert got == ['alpha0', 'omega2', 'omega5', 'kappa1', 'omega3', 'mid4'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 3), ('mid1', 2), ('alpha2', 1), ('kappa3', 1), ('beta4', 1), ('alpha5', 3), ('omega6', 3), ('zeta7', 2)]], [q.pop() for _ in range(8)])[1])(DeltaQueue())\n        assert got == ['alpha2', 'kappa3', 'beta4', 'mid1', 'zeta7', 'kappa0', 'alpha5', 'omega6'], got\n"
+ },
+ "id": "coding-h7-28",
+ "prompt": "DeltaQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass DeltaQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

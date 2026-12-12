@@ -1,0 +1,34 @@
+```
+
+## Flags
+
+The model runs one slot and takes no slot flag (`--max-running`).
+
+- `--kv fp8|fp16` — KV cache format (`fp8` default).
+- `--spec N` — verify window size (default `8` when the `dspark` section is present, `0` to disable).
+- `--draft-experts N` — per-stage GPU-0 expert cache slots for DSpark (default `0`: CPU-only with L3-grouped warming, freeing
+  ~321 MiB VRAM on GPU 0 for main-model experts).
+- `--route-tail-skip [R]` / `--route-prior [LAMBDA]` — optional lossy decode routing flags (default off; bare `--route-prior`
+  uses `0.05`; see [precision](../precision/ernie55.md#lossy-routing-flags)).
+- `--diag-rows N` / `--draft-log PATH` — diagnostic chunk cap and drafter acceptance log.
+
+## Benchmarks
+
+- **Hardware:** 2× NVIDIA RTX 5070 Ti (16 GB each, SM 12.0), Intel Core Ultra 7 270K Plus (AVX2 + AVX-VNNI), 192 GB DDR5-6200
+- **Footprint:** `152.6 GiB` loaded in `37.9–46 s` (`GPU 0: 9.1 GiB`, `GPU 1: 14.6 GiB`, `RAM: 128.9 GiB`, `--gpu 0,1 --gpu-mode peer --kv fp8`)
+
+### `basalt-bench` (`--kv fp8`, `power limit 300 W`, `--gpu 0,1 --gpu-mode peer`)
+
+| Test | Throughput | Accept % | Draft Len |
+|---|---:|---:|---:|
+| `pp16384` | **751 t/s** | — | — |
+| `pp65536` | **621 t/s** | — | — |
+| `tg conv` | **36.9–40.5 t/s** | 69.0–72.4% | 1.51–1.71 |
+| `tg struct` | **87.6–88.8 t/s** | 99.4–99.5% | 6.20–6.60 |
+| `tg prose` | **45.3–46.4 t/s** | 62.8–65.7% | 1.50–1.60 |
+
+### Long-Context Serve (`--gpu 0,1 --gpu-mode peer --kv fp8`)
+
+| Workload | Throughput | Details |
+|---|---:|---|
+| **Prefill `0–8K` (`R=8192`)** | **836–844 t/s** | `pp=7,554` in `9.0 s`, `pp=8,192` in `10 s` |

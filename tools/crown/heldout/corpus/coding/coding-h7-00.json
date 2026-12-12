@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass AmberQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import AmberQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 1), ('kappa1', 1), ('mid2', 3), ('mid3', 2), ('kappa4', 2)]], [q.pop() for _ in range(5)])[1])(AmberQueue())\n        assert got == ['mid2', 'mid3', 'kappa4', 'zeta0', 'kappa1'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('beta1', 1), ('zeta2', 3), ('beta3', 3), ('zeta4', 2), ('zeta5', 3), ('alpha6', 2), ('zeta7', 2)]], [q.pop() for _ in range(8)])[1])(AmberQueue())\n        assert got == ['zeta2', 'beta3', 'zeta5', 'beta0', 'zeta4', 'alpha6', 'zeta7', 'beta1'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 1), ('zeta1', 2), ('alpha2', 3), ('beta3', 3), ('zeta4', 1), ('alpha5', 3), ('omega6', 1), ('alpha7', 3)]], [q.pop() for _ in range(8)])[1])(AmberQueue())\n        assert got == ['alpha2', 'beta3', 'alpha5', 'alpha7', 'zeta1', 'zeta0', 'zeta4', 'omega6'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('zeta1', 3), ('omega2', 3), ('mid3', 3), ('mid4', 3), ('alpha5', 1)]], [q.pop() for _ in range(6)])[1])(AmberQueue())\n        assert got == ['zeta1', 'omega2', 'mid3', 'mid4', 'zeta0', 'alpha5'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 1), ('omega1', 2), ('beta2', 2), ('omega3', 1), ('zeta4', 1), ('zeta5', 1), ('kappa6', 2)]], [q.pop() for _ in range(7)])[1])(AmberQueue())\n        assert got == ['omega1', 'beta2', 'kappa6', 'kappa0', 'omega3', 'zeta4', 'zeta5'], got\n"
+ },
+ "id": "coding-h7-00",
+ "prompt": "AmberQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass AmberQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

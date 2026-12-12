@@ -1,0 +1,26 @@
+    def _engine(self, script) -> tuple[ProcessEngine, ScriptedQueue]:
+        lines = ScriptedQueue(script)
+        eng = ProcessEngine.__new__(ProcessEngine)
+        eng.lines = lines
+        eng.ended = False
+        eng.silent_note = None
+        eng.batch = 0
+        eng.stopped = []
+        eng.proc = SimpleNamespace(poll=lambda: None,
+                                   stdin=SimpleNamespace(write=lines.commands.append, flush=lambda: None,
+                                                         close=lambda: None),
+                                   terminate=lambda: None, kill=lambda: eng.stopped.append("kill"),
+                                   wait=lambda timeout=None: eng.stopped.append("wait"))
+        eng.wlock = threading.Lock()
+        return eng, lines
+
+    def test_a_timeout_retires_the_engine_and_names_it(self):
+        eng, _ = self._engine([("empty",)])
+        with self.assertRaises(EngineDied):
+            eng._encode("ENC img out", 1, "image", timeout=0.01)
+        self.assertTrue(eng.ended)          # retired: alive() is False from here on
+        self.assertFalse(eng.alive())
+        self.assertIn("timed out", eng.silent_note)
+        self.assertEqual(eng.stopped, ["kill", "wait"])   # killed, then waited on: not left holding VRAM
+
+    def test_a_late_reply_never_reaches_the_next_command(self):

@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass SableQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import SableQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('mid1', 2), ('alpha2', 1), ('omega3', 2), ('zeta4', 1), ('beta5', 3), ('alpha6', 1), ('alpha7', 3)]], [q.pop() for _ in range(8)])[1])(SableQueue())\n        assert got == ['beta5', 'alpha7', 'beta0', 'mid1', 'omega3', 'alpha2', 'zeta4', 'alpha6'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('omega1', 2), ('beta2', 2), ('alpha3', 3), ('alpha4', 1), ('zeta5', 2)]], [q.pop() for _ in range(6)])[1])(SableQueue())\n        assert got == ['alpha3', 'omega1', 'beta2', 'zeta5', 'alpha0', 'alpha4'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 3), ('kappa1', 2), ('kappa2', 3), ('mid3', 2), ('kappa4', 1)]], [q.pop() for _ in range(5)])[1])(SableQueue())\n        assert got == ['omega0', 'kappa2', 'kappa1', 'mid3', 'kappa4'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 2), ('mid1', 3), ('zeta2', 3), ('beta3', 1), ('mid4', 2)]], [q.pop() for _ in range(5)])[1])(SableQueue())\n        assert got == ['mid1', 'zeta2', 'mid0', 'mid4', 'beta3'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 3), ('kappa1', 1), ('omega2', 1), ('kappa3', 3), ('mid4', 2), ('mid5', 2), ('kappa6', 2)]], [q.pop() for _ in range(7)])[1])(SableQueue())\n        assert got == ['omega0', 'kappa3', 'mid4', 'mid5', 'kappa6', 'kappa1', 'omega2'], got\n"
+ },
+ "id": "coding-h7-18",
+ "prompt": "SableQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass SableQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass CedarQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import CedarQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 1), ('alpha1', 2), ('alpha2', 2), ('alpha3', 2), ('mid4', 1)]], [q.pop() for _ in range(5)])[1])(CedarQueue())\n        assert got == ['omega0', 'mid4', 'alpha1', 'alpha2', 'alpha3'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 2), ('zeta1', 1), ('omega2', 1), ('beta3', 2), ('mid4', 2), ('zeta5', 1)]], [q.pop() for _ in range(6)])[1])(CedarQueue())\n        assert got == ['zeta1', 'omega2', 'zeta5', 'alpha0', 'beta3', 'mid4'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('omega1', 3), ('zeta2', 2), ('omega3', 1), ('zeta4', 1), ('beta5', 1), ('kappa6', 2), ('alpha7', 1)]], [q.pop() for _ in range(8)])[1])(CedarQueue())\n        assert got == ['omega3', 'zeta4', 'beta5', 'alpha7', 'zeta0', 'zeta2', 'kappa6', 'omega1'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 1), ('omega1', 2), ('beta2', 3), ('zeta3', 3), ('kappa4', 3)]], [q.pop() for _ in range(5)])[1])(CedarQueue())\n        assert got == ['zeta0', 'omega1', 'beta2', 'zeta3', 'kappa4'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 3), ('mid1', 3), ('omega2', 2), ('beta3', 2), ('zeta4', 2), ('kappa5', 2)]], [q.pop() for _ in range(6)])[1])(CedarQueue())\n        assert got == ['omega2', 'beta3', 'zeta4', 'kappa5', 'kappa0', 'mid1'], got\n"
+ },
+ "id": "coding-h7-02",
+ "prompt": "CedarQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass CedarQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

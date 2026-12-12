@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass LagoonQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import LagoonQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 3), ('zeta1', 3), ('zeta2', 2), ('alpha3', 2), ('beta4', 3), ('alpha5', 2), ('mid6', 3)]], [q.pop() for _ in range(7)])[1])(LagoonQueue())\n        assert got == ['beta0', 'zeta1', 'beta4', 'mid6', 'zeta2', 'alpha3', 'alpha5'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 1), ('omega1', 3), ('beta2', 2), ('alpha3', 2), ('omega4', 1), ('kappa5', 3)]], [q.pop() for _ in range(6)])[1])(LagoonQueue())\n        assert got == ['omega1', 'kappa5', 'beta2', 'alpha3', 'mid0', 'omega4'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 2), ('zeta1', 3), ('alpha2', 1), ('zeta3', 1), ('alpha4', 3), ('beta5', 3), ('omega6', 2)]], [q.pop() for _ in range(7)])[1])(LagoonQueue())\n        assert got == ['zeta1', 'alpha4', 'beta5', 'omega0', 'omega6', 'alpha2', 'zeta3'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 2), ('omega1', 1), ('alpha2', 3), ('beta3', 2), ('alpha4', 1)]], [q.pop() for _ in range(5)])[1])(LagoonQueue())\n        assert got == ['alpha2', 'alpha0', 'beta3', 'omega1', 'alpha4'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('zeta1', 1), ('mid2', 2), ('zeta3', 2), ('kappa4', 1), ('kappa5', 3), ('omega6', 3)]], [q.pop() for _ in range(7)])[1])(LagoonQueue())\n        assert got == ['kappa5', 'omega6', 'beta0', 'mid2', 'zeta3', 'zeta1', 'kappa4'], got\n"
+ },
+ "id": "coding-h7-11",
+ "prompt": "LagoonQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass LagoonQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

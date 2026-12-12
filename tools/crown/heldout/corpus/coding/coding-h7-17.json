@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass ReefQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import ReefQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('beta1', 3), ('zeta2', 2), ('omega3', 3), ('zeta4', 1), ('alpha5', 1)]], [q.pop() for _ in range(6)])[1])(ReefQueue())\n        assert got == ['alpha0', 'zeta4', 'alpha5', 'zeta2', 'beta1', 'omega3'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 1), ('omega1', 1), ('zeta2', 3), ('kappa3', 2), ('zeta4', 2), ('kappa5', 1), ('mid6', 2)]], [q.pop() for _ in range(7)])[1])(ReefQueue())\n        assert got == ['kappa0', 'omega1', 'kappa5', 'kappa3', 'zeta4', 'mid6', 'zeta2'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 2), ('zeta1', 3), ('alpha2', 2), ('zeta3', 2), ('alpha4', 2)]], [q.pop() for _ in range(5)])[1])(ReefQueue())\n        assert got == ['alpha0', 'alpha2', 'zeta3', 'alpha4', 'zeta1'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 1), ('alpha1', 2), ('alpha2', 3), ('beta3', 2), ('alpha4', 1), ('beta5', 3)]], [q.pop() for _ in range(6)])[1])(ReefQueue())\n        assert got == ['mid0', 'alpha4', 'alpha1', 'beta3', 'alpha2', 'beta5'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('zeta1', 1), ('zeta2', 1), ('zeta3', 3), ('omega4', 3), ('alpha5', 1), ('omega6', 1)]], [q.pop() for _ in range(7)])[1])(ReefQueue())\n        assert got == ['zeta1', 'zeta2', 'alpha5', 'omega6', 'zeta0', 'zeta3', 'omega4'], got\n"
+ },
+ "id": "coding-h7-17",
+ "prompt": "ReefQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass ReefQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

@@ -1,0 +1,26 @@
+        }
+        if (!o.resident_cpu_experts || o.resident_budget_given) {
+            gv.resident = true;
+            gv.resident_gb = (double) o.resident_budget / 1073741824.0;
+        }
+        if (o.pool_affinity_given) {
+            gv.pool_affinity = true;
+            gv.pool_affinity_value = o.pool_affinity == cpu::PoolAffinity::All    ? bp::AutoAffinity::All
+                                     : o.pool_affinity == cpu::PoolAffinity::PCores ? bp::AutoAffinity::PCores
+                                                                                    : bp::AutoAffinity::Auto;
+        }
+        if (o.pool_workers_given && o.pool_workers > 0) {
+            gv.pool_workers = true;
+            gv.pool_workers_value = o.pool_workers;
+        }
+        const bp::AutoPlan plan = bp::choose_auto(in);
+        auto_resident_bytes = plan.resident_bytes;
+        if (plan.peer_exclusive_src == bp::AutoSource::Auto) o.peer_exclusive = plan.peer_exclusive;
+        const cpu::PoolAffinity affinity = plan.pool_affinity == bp::AutoAffinity::All    ? cpu::PoolAffinity::All
+                                           : plan.pool_affinity == bp::AutoAffinity::PCores ? cpu::PoolAffinity::PCores
+                                                                                            : cpu::PoolAffinity::Auto;
+        const std::string line = bp::auto_flags_line(plan);
+        if (!line.empty()) {
+            // the server reads the engine's status lines on stdout
+            if (o.serve) { std::printf("%s\n", line.c_str()); std::fflush(stdout); }
+            else basalt::log::info("basalt generate", "%s", line.c_str());

@@ -1,0 +1,18 @@
+`-assistant`) when `--drafter` names it. [checkpoint_gemma4.py](../../tools/convert/checkpoint_gemma4.py) is what
+`convert.py --checkpoint` runs on a checkpoint of model type `gemma4` or `gemma4_unified` (the 12B). The 31B needs
+`--mlp-nvfp4` to fit a 32 GB card.
+
+```sh
+hf download google/gemma-4-26b-a4b-it --local-dir gemma4
+hf download google/gemma-4-26B-A4B-it-assistant --local-dir gemma4-assistant
+python3 tools/convert/convert.py --checkpoint gemma4 --drafter gemma4-assistant --out Gemma-4-26B-A4B-it.basalt --name "Gemma 4 26B A4B"
+hf download google/gemma-4-31B-it --local-dir gemma4-31b
+hf download google/gemma-4-31B-it-assistant --local-dir gemma4-31b-assistant
+python3 tools/convert/convert.py --checkpoint gemma4-31b --drafter gemma4-31b-assistant --mlp-nvfp4 --out Gemma-4-31B-it.basalt --name "Gemma 4 31B"
+```
+
+- `experts`, `experts.layout`: each layer's routed experts, one NVFP4 (type 40) blob per expert `[gate | up | down]` (gate the
+  first half of `gate_up_proj`), per matrix the tensor scale amax / (6 x 448), per 16 values the UE4M3 scale of least squared
+  error among half to four times amax / 6, then the FP32 tail `{s_gate, s_up, s_down x per_expert_scale, 0}`. The layers that
+  `--experts-mxfp8 LAYERS` names (e.g. `0,5,10-12`) hold MXFP8 (type 46) blobs instead, no tail: 128-value blocks of four UE8M0
+  scales then 128 E4M3 codes, per 32 values the smallest power of two that brings the largest magnitude within 448, the codes

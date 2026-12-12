@@ -1,0 +1,26 @@
+// x[i], y[i], n_in, n_out[i], ncols) writes it, the same bits. Shapes whose own calls would take different kernels run
+// as those calls.
+struct Q80Segments {
+    int n = 0;
+    int row0[3] = {};
+    int n_out[3] = {};
+    const void* x[3] = {};
+    float* y[3] = {};
+};
+void native_q8_0_mmvq_segments(const void* weights, const Q80Segments& seg, int n_in, int ncols, void* stream);
+
+// Q8_0 block-diagonal rows: n_heads matrices of n_out rows one after another in `weights` (head h's at h * n_out rows of
+// n_in values), each multiplied by its own activation row (head h's at x_q8_1 + h * n_in / 32 blocks) and written to
+// y + h * n_out. Head h is native_q8_0_mmvq's one-column call on its own slice, bit for bit.
+void native_q8_0_mmvq_heads(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int n_heads,
+                            void* stream);
+
+// The int8-row form (kNativeI8Row as a native type): int8 codes [n_out][n_in], then one FP32 scale per row (the pack's
+// dense_i8 copies). The planes' chain (native_q8_planes_mmvq) with every block's d_w 1, then the sum times the row's
+// scale: bitwise the same at every column count, and segments the same as their own calls. n_in a multiple of 256.
+constexpr int kNativeI8Row = 1001;
+void native_i8row_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream);
+/// native_swiglu_quantize_q8_1 of gate/up and then native_i8row_mmvq of it in one launch (each block quantizes the
+/// input into its shared memory): the same bits as the two.  1 to 3 columns, n_in a multiple of 512 up to 8192.
+bool native_i8row_swiglu_down_supported(int n_in, int ncols, const void* weights);
+void native_i8row_swiglu_down(const float* gate, const float* up, const void* weights, float* y, int n_in, int n_out,

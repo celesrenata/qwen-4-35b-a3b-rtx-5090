@@ -1,0 +1,34 @@
+
+class MoreSamplersOn(Gates):
+    def setUp(self):
+        self.start(more_samplers=True, gbnf_grammar=True)
+
+    def test_the_samplers_are_served(self):
+        for send in (self.completions, self.kobold):
+            status, text = send(tfs=0.9, typical=0.8, top_a=0.2, top_k=20, temperature=0.7)
+            self.assertEqual(status, 200, text)
+        self.assertEqual(self.chat(tfs=0.9)[0], 200)
+
+    def test_a_grammar_is_taken(self):
+        status, text = self.completions(grammar='root ::= "yes"')
+        self.assertEqual(status, 200, text)
+        status, text = self.kobold(grammar='root ::= "yes"')
+        self.assertEqual(status, 200, text)
+        status, text = self.completions(grammar_schema='{"type": "object"}')
+        self.assertEqual(status, 200, text)
+
+    def test_a_bad_grammar_field_is_a_400(self):
+        for body in ({"grammar": "  "}, {"grammar": 5}, {"grammar_schema": "{"}, {"grammar_schema": [1]}):
+            with self.subTest(body=body):
+                status, text = self.completions(**body)
+                self.assertEqual(status, 400, text)
+
+
+class Options(unittest.TestCase):
+    def test_both_are_off_unless_given(self):
+        a = build_parser().parse_args([])
+        self.assertEqual((a.more_samplers, a.gbnf_grammar), (None, None))
+        a = build_parser().parse_args(["--more-samplers", "on", "--gbnf-grammar", "on"])
+        self.assertEqual((a.more_samplers, a.gbnf_grammar), ("on", "on"))
+
+    def test_which_samplers_a_request_switches_on(self):

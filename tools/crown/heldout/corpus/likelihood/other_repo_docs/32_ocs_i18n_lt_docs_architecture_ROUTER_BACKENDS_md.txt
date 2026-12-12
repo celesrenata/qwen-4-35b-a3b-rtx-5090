@@ -1,0 +1,24 @@
+būklės tikrinimo konfigūraciją ir telemetrijos palaikymą. Naudotojai variklių ieško
+naudodami `getRouterBackend(id)`, `listRouterBackends()` ir
+`listRouterBackendsByCapability(cap)`, užuot kiekvienam pagalbiniam procesui taikę
+atskiras specialiąsias sąlygas.
+
+| Posistemė   | Gyvavimo ciklas | Paslauga (A ašis) | Perdavimo posistemė (B ašis) | Būklė         | Numatytasis prievadas |
+| ----------- | --------------- | ----------------- | ---------------------------- | ------------- | --------------------- |
+| `ts`        | `in-process`    | —                 | `ts` (savasis)               | —             | —                     |
+| `bifrost`   | `external`¹     | —¹                | `bifrost` / `auto`           | `/health`     | —                     |
+| `cliproxy`  | `supervised`    | `cliproxy`        | — (teikėjas)                 | `/v1/models`  | 8317                  |
+| `9router`   | `supervised`    | `9router`         | — (teikėjas)                 | `/api/health` | 20130                 |
+| `vibeproxy` | `external`      | —                 | — (teikėjo adapteris)        | `/v1/models`  | —                     |
+
+¹ Bifrost perkėlimas į `supervised` įterptąją paslaugą (kurią galima įdiegti ir
+paleisti iš `/api/services/bifrost/`) stebimas
+[#5817](https://github.com/diegosouzapw/OmniRoute/pull/5817); kol šis pakeitimas nebus sujungtas,
+Bifrost veikia tik kaip `external` (pasiekiamas tik per `BIFROST_BASE_URL`).
+
+`capabilities` (`chat`, `responses`, `streaming`, `tools`, `vision`,
+`oauth-backed`, `dashboard-embed`, `model-sync`, `native-hot-path`) leidžia
+kvietėjams filtruoti pagal tai, ką variklis iš tiesų gali atlikti, užuot programos
+kode įrašius atskiras sąlygines šakas kiekvienam identifikatoriui.
+
+## A ašis — įterptosios paslaugos (prižiūrimo proceso pusė)

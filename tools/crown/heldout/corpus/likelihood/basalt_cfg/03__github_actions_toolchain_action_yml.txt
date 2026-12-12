@@ -1,0 +1,35 @@
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare CUDA directory (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo mkdir -p /usr/local/cuda-13.0
+        sudo chown "$USER:$USER" /usr/local/cuda-13.0
+
+    - name: Cache CUDA toolkit (Linux)
+      id: cuda-linux-cache
+      if: runner.os == 'Linux'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /usr/local/cuda-13.0
+        key: cuda-linux-${{ runner.arch }}-${{ inputs.cuda-version }}-v2
+
+    - name: CUDA toolkit (Linux)
+      if: runner.os == 'Linux' && steps.cuda-linux-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # the toolkit's Arm64 Linux packages are NVIDIA's "sbsa" repository
+        repo=x86_64; [ "$(uname -m)" = aarch64 ] && repo=sbsa
+        wget -q "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/$repo/cuda-keyring_1.1-1_all.deb"
+        sudo dpkg -i cuda-keyring_1.1-1_all.deb
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends ninja-build \
+          cuda-nvcc-13-0 cuda-cuobjdump-13-0 cuda-nvdisasm-13-0 cuda-cudart-dev-13-0 cuda-crt-13-0 cuda-cccl-13-0 cuda-nvrtc-dev-13-0 libcublas-dev-13-0
+
+    - name: Configure CUDA environment (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |

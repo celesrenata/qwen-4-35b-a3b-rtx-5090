@@ -1,0 +1,19 @@
+{
+ "category": "multifile",
+ "family": "h8",
+ "files": {
+  "settings/__init__.py": "",
+  "settings/defaults.py": "DEFAULTS = {\n    \"db\": {\"size\": 5, \"ttl\": 90},\n    \"cache\": {\"host\": \"flint.local\", \"port\": 1680, \"tls\": {\"on\": False, \"min\": \"1.2\"}},\n    \"auth\": [\"stdout\"],\n}\n",
+  "settings/loader.py": "from settings.defaults import DEFAULTS\n\n\ndef load(overrides):\n    merged = dict(DEFAULTS)\n    merged.update(overrides)\n    return merged\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h8.py": "import unittest\nimport copy\nfrom settings.loader import load\nfrom settings.defaults import DEFAULTS\n\n\nclass Check_h8(unittest.TestCase):\n    def test_case_0(self):\n        got = load({'cache': {'port': 1}})\n        assert got == {'db': {'size': 5, 'ttl': 90}, 'cache': {'host': 'flint.local', 'port': 1, 'tls': {'on': False, 'min': '1.2'}}, 'auth': ['stdout']}, got\n\n    def test_case_1(self):\n        got = load({'cache': {'tls': {'on': True}}})\n        assert got == {'db': {'size': 5, 'ttl': 90}, 'cache': {'host': 'flint.local', 'port': 1680, 'tls': {'on': True, 'min': '1.2'}}, 'auth': ['stdout']}, got\n\n    def test_case_2(self):\n        got = load({'db': {'ttl': 5}, 'auth': ['file']})\n        assert got == {'db': {'size': 5, 'ttl': 5}, 'cache': {'host': 'flint.local', 'port': 1680, 'tls': {'on': False, 'min': '1.2'}}, 'auth': ['file']}, got\n\n    def test_case_3(self):\n        got = load({})\n        assert got == {'db': {'size': 5, 'ttl': 90}, 'cache': {'host': 'flint.local', 'port': 1680, 'tls': {'on': False, 'min': '1.2'}}, 'auth': ['stdout']}, got\n\n    def test_case_4(self):\n        got = load({'cache': {'tls': {'min': '1.3'}, 'host': 'x'}})\n        assert got == {'db': {'size': 5, 'ttl': 90}, 'cache': {'host': 'x', 'port': 1680, 'tls': {'on': False, 'min': '1.3'}}, 'auth': ['stdout']}, got\n\n\nclass Check_h8_isolation(unittest.TestCase):\n    def test_defaults_untouched(self):\n        before = copy.deepcopy(DEFAULTS)\n        load({'cache': {'tls': {'on': True}}})\n        assert DEFAULTS == before\n"
+ },
+ "id": "coding-h8-29",
+ "prompt": "settings.loader.load(overrides) replaces whole sections: overriding one key of 'cache' loses its other keys. Overrides should be merged recursively into the defaults from settings/defaults.py (dicts merge, anything else, including lists, is replaced), and the DEFAULTS object must never be modified.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "settings/loader.py": "import copy\n\nfrom settings.defaults import DEFAULTS\n\n\ndef _merge(base, extra):\n    out = copy.deepcopy(base)\n    for k, val in extra.items():\n        if isinstance(val, dict) and isinstance(out.get(k), dict):\n            out[k] = _merge(out[k], val)\n        else:\n            out[k] = copy.deepcopy(val)\n    return out\n\n\ndef load(overrides):\n    return _merge(DEFAULTS, overrides)\n"
+ }
+}

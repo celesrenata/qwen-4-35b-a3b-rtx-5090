@@ -1,0 +1,45 @@
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+#include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
+#include "basalt/models/qwen4exp/kernels/native_gr_norm.hpp"
+#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/models/qwen4exp/kernels/ngram.hpp"
+#include <cuda_runtime.h>
+#include <cuda_fp16.h>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+#include "basalt/models/qwen4exp/shape.hpp"
+
+namespace basalt::kernels {
+// the code once for each hidden size a shape with per-layer embeddings has: Flash-Next's copy is the code it always had
+#define PLE_NS ple_2560
+#define PLE_N 2560
+#include "native_ple_postops_body.inc"
+#undef PLE_NS
+#undef PLE_N
+#define PLE_NS ple_2048
+#define PLE_N 2048
+#include "native_ple_postops_body.inc"
+#undef PLE_NS
+#undef PLE_N
+
+// the entry points, to the copy of the active shape's hidden size (Qwen4-MoE's and Qwen4-35B-A3B's are 2048)
+constexpr bool ple_widths_built() {
+    for (const models::qwen4exp::Shape& s : models::qwen4exp::kShapes)
+        if (s.embd != 2560 && s.embd != 2048) return false;
+    return true;
+}
+static_assert(ple_widths_built(), "each shape's hidden size has a copy below");
+static bool ple_wide() { return models::qwen4exp::active_shape().embd == 2560; }
+void native_ple_postops(const float* projected_key, const float* hidden, const float* value, const float* history,

@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass GroveQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import GroveQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('omega1', 1), ('mid2', 3), ('alpha3', 1), ('beta4', 1), ('alpha5', 3), ('kappa6', 2), ('alpha7', 1)]], [q.pop() for _ in range(8)])[1])(GroveQueue())\n        assert got == ['alpha0', 'omega1', 'alpha3', 'beta4', 'alpha7', 'kappa6', 'mid2', 'alpha5'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 2), ('alpha1', 2), ('zeta2', 3), ('mid3', 2), ('beta4', 1), ('zeta5', 1), ('alpha6', 3), ('zeta7', 1)]], [q.pop() for _ in range(8)])[1])(GroveQueue())\n        assert got == ['beta4', 'zeta5', 'zeta7', 'mid0', 'alpha1', 'mid3', 'zeta2', 'alpha6'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('kappa1', 2), ('kappa2', 2), ('zeta3', 2), ('beta4', 3), ('omega5', 3), ('zeta6', 2), ('alpha7', 1)]], [q.pop() for _ in range(8)])[1])(GroveQueue())\n        assert got == ['alpha7', 'kappa1', 'kappa2', 'zeta3', 'zeta6', 'alpha0', 'beta4', 'omega5'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 1), ('zeta1', 2), ('kappa2', 2), ('zeta3', 1), ('zeta4', 1), ('kappa5', 2), ('omega6', 1), ('kappa7', 2)]], [q.pop() for _ in range(8)])[1])(GroveQueue())\n        assert got == ['kappa0', 'zeta3', 'zeta4', 'omega6', 'zeta1', 'kappa2', 'kappa5', 'kappa7'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 1), ('zeta1', 1), ('beta2', 1), ('kappa3', 3), ('alpha4', 1)]], [q.pop() for _ in range(5)])[1])(GroveQueue())\n        assert got == ['kappa0', 'zeta1', 'beta2', 'alpha4', 'kappa3'], got\n"
+ },
+ "id": "coding-h7-06",
+ "prompt": "GroveQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass GroveQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

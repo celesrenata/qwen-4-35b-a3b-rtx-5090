@@ -1,0 +1,26 @@
+the prompt's.
+
+IQ2_S, IQ3_XXS and IQ3_S gate/up with Q5_1 down can use the device-planned tail. On the mixed IQ3_S-Q4 pack, enabling
+these pairs changes the decode path. With tiers pinned, the BF16 gate (100 chunks, T 3, INT8 KV) measured PPL 3.23857 to
+3.24341, mean KLD 0.0954673 to 0.0954654, and top-1 agreement 89.8314% to 89.8471%.
+
+## 6-bit dense projections
+
+The NVFP4 pack's default `DQ6_K` stores attention q/k/v/o, GDN qkv/z/out and the shared experts' gate/up as Q6_K. The `DQ8` variant
+stores them as Q8_0. Each tensor is quantized once from NVIDIA's BF16, never from the Q8_0 copy (which would round twice).
+
+Speed, 400 W + 180 W, ABBA, 6 fresh processes per arm:
+
+| Test | 8-bit dense tok/s | 6-bit dense tok/s | Change |
+|---|---:|---:|---:|
+| prose | 213.4 | 229.9 | +7.8% |
+| conversation | 251.0 | 265.1 | +5.6% |
+| structured | 420.4 | 463.5 | +10.2% |
+| prefill 8K and 32K | 3,806 and 7,791 | 3,845 and 7,856 | +1% |
+
+Quality: the Q6_K against Q8_0 dense row of [measured costs](#measured-costs).
+
+## Drafting does not change output
+
+The drafter proposes; verify decides. A window runs T rows (default 8) through the same kernels. Each row's logits equal plain decode's
+at any width, and a rejected row leaves no trace.

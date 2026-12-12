@@ -1,0 +1,41 @@
+destinado aos contribuidores.
+
+## Visão geral
+
+| Referência          | Função                                                                                                   |
+| ------------------- | -------------------------------------------------------------------------------------------------------- |
+| `release/vX.Y.Z`    | **Ciclo ativo** — desenvolvimento diário e integração de PRs para essa versão                            |
+| `main`              | **Linha publicada** — recebe o ciclo através de squash-merge quando a versão é lançada                   |
+| `vX.Y.Z` (etiqueta) | **Marcador de lançamento** — ponteiro imutável para «o que foi lançado», criado no momento do lançamento |
+
+```mermaid
+flowchart LR
+  A["ramo feat/fix"] --> B["PR → release/vX.Y.Z"]
+  B --> C["ponta de release/vX.Y.Z"]
+  C --> D["O PR de lançamento faz squash-merge → main"]
+  D --> E["Etiqueta vX.Y.Z"]
+  C --> F["Ciclo seguinte: release/vX+1 criado a partir da ponta congelada"]
+```
+
+## Qual deve ser o destino do meu PR?
+
+**Defina como destino o ramo ativo `release/vX.Y.Z` — não `main`.**
+
+1. Encontre o ramo `release/v*` aberto com a versão mais elevada (exemplo no momento da redação:
+   `release/v3.8.49`).
+2. Crie um ramo a partir dessa ponta (`git fetch` + checkout / rebase sobre a mesma).
+3. Abra o PR com **base = esse `release/vX.Y.Z`**.
+
+`main` não é o ramo de integração diária. Os PRs abertos contra `main`
+normalmente têm de ser redirecionados antes da integração.
+
+## Congelamento do lançamento (ciclos paralelos)
+
+Quando um lançamento está a ser reconciliado, é aberta uma issue marcadora com a etiqueta `release-freeze`.
+Isto **não interrompe o desenvolvimento**:
+
+- O `release/vX.Y.Z` congelado fica a cargo do responsável por esse lançamento.
+- O `release/vX+1` do ciclo seguinte é criado a partir da ponta congelada, para que os contribuidores possam continuar
+  a integrar trabalho.
+- Os PRs abertos que ainda tenham como destino o ramo congelado devem ser **redirecionados** para o
+  ramo `release/v*` ativo (com a versão mais elevada).

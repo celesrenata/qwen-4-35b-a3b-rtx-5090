@@ -1,0 +1,40 @@
+                d.window[s] = found[s][plan == WindowPlan::RegistersPingPong];
+                log_mma_plan(dev, d, geometries[s], "windows", d.window[s], true);
+            }
+        }
+        mma_windows_probed[dev].store(true, std::memory_order_release);
+    });
+    return mma_windows_probed[dev].load(std::memory_order_acquire);
+}
+
+// A row's slices as the shard model sees them: their count and the last one's share of a full slice's keys.
+struct SliceShape {
+    int splits = 0;
+    double last = 0.;
+};
+
+SliceShape slice_shape(int64_t n, int slices) {
+    const int span = span_of((int) n, slices), splits = (int) ((n + span - 1) / span);
+    return {splits, (double) (n - (int64_t) (splits - 1) * span) / span};
+}
+
+// Slice times until the launch's last block ends in a heuristic model of it: equal slots, no per-block setup, a full
+// slice taking one unit. Shard z's blocks (a head and segment each) take the row's slices z, z + shards, ...; a shard past
+// the row's slices ends at once. Blocks start in launch order on the slots that free first.
+double mma_makespan(int shards, SliceShape row, int blocks_per_shard, int slots) {
+    struct Run {
+        double end;
+        int slots;
+    };
+    const auto by_end = [](const Run& x, const Run& y) { return x.end < y.end; };
+    // The slots by the time they free, earliest first. A shard leaves at most one run partly taken, so the runs stay
+    // within one more than the shards.
+    Run free[kMaxSplits + 2];
+    int runs = 1;
+    free[0] = {0., slots};
+    double end = 0.;
+    for (int z = 0; z < std::min({shards, row.splits, kMaxSplits}); ++z) {
+        const int behind = row.splits - 1 - z;   // the row's slices from this shard's first to its last
+        const double work = behind / shards + (behind % shards == 0 ? row.last : 1.);
+        for (int left = blocks_per_shard; left > 0;) {
+            const Run start = free[0];

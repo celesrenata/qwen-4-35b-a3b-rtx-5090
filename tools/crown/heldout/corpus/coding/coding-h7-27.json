@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass CoralQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import CoralQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('omega1', 1), ('kappa2', 3), ('kappa3', 2), ('omega4', 3)]], [q.pop() for _ in range(5)])[1])(CoralQueue())\n        assert got == ['kappa2', 'omega4', 'zeta0', 'kappa3', 'omega1'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 3), ('zeta1', 3), ('omega2', 3), ('mid3', 3), ('omega4', 2), ('alpha5', 1)]], [q.pop() for _ in range(6)])[1])(CoralQueue())\n        assert got == ['zeta0', 'zeta1', 'omega2', 'mid3', 'omega4', 'alpha5'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 3), ('mid1', 2), ('omega2', 1), ('mid3', 2), ('alpha4', 3), ('omega5', 3), ('beta6', 3)]], [q.pop() for _ in range(7)])[1])(CoralQueue())\n        assert got == ['zeta0', 'alpha4', 'omega5', 'beta6', 'mid1', 'mid3', 'omega2'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('beta1', 3), ('kappa2', 2), ('alpha3', 3), ('kappa4', 1), ('zeta5', 1), ('mid6', 3)]], [q.pop() for _ in range(7)])[1])(CoralQueue())\n        assert got == ['beta1', 'alpha3', 'mid6', 'zeta0', 'kappa2', 'kappa4', 'zeta5'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 1), ('alpha1', 2), ('zeta2', 2), ('kappa3', 3), ('mid4', 1), ('zeta5', 1), ('zeta6', 3)]], [q.pop() for _ in range(7)])[1])(CoralQueue())\n        assert got == ['kappa3', 'zeta6', 'alpha1', 'zeta2', 'zeta0', 'mid4', 'zeta5'], got\n"
+ },
+ "id": "coding-h7-27",
+ "prompt": "CoralQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass CoralQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

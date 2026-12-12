@@ -1,0 +1,41 @@
+    }
+    return v;
+}
+
+void test_round_trip(int n) {
+    std::mt19937 rng(7 + n);
+    const auto lay = layout(rng, n);
+    Arena a(lay);
+    std::vector<uint8_t> h(a.bytes);
+    for (auto& b : h) b = (uint8_t) rng();
+    a.put(h);
+    size_t total = 0;
+    for (const DeviceRegion& r : a.regions) total += r.bytes;
+    uint8_t* packed = nullptr;
+    cuda_check(cudaMalloc(&packed, total + 16));
+    cuda_check(regions_gather(a.regions, packed, nullptr));
+    cuda_check(cudaDeviceSynchronize());
+    std::vector<uint8_t> p(total);
+    cuda_check(cudaMemcpy(p.data(), packed, total, cudaMemcpyDeviceToHost));
+    std::vector<uint8_t> want;
+    for (const auto& [at, sz] : lay) want.insert(want.end(), h.begin() + (long) at, h.begin() + (long) (at + sz));
+    check(p == want, "the gather packs the regions back to back");
+    // scatter into an arena of zeros: the regions' bytes come back, the bytes between them stay zero
+    a.put(std::vector<uint8_t>(a.bytes, 0));
+    cuda_check(regions_scatter(a.regions, packed, nullptr));
+    cuda_check(cudaDeviceSynchronize());
+    const std::vector<uint8_t> back = a.get();
+    std::vector<uint8_t> expect(a.bytes, 0);
+    for (const auto& [at, sz] : lay) std::copy(h.begin() + (long) at, h.begin() + (long) (at + sz), expect.begin() + (long) at);
+    check(back == expect, "the scatter puts every region back, nothing between them");
+    cudaFree(packed);
+    std::printf("regions_gather / regions_scatter, %d regions: bitwise round trip\n", n);
+}
+
+void test_restore() {
+    std::mt19937 rng(11);
+    const auto lay = layout(rng, 300);
+    Arena a(lay), b(lay);
+    size_t total = 0;
+    for (const DeviceRegion& r : a.regions) total += r.bytes;
+    std::vector<uint8_t> state(total);

@@ -1,0 +1,34 @@
+        if (line.compare(0, head.size(), head) == 0) {
+            out = {head[7] == 'e' ? Level::error : Level::warning, "basalt", line.substr(head.size())};
+            return true;
+        }
+    }
+    const size_t colon = line.find(": ");
+    if (colon == std::string::npos) return false;
+    for (size_t i = 6; i < colon; ++i) {
+        const char c = line[i];
+        const bool word = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+        if (!word && c != ' ' && c != '-') return false;
+    }
+    std::string rest = line.substr(colon + 2);
+    out.level = Level::info;
+    out.tag = line.substr(0, colon);
+    for (const auto& m : {std::make_pair("warning: ", Level::warning), std::make_pair("error: ", Level::error)}) {
+        const std::string marker = m.first;
+        if (rest.compare(0, marker.size(), marker) == 0) {
+            out.level = m.second;
+            rest.erase(0, marker.size());
+            break;
+        }
+    }
+    out.text = rest;
+    return true;
+}
+
+/// The stream for diagnostic dumpers that take a FILE* and print their own unprefixed lines.
+inline std::FILE* stream() { return stderr; }
+
+/// Writes `text` as given (no tag, no newline added).
+inline void raw_text(const std::string& text) { detail::write_all(text); }
+
+}  // namespace basalt::log

@@ -1,0 +1,28 @@
+    if (!GetLogicalProcessorInformationEx(RelationProcessorCore,
+                                          (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) buf.data(), &len)) {
+        // The size probe succeeded but the read did not (the layout changed underneath, say). Same answer as no
+        // topology at all: one worker per logical processor is never wrong, just not always optimal.
+        const DWORD n = (DWORD) std::thread::hardware_concurrency();
+        for (DWORD i = 0; i < n; ++i) topo.worker_cores.push_back((int) i);
+        if (skip_first && !topo.worker_cores.empty()) {
+            topo.host_core = topo.worker_cores.front();
+            topo.worker_cores.erase(topo.worker_cores.begin());
+        }
+        topo.p_threads = (int) topo.worker_cores.size();
+        topo.p_cores = topo.p_threads;
+        return topo;
+    }
+    struct CoreDesc {
+        uint8_t efficiency = 0;
+        bool has_smt = false;
+        std::vector<int> lps;
+    };
+    std::vector<CoreDesc> descs;
+    for (const char *p = buf.data(), *end = buf.data() + len; p < end;) {
+        const auto* e = (const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*) p;
+        if (e->Relationship == RelationProcessorCore) {
+            CoreDesc cd;
+            cd.efficiency = e->Processor.EfficiencyClass;
+            cd.has_smt = (e->Processor.Flags & LTP_PC_SMT) != 0;
+            for (WORD g = 0; g < e->Processor.GroupCount; ++g) {
+                const GROUP_AFFINITY& ga = e->Processor.GroupMask[g];

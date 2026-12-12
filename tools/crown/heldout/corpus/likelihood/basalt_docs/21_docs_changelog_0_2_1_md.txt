@@ -1,0 +1,27 @@
+Changes from 2026-11-01 to 2026-11-03.
+
+### New
+
+- `--image-url-host`, `--image-dir`, `--image-remote-only` (above).
+- `--expert-profile FILE` names the profile a start places, so an installed engine does not depend on its source tree (@xyehya).
+- A JSON format sent with tools under `tool_choice` auto: the answer is tool calls or the JSON value; it was a 400.
+- The bench JSON reports the VRAM tier's hit rate (@giveen).
+- Community rows for 2x and 4x RTX 5080 (@Hazelhof) and RTX 5080 IQ3_S (@Cosmin-Local-Ai).
+
+### Faster
+
+Commit-level, not benchmark results.
+
+- A long prompt's KV hands the experts it moves off the main card to the peer, through the prompt split's loan on a solo request.
+- The two-stage Q6_K head skips the rows whose picks are discarded (@xyehya).
+- The lazy L2 prefetch also takes the next layer's FFN read matrices (@kaushikvira, @xyehya).
+- CPU expert rows: AVX-VNNI for IQ3_S and IQ2_S grid indices, IQ4_NL down and Q2_0 (@xyehya); AVX-VNNI-INT8 and one-pass widths 5 to 8 for NVFP4 (@giveen).
+- URL fetches and image decoding run outside the request turn, so a slow source no longer holds up other requests.
+
+### Changed
+
+- Output can change. The two-stage Q6_K head rescores every row above its column's bound: greedy text depended on the verify window width, and `--spec` 7 and 8 differed from 1 to 6 (@xyehya). Below 160 SMs, windows of up to eight rows run the mid chain, so a row's last bits no longer depend on the window width (@xyehya). The prompt CPU share takes experts by the cache's table, so the same prompt on the same pinned tiers puts the same experts on the CPU (@xyehya). [precision](../precision/qwen38-flash-next.md)
+- Without a stall reading (Windows), RAM below the RAM guard is critical only after 10 s.
+- The stored conversation's folders and files are owner-only on Linux (@xyehya).
+- The layer-split device check's errors start `CUDAn:`.
+- Removed code nothing could reach: the remote-expert tier, its placement and reduction options and kernels, and the decode loop's non-chain tail (@xyehya).

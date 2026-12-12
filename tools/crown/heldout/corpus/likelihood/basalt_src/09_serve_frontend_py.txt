@@ -1,0 +1,40 @@
+
+
+_THINK_MARK_RE = _LITERAL_UNMARK[1]
+
+
+def unmark_think_literals(prompt: str, tags: dict[str, str] = LITERAL_TAGS) -> tuple[str, list[tuple[int, int]]]:
+    """The prompt with marks restored to tag text, and those tags' (start, end) spans to encode as plain text."""
+    marks, mark_re, all_non_ascii = _LITERAL_UNMARK if tags is LITERAL_TAGS else _unmark_matcher(tuple(tags.items()))
+    if mark_re is None or (all_non_ascii and prompt.isascii()):
+        return prompt, []
+    out, spans, pos, n = [], [], 0, 0
+    for m in mark_re.finditer(prompt):
+        out.append(prompt[pos:m.start()])
+        n += m.start() - pos
+        tag = marks[m.group(0)]
+        out.append(tag)
+        spans.append((n, n + len(tag)))
+        n += len(tag)
+        pos = m.end()
+    if not spans:
+        return prompt, []
+    out.append(prompt[pos:])
+    return "".join(out), spans
+
+
+def _late_system_to_user(messages: list[dict]) -> list[dict]:
+    """Turn system messages after the first into user messages in place; the template allows system only first,
+    and merging would change the prompt start and lose the cache."""
+    return [dict(m, role="user") if m.get("role") == "system" and i > 0 else m for i, m in enumerate(messages)]
+
+
+def _object_list(value, name: str) -> list[dict]:
+    """A list of objects from `value` (a double-encoded JSON string is decoded); None is empty, anything else a
+    ValueError naming `name`."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:

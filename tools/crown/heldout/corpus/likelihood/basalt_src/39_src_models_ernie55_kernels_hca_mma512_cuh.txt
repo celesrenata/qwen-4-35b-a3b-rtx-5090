@@ -1,0 +1,39 @@
+        const int tn = min(kMmaCells, total_keys - j0);
+#pragma unroll
+        for (int k = 0; k < kPer; ++k) {
+            const int i = tid + k * 256, c = i / (W / 8), ch = i - c * (W / 8);
+            pre[k] = make_uint4(0, 0, 0, 0);
+            if (c < tn) {
+                const int j = j0 + c;
+                if (j < n_comp) {
+                    pre[k] = fetch_row8<FP8>(comp_cache, (size_t) j, ch);
+                } else {
+                    const int jp = win_start + (j - n_comp);
+                    if (kv_rot && jp >= pos0) pre[k] = fetch_f32_8(kv_rot + (size_t) (jp - pos0) * W, ch);
+                    else pre[k] = fetch_row8<FP8>(win_cache, (size_t) (jp % win_cap), ch);
+                }
+            }
+        }
+    };
+    fetch(0);
+    for (int j0 = 0; j0 < total_keys; j0 += kMmaCells) {
+        const int tn = min(kMmaCells, total_keys - j0);
+        __syncthreads();
+#pragma unroll
+        for (int k = 0; k < kPer; ++k) {
+            const int i = tid + k * 256, c = i / (W / 8), ch = i - c * (W / 8);
+            *reinterpret_cast<uint4*>(ks + c * kMmaLd + ch * 8) = pre[k];
+        }
+        __syncthreads();
+        if (j0 + kMmaCells < total_keys) fetch(j0 + kMmaCells);
+        {   // S = Q K^T: the half kh of the dimensions' partial dots
+            float c[kMmaG][4];
+#pragma unroll
+            for (int nt = 0; nt < kMmaG; ++nt) c[nt][0] = c[nt][1] = c[nt][2] = c[nt][3] = 0.0f;
+#pragma unroll
+            for (int kk = 0; kk < 8; ++kk) {
+                const int kb = (kh * 16 + kk * 2) * 16;
+                uint32_t b[kMmaG][4];
+#pragma unroll
+                for (int nt = 0; nt < kMmaG; ++nt)
+                    ldsm4(b[nt], ks + ((cp * kMmaG + nt) * 8 + r8) * kMmaLd + kb + id * 8);

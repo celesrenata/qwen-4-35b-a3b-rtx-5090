@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass WillowQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import WillowQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 3), ('alpha1', 1), ('alpha2', 2), ('mid3', 2), ('alpha4', 1)]], [q.pop() for _ in range(5)])[1])(WillowQueue())\n        assert got == ['alpha1', 'alpha4', 'alpha2', 'mid3', 'mid0'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('zeta1', 2), ('beta2', 2), ('zeta3', 2), ('kappa4', 3), ('kappa5', 2), ('mid6', 2)]], [q.pop() for _ in range(7)])[1])(WillowQueue())\n        assert got == ['zeta1', 'beta2', 'zeta3', 'kappa5', 'mid6', 'alpha0', 'kappa4'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('omega0', 1), ('kappa1', 1), ('mid2', 1), ('zeta3', 2), ('mid4', 2), ('omega5', 3), ('omega6', 1), ('alpha7', 1)]], [q.pop() for _ in range(8)])[1])(WillowQueue())\n        assert got == ['omega0', 'kappa1', 'mid2', 'omega6', 'alpha7', 'zeta3', 'mid4', 'omega5'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 3), ('beta1', 2), ('omega2', 1), ('alpha3', 2), ('alpha4', 2), ('mid5', 3), ('mid6', 1)]], [q.pop() for _ in range(7)])[1])(WillowQueue())\n        assert got == ['omega2', 'mid6', 'beta1', 'alpha3', 'alpha4', 'mid0', 'mid5'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 3), ('mid1', 1), ('alpha2', 1), ('mid3', 1), ('mid4', 1), ('kappa5', 1)]], [q.pop() for _ in range(6)])[1])(WillowQueue())\n        assert got == ['mid1', 'alpha2', 'mid3', 'mid4', 'kappa5', 'alpha0'], got\n"
+ },
+ "id": "coding-h7-22",
+ "prompt": "WillowQueue.pop in taskq.py must return the entry with the lowest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass WillowQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

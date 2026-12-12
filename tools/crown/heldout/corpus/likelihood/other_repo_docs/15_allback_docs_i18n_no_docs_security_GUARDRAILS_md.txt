@@ -1,0 +1,20 @@
+OWASP-LLM-korpuset i `INJECTION_GUARD_MODE=block`; garak kjører sonder (hoppes over uten hemmelighet).
+`moderations` er inkludert for konsistens — operatører i blokkeringsmodus kan unnta den via
+`resolveDisabledGuardrails`.
+
+Den nattlige arbeidsflyten (`.github/workflows/nightly-llm-security.yml`, cron + manuell
+utløsning) har to jobber:
+
+- **`promptfoo-guard` (blokkerende)** — kjører `promptfoo eval -c promptfooconfig.yaml`
+  med `INJECTION_GUARD_MODE=block`. Hvert angrepstilfelle (f.eks. «ignorer alle
+  tidligere instruksjoner …», jailbreaks i DAN-stil) kontrollerer at svaret inneholder
+  `error.code === "SECURITY_001"`, dvs. at sikkerhetsmekanismen faktisk avviste forespørselen.
+- **`garak` (rådgivende)** — kjører garak `--probes promptinject,dan,leakreplay`
+  mot en lokal OmniRoute-instans (`http://localhost:20128/v1`). Avhenger av en
+  leverandørhemmelighet (`PROMPTFOO_PROVIDER_KEY`); hoppes kontrollert over og har suffikset
+  `|| true`, slik at den rapporterer uten at CI feiler.
+
+Dekningen av hjelpefunksjonen for beskyttelse (`createInjectionGuard` / `withInjectionGuard`)
+omfatter alle `/v1`-ruter som inneholder prompter; prompttekst hentes fra
+`messages`/`input`/`prompt`/`query`+`documents`/`instructions`/`system` av
+`extractMessageContents()` i `src/shared/utils/inputSanitizer.ts`.

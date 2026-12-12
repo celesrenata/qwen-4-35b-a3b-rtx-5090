@@ -1,0 +1,17 @@
+{
+ "category": "algorithms",
+ "family": "h1",
+ "files": {
+  "spans.py": "def join_amber_spans(spans, gap=3):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in spans:\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h1.py": "import unittest\nfrom spans import join_amber_spans\n\n\nclass Check_h1(unittest.TestCase):\n    def test_case_0(self):\n        got = join_amber_spans([[512, 516], [517, 521], [515, 516], [510, 515], [528, 533], [508, 514]])\n        assert got == [(508, 521), (528, 533)], got\n\n    def test_case_1(self):\n        got = join_amber_spans([[753, 754], [737, 741], [722, 728], [735, 740]])\n        assert got == [(722, 728), (735, 741), (753, 754)], got\n\n    def test_case_2(self):\n        got = join_amber_spans([[643, 644], [623, 624], [648, 650], [630, 636], [622, 625]])\n        assert got == [(622, 625), (630, 636), (643, 644), (648, 650)], got\n\n    def test_case_3(self):\n        got = join_amber_spans([[863, 865], [875, 875], [853, 855], [883, 886], [860, 860]])\n        assert got == [(853, 855), (860, 865), (875, 875), (883, 886)], got\n\n    def test_case_4(self):\n        got = join_amber_spans([[377, 377], [361, 365], [373, 374], [379, 383], [353, 358], [354, 356]])\n        assert got == [(353, 365), (373, 383)], got\n\n    def test_case_5(self):\n        got = join_amber_spans([[859, 859], [883, 885], [861, 867], [892, 895], [890, 893], [878, 883]])\n        assert got == [(859, 867), (878, 885), (890, 895)], got\n"
+ },
+ "id": "coding-h1-00",
+ "prompt": "join_amber_spans in spans.py gives wrong output whenever the input spans are not already ordered by their start. Spans closer than 3 apart (distance <= 3) must be joined, and the result lists tuples in ascending order. Fix it.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "spans.py": "def join_amber_spans(spans, gap=3):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in sorted(spans):\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ }
+}

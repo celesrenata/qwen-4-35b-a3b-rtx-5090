@@ -1,0 +1,17 @@
+{
+ "category": "algorithms",
+ "family": "h1",
+ "files": {
+  "spans.py": "def join_delta_spans(spans, gap=0):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in spans:\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h1.py": "import unittest\nfrom spans import join_delta_spans\n\n\nclass Check_h1(unittest.TestCase):\n    def test_case_0(self):\n        got = join_delta_spans([[469, 474], [470, 473], [486, 490], [462, 467], [460, 463], [475, 475]])\n        assert got == [(460, 467), (469, 474), (475, 475), (486, 490)], got\n\n    def test_case_1(self):\n        got = join_delta_spans([[496, 501], [500, 503], [522, 524]])\n        assert got == [(496, 503), (522, 524)], got\n\n    def test_case_2(self):\n        got = join_delta_spans([[617, 618], [615, 615], [639, 639], [620, 626], [611, 617], [641, 643]])\n        assert got == [(611, 618), (620, 626), (639, 639), (641, 643)], got\n\n    def test_case_3(self):\n        got = join_delta_spans([[754, 759], [757, 761], [763, 765], [786, 791], [773, 773]])\n        assert got == [(754, 761), (763, 765), (773, 773), (786, 791)], got\n\n    def test_case_4(self):\n        got = join_delta_spans([[390, 390], [408, 409], [416, 422], [400, 403], [399, 402], [391, 394]])\n        assert got == [(390, 390), (391, 394), (399, 403), (408, 409), (416, 422)], got\n\n    def test_case_5(self):\n        got = join_delta_spans([[733, 738], [755, 758], [757, 759]])\n        assert got == [(733, 738), (755, 759)], got\n"
+ },
+ "id": "coding-h1-28",
+ "prompt": "join_delta_spans in spans.py gives wrong output whenever the input spans are not already ordered by their start. Spans closer than 0 apart (distance <= 0) must be joined, and the result lists tuples in ascending order. Fix it.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "spans.py": "def join_delta_spans(spans, gap=0):\n    \"\"\"Join [lo, hi] spans whose distance is at most `gap`.\"\"\"\n    joined = []\n    for lo, hi in sorted(spans):\n        if joined and lo - joined[-1][1] <= gap:\n            joined[-1] = (joined[-1][0], max(joined[-1][1], hi))\n        else:\n            joined.append((lo, hi))\n    return joined\n"
+ }
+}

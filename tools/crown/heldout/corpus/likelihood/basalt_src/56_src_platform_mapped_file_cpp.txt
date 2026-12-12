@@ -1,0 +1,26 @@
+    if (region_ != nullptr) UnmapViewOfFile(region_);   // from its real start, which precedes data_ by the offset
+    data_ = nullptr;
+    size_ = file_size_ = region_bytes_ = 0;
+    region_ = nullptr;
+}
+
+void MappedFile::prefetch(uint64_t, uint64_t) const {}   // no per-range read-ahead here; see platform::advise_willneed
+
+uint64_t MappedFile::release(uint64_t, uint64_t) const { return 0; }   // nothing is dropped, so nothing is reported
+
+LockResult lock_view(void* p, uint64_t bytes, const LockProgress& progress) {
+    // Locked pages count against the process working-set minimum, which lock_resident raises first. A view of a file
+    // mapping can still refuse the lock; the caller then touches the pages to get them resident.
+    return lock_resident(p, bytes, progress);
+}
+
+#else
+// --------------------------------------------------------------------------------------------- Linux
+
+std::optional<MappedFile> MappedFile::open_ro(const std::string& path, std::string* err, const MapOptions& opt) {
+    auto fail = [&](const std::string& why) -> std::optional<MappedFile> {
+        if (err) *err = why + " " + path;
+        return std::nullopt;
+    };
+    const int fd = open_fd_utf8(path);
+    if (fd < 0) return fail("cannot open");

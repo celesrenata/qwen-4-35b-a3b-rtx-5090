@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h5",
+ "files": {
+  "lrucache.py": "from collections import OrderedDict\n\n\nclass SableCache:\n    def __init__(self, capacity=4):\n        self.capacity = capacity\n        self.data = OrderedDict()\n\n    def get(self, key):\n        if key in self.data:\n            return self.data[key]\n        return None\n\n    def put(self, key, value):\n        if key in self.data:\n            self.data.move_to_end(key)\n        self.data[key] = value\n        if len(self.data) > self.capacity:\n            self.data.popitem(last=False)\n\n    def keys(self):\n        return list(self.data)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h5.py": "import unittest\nfrom lrucache import SableCache\n\n\nclass Check_h5(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda c: ([(c.put('k0', 2)), (c.put('k1', 2)), (c.put('k2', 2)), (c.put('k3', 2)), (c.get('k0')), (c.get('k3')), (c.put('k10', 3)), (c.put('k11', 3))], c.keys())[1])(SableCache())\n        assert got == ['k0', 'k3', 'k10', 'k11'], got\n\n    def test_case_1(self):\n        got = (lambda c: ([(c.put('k0', 2)), (c.put('k1', 2)), (c.put('k2', 2)), (c.put('k3', 2)), (c.get('k1')), (c.get('k0')), (c.put('k10', 3)), (c.put('k11', 3)), (c.put('k12', 3))], c.keys())[1])(SableCache())\n        assert got == ['k0', 'k10', 'k11', 'k12'], got\n\n    def test_case_2(self):\n        got = (lambda c: ([(c.put('k0', 2)), (c.put('k1', 2)), (c.put('k2', 2)), (c.put('k3', 2)), (c.get('k3')), (c.get('k1')), (c.put('k10', 3)), (c.put('k11', 3)), (c.put('k12', 3))], c.keys())[1])(SableCache())\n        assert got == ['k1', 'k10', 'k11', 'k12'], got\n\n    def test_case_3(self):\n        got = (lambda c: ([(c.put('k0', 2)), (c.put('k1', 2)), (c.put('k2', 2)), (c.put('k3', 2)), (c.get('k1')), (c.get('k3')), (c.put('k10', 3)), (c.put('k11', 3))], c.keys())[1])(SableCache())\n        assert got == ['k1', 'k3', 'k10', 'k11'], got\n\n    def test_case_4(self):\n        got = (lambda c: ([(c.put('k0', 2)), (c.put('k1', 2)), (c.put('k2', 2)), (c.put('k3', 2)), (c.get('k3')), (c.get('k3')), (c.put('k10', 3)), (c.put('k11', 3))], c.keys())[1])(SableCache())\n        assert got == ['k2', 'k3', 'k10', 'k11'], got\n\n    def test_case_5(self):\n        got = (lambda c: ([(c.put('k0', 2)), (c.put('k1', 2)), (c.put('k2', 2)), (c.put('k3', 2)), (c.get('k1')), (c.get('k2')), (c.put('k10', 3)), (c.put('k11', 3))], c.keys())[1])(SableCache())\n        assert got == ['k1', 'k2', 'k10', 'k11'], got\n"
+ },
+ "id": "coding-h5-18",
+ "prompt": "SableCache.get in lrucache.py does not count a read as a use: the entry that was read most recently can still be the next one evicted (capacity 4). A successful get must make that key the most recently used. Keep put, keys and the capacity behaviour unchanged.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "lrucache.py": "from collections import OrderedDict\n\n\nclass SableCache:\n    def __init__(self, capacity=4):\n        self.capacity = capacity\n        self.data = OrderedDict()\n\n    def get(self, key):\n        if key in self.data:\n            self.data.move_to_end(key)\n            return self.data[key]\n        return None\n\n    def put(self, key, value):\n        if key in self.data:\n            self.data.move_to_end(key)\n        self.data[key] = value\n        if len(self.data) > self.capacity:\n            self.data.popitem(last=False)\n\n    def keys(self):\n        return list(self.data)\n"
+ }
+}

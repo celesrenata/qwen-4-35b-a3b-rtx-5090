@@ -1,0 +1,14 @@
+/// as copy_i32_from_mapped and copy_from_mapped.
+struct MtpStageSeg { int32_t* dst; const int32_t* src; int n; };
+void mtp_stage(const MtpStageSeg* segs, int n_segs, float* f_dst, const float* f_src, int64_t n_f, void* stream);
+/// The draft chain's step end in one launch: tok_dst[0] = ids[row], out[j] = ids[row] and out_p[j] = probs[row] for
+/// row = *row_dev (the residual is not carried), then, with n > 0, mtp_draft_cond's handles for the same row.  False
+/// (nothing launched) when n > 0 and the build has no conditional graph nodes.
+bool mtp_step_end(const int32_t* ids, const int32_t* row_dev, int32_t* tok_dst, int32_t* out, int j, const float* probs,
+                  float* out_p, const unsigned long long* h, int n, const int32_t* th_bits,
+                  const float* hist, void* stream);
+/// Dense-attention step records for `n` cells: [cell, cell+1, (cell+1)/4, cell+1] from cells[i] (device memory).
+void dense_steps(const int32_t* cells, int n, int32_t* steps, void* stream);
+/// A sliding attention window: for `n` step records (kStepCount ints each, n_kv at [1]) the selection becomes the
+/// last `window` cells: ids[q * ids_stride + j] = max(0, n_kv - window) + j and the record's width = the count.
+void window_ids(int32_t* steps, int n, int window, int32_t* ids, int64_t ids_stride, void* stream);

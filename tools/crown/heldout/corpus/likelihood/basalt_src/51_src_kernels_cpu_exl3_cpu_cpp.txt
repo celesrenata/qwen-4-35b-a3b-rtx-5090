@@ -1,0 +1,51 @@
+#include "basalt/kernels/f16_bits.hpp"
+#include "basalt/log.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+
+namespace basalt::kernels::cpu {
+namespace {
+
+constexpr int kRowOf4[4] = {0, 1, 8, 9};
+
+struct Perm {
+    uint8_t p[256];
+    constexpr Perm() : p() {
+        for (int t = 0; t < 32; ++t)
+            for (int j = 0; j < 8; ++j)
+                p[t * 8 + j] = (uint8_t) (((t % 4) * 2 + kRowOf4[j % 4]) * 16 + t / 4 + 8 * (j / 4));
+    }
+};
+// Slot 8 L + m of a 32-weight group holds the group's step 4 L + m (m < 4) or 16 + 4 L + m - 4: the order
+// a 32-to-16-bit pack of two 16-step halves leaves them in.  A group's step s is tile input 2 (s / 8) + {0, 1, 8, 9}[s % 4].
+struct Slot {
+    uint8_t s[32];
+    constexpr Slot() : s() {
+        for (int l = 0; l < 4; ++l)
+            for (int m = 0; m < 8; ++m) {
+                const int step = m < 4 ? 4 * l + m : 16 + 4 * l + m - 4;
+                s[8 * l + m] = (uint8_t) (2 * (step / 8) + kRowOf4[step % 4]);
+            }
+    }
+};
+constexpr Perm kPermV;
+constexpr Slot kSlotV;
+
+uint32_t ld32(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;   // x86 is little-endian
+}
+float f16(const uint8_t* p, int i) {
+    uint16_t v;
+    std::memcpy(&v, p + 2 * i, 2);
+    return f32_from_f16(v);
+}
+
+// Each block of 128 values -> H x / sqrt(128), H the Sylvester Hadamard matrix (entry (-1)^popcount(r & c)), as an
+// in-place fast transform in natural order with the scale last: the order the AVX2 kernel replicates.
+void hadamard128(float* x, int n) {

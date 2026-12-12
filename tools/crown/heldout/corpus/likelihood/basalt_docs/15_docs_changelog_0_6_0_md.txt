@@ -1,0 +1,9 @@
+
+## Server
+
+- **Requests page.** The server keeps the recent requests with their prompts, answers and reasoning, and a monitor page shows them (a Requests link in the footer). Logs and the UI state stream over SSE (#315); the live prefill number takes the active colour.
+- **Model cache** (`model-cache-mib`): a model the router switches away from sleeps in RAM, up to the budget in MiB, and wakes for its next turn. [models](../configuration/models.md)
+- `llama.cpp` timings on the Anthropic responses as on the OpenAI ones (#854); the `/models/load` and `/models/unload` routes (#698); RAM admission refusals name the check, the free RAM and the need once an episode; engine log lines carry their time; parking refusals count on the stats page and in `/metrics`.
+- A run that continues a reply reads it through the prompt path again: decode windows cost 7 to 22% of throughput under thinking budgets. A thinking budget caps the first pass of a text prompt too (#659); with thinking off a block opens as text or as a call to a listed tool.
+- A vision sidecar that crashed restarts without redoing the engine's load checks (#832); a big prompt read on a layer split owns the cards (#213).
+- **Hardening and fixes** (@larryllr, about 30 pull requests, among them #734, #735, #736, #739, #740 and #789): HTTP security and input validation, concurrency locking and lifecycle leaks, the router's parking swap race, SSE semaphore leaks, dialect parsers and logprob channels, grammar left recursion and JSON Schema bounds, CPU kernel bounds (Q8_1 and Q8_K), CUDA out-of-bounds, NaN and shared-memory fixes in the kernels, converter and format bugs.

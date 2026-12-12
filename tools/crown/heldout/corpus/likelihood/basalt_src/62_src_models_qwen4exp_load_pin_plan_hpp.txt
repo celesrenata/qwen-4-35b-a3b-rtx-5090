@@ -1,0 +1,26 @@
+    bool ram_known = false;
+    uint64_t pinnable = 0;         // the RAM that can be locked
+    uint64_t ram_reserve = 0;      // the RAM the tiers leave free
+    uint64_t checkpoints = 0;      // the solo chain's checkpoint blocks (checkpoint_blocks), reserved before the copy
+    uint64_t checkpoint_topup = 0; // the slots' further checkpoint blocks, which the serve start locks from the RAM the copy leaves
+};
+
+struct PinBytes {
+    uint64_t experts = 0, checkpoints = 0;
+    uint64_t total() const { return experts + checkpoints; }
+};
+
+/// How many of `blobs[from..]` fill `room` in profile order (each at its slot stride).
+inline size_t ranked_fill(const std::vector<int64_t>& blobs, size_t from, uint64_t room) {
+    const std::vector<int64_t> rest(blobs.begin() + (std::ptrdiff_t) std::min(from, blobs.size()), blobs.end());
+    return (size_t) basalt::core::blobs_within(rest, room);
+}
+inline uint64_t blob_sum(const std::vector<int64_t>& blobs, size_t from, size_t to) {
+    uint64_t bytes = 0;
+    for (size_t i = from; i < to && i < blobs.size(); ++i) bytes += (uint64_t) blobs[i];
+    return bytes;
+}
+
+/// The RAM copy's locked bytes are the experts no GPU tier holds at the start (the profile's hottest, as far as each
+/// tier's room goes; none without a profile), plus those of the cache's last slots, which the prompt path (as many as it
+/// may borrow) and the elastic KV (the slots within its bytes) take back, within the RAM the copy may take after the

@@ -1,0 +1,49 @@
+  ባይነሪ ከይፋዊው GitHub releases ያወርዳል (የሚተዳደረው ጭነት በ
+  `DATA_DIR/cloudflared/` ስር ይገኛል)። የወረደው ንብረት SHA256 ከመፈጸሙ በፊት ከrelease manifest ጋር ይረጋገጣል።
+- **የሂደት ክትትል።** የcloudflared PID እና የተፈታው URL በ
+  `quick-tunnel-state.json` ውስጥ በቋሚነት ይቀመጣሉ፤ ይህም ዳሽቦርዱ ከዳግም ጭነቶች በኋላ ሁኔታውን እንዲቀጥል ያስችለዋል።
+
+### የተሰየመ ቱነል ማዋቀር (የተረጋጋ የአስተናጋጅ ስም)
+
+1. በcloudflared CLI በአካባቢው የሚተዳደር ቱነል ይፍጠሩ (አንድ ጊዜ ብቻ)፦
+
+   ```bash
+   cloudflared tunnel login
+   cloudflared tunnel create omniroute
+   cloudflared tunnel route dns omniroute ai.example.com
+   ```
+
+2. የአስተናጋጅ ስምዎን ወደ OmniRoute የአካባቢ API ወደብ (ነባሪ 20128) የሚያዘዋውር
+   `~/.cloudflared/config.yml` ይጻፉ፦
+
+   ```yaml
+   tunnel: <UUID-from-create>
+   credentials-file: /home/you/.cloudflared/<UUID>.json
+   ingress:
+     - hostname: ai.example.com
+       service: http://127.0.0.1:20128
+     - service: http_status:404
+   ```
+
+3. OmniRouteን ወደ ውቅሩ ያመልክቱ እና ቱነሉን (ዳግም) ያስጀምሩ፦
+
+   ```bash
+   export CLOUDFLARED_CONFIG="/home/you/.cloudflared/config.yml"
+   # አማራጭ — OmniRoute የሚዘግበውን የአስተናጋጅ ስም ይተካል፤ አለበለዚያ ከውቅሩ
+   # የመጀመሪያ ingress ደንብ ይነበባል፦
+   # export CLOUDFLARED_HOSTNAME="ai.example.com"
+   ```
+
+   ቱነሉን እንደ ፈጣን ቱነል በተመሳሳይ መንገድ ያንቁት (ከታች REST / ዳሽቦርድ / CLI)።
+   የተሰየመ ቱነል ለማውጣት የሚታሰስ ሕዝባዊ URL አያመነጭም፤ ስለዚህ ዝግጁነት የሚለየው
+   ከcloudflared የተመዘገበ የedge ግንኙነት ሲሆን፣ `publicUrl`/`apiUrl`
+   ከ`CLOUDFLARED_HOSTNAME` (ወይም ከውቅሩ የመጀመሪያ ingress የአስተናጋጅ ስም) ይዘገባሉ።
+
+### በREST በኩል ማንቃት / ማሰናከል
+
+endpoint-ው የተለያዩ `start`/`stop` ዱካዎችን ሳይሆን `{action: "enable" | "disable"}` body ይጠቀማል።
+የአስተዳደር ማረጋገጫ (የአስተዳዳሪ ክፍለ ጊዜ ወይም የአስተዳዳሪ API ቁልፍ) ያስፈልጋል።
+
+```bash
+# አንቃ
+curl -X POST http://localhost:20128/api/tunnels/cloudflared \

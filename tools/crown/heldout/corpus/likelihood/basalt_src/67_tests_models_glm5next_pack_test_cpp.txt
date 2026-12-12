@@ -1,0 +1,36 @@
+bool file_exists(const std::string& p) {
+    FILE* f = std::fopen(p.c_str(), "rb");
+    if (f) {
+        std::fclose(f);
+        return true;
+    }
+    return false;
+}
+
+std::string fixture() {
+    if (const char* e = std::getenv("GLM5NEXT_TINY_PACK"); e && *e && file_exists(e)) return e;
+#ifdef GLM_SRC_DIR
+    const std::string out = "/tmp/glm5next_tiny_test.basalt";
+    const std::string cmd = "python3 '" GLM_SRC_DIR "/tools/convert/glm5next_tiny_pack.py' '" + out + "' >/dev/null 2>&1";
+    if (std::system(cmd.c_str()) == 0 && file_exists(out)) return out;
+#endif
+    return "";
+}
+
+/// The two refusal cases in main() rewrite the pack: layout digits here, a geometry key's name there. Both need the
+/// whole file in memory, which only a fixture allows - run against a real pack, the read is what takes the process
+/// down - so ask first and skip the case instead. True: too big, and `bytes` stays empty.
+bool pack_too_big_to_patch(const std::string& path, std::vector<unsigned char>& bytes) {
+    FILE* r = std::fopen(path.c_str(), "rb");
+    if (!r) return false;
+    std::fseek(r, 0, SEEK_END);
+    const long long size = std::ftell(r);
+    std::fclose(r);
+    if (size > (1ll << 30)) return true;
+    bytes.resize((size_t) size);
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+        if (std::fread(bytes.data(), 1, bytes.size(), f) != bytes.size()) bytes.clear();
+        std::fclose(f);
+    }
+    return false;
+}

@@ -1,0 +1,17 @@
+{
+ "category": "text",
+ "family": "h10",
+ "files": {
+  "unescape.py": "def decode_delta(s):\n    return s.replace(\"\\\\n\", \"\\n\").replace(\"\\\\t\", \"\\t\").replace(\"\\\\\\\\\", \"\\\\\")\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h10.py": "import unittest\nfrom unescape import decode_delta\n\n\nclass Check_h10(unittest.TestCase):\n    def test_case_0(self):\n        got = decode_delta('a\\\\\\\\nb')\n        assert got == 'a\\\\nb', got\n\n    def test_case_1(self):\n        got = decode_delta('x\\\\\\\\\\\\\\\\ty')\n        assert got == 'x\\\\\\\\ty', got\n\n    def test_case_2(self):\n        got = decode_delta('p\\\\\\\\qq')\n        assert got == 'p\\\\qq', got\n\n    def test_case_3(self):\n        got = decode_delta('tab\\\\\\\\there\\\\\\\\nnew')\n        assert got == 'tab\\\\there\\\\nnew', got\n\n    def test_case_4(self):\n        got = decode_delta('\\\\\\\\\\\\\\\\q')\n        assert got == '\\\\\\\\q', got\n\n    def test_case_5(self):\n        got = decode_delta('plain \\\\\\\\d stays')\n        assert got == 'plain \\\\d stays', got\n\n    def test_case_6(self):\n        got = decode_delta('end\\\\\\\\')\n        assert got == 'end\\\\', got\n"
+ },
+ "id": "coding-h10-28",
+ "prompt": "decode_delta(s) in unescape.py undoes backslash escapes but reads them in the wrong order: the text `\\\\n` (an escaped backslash followed by n) becomes a newline. Handle escapes in a single left-to-right pass. Supported: \\n, \\t, \\\\ and \\q (which stands for '|'); a backslash before any other character, or at the end, stays as it is.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "unescape.py": "import re\n\nESC = {\"n\": \"\\n\", \"t\": \"\\t\", \"\\\\\": \"\\\\\", \"q\": '|'}\nPATTERN = re.compile(r\"\\\\([nt\\\\q])\")\n\n\ndef decode_delta(s):\n    return PATTERN.sub(lambda m: ESC[m.group(1)], s)\n"
+ }
+}

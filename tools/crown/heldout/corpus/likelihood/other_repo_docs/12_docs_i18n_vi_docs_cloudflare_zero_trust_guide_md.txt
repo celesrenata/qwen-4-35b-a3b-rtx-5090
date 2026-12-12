@@ -1,0 +1,38 @@
+---
+
+## 2. Configurando o Roteamento (Public Hostnames)
+
+Ainda na tela do Tunnel recém-criado, vá para a aba **Public Hostnames** e adicione as **duas** rotas, aproveitando a separação que fizemos:
+
+### Rota 1: API Segura (Limitada)
+
+- **Subdomain:** \`api\`
+- **Domain:** \`seuglobal.com.br\` (escolha seu domínio real)
+- **Service Type:** \`HTTP\`
+- **URL:** \`127.0.0.1:20128\` _(Porta interna da API)_
+
+### Rota 2: Painel Zero Trust (Fechado)
+
+- **Subdomain:** \`omniroute\` ou \`painel\`
+- **Domain:** \`seuglobal.com.br\`
+- **Service Type:** \`HTTP\`
+- **URL:** \`127.0.0.1:20129\` _(Porta interna do App/Visual)_
+
+Neste momento, a conectividade "Física" está resolvida. Agora vamos blindar de verdade.
+
+---
+
+## 3. Blindando o Painel com Zero Trust (Access)
+
+Nenhuma senha local protege melhor o seu painel do que remover totalmente o acesso a ele da internet aberta.
+
+1. No painel Zero Trust, vá em **Access > Applications > Add an application**.
+2. Selecione **Self-hosted**.
+3. Em **Application name**, coloque \`Painel OmniRoute\`.
+4. Em **Application domain**, coloque \`omniroute.seuglobal.com.br\` (O mesmo que você fez na "Rota 2").
+5. Clique em **Next**.
+6. Em **Rule action**, escolha \`Allow\`. Em nome da Rule coloque \`Admin Apenas\`.
+7. Em **Include**, no seletor de "Selector" escolha \`Emails\` e digite o seu email, por exemplo \`admin@spgeo.com.br\`.
+8. Salve (`Add application`).
+
+> **O que isso fez:** Se você tentar abrir \`omniroute.seuglobal.com.br\`, não cai mais na sua aplicação OmniRoute! Cai numa tela elegante da Cloudflare pedindo para digitar seu email. Somente se você (ou o email que você botou) for digitado lá, ele recebe no Outlook/Gmail um código de 6 dígitos temporário que libera o túnel até a porta \`20129\`.

@@ -1,0 +1,14 @@
+  keys in fp32 from code × scale (exact), values go to fp16 tiles rounded once from the same product. Decode rows of a
+  full-attention cache at 32,768 keys and more read it on the tensor cores instead: the key codes are staged to fp16
+  exactly and each 64-channel group's fp32 QK partial takes its scale after the accumulation; queries and the dequantized
+  values round to fp16; the probabilities are scaled by 2^15 before they round to fp16 for the value product, and the fp32
+  numerator drops that scale before the split merge, while the softmax denominator sums the unscaled fp32 probabilities. A
+  row's arithmetic is the same alone and in a verify window at the same key count, but not bit-identical to the scalar
+  reader, which shallower rows and the sliding-window layers keep.
+- **`--kv nvfp4`:** E2M1 codes with an E4M3 scale per 16 channels on the 8 full-attention visits (80 bytes per head row: 64 code
+  bytes, 8 scale bytes, 8 zero padding bytes; 10 KiB per position, 37.5% less than FP8 and 68.8% less than FP16). Keys and
+  queries are turned by the normalized 128-point Walsh-Hadamard transform (orthonormal, zero shared memory via warp shuffles)
+  before rounding; values are stored directly. The 40 fixed-size sliding-window rings stay in FP8 (84.5 MiB total at any
+  context length). Decode and prompt kernels unpack E2M1 × E4M3 directly to exact fp16 tiles for tensor-core attention; parked
+  conversations tag full-attention cells as format 5.
+- **Slices:** both INT8 readers split a full-cache row's keys into slices of whole 128-key passes, sized by the row's own

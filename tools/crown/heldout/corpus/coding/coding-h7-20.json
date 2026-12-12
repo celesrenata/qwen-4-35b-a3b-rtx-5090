@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass UmberQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import UmberQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('alpha1', 1), ('beta2', 3), ('zeta3', 3), ('omega4', 3)]], [q.pop() for _ in range(5)])[1])(UmberQueue())\n        assert got == ['beta2', 'zeta3', 'omega4', 'alpha0', 'alpha1'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 2), ('mid1', 2), ('zeta2', 2), ('zeta3', 1), ('kappa4', 1), ('omega5', 3), ('alpha6', 1)]], [q.pop() for _ in range(7)])[1])(UmberQueue())\n        assert got == ['omega5', 'kappa0', 'mid1', 'zeta2', 'zeta3', 'kappa4', 'alpha6'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('beta1', 3), ('beta2', 1), ('omega3', 1), ('beta4', 1)]], [q.pop() for _ in range(5)])[1])(UmberQueue())\n        assert got == ['beta1', 'beta0', 'beta2', 'omega3', 'beta4'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 3), ('zeta1', 1), ('mid2', 3), ('mid3', 2), ('alpha4', 3), ('mid5', 2), ('kappa6', 3), ('zeta7', 2)]], [q.pop() for _ in range(8)])[1])(UmberQueue())\n        assert got == ['beta0', 'mid2', 'alpha4', 'kappa6', 'mid3', 'mid5', 'zeta7', 'zeta1'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('alpha0', 1), ('beta1', 3), ('kappa2', 3), ('zeta3', 3), ('alpha4', 2)]], [q.pop() for _ in range(5)])[1])(UmberQueue())\n        assert got == ['beta1', 'kappa2', 'zeta3', 'alpha4', 'alpha0'], got\n"
+ },
+ "id": "coding-h7-20",
+ "prompt": "UmberQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass UmberQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

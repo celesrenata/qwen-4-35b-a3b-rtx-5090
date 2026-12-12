@@ -1,0 +1,24 @@
+prompts and DSpark drafting:
+
+- `--route-tail-skip [R]`: skips uncached RAM experts ranked `R` or lower (`R` in `1..9` out of top-10; bare flag = `9`).
+- `--route-prior [LAMBDA]`: biases GPU-resident experts by `+LAMBDA` during top-10 selection while preserving the router's own
+  weights (bare flag = `0.05`).
+
+Measured with `basalt-bench -t conv,struct,prose` on 2× RTX 5070 Ti (`300 W`, `--gpu 0,1 --gpu-mode peer --kv fp8 --ram-reserve-mib 24576 --pool-workers 20 --peer-reserve-mib 350`):
+
+| Setting | `tg conv` | `tg struct` | `tg prose` | CPU lookups | Dropped routed entries |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Lossless (default) | `37 t/s` (`69.0%`, `1.51`) | `88 t/s` (`99.4%`, `6.20`) | `45 t/s` (`62.8%`, `1.50`) | `29–42%` | `0%` |
+| `--route-tail-skip 9` | `43 t/s` (`+16%`) | `97 t/s` (`+10%`) | `48 t/s` (`+7%`) | `26.6%` | `14.6%` of uncached (`3.2%` of all) |
+| `--route-tail-skip 8` | `47 t/s` (`+27%`) | `104 t/s` (`+18%`) | `53 t/s` (`+18%`) | `23.7%` | `30.6%` of uncached (`7.1%` of all) |
+| `--route-prior 0.05` | `49 t/s` (`+32%`) | `110 t/s` (`+25%`) | `50 t/s` (`+11%`) | `20.6%` | none (biases GPU-held experts) |
+
+## Prefill vs. decode and cached prompt resume
+
+For prompt chunks (`> 8` rows), ERNIE-5.5 uses batched Tensor-Core paths (BF16 tiled Lightning Indexer, FP16 pre-absorbed MLA, and
+widened F32 SGEMM router) rather than the decode-window paths (`<= 8` rows: `fast128` indexer, absorbed `Q8_0` MLA, BF16 GEMV
+router). Kernel-level parity is checked directly in `ernie55_kernels_parity`:
+
+- Prompt SGEMM router vs. decode BF16 GEMV router: `8.1e-8` relative L2 error.
+- FP16 pre-absorbed MLA vs. decode `dsa_mla_attention`: `3.2e-4` relative L2 error (both `--kv fp8` and `--kv fp16`).
+- BF16 tiled Lightning Indexer vs. `fast128` (64 heads, MXFP4): `4.2e-4` relative L2 error.

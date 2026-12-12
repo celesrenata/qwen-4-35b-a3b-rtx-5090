@@ -1,0 +1,21 @@
+/// platform's seek returns: 0 on success, nonzero on failure.
+int fseek64(std::FILE* f, int64_t off, int whence = SEEK_SET);
+
+/// The descriptor a std::FILE was opened on (read-ahead advice is asked of the file, not the stream).
+int file_fd(std::FILE* f);
+
+/// Asks the OS to release what it is holding for [off, off + bytes) of an open descriptor; a `bytes` of 0 is the
+/// rest of the file, which is what the one caller that uses it asks for. A hint, never an error. Windows does
+/// nothing: its cache manager takes no range hint for a handle, and a mapped view's pages are clean, so the
+/// manager takes them back by itself.
+void advise_dontneed(int fd, uint64_t off, uint64_t bytes);
+
+/// A descriptor on the same open file as `fd`, whose reads bypass the OS cache: the caller's buffer gets the bytes
+/// as the drive gives them, so a large fill neither copies them through the cache nor evicts anything to do it.
+/// The reads through it have to be aligned - buffer address, file offset and count to the device's block size.
+/// -1 where the platform gives no such descriptor, which is the caller's signal to read the same bytes some other
+/// way. `close_fd` lets go of it on both platforms.
+int open_unbuffered(int fd);
+
+/// The same for a path: the descriptor `open_unbuffered(fd)` would give for an already-open file, opened from the
+/// path in the first place. -1 where the platform gives no such descriptor, and the caller opens the file ordinarily

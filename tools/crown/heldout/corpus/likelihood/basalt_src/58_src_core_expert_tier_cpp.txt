@@ -1,0 +1,28 @@
+                const int dt = from_spec ? el.expert_d_type[(size_t) e] : lay.d_type(l, e);
+                const int up = from_spec ? (el.expert_up_type.empty() ? gu : el.expert_up_type[(size_t) e])
+                                         : lay.up_type(l, e);
+                kernels::cpu::NativeFmt f;
+                if (!kernels::cpu::native_fmt(gu, dt, s_.n_embd, s_.n_ff, f, err, el.clamp, up)) return false;
+                f.gate_softcap = el.gate_softcap;
+                f.up_softcap = el.up_softcap;
+                f.gelu = el.gelu;
+                fmt_at_[(size_t) l * (size_t) n_expert_ + (size_t) e] = f;
+            }
+        }
+    }
+    act_stride_ = kernels::cpu::native_act_stride();   // the layout is loaded before the tier (an EXL3 layer's floats are wider)
+    for (const kernels::cpu::NativeFmt& f : fmt_) act_stride_ = std::max(act_stride_, f.act_bytes);
+    for (const kernels::cpu::NativeFmt& f : fmt_at_) act_stride_ = std::max(act_stride_, f.act_bytes);
+    act_stride_ = (act_stride_ + 63) / 64 * 64;
+    act_ = (uint8_t*) platform::alloc_aligned(act_stride_ * kMaxRows, 64);
+    const kernels::cpu::PoolAffinity affinity = s_.pool_affinity_given ? s_.pool_affinity : kernels::cpu::PoolAffinity::All;
+    if (s_.shared_pool)
+        pool_ = s_.shared_pool;   // the second card's tier joins the first's pool: the workers run once for both cards
+    else
+        pool_ = std::make_shared<kernels::cpu::ExpertPool>(
+            kernels::cpu::start_pool_workers(s_.pool_workers, s_.pool_affinity_given, affinity), affinity);
+
+    if (!load_ram(reads, err)) return false;
+    if (homes_.file > 0 && cover_ > 0) {
+        if (!reads_.open(s_.path, s_.fd, err)) return false;
+        uses_.assign((size_t) n_layers_ * n_expert_, 0);

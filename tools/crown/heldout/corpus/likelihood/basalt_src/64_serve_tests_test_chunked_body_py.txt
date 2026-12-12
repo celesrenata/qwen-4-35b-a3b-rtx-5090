@@ -1,0 +1,23 @@
+        status, body = self.chat(b"Transfer-Encoding: chunked" + CRLF, chunked(self.REQ))
+        self.assertEqual(status, 200, body)
+        self.assertIn("choices", body)
+
+    def test_chunked_wins_over_content_length(self):
+        status, body = self.chat(b"Transfer-Encoding: chunked" + CRLF + b"Content-Length: 3" + CRLF,
+                                 chunked(self.REQ, trailers=b"X-Trailer: 1" + CRLF))
+        self.assertEqual(status, 200, body)
+
+    def test_a_content_length_request_is_unchanged(self):
+        status, body = self.chat(b"Content-Length: %d" % len(self.REQ) + CRLF, self.REQ)
+        self.assertEqual(status, 200, body)
+
+    def test_a_short_content_length_body_is_rejected_even_when_it_is_valid_json(self):
+        status, body = self.chat(b"Content-Length: %d" % (len(self.REQ) + 10) + CRLF, self.REQ)
+        self.assertEqual(status, 400, body)
+        self.assertIn("Content-Length", body["error"]["message"])
+
+    def test_chunked_trailers_require_a_blank_line_within_the_limit(self):
+        for trailers, status in ((b"X-Trailer: 1" + CRLF, 400), (b"", 400),
+                                 ((b"X-Trailer: 1" + CRLF) * 65 + CRLF, 400),
+                                 ((b"X-Trailer: 1" + CRLF) * 64 + CRLF, 200)):
+            with self.subTest(status=status, length=len(trailers)):

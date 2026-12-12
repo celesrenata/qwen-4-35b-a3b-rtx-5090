@@ -1,0 +1,29 @@
+
+Η `CursorCloudAgent` χειρίζεται τους Background / Cloud Agents του Cursor μέσω του επίσημου REST
+API του (`api.cursor.com/v0`) με ένα **κλειδί API χρήστη ή λογαριασμού υπηρεσίας** — την ασφαλέστερη,
+επίσημη εναλλακτική έναντι της επαναχρησιμοποίησης της συνεδρίας OAuth του Cursor IDE (πάροχος `cursor`,
+ο οποίος συνοδεύεται από προειδοποίηση κινδύνου αποκλεισμού). Είναι ένας απλός προσαρμογέας REST (χωρίς εγγενή
+εξάρτηση `@cursor/sdk`). Η `approvePlan` προκαλεί εξαίρεση (οι agents του Cursor λειτουργούν αυτόνομα)· η `listSources` παραθέτει
+τα αποθετήρια στα οποία έχει πρόσβαση το κλειδί. Το Cursor επιστρέφει enum καταστάσεων με ΚΕΦΑΛΑΙΑ
+(`CREATING`/`RUNNING`/`FINISHED`/`ERROR`), τα οποία αντιστοιχίζονται ρητά στο κοινό
+`CloudAgentStatus`. Το `baseUrl` μπορεί να παρακαμφθεί ανά διαπιστευτήριο, ώστε η έκδοση/διαδρομή του API να μπορεί
+να διορθωθεί χωρίς αλλαγή στον κώδικα.
+
+## Τύποι τομέα
+
+Πηγή: `src/lib/cloudAgent/types.ts`
+
+```typescript
+export const CLOUD_AGENT_STATUS = {
+  QUEUED: "queued",
+  RUNNING: "running",
+  AWAITING_APPROVAL: "awaiting_approval",
+  COMPLETED: "completed",
+  FAILED: "failed",
+  CANCELLED: "cancelled",
+} as const;
+
+export interface CloudAgentSource {
+  repoName: string;
+  repoUrl: string; // πρέπει να είναι έγκυρο URL
+  branch?: string;

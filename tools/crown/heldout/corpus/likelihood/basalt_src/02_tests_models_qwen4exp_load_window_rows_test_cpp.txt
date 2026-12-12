@@ -1,0 +1,22 @@
+    // Layer split stays at min_floor
+    check(auto_window_rows(4, 8, 8, true, true, 11 * GiB, 18 * GiB, wb) == 8, "layer split stays at min_floor");
+
+    // Drafting off or short spec: never allocates rows beyond slots * spec
+    check(auto_window_rows(4, 0, 8, true, false, 11 * GiB, 18 * GiB, wb) == 4, "spec=0 keeps 1 row/slot");
+    check(auto_window_rows(4, 1, 8, true, false, 11 * GiB, 18 * GiB, wb) == 4, "spec=1 keeps 1 row/slot");
+    check(auto_window_rows(3, 4, 8, true, false, 11 * GiB, 18 * GiB, wb) == 12, "3 slots x spec=4 caps at 12 rows");
+
+    // Tight VRAM guard: counts extra arena bytes against remaining expert-cache VRAM at min_floor
+    check(auto_window_rows(4, 8, 8, true, false, 500 * MiB, 18 * GiB, wb) == 8,
+          "tiny available VRAM stays at min_floor");
+    const auto wb_full = [](int rows) -> int64_t {
+        return 100 * MiB + (int64_t) std::max(0, rows - basalt::kernels::kVerifySegMaxT) * (6ll << 20);
+    };
+    check(auto_window_rows(4, 8, 8, true, false, 800 * MiB, 18 * GiB, wb_full) == 8,
+          "non-zero base arena subtracted before applying tiny-VRAM budget");
+    check(auto_window_rows(4, 8, 8, true, false, 1024 * MiB, 18 * GiB, wb_full) == 16,
+          "partial-resident steps down to highest affordable row count");
+
+    std::printf("%s\n", failures ? "FAILED" : "all passed");
+    return failures ? 1 : 0;
+}

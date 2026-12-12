@@ -1,0 +1,33 @@
+    dev.copy(u2, stage.data());
+    r.released();
+    check(same(dev, r), "after draft 2's copy the device's rows are the host's");
+
+    // a failed submission: its rows are not marked sent, so the next draft stages them again
+    std::vector<int32_t> c;
+    for (int32_t i = 0; i < 300; ++i) c.push_back(12000 + i);
+    r.note_prompt(c.data(), (int64_t) c.size());
+    const Dflash2CtxRows::Upload lost = r.stage(stage.data());
+    check(lost.spans >= 1, "rows staged for a submission that fails");
+    r.released();   // the stream drained, nothing copied
+    r.note(4002);
+    const Dflash2CtxRows::Upload u3 = r.stage(stage.data());
+    r.sent(u3);
+    int64_t n3 = 0;
+    for (int k = 0; k < u3.spans; ++k) n3 += u3.n[k];
+    check(n3 == 301 && u3.upto == r.noted(), "the next draft stages the failed rows again with its anchor");
+    dev.copy(u3, stage.data());
+    r.released();
+    check(same(dev, r), "after the retry the device's rows are the host's");
+
+    // more rows noted than the ring holds between two uploads: the whole ring goes up once
+    std::vector<int32_t> d;
+    for (int32_t i = 0; i < 3000; ++i) d.push_back(15000 + (i % 2500));
+    r.note_prompt(d.data(), (int64_t) d.size());
+    for (int32_t t = 0; t < 1500; ++t) r.note(16000 + t + (t % 3 ? 0 : 2000));
+    const Dflash2CtxRows::Upload u4 = r.stage(stage.data());
+    r.sent(u4);
+    int64_t n4 = 0;
+    for (int k = 0; k < u4.spans; ++k) n4 += u4.n[k];
+    dev.copy(u4, stage.data());
+    r.released();
+    check(n4 == R && same(dev, r) && consistent(r, nv), "rows past the ring's size: the whole ring, once, and the device matches");

@@ -1,0 +1,17 @@
+{
+ "category": "state",
+ "family": "h7",
+ "files": {
+  "taskq.py": "import heapq\n\n\nclass NectarQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hid_h7.py": "import unittest\nfrom taskq import NectarQueue\n\n\nclass Check_h7(unittest.TestCase):\n    def test_case_0(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('kappa0', 1), ('alpha1', 2), ('alpha2', 1), ('beta3', 3), ('alpha4', 1)]], [q.pop() for _ in range(5)])[1])(NectarQueue())\n        assert got == ['beta3', 'alpha1', 'kappa0', 'alpha2', 'alpha4'], got\n\n    def test_case_1(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('kappa1', 3), ('omega2', 3), ('beta3', 3), ('alpha4', 2), ('omega5', 2), ('omega6', 1), ('kappa7', 1)]], [q.pop() for _ in range(8)])[1])(NectarQueue())\n        assert got == ['kappa1', 'omega2', 'beta3', 'beta0', 'alpha4', 'omega5', 'omega6', 'kappa7'], got\n\n    def test_case_2(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('mid0', 2), ('zeta1', 3), ('zeta2', 1), ('beta3', 3), ('beta4', 1), ('beta5', 3), ('alpha6', 1), ('mid7', 3)]], [q.pop() for _ in range(8)])[1])(NectarQueue())\n        assert got == ['zeta1', 'beta3', 'beta5', 'mid7', 'mid0', 'zeta2', 'beta4', 'alpha6'], got\n\n    def test_case_3(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('zeta0', 2), ('beta1', 2), ('kappa2', 2), ('beta3', 1), ('kappa4', 3), ('alpha5', 3), ('mid6', 2)]], [q.pop() for _ in range(7)])[1])(NectarQueue())\n        assert got == ['kappa4', 'alpha5', 'zeta0', 'beta1', 'kappa2', 'mid6', 'beta3'], got\n\n    def test_case_4(self):\n        got = (lambda q: ([q.push(n, p) for n, p in [('beta0', 2), ('kappa1', 1), ('beta2', 1), ('mid3', 3), ('omega4', 3), ('mid5', 3), ('beta6', 3), ('kappa7', 1)]], [q.pop() for _ in range(8)])[1])(NectarQueue())\n        assert got == ['mid3', 'omega4', 'mid5', 'beta6', 'beta0', 'kappa1', 'beta2', 'kappa7'], got\n"
+ },
+ "id": "coding-h7-13",
+ "prompt": "NectarQueue.pop in taskq.py must return the entry with the highest priority number first, and entries with equal priority in the order they were pushed. Right now equal priorities come out in alphabetical order of name. Fix push so the arrival order breaks ties.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "taskq.py": "import heapq\n\n\nclass NectarQueue:\n    def __init__(self):\n        self.heap = []\n        self.n = 0\n\n    def push(self, name, priority):\n        heapq.heappush(self.heap, (-priority, self.n, name))\n        self.n += 1\n\n    def pop(self):\n        return heapq.heappop(self.heap)[-1]\n\n    def __len__(self):\n        return len(self.heap)\n"
+ }
+}

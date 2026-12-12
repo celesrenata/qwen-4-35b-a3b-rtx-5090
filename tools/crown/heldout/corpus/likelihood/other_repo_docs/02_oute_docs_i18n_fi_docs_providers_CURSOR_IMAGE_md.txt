@@ -1,0 +1,17 @@
+luokitella `LOCAL_ONLY`-tasolle. Sen sijaan `handleCursorAgentImageGeneration` käyttää omaa
+portinvartijaansa hyödyntämällä luotettua `AUTHZ_HEADER_PEER_LOCALITY`-päätöstä, jonka valtuutusputki lisää
+jokaiseen pyyntöön (todellisen TCP-vertaisjärjestelmän perusteella, ei koskaan väärennettävissä olevan `Host`-otsakkeen perusteella): vain
+`loopback`- ja `lan`-kutsujat voivat käynnistää prosessin; kaikki muut (mukaan lukien vuotaneella
+API-avaimella julkisen tunnelin kautta toistetut pyynnöt) saavat vastauksen `403` ennen tunnistetietojen hakua tai
+prosessin käynnistämistä. Katso tiedostosta `src/server/authz/policies/management.ts` sama
+käytäntö, jota sovelletaan muuhun `LOCAL_ONLY`-tasoon.
+
+## Samanaikaisuusportti on moduulitasoinen (yhden instanssin rajoitus)
+
+`CURSOR_IMG_MAX_CONCURRENT` toteutetaan muistin sisäisellä laskurilla/jonolla, jonka käyttöalueena on
+Node-moduulin instanssi (`open-sse/handlers/imageGeneration/providers/cursorAgentImage.ts`).
+Se rajoittaa oikein samanaikaisia `agent`-prosessien käynnistyksiä yhdessä OmniRoute-prosessissa, mutta se
+**ei** koordinoi useita prosesseja/instansseja, jotka jakavat saman Cursor-lisenssipaikan
+(esimerkiksi usean replikan käyttöönotossa) — jokainen instanssi käyttää omaa itsenäistä rajoitustaan.
+Yhden instanssin käyttöönotossa (oletus) rajoitus on tarkka; vaakasuunnassa skaalatuissa
+käyttöönotossa `CURSOR_IMG_MAX_CONCURRENT` kannattaa pitää maltillisena kussakin instanssissa tai ohjata

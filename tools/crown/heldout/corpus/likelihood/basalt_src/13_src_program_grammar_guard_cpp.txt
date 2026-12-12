@@ -1,0 +1,33 @@
+
+bool vocab_from_pack(std::string_view vocab_json, std::string_view types_json, size_t n_vocab,
+                     const std::vector<int32_t>& end_ids, PackVocab& out, std::string& err) {
+    std::vector<std::string> bytes;
+    if (!decode_pack_bytes(vocab_json, types_json, n_vocab, end_ids, bytes, out, err)) return false;
+    const ReplyForm& form = reply_form();
+    const bool blocks = !form.header.empty();
+    std::vector<int32_t> ends = end_ids;
+    if (blocks && (out.block_header < 0 || out.think_close < 0))   // not this vocabulary's form: no thinking known
+        out.think_open = out.think_close = out.block_header = out.answer_open = -1;
+    // When the block end is also a literal tool-form delimiter, keep it out of Vocab::end_ids so tool grammars can
+    // match it in the trie; Guard gates it directly during block-answer phases.
+    if (out.block_header >= 0 && bytes[(size_t) out.think_close].empty() &&
+        std::find(ends.begin(), ends.end(), out.think_close) == ends.end())
+        ends.push_back(out.think_close);   // the answer block's end: allowed where the grammar can end
+    out.vocab = std::make_shared<const Vocab>(std::move(bytes), std::move(ends));
+    return true;
+}
+
+bool Guard::begin(const std::string& grammar_json, const int64_t* prompt, size_t n_prompt, std::string& err) {
+    err.clear();
+    on_ = false;
+    windows_ = misses_ = fallbacks_ = drafts_pruned_ = drafts_proposed_ = ns_ = 0;
+    state_ = {};
+    RequestGrammar rg = grammar_from_request(grammar_json, err);
+    if (!err.empty()) return false;
+    // A reply that may not think, outside a grammar that holds the block structure: the guard only keeps the thinking
+    // block from opening.
+    ban_think_ = (pv_.block_header >= 0 || pv_.think_open >= 0) && !rg.think;
+    call_names_ = rg.call_names;
+    must_call_ = rg.must_call;
+    first_mask_.clear();
+    state_.after_header = n_prompt > 0 && prompt[n_prompt - 1] == pv_.block_header;
