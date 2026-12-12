@@ -22,6 +22,11 @@ KVP=/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.b
 CR=/var/lib/foxfire/crown/idx
 T=$CR/tools
 PY312=/nix/store/4dr4iyc0j48m4f899afvjrdg39fld7sp-python3-3.12.16-env/bin/python3
+# the probes start their servers in new sessions; on any exit or stop of this job, kill every process that carries this job's GPUQ_JOB
+reap() { for f in /proc/[0-9]*/environ; do p=${f#/proc/}; p=${p%/environ}; [ "$p" = $$ ] && continue
+  tr '\\0' '\\n' < $f 2>/dev/null | grep -qx "GPUQ_JOB=$GPUQ_JOB" && kill -KILL $p 2>/dev/null; done; }
+trap 'reap; exit 143' TERM INT
+trap reap EXIT
 """
 ENV = """export BASALT_QWEN4_PROMPT_WHOLE=1
 export BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 BASALT_QWEN4_AS04_LANE1_WS=1 BASALT_QWEN4_AS04_LANE1_VMM=1 BASALT_QWEN4_AS04_SPEC_ROWS=1 BASALT_QWEN4_AS04_GRAPH_MIB=0
