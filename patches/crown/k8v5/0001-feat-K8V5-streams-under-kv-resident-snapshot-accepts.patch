@@ -1,0 +1,154 @@
+From 91c397bc9b0e5684daab750d67b5e270c0a3c1ff Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 12 Dec 2026 00:45:22 -0800
+Subject: [PATCH 1/2] feat: K8V5 streams under --kv-resident: snapshot accepts
+ host-backed K8V5 (ring still refused), basin_report names k8v5,
+ help/comments, fixture and host pool tests
+
+Ran: host_kv_pool_test on the Mac: PASS (0 failures). conversation_snapshot_test needs CUDA: not run here (Gremlin/esnixi).
+---
+ .../models/qwen4exp/kernels/qsa_seg.hpp       |  2 +-
+ .../conversation/conversation_snapshot.cpp    |  4 ++--
+ src/models/qwen4exp/decode/layer.cpp          |  2 +-
+ src/program/cli/help.cpp                      |  2 +-
+ tests/core/conversation_snapshot_test.cpp     | 13 +++++++----
+ tests/models/qwen4exp/host_kv_pool_test.cpp   | 23 +++++++++++++++++++
+ 6 files changed, 36 insertions(+), 10 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_seg.hpp b/include/basalt/models/qwen4exp/kernels/qsa_seg.hpp
+index 7d45876e8..92b56f5eb 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_seg.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa_seg.hpp
+@@ -15,7 +15,7 @@
+ //   residency (streamed slots)   kv_stream_resolve_seg  (each segment resolves into its own slot's map)
+ //   chunks and merge             qsa_dec_attn_seg
+ //   commit (tail restore + appends)  native_qsa_indexer_commit_seg
+-// A streamed slot (kv_mode 1, INT8) carries its residency map; a resident one a null map, which the resolve skips.
++// A streamed slot (kv_mode 1: INT8, NVFP4, K8V5) carries its residency map; a resident one a null map, which the resolve skips.
+ // Rows are `steps`-indexed as in the single-sequence kernels (the row's own position and counts), INT8, FP16 or NVFP4 pools.
+ #pragma once
+ 
+diff --git a/src/models/qwen4exp/conversation/conversation_snapshot.cpp b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+index 50ccf37de..fdcf55b8c 100644
+--- a/src/models/qwen4exp/conversation/conversation_snapshot.cpp
++++ b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+@@ -34,8 +34,8 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
+         error = "conversation snapshot: hybrid K8V4 requires an identity layout and distinct format flags";
+         return false;
+     }
+-    if (st.kv_k8v5 && (st.kv_mode != 0 || st.kv_q4 || st.kv_int8 || st.kv_hybrid)) {
+-        error = "conversation snapshot: K8V5 requires an identity layout and distinct format flags";
++    if (st.kv_k8v5 && (st.kv_mode == 2 || st.kv_q4 || st.kv_int8 || st.kv_hybrid)) {
++        error = "conversation snapshot: K8V5 requires a resident or host-streamed layout (no draft ring) and distinct format flags";
+         return false;
+     }
+     const auto s = basalt::kernels::qsa_real_shapes();
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index d56b675fa..540da8e30 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -480,7 +480,7 @@ void basin_report(const QsaState& st, const char* when) {
+         return;
+     }
+     basalt::log::info("basalt", "basin: kv stream (%s) fmt=%s slots=%lld calls=%llu lookups=%llu misses=%llu hits=%llu overflow=%d",
+-                      when, st.kv_fp4 ? "nvfp4" : (st.kv_q4 ? "q4_0" : (st.kv_int8 ? "int8" : "other")), (long long) st.n_slots,
++                      when, st.kv_fp4 ? "nvfp4" : (st.kv_q4 ? "q4_0" : (st.kv_int8 ? "int8" : (st.kv_k8v5 ? "k8v5" : "other"))), (long long) st.n_slots,
+                       (unsigned long long) c.calls, (unsigned long long) c.lookups, (unsigned long long) c.misses,
+                       (unsigned long long) (c.lookups > c.misses ? c.lookups - c.misses : 0), c.overflow ? 1 : 0);
+     // Running summary over every QSA layer's state reported so far in this process (counters are read here, once per
+diff --git a/src/program/cli/help.cpp b/src/program/cli/help.cpp
+index c61ea5ea8..116ac6afd 100644
+--- a/src/program/cli/help.cpp
++++ b/src/program/cli/help.cpp
+@@ -38,7 +38,7 @@ void usage() {
+                  "  --kv k8v4            hybrid: INT8 K (exact attention scores) + rotated Q4_0 V, 816 B/cell\n"
+                  "                       (vs int8's 1,056); not with --kv-resident\n"
+                  "  --kv k8v5            hybrid: rotated Q8_0 K + rotated Q5_1 V, 45.3%% of fp16;\n"
+-                 "                       experimental, one card, not with --kv-resident\n"
++                 "                       experimental, one card; --kv-resident streams it on qwen4exp\n"
+                  "  --kv fp8             compressed-attention caches (their default): FP8 window rows and FP4\n"
+                  "                       compressed rows and index keys, rounded as the model's reference; fp16 keeps\n"
+                  "                       them unrounded. Each model takes its own --kv values (docs/models)\n"
+diff --git a/tests/core/conversation_snapshot_test.cpp b/tests/core/conversation_snapshot_test.cpp
+index b2b802323..68b4a9a84 100644
+--- a/tests/core/conversation_snapshot_test.cpp
++++ b/tests/core/conversation_snapshot_test.cpp
+@@ -70,8 +70,10 @@ struct Fixture {
+         } else if (fmt==5) {
+             sizes = {rows*kv_k8v5_key_bytes_per_head(g.head_dim), rows*kv_k8v5_value_bytes_per_head(g.head_dim), 0, 0,
+                      (size_t)st.idx_pooled_rows*g.idx_key_dim*4};
+-            alloc(st.k_q80,sizes[0]); alloc(st.v_q51,sizes[1]);
+-            sources[0]=st.k_q80; sources[1]=st.v_q51;
++            const size_t kb = kv_k8v5_key_bytes_per_head(g.head_dim), vb = kv_k8v5_value_bytes_per_head(g.head_dim);
++            alloc(st.k_q80,mode?slot_rows*kb:sizes[0]); alloc(st.v_q51,mode?slot_rows*vb:sizes[1]);
++            if (mode) {alloc(st.host.k_q80,sizes[0],true); alloc(st.host.v_q51,sizes[1],true);}
++            sources[0]=mode?st.host.k_q80:st.k_q80; sources[1]=mode?st.host.v_q51:st.v_q51;
+         } else if (fmt==kKvQ4) {
+             alloc(st.k_q4,slot_rows*per); alloc(st.v_q4,slot_rows*per);
+             if (mode) {alloc(st.host.k_q4,sizes[0],true); alloc(st.host.v_q4,sizes[1],true);}
+@@ -523,17 +525,18 @@ int main() {
+     grouped_streams(false);
+     grouped_streams(true);
+     for (int fmt : std::array<int,5>{kKvF16,kKvInt8,kKvQ4,3,5}) for (int mode : {0,1,2}) {
+-        if ((fmt==3 || fmt==5) && mode!=0) continue;
++        if ((fmt==3 && mode!=0) || (fmt==5 && mode==2)) continue;
+         Fixture f(fmt,mode);
+         if (fmt==3 || fmt==5) {
+             std::string err;
+             ConversationKv invalid;
+-            for (int unsupported : {1,2}) {
++            // K8V4 refuses streaming and the ring; K8V5 streams from its host pool and refuses only the ring
++            for (int unsupported : (fmt==3 ? std::vector<int>{1,2} : std::vector<int>{2})) {
+                 f.state.kv_mode=unsupported;
+                 check(conversation_kv_bytes(f.state,f.g,9,true)==0,"hybrid streaming/ring rejected without block-mover abort");
+                 check(!conversation_kv_save(invalid,f.state,f.g,9,true,err),"hybrid streaming/ring capture fails closed");
+             }
+-            f.state.kv_mode=0;
++            f.state.kv_mode=mode;
+         }
+         {
+             std::string err;
+diff --git a/tests/models/qwen4exp/host_kv_pool_test.cpp b/tests/models/qwen4exp/host_kv_pool_test.cpp
+index 9ecd7afb6..b175bf304 100644
+--- a/tests/models/qwen4exp/host_kv_pool_test.cpp
++++ b/tests/models/qwen4exp/host_kv_pool_test.cpp
+@@ -58,6 +58,7 @@ using basalt::core::HostKvPool;
+ using basalt::core::HostKvRange;
+ constexpr uint64_t kChunk = 64 << 10;
+ const std::vector<uint64_t> kNvfp4 = {1152, 1152};   // one block of K and of V (4 cells x 288 B)
++const std::vector<uint64_t> kK8v5 = {2176, 1536};    // K8V5: a block of K (4 cells x 544 B) and of V (4 cells x 384 B)
+ }  // namespace
+ int main() {
+     std::string err;
+@@ -240,6 +241,28 @@ int main() {
+         p.close(r);
+         check(p.ledger().committed_bytes == 0, "close gives its bytes back");
+     }
++    {   // K8V5 block widths (unequal K and V arrays): commit, share by reference, boundary copy, trim, close
++        Fake f;
++        HostKvPool p(std::make_unique<FakeBackend>(f, kChunk), 64ull << 20);
++        const HostKvRange s = p.open(10000, 4, kK8v5, 0, 1, 0, err), d = p.open(10000, 4, kK8v5, 0, 2, 0, err);
++        check(s.valid() && d.valid(), "K8V5 ranges open");
++        check(p.commit({s}, 500) == HostCommit::ok && p.committed_blocks(s) == 500, "K8V5 source commits 500 blocks");
++        uint8_t* sb = p.base(s);
++        for (uint64_t i = 0; i < 500 * kK8v5[0]; ++i) sb[i] = (uint8_t) (i * 7);
++        for (uint64_t i = 0; i < 500 * kK8v5[1]; ++i) sb[p.offset(s, 1) + i] = (uint8_t) (i * 13);
++        check(p.share(s, d, 300) == HostCommit::ok, "K8V5 share 300 blocks");
++        uint8_t* db = p.base(d);
++        bool same = true;   // the fake backend does not alias shared chunks: only the copied boundary is readable
++        for (uint64_t i = (300 * kK8v5[0] / kChunk) * kChunk; i < 300 * kK8v5[0]; ++i) same = same && db[i] == (uint8_t) (i * 7);
++        for (uint64_t i = (300 * kK8v5[1] / kChunk) * kChunk; i < 300 * kK8v5[1]; ++i) same = same && db[p.offset(d, 1) + i] == (uint8_t) (i * 13);
++        check(same, "K8V5 boundary bytes are copied unchanged");
++        check(p.committed_blocks(d) == 300, "K8V5 destination holds the prefix");
++        check(!p.write_guard(d, 0), "K8V5 write into a shared chunk is refused");
++        p.trim(s, 0);
++        p.close(s);
++        p.close(d);
++        check(p.ledger().committed_bytes == 0, "K8V5 close gives its bytes back");
++    }
+     check(FakeBackend::bad == 0, "no double map and no unmap of nothing");
+     std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+     return failures == 0 ? 0 : 1;
+-- 
+2.56.1
+

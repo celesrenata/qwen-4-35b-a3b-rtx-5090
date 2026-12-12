@@ -511,6 +511,23 @@ engineUp07R0dCpuTests = mk {
       engineCrownIdxTests = crownIdxTestsOf "basalt-qwen4-crown-idx-tests" crownIdx;
       engineCrownIdx2179tTests = crownIdxTestsOf "basalt-qwen4-crown-idx-2179t-tests" crownIdx2179t;
       engineCrownIdx2179Tests = crownIdxTestsOf "basalt-qwen4-crown-idx-2179-tests" crownIdx2179;
+      # CROWN K8V5 (docs/crown/CR07B_K8V5.md): crown-mem + crown/k8v5 (git -C /tmp/wt-crown-k8v5 format-patch 05b28adc4..crown-k8v5): --kv k8v5 under --kv-resident
+      crownK8v5Patches = crownMemPatches
+        ++ builtins.filter (f: lib.hasSuffix ".patch" (toString f)) (ocDirs [ ./patches/crown/k8v5 ]);
+      engineCrownK8v5 = ocEngine "basalt-qwen4-crown-k8v5" ocU072Src crownK8v5Patches;
+      engineCrownK8v5Tests = (mkCandidate {
+        src = ocU072Src; patches = crownK8v5Patches; withTests = true; pname = "basalt-qwen4-crown-k8v5-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        preferLocalBuild = true;
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity kv_k8v5_parity conversation_snapshot_test prompt_split_state_test; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-k8v5-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
       engineOcMainM = ocEngine "basalt-qwen4-oc-main-m" ocMainMSrc [ ];
       engineOcFold = ocEngine "basalt-qwen4-oc-fold2050" ocFold2050Src [ ];
       engineOcStack = ocEngine "basalt-qwen4-oc-stack2098" ocFold2050Src (builtins.map (f: ./patches/overclock/stack + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/stack)));
@@ -645,6 +662,8 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-idx-2179 = engine2179;
         basalt-crown-idx-2179-tests = engineCrownIdx2179Tests;
         basalt-crown-idx-2179t-tests = engineCrownIdx2179tTests;
+        basalt-crown-k8v5 = engineCrownK8v5;
+        basalt-crown-k8v5-tests = engineCrownK8v5Tests;
         basalt-as03-eng-tests = engineAs03EngTests;
         basalt-oc-main-m = engineOcMainM;
         basalt-oc-fold2050 = engineOcFold;
