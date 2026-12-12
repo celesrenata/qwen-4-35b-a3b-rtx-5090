@@ -6,7 +6,7 @@
 #   hash     engine, control, tests binaries sha256 gate
 #   parity   mid_chain_parity, dec_moe_parity (bitwise lines), kv_stream_parity, kv_nvfp4_parity (exit status and the program's own final lines)
 #   eq       greedy hashes crown-up (ctl) vs crown-rc (new) on the NVFP4 reference pack: spec0, dflash8; text,code,reasoning,json,tool; conc 1,6
-#   pack     R0-dense-q8 (sha256 gate) loads with --kv nvfp4 and --kv int8 on crown-rc and answers with non-empty text (probe records the server cmd)
+#   pack     R0-dense-q8 (sha256 gate) loads with --kv nvfp4 and --kv int8 on crown-rc and answers with non-empty text at spec 0 (mtp3 and dflash8 are tried and recorded: the pack has no dflash2 section)
 #   serve    lv01_smoke.py resident vs streamed (BASIN) on crown-rc
 #   csuite   basin_matrix c-suite, native and dflash, pool 0 and pool 16384 (sub-jobs, verdict = their own verdict file)
 #   prefix   CR-08 prefix reuse identity bench (sub-job)
@@ -109,7 +109,7 @@ else
 echo "pack $R0Q8 sha256 $gp" | tee $O/pack.txt
 for kv in nvfp4 int8; do
   $SERVE_PY/bin/python3 $HERE/spec_probe_crown.py --engine $CROWN_ENGINE --serve-py $SERVE_PY --pack $R0Q8 --prof $PROF --out $O/pack-$kv \
-    --modes spec0,dflash8 --kinds text,code --conc 1 --nreq 2 --extra "--kv $kv" || true
+    --modes spec0,mtp3,dflash8 --kinds text,code --conc 1 --nreq 2 --extra "--kv $kv" || true
 done
 $SERVE_PY/bin/python3 - "$O" <<'PY' > $O/pack.verdict
 import json, sys
@@ -117,9 +117,14 @@ o = sys.argv[1]; bad = []
 for kv in ("nvfp4", "int8"):
     try: p = json.load(open(f"{o}/pack-{kv}/probe.json"))
     except Exception as ex: bad.append(f"{kv}: {ex}"); continue
-    for mode in ("spec0", "dflash8"):
+    for mode in ("spec0", "mtp3", "dflash8"):
         m = p["modes"].get(mode)
-        if not m or not m["loaded"]: bad.append(f"{kv} {mode} not loaded"); continue
+        # the pack's own sections decide which drafters exist (R0-dense-q8 has no dflash2 section: the engine says so); only spec0 is required, the others are recorded
+        if not m or not m["loaded"]:
+            if mode == "spec0": bad.append(f"{kv} spec0 not loaded")
+            else: print(f"note: {kv} {mode} not loaded (see {o}/pack-{kv}/{mode}/server.out)", file=sys.stderr)
+            continue
+        print(f"note: {kv} {mode} loaded", file=sys.stderr)
         cmd = m["cmd"]
         if "--kv" not in cmd or cmd[len(cmd) - 1 - cmd[::-1].index("--kv") + 1] != kv: bad.append(f"{kv} {mode} last --kv is not {kv}")
         for kind in ("text", "code"):
