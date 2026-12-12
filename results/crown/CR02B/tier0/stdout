@@ -1,0 +1,51 @@
+engine /nix/store/19i5ignclcc0jr53njzxrmdb6nqq3bsp-basalt-qwen4-crown-mem-0.7.2 sha256 3d0d664d87ab9443ce7e7bcfd657bdcba68797c16df214e1a4330c3cfbf482fb
+engine /nix/store/1xg3bwjy43l9vzkjwas8skap2d5sway7-basalt-qwen4-crown-f6-0.7.2 sha256 07e8e0246fd4b5781c9aa3a63c5cef788ef6e732081e983cfad14c05b8658c54
+tests kv_nvfp4_f6_parity sha256 2ecfb4824ccd86a5cbb57f7e4b832cb87bbd07cee691db9c9690bd8766f30086
+tests kv_nvfp4_parity sha256 b172b88570a44db0667dbd934f7e0c3ff9ca8306969cbdba086f2f12e4ad1ee6
+tests kv_stream_parity sha256 f7887d41a78bd1ee4abdbc362f6abf437cd843da971e4826c9870041759db532
+base tests kv_nvfp4_parity sha256 79d0365798dd863357a2a11cf35c551d0e44b00915e68e0781d3980d51c36cf7
+== f6_parity
+f6_parity exit 0
+=== Running kv_nvfp4_f6_parity test ===
+F0 (K native, V native): 0 byte mismatches, 0 decode mismatches; 0.00% of groups take amax/4; relative L2 K 0.0775 V 0.0748
+F1 (K f6, V native): 0 byte mismatches, 0 decode mismatches; 17.24% of groups take amax/4; relative L2 K 0.0711 V 0.0748
+F2 (K native, V f6): 0 byte mismatches, 0 decode mismatches; 17.24% of groups take amax/4; relative L2 K 0.0775 V 0.0696
+F3 (K f6, V f6): 0 byte mismatches, 0 decode mismatches; 34.47% of groups take amax/4; relative L2 K 0.0711 V 0.0696
+=== kv_nvfp4_f6_parity: ALL TESTS PASSED SUCCESSFULLY! ===
+f6_parity verdict: pass
+== nvfp4_f6build
+nvfp4_f6build exit 0
+[3/3] Verifying kv_gather_q4_step (NVFP4) decoding...
+  -> gathered rows bitwise equal to the double-precision decode (max diff 0)
+  -> quantization: max abs 1.1569 of max |x| 10.319, relative L2 9.48%
+  append:   2.27 us/call, 2.1 GB/s (read the row, write K and V)
+  gather:   2.27 us/call, 110.8 GB/s over 96 cells
+=== kv_nvfp4_parity: ALL TESTS PASSED SUCCESSFULLY! ===
+== nvfp4_base
+nvfp4_base exit 0
+[3/3] Verifying kv_gather_q4_step (NVFP4) decoding...
+  -> gathered rows bitwise equal to the double-precision decode (max diff 0)
+  -> quantization: max abs 1.1569 of max |x| 10.319, relative L2 9.48%
+  append:   2.18 us/call, 2.1 GB/s (read the row, write K and V)
+  gather:   2.15 us/call, 116.9 GB/s over 96 cells
+=== kv_nvfp4_parity: ALL TESTS PASSED SUCCESSFULLY! ===
+nvfp4_same verdict: pass
+== kv_stream_parity
+kv_stream_parity exit 0
+  segments nvfp4, slot 0: 107 calls in 107 windows, 148176 block lookups (solo 148176), 7034 misses (95.3% hit; solo 7034), overflow 0
+  segments nvfp4, slot 1: 107 calls in 107 windows, 136127 block lookups (solo 136127), 7432 misses (94.5% hit; solo 7426), overflow 0
+  segments nvfp4, slot 2: 114 calls in 114 windows, 135665 block lookups (solo 135665), 7050 misses (94.8% hit; solo 7049), overflow 0
+  segments nvfp4: 184 windows, the attention bitwise the resident pools' and the solo path's, 320203 selected blocks byte-equal to their host copies; 0 failures
+  nvfp4 union: 123 rounds of 8 rows on 1024 slots, union 687 blocks max (606 mean), 505280 lookups, 50239 misses, overflow 0, 0 failures
+PASS
+kv_stream_parity verdict: pass
+f6 policy headers 3 (want 3); nvfp4 ring restores 4, segment lines 4, union lines 4 (want 4 each: default + F1..F3)
+stream verdict: pass
+eq verdict: pass
+basin_matrix exit 0
+CASE i01_identity_1x64k pass 28.2s {}
+CASE i02_identity_4x256k pass 77.8s {}
+VERDICT pass
+server logs that carry the engine's own policy line: 4
+basin verdict: pass
+job verdict: pass
