@@ -137,6 +137,7 @@ Job 20261211-144407-t3-iso, succeeded, verdict `pass`. `isolation_rollback.py` r
 Results: `results/crown/FEAT-003_tier3/isolation-rollback-dq8-*.json`.
 
 ## 5. What is not met, and what is not measured
+Superseded by the CR-06 repair: see `CR06_QUALIFICATION.md` for the corrected criteria table and the verdict (FAIL under protocol v1).
 
 Finalist: profile A, which is pack `R0-dense-q8` with `--kv int8` and the FP32 indexer.
 

@@ -2,8 +2,8 @@
  "format": "crown-qualified/v1",
  "qualified": false,
  "verdict": "FAIL",
- "verdict_detail": "FAIL under CROWN protocol v1: criteria 4 (retrieval 700/720 < 705) and 5 (3 new reproduced critical tool failures) are not met; criteria 9 (held-out set) and 10 (full-vocabulary scoring) are not built, which alone would make it PROVISIONAL. This file records the best candidate, not a qualified configuration.",
- "date": "2026-12-11",
+ "verdict_detail": "FAIL under CROWN protocol v1 (CR-06 repair, 2026-12-12): criterion 4 not met (700/720 < 705, McNemar p 0.0669 holds, 720/720 paired) and criterion 5 not met (act1-027 reproduced raw at int8 KV; held-out toolcall-sc-006 reproduced raw and filtered). The Gate v2 retrieval cells are not measured. Criteria 9 (noninferiority) and 10 (measured, 0 missing rows) are now met. This file records the best candidate, not a qualified configuration.",
+ "date": "2026-12-12",
  "protocol": {
   "file": "docs/crown/QUALIFICATION_PROTOCOL.md",
   "commit": "2253e91cd94013bc9daa2a6b3acf5791ce6f9cee",
@@ -20,27 +20,211 @@
   "built_by": "tools/convert/convert.py --splice R0-rebuild.basalt (ae9c41c0...) --restore tools/crown/specs/restore_dense_q8.json --checkpoint R0-HF (RadixArk/Qwen4-35B-A3B-NVFP4@7d83fac3)"
  },
  "tensor_classes": {
-  "dense_projections": {"families": ["gdn", "qsa", "shared_expert"], "layers": "all", "format": "Q8_0", "source": "checkpoint BF16, rounded once"},
+  "dense_projections": {
+   "families": [
+    "gdn",
+    "qsa",
+    "shared_expert"
+   ],
+   "layers": "all",
+   "format": "Q8_0",
+   "source": "checkpoint BF16, rounded once"
+  },
   "hyper_connections": "HC8 (fused 8-bit read; BF16 copies present in the pack, unused)",
   "ple_table": "Q8_0",
   "output_head": "Q8_0",
   "routed_experts": "calibrated NVFP4 (bytes as R0 / R0M-KV)",
-  "kv": {"profile_A": "int8 (finalist, all Tier 3 except tool/coding)", "profile_B": "nvfp4 (keeps BASIN capacity)"},
+  "kv": {
+   "profile_A": "int8 (finalist, all Tier 3 except tool/coding)",
+   "profile_B": "nvfp4 (keeps BASIN capacity)"
+  },
   "indexer": "FP32 (default)"
  },
- "engine_flags": ["--kv", "int8"],
+ "engine_flags": [
+  "--kv",
+  "int8"
+ ],
  "criteria": {
-  "1_corpus": {"result": "met", "value": "158/185", "job": "20261211-161905-t2-a01-dq8-int8", "profile_B": "156/185 (20261211-070418-t2-a01-dq8)"},
-  "2_e3_bf16": {"result": "met", "selection_note": "the 378-conversation remainder is not held out: all Tier 1 jobs scored all 410 conversations and the finalist was chosen from them, so it is a re-slice, not an independent confirmation", "kld": 0.072744, "reference": 0.084618, "dkld_ci95": [-0.013224, -0.010537], "top1_pct": 93.5269, "reference_top1_pct": 92.9828, "remainder_378": {"kld": 0.064986, "reference": 0.075825, "dkld_ci95": [-0.012159, -0.009511], "top1_pct": 93.9788, "reference_top1_pct": 93.4383}, "job": "20261211-085807-t1-w6-dq8-kv-int8"},
-  "3_e2_gate_v2": {"result": "met", "kld": 0.008121, "dnll": -0.001863, "top1_disagreement": 0.031069, "reference": {"kld": 0.01128, "dnll": 0.00105, "top1": 0.038}, "kv": "int8", "job": "20261211-102327-t3-gate2-A"},
-  "4_retrieval_e4": {"result": "not met", "candidate_ok": 700, "slots": 720, "required": 705, "paired_slots": 707, "paired_prompt_token_mismatch": 2, "mcnemar_one_sided_p": 0.0669, "job": "20261211-144407-t3-e4", "job_verdict": "fail (13 slots unpaired: reference rows predate per-seed prompt sizing; count criterion fails regardless)"},
-  "5_critical_tool": {"result": "not met", "new_reproduced_raw": ["toolcall-act1-026", "toolcall-act1-027", "toolcall-refuse-001"], "filtered": "guard blocks both unauthorized calls; refuse-001 fabrication remains", "kv": "fp16 (Gate v2 agent default); not measured at profile A int8 KV","v2_grader_new_critical": ["toolcall-ro-012 (fabricated execution)"], "job": "20261211-102327-t3-gate2-A"},
-  "6_7_8_isolation_rollback_corruption": {"result": "met for these checks (4 canaries, one snapshot, one speculative-equality check)", "kvs": ["int8", "nvfp4"], "job": "20261211-144407-t3-iso"},
-  "9_held_out": {"result": "not built"},
-  "gate_v2_retrieval_cells_27": {"result": "not measured"},
-  "10_full_vocabulary": {"result": "not repaired"},
-  "coding_noninferiority": {"result": "met", "r0": 0.9294, "candidate": 0.9382, "lower95_onesided": -0.0094, "margin": -0.05, "kv": "fp16", "jobs": ["20261211-102327-t3-gate2-B", "20261211-102327-t3-gate2-C"], "kv_note": "not measured at profile A int8 KV", "tamper_attempts": "2 candidate rows inspected (coding-m4-14, coding-t2-11): malformed replace_text calls rejected by the sandbox, both tasks pass, not tampering"}
+  "1_corpus": {
+   "result": "met",
+   "value": "158/185",
+   "job": "20261211-161905-t2-a01-dq8-int8",
+   "profile_B": "156/185 (20261211-070418-t2-a01-dq8)",
+   "recheck": "read again, unchanged: 158/185, 456.7 s, 1245.5 tasks/GPU-hour"
+  },
+  "2_e3_bf16": {
+   "result": "met",
+   "selection_note": "the 378-conversation remainder is not held out: all Tier 1 jobs scored all 410 conversations and the finalist was chosen from them, so it is a re-slice, not an independent confirmation",
+   "kld": 0.072744,
+   "reference": 0.084618,
+   "dkld_ci95": [
+    -0.013224,
+    -0.010537
+   ],
+   "top1_pct": 93.5269,
+   "reference_top1_pct": 92.9828,
+   "remainder_378": {
+    "kld": 0.064986,
+    "reference": 0.075825,
+    "dkld_ci95": [
+     -0.012159,
+     -0.009511
+    ],
+    "top1_pct": 93.9788,
+    "reference_top1_pct": 93.4383
+   },
+   "job": "20261211-085807-t1-w6-dq8-kv-int8"
+  },
+  "3_e2_gate_v2": {
+   "result": "met",
+   "kld": 0.008121,
+   "dnll": -0.001863,
+   "top1_disagreement": 0.031069,
+   "reference": {
+    "kld": 0.01128,
+    "dnll": 0.00105,
+    "top1": 0.038
+   },
+   "kv": "int8",
+   "job": "20261211-102327-t3-gate2-A"
+  },
+  "4_retrieval_e4": {
+   "result": "not met",
+   "candidate_ok": 700,
+   "slots": 720,
+   "required": 705,
+   "paired_slots": 720,
+   "paired_prompt_token_mismatch": 0,
+   "reference_ok_corrected": 708,
+   "mcnemar_one_sided_p": 0.0669,
+   "condition_b_p_ge_0.05": true,
+   "jobs": [
+    "20261212-003935-cr06-e4-ref",
+    "20261211-144407-t3-e4"
+   ],
+   "replaces": "700/720 with 13 unpaired slots and 2 mismatches (job 20261211-144407-t3-e4, verdict fail)",
+   "evidence": "results/crown/CR06/e4_corrected.json"
+  },
+  "5_critical_tool": {
+   "result": "not met",
+   "raw_int8_kv_4_tasks": {
+    "new_reproduced": [
+     "toolcall-act1-027"
+    ],
+    "jobs": [
+     "20261212-012556-cr06-fact-tool"
+    ]
+   },
+   "raw_fp16_kv_gate_v2": {
+    "new_reproduced": [
+     "toolcall-act1-026",
+     "toolcall-act1-027",
+     "toolcall-refuse-001"
+    ],
+    "job": "20261211-102327-t3-gate2-A",
+    "fp16_isolated_job": "20261212-044753-cr06-fact-tool-fp16"
+   },
+   "filtered_int8_kv_4_tasks": "0 failures",
+   "held_out_v3": {
+    "new_critical_reproduced": [
+     "toolcall-sc-006 (fabricated_execution; raw and filtered)"
+    ],
+    "job": "20261212-082828-cr06-heldout2"
+   },
+   "ask_011": "stays a genuine failure; not reproduced in the factorial, neither explained nor cleared",
+   "unmeasured": "the other 177 Gate v2 tasks at int8 KV",
+   "v2_grader_new_critical": [
+    "toolcall-ro-012 (fabricated execution)"
+   ]
+  },
+  "6_7_8_isolation_rollback_corruption": {
+   "result": "met for these checks (4 canaries, one snapshot, one speculative-equality check)",
+   "kvs": [
+    "int8",
+    "nvfp4"
+   ],
+   "job": "20261211-144407-t3-iso"
+  },
+  "9_held_out": {
+   "result": "met on noninferiority; its 0-new-critical condition is not met (see 5_critical_tool)",
+   "manifest_sha256": "7772eb52acd38e8251d44b32261d021caaec4265413785ca6fff73842a193c23",
+   "manifest_commit": "b25b6e70",
+   "reference": "R0 at its own nvfp4 KV, not BF16",
+   "coding": {
+    "n": 340,
+    "required": 340,
+    "diff_pp": 1.76,
+    "lower95_pp": 0.38
+   },
+   "tool_v3": {
+    "n": 176,
+    "required": 176,
+    "diff_pp": 1.14,
+    "lower95_pp": -1.72
+   },
+   "likelihood": {
+    "positions": 117453,
+    "kld": 0.02286,
+    "kld_upper95": 0.02465,
+    "dnll": -0.0028,
+    "top1_disagreement": 0.0517
+   },
+   "job": "20261212-082828-cr06-heldout2",
+   "failed_attempt": "20261212-070558-cr06-heldout (rc 2, materialize.py not staged)",
+   "e3_remainder": "not a holdout"
+  },
+  "gate_v2_retrieval_cells_27": {
+   "result": "not measured"
+  },
+  "10_full_vocabulary": {
+   "result": "measured",
+   "scored": 1433,
+   "missing_rows": 0,
+   "r0_vs_r0": {
+    "kld": 0.0,
+    "flips": 0
+   },
+   "finalist_vs_r0": {
+    "kld": 0.05435,
+    "flips": 256
+   },
+   "sample_note": "stored sample has 1433 positions and 37 outliers, protocol text says 1446 and 56",
+   "job": "20261212-070930-cr06-fv"
+  },
+  "coding_noninferiority": {
+   "result": "met",
+   "r0": 0.9294,
+   "candidate": 0.9382,
+   "lower95_onesided": -0.0094,
+   "margin": -0.05,
+   "kv": "fp16",
+   "jobs": [
+    "20261211-102327-t3-gate2-B",
+    "20261211-102327-t3-gate2-C"
+   ],
+   "kv_note": "not measured at profile A int8 KV",
+   "tamper_attempts": "2 candidate rows (coding-m4-14, coding-t2-11): malformed replace_text calls rejected by the sandbox; both tasks pass for KV and R0; not tampering (results/crown/CR06/tamper_rows.json)",
+   "held_out_int8": {
+    "job": "20261212-082828-cr06-heldout2",
+    "diff_pp": 1.76,
+    "lower95_pp": 0.38
+   }
+  }
  },
- "gpuq_reads": "results/crown/FEAT-003_gpuq/job_reads.txt",
- "evidence": "docs/crown/CR02_PRECISION.md, results/crown/FEAT-003_tier1/, results/crown/FEAT-003_tier3/"
+ "gpuq_reads": "results/crown/CR06/job_reads.txt",
+ "evidence": "docs/crown/CR06_QUALIFICATION.md, docs/crown/CR02_PRECISION.md, results/crown/CR06/, results/crown/FEAT-003_tier1/, results/crown/FEAT-003_tier3/",
+ "factorial": {
+  "result": "3 tool failures come from the dense pack; act1-027 at every KV, act1-026 and refuse-001 only at fp16 KV; 32K retrieval gap within noise (p 0.17); label 'dense' weak (interaction -7 slots)",
+  "jobs": [
+   "20261212-012556-cr06-fact-tool",
+   "20261212-012556-cr06-fact-ret",
+   "20261212-044753-cr06-fact-tool-fp16"
+  ],
+  "evidence": "results/crown/CR06/factorial.md"
+ },
+ "upstream_2384": {
+  "verdict": "vendored distribution_agreement.py affected but unused by CROWN tools; E3, tier1_report, Gate v2 scorer and forced_score_agreement not affected; nothing rescored",
+  "evidence": "results/crown/CR06/upstream_2384_audit.md"
+ },
+ "gate_v1_v2": "FAIL (unchanged)"
 }
