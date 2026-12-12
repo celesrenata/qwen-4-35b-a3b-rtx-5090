@@ -446,6 +446,22 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      # CROWN upstream expansion II (Amendment II s7): crown-up + #2284 DFlash2 proposal ownership (ported; see docs/crown/CR04B_UPSTREAM.md)
+      crownUp2 = crownUp ++ [ ./patches/crown/up2284-dflash2-ownership ];
+      engineCrownUp2 = ocEngine "basalt-qwen4-crown-up2" ocU072Src (ocDirs crownUp2);
+      engineCrownUp2Tests = (mkCandidate {
+        src = ocU072Src; patches = ocDirs crownUp2; withTests = true; pname = "basalt-qwen4-crown-up2-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        preferLocalBuild = true;
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity mid_chain_parity dec_moe_parity; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-up2-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
       # CROWN FEAT-003 diagnostic (sanitizer baseline): crown-up without #2230, tests only, ships mid_chain_parity
       crownUpNo2230 = builtins.filter (d: d != ./patches/crown/up2230-midchain-staging) crownUp;
       engineCrownUpNo2230 = ocEngine "basalt-qwen4-crown-up-no2230" ocU072Src (ocDirs crownUpNo2230);   # the native-decode probe's middle arm
@@ -669,6 +685,8 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-base-tests = engineCrownBaseTests;
         basalt-crown-up = engineCrownUp;
         basalt-crown-up-tests = engineCrownUpTests;
+        basalt-crown-up2 = engineCrownUp2;
+        basalt-crown-up2-tests = engineCrownUp2Tests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
         basalt-crown-mem = engineCrownMem;
