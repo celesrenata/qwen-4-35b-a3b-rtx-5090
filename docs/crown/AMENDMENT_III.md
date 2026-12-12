@@ -15,3 +15,11 @@ All previous amendments apply, subject to these priorities:
 No new campaign phases because more opportunities exist. Do not falsify qualification, weaken criteria or deploy an unqualified engine; document
 unmet objectives explicitly and keep the known-good endpoint (c072w-d8) if no candidate qualifies. A missed stretch target does not extend CROWN;
 a genuine correctness failure withholds deployment. Deliverable: a finished engine, not a roadmap.
+
+## Addendum (owner, 2026-12-12): bounded NVFP4 Four Over Six check before K8V5 is preferred
+Before K8V5 is chosen as the preferred heterogeneous KV format, a bounded F6 evaluation runs (track `crown-f6-kv-bounded`, doc
+`docs/crown/CR02B_F6_KV.md`): reuse the RATFIRE F6 writer (Inkling patch 0011) and `docs/F6_NUMERICAL_CHARACTERIZATION.md`, adapted to
+Qwen4's KV geometry; existing NVFP4 codes, scale layout and BASIN reader unchanged; arms standard / F6 keys / F6 values / F6 both on
+R0-dense-q8; reduced BF16 subset plus the known behavioral failures; writer overhead in prefill and speculative verification. If F6
+recovers meaningful accuracy while keeping NVFP4's capacity and execution advantages, it is the preferred high-capacity qualified
+candidate. K8V5 continues where appropriate. Neither experiment may delay CROWN's final convergence.
