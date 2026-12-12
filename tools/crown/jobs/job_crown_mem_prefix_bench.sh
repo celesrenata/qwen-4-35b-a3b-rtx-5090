@@ -3,7 +3,7 @@
 # The verdict is the bench's own (bench.json): pool on == pool off, reuse on == the pre-CR-08 engine's reuse on (REF_BENCH), every reuse-on vs
 # reuse-off divergence a near-tie under the cold logits or a pre-CR-08 match, reuse and share counters from the engine's lines.
 HERE=/var/lib/foxfire/crown/mem/jobs
-. $HERE/crown.env
+. ${CROWN_ENV:-$HERE/crown.env}
 . /var/lib/foxfire/nw01/scripts/env_nw01.sh
 export BASALT_QWEN4_PROMPT_WHOLE=1 BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 BASALT_QWEN4_AS04_LANE1_WS=1 BASALT_QWEN4_AS04_LANE1_VMM=1 BASALT_QWEN4_AS04_SPEC_ROWS=1 BASALT_QWEN4_AS04_GRAPH_MIB=0
 O=/var/lib/foxfire/crown/mem/prefix/${TAG:-bench}/$(basename $GPUQ_JOB_DIR); mkdir -p $O
