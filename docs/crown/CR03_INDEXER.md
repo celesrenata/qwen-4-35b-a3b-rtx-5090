@@ -81,7 +81,7 @@ Reading: the key formats differ as expected at the first layer (f16 0.9998, bf16
 f16 included, diverges about as much as plain E4M3 (layer 7 score error 2.8e-2 to 5.5e-2 for every arm), and every arm's generated tokens decorrelate from
 FP32's within 2 to 17 windows. A selection flip at layer 3 during the prompt read changes the hidden state, and later layers carry it. So the whole-run overlap
 measures that cascade, not the format. It is 0.83 to 0.87 for every arm, and no arm, f16 included, comes near 0.995.
-Per-layer divergence under e4m3 (1 - overlap): layer 35 0.242, 31 0.213, 39 0.197, 27 0.177, then 23, 19, 15, 11, 7, 3. Selective-FP32 layer list: model layers 35, 31, 39. `--indexer-fp32-layers` takes QSA ordinals (the order of the 10 QSA layers, model layer = 3 + 4 * ordinal), so the flag value is `8,7,9`. This arm has not been run (see Decision).
+Per-layer divergence under e4m3 (1 - overlap): layer 35 0.242, 31 0.213, 39 0.197, 27 0.177, then 23, 19, 15, 11, 7, 3. Selective-FP32 layer list: model layers 35, 31, 39. `--indexer-fp32-layers` takes QSA ordinals (the order of the 10 QSA layers, model layer = 3 + 4 * ordinal), so the flag value is `8,7,9`. That arm is screened below.
 Analyzer fix found here (`cr03_selmatch.py`, commit `be3ff90`): the select kernels pin forced blocks at 1e9. They had set the score spread (std about 5e6 on a 128K row),
 so score errors read 1e-7 and the 0.95 decorrelation check always passed. The spread and the check now exclude them. Overlaps barely moved (0.79 to 0.87, still far below 0.995).
 
@@ -106,11 +106,17 @@ Winner = smallest B/cell meeting (a) Stage 0 mean overlap >= 0.995, (b) FP32-onl
 - **No representation meets the rule. The default stays FP32 (no flag). CR-02 gets no indexer flag.** `--indexer-fp8` is still not recommended (p 0.035 against FP32).
 - The scaled formats stay in the engine as opt-in flags: they cost nothing when unset (`cr03b-eq` pass).
 - Wave B (fp32 rerun, i8r, i8g4, bf16; job `20261211-124341-cr03b-s1b`) ran as a measurement. It could not change the decision, because (a) already excludes those arms (results below).
-  `e4m3g2`, `e4m3g8` are not run: their first-layer overlap (0.985, 0.986 at layer 3) is below every wave-B arm's. The selective-FP32 arm (`--indexer-fp32-layers 8,7,9` on e4m3) was excluded by inference from layer-3 overlap and was never screened in Stage 0 or Stage 1. That is an open gap, not a result.
+  `e4m3g2`, `e4m3g8` are not run in Stage 1: their first-layer overlap (0.985, 0.986 at layer 3) is below every wave-B arm's. The selective-FP32 arm (`--indexer-fp32-layers 8,7,9` on e4m3, 618 B/cell) was screened in both stages after an engine fix (section below) and fails (a) and (b).
 - Item 11 (winner qualification) does not apply: there is no winner.
 - What the evidence says: every non-exact arm tested (nine formats, none of them FP32) diverged from FP32's selection path within 2 to 17 windows, and Stage 0 has no FP32-versus-FP32 repeat, so its noise floor is unmeasured. Stage 1 cannot separate f16 (7 slots behind) from scaled E4M3 (5 to 9 behind) at 510 slots. Whether only bit-exact selection can match FP32 is a hypothesis these data do not prove. The shortlist refinement below is the one design that would give exact selection. It is not implemented.
 
 ### Shortlist refinement (design only, not implemented; nothing here is established until entry-point tests and a fallback counter exist; no 4-bit indexer, no budget raise)
+**Descoped to future work (2026-12-11).** Plan item 10 calls for implementing this refinement when no arm qualifies. It was descoped. The CR-03 workflow orchestrator made that decision; the owner has not approved it. The reasons:
+- FP32 stays the default, and the default already gives FP32 selection.
+- The indexer does not cause the CROWN finalist's open failures, because the finalist runs the FP32 indexer.
+- An exact rescore needs a new host mirror of the FP32 pooled rows, 1280 B/cell of host RAM: about 12 GiB at 36 x 256K and about 16 GiB at 12 x 1M. That memory competes directly with BASIN's pinned K/V history. It also needs a write path from every prefill and decode append, a mapped-gather rescore path, and a 4 B per-row error term (e4m3g4 rises from 370 to 380 B/cell of VRAM).
+- A scaled representation only buys VRAM capacity, and the elastic-memory track handles capacity separately.
+A VRAM-only variant that keeps FP32 rows for recent history only was rejected because it is not exact for older history. The design notes below stay as the starting point if the work is taken up.
 Score form (`heads_score`): s_b = sum over heads h of ReLU(q_h . k_b), FP32, the forced block +1e9. ReLU is 1-Lipschitz, so a coded key k^_b gives
 |s_b - s^_b| <= (sum_h ||q_h||_2) * ||k_b - k^_b||_2 + gamma_b, where gamma_b bounds the FP32 rounding of the two dot products (128 terms:
 gamma_b <= 2 * 128 * u * sum_h |q_h| . |k_b|, u = 2^-24, the same bound applied in the same order).
@@ -128,6 +134,35 @@ Expected cost: at e4m3g4's first-layer score error (0.03 of the row spread) the 
 Validation that can fail: selections bit-identical to the FP32 kernel at every entry point (qsa_scores_parity extension, adversarial ties), Stage 0
 whole-run overlap exactly 1.0, Stage 1 answers identical to the fp32 arm slot for slot, and the fallback count reported.
 
+### Selective FP32 layers (jobs `20261211-210059-cr03d-s0`, `20261211-210059-cr03d-s1`; data `tools/crown/data/cr03_stage0_selective.json`, `cr03_stage0_floor.json`, `cr03_stage1_selective.json`)
+Arm: `--indexer-repr e4m3 --indexer-fp32-layers 8,7,9` (QSA ordinals 8, 7, 9 = model layers 35, 31, 39, the three most divergent under e4m3). B/cell = (7 * 128 + 3 * 512) / 4 + 10 = 618.
+An engine fix came first. The arm could not start on the engine screened above: in `20261211-192839-cr03c-s0` its server died with an illegal memory access during the prompt-path warm-up.
+`20261211-200058-cr03-seldiag` (compute-sanitizer memcheck) showed `cudaMemset2DAsync` invalid argument in `qsa_state_zero` and an out-of-bounds write in `append_blocks<F32>`. The session's
+shared arena interleaved every layer's pooled rows at the coded (128 B) row stride, so the FP32 layers overran it. Fix: basalt `ab134d641` (crown-idx). With FP32 layers listed, each state keeps its
+pooled rows in its own range. The condition only adds `g_idx_fp32_mask == 0`, so the default and uniform formats are unchanged. The patch dirs were regenerated (`indexer` 7 patches; `indexer-dbg`,
+`indexer-2179`, `indexer-2179t` rebased onto the fix) and the engines rebuilt:
+- `basalt-crown-idx` `/nix/store/j2rqx7gfqdax0hywcx01l0yrl2dnabqj-basalt-qwen4-crown-idx-0.7.2`, `bin/basalt` sha256 `2b2f1137924be796ba1964e505e2f03ac37b05c8ee25e6b02d8278519a7f4b30`
+- `basalt-crown-idx-tests` `/nix/store/iian5y62rzvl255fnn7fak8qqy439l4f-basalt-qwen4-crown-idx-tests-0.7.2` (check phase: `100% tests passed out of 133`)
+- `basalt-crown-idx-dbg` `/nix/store/i1f82n088chf586dgy7x4m284sscr2pb-basalt-qwen4-crown-idx-dbg-0.7.2`, sha256 `002fe6018e749dc596095e974ab41c3078bcb36d9563834e0462c2d7a679ba42`
+- `basalt-crown-idx-2179` `/nix/store/jdzzsh59bn408s6ws71hipbvsbkhcsqr-basalt-qwen4-crown-idx-2179-0.7.2` (built, rc 0; no GPU job re-run, it is not integrated)
+On this build: `cr03d-tests` pass (full lifecycle and parity suite), `cr03d-eq` pass (no flag and `--indexer-fp8` hashes equal the base `78682505`), `cr03d-seldiag` pass
+(the selective arm boots on the release and dbg engines; under memcheck the one reported item is the "selective device code recompilation" API warning, not a memory error).
+Stage 0 (`cr03d-s0`, two reps per arm). The job is `unsuccessful` because its grader mis-split the `8,7,9` list (harness defect, fixed in `cr03_selmatch.py`). The fixed grader on that job's own run tree
+gives `pass`. A clean rerun, `20261211-233041-cr03e-s0`, was still queued when this was written.
+| arm | whole-run mean overlap | lowest task mean | first-layer overlap |
+|---|---:|---:|---:|
+| e4m3 | 0.8663 | 0.8330 | 0.9796 |
+| selective (8,7,9) | 0.8669 | 0.8335 | 0.9796 |
+| fp32 rep 1 vs fp32 rep 0 (noise floor) | 1.0000 | 1.0000 | 1.0000 |
+The FP32-vs-FP32 repeat gives overlap exactly 1.0 over 2360 layer-rows with zero changed blocks. The traced server is deterministic, so every arm's divergence in Stage 0 comes from the key format, not from run-to-run noise.
+Keeping the three most divergent layers FP32 does not move the whole-run overlap (0.8669 vs 0.8663), because the first coded layer (layer 3) still flips selections and the cascade follows.
+Stage 1 (`cr03d-s1`, succeeded, `pass`, `harness_ok` true; the same 170 prompts, 510 slots):
+| arm | B/cell | ok of 510 | Wilson 95% | FP32-only | arm-only | McNemar p | prompt-level FP32-only / arm-only, p |
+|---|---:|---:|---|---:|---:|---:|---|
+| fp32 | 1290 | 498 | 0.959-0.987 | | | | |
+| e4m3 | 330 | 489 | 0.938-0.973 | 12 | 3 | 0.035 | 11 / 3, 0.057 |
+| selective (8,7,9) | 618 | 491 | 0.943-0.976 | 12 | 5 | 0.14 | 10 / 4, 0.18 |
+fp32 and e4m3 reproduce the wave A counts exactly (498, 489) on the rebuilt engine. Selective against e4m3: 10 arm-only, 8 e4m3-only, p 0.81. Selective fails (a) (0.867) and (b) (margin 7).
 ### Stage 1 wave B (job `20261211-124341-cr03b-s1b`, succeeded, `pass`, `harness_ok` true; data `tools/crown/data/cr03_stage1b.json`)
 Same prompts and engine as wave A. The fp32 arm ran again and scored 498 of 510 again (234/177/87 by context), so the engine gives the same answers across jobs.
 | arm | B/cell | ok of 510 | Wilson 95% | FP32-only | arm-only | margin | McNemar p | prompt-level FP32-only / arm-only, p |
@@ -173,6 +208,15 @@ B/cell (10 * N / 4 + 10) equals the table above. No answer was garbage or missin
 | 20261211-124341-cr03b-s1b | succeeded | pass | Stage 1 wave B |
 | 20261211-182930-cr03-2179 | unsuccessful | fail | #2179 parity and decode A/B. Part verdicts re-read: hash pass, parity pass, ab pass, bench fail. The bench grader's line regex missed the program's `keys warm :` spacing (harness defect, fixed in `cr03_2179_bench.py`). The fixed grader on this job's own bench logs gives `harness_ok` true, so with that re-grade every part passes |
 | 20261211-184625-cr03-2179-bench | succeeded | pass | #2179 kernel bench re-run and re-grade (`harness_ok` true, `gate` false) |
+| 20261211-192839-cr03c-s0 | unsuccessful | fail | selective arm could not start (engine defect, fixed in `ab134d641`) |
+| 20261211-192839-cr03c-s1 | failed | - | rc 143: stopped after 99 s because its selective arm could not start; its server escaped cleanup (fixed: generated jobs now kill processes by `GPUQ_JOB`) |
+| 20261211-200058-cr03-seldiag | succeeded | pass | diagnostic boots and memcheck on the old engine: the selective and one-FP32-layer arms exit, e4m3 alone boots |
+| 20261211-210059-cr03d-tests | succeeded | pass | lifecycle and parity suite on the fixed engine `2b2f1137` |
+| 20261211-210059-cr03d-eq | succeeded | pass | no flag and `--indexer-fp8` hashes equal the base on the fixed engine |
+| 20261211-210059-cr03d-seldiag | succeeded | pass | every selective boot loads on the fixed engines; memcheck shows no memory error |
+| 20261211-210059-cr03d-s0 | unsuccessful | fail | Stage 0 selective and FP32 noise floor; the grader mis-split `8,7,9` (harness defect, fixed); re-graded `pass` on the job's own run tree |
+| 20261211-210059-cr03d-s1 | succeeded | pass | Stage 1 selective (`harness_ok` true) |
+| 20261211-233041-cr03e-s0 | queued | - | clean Stage 0 rerun with the fixed grader (the result above does not depend on it) |
 
 ## #2179 (butterfly indexer): evaluated, not integrated
 Plan item 12 compares #2179 with the winning representation. There is none, so the comparison is against the representation CROWN keeps, FP32 keys. #2179 changes only the

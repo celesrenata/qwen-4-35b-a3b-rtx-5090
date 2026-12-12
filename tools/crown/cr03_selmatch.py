@@ -4,7 +4,8 @@ runs of lv05_trace_run.py on the crown-idx-dbg engine (BASALT_QWEN4_QSA_TRACE "Q
 scorers' own output, dequantized whatever the key format).  The N-arm version of tools/leviathan/lv05_selmatch.py (its readers and its per-row maths).
   cr03_selmatch.py compare RUN --task T [--task T ...] --arms fp32,e4m3,... [--ref fp32] [--rep 0] [--ref-rep R] [--out FILE]      (numpy)
       --ref-rep R (default: --rep) reads the reference arm at rep R; with R != rep the reference arm is also compared with itself (rep vs R: the noise floor)
-  cr03_selmatch.py grade RUN --arms NAME[:L,L,L],... --tasks T,T --reps N [--out FILE]      structural grade: the engine's own evidence per run
+  cr03_selmatch.py grade RUN --arms NAME,... --tasks T,T --reps N [--fp32-layers L,L,L] [--out FILE]      structural grade: the engine's own evidence per run
+      (--fp32-layers: the QSA ordinals the selective arm's flags list)
   cr03_selmatch.py selftest
 Windows of an arm pair by the position of their first row; pairing stops at the first window whose first row decorrelates from the reference's (the two
 runs then hold different tokens).  Per arm vs the reference, over the paired (window, layer, row)s: selection overlap |S_ref & S_arm| / |S_ref| over
@@ -186,10 +187,11 @@ def grade_cmd(a):
     server.out startup line shows exactly the indexer tokens its flags print, the recorded command has them, and both trace files start with the engine's magic"""
     root = pathlib.Path(a.run)
     bad, runs = [], []
-    for item in a.arms.split(","):
-        nm, _, lay = item.partition(":")
-        layers = [int(x) for x in lay.split(",")] if lay else []
-        want = arms.expected_tokens(nm, layers)
+    sel_layers = [int(x) for x in (getattr(a, "fp32_layers", "") or "").split(",") if x]
+    for nm in a.arms.split(","):
+        if nm == "selective" and not sel_layers:
+            raise SystemExit("grade: the selective arm needs --fp32-layers")
+        want = arms.expected_tokens(nm, sel_layers if nm == "selective" else [])
         for t in a.tasks.split(","):
             for k in range(a.reps):
                 d = root / nm / t / f"rep{k}"
@@ -320,12 +322,23 @@ def selftest():
     with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(buf):
         grade_cmd(ns)
     assert buf.getvalue().strip() == "fail", "a missing banner token did not fail the grade"
+    # the selective arm: its banner must list exactly the layers given
+    d = root / "selective" / "t1" / "rep0"; shutil.copytree(root / "fp32" / "t1" / "rep0", d)
+    (d / "response.json").write_text(json.dumps({"finish": "stop", "message": {"content": "x"},
+                                                 "cmd": ["basalt", "serve", "--indexer-repr", "e4m3", "--indexer-fp32-layers", "8,7,9"]}))
+    (d / "server.out").write_text("[server] m  ctx=1 kv=nvfp4 greedy indexer-repr=e4m3 indexer-fp32-layers=8,7,9 max-running=1\n")
+    for lay, want in (("8,7,9", "pass"), ("8,7", "fail")):
+        ns = argparse.Namespace(run=str(root), arms="fp32,selective", tasks="t1", reps=1, out=None, fp32_layers=lay)
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(buf):
+            grade_cmd(ns)
+        assert buf.getvalue().strip() == want, (lay, buf.getvalue())
     print("selftest ok: identical arm overlap 1.0; the perturbed arm's per-layer overlap and layer ranking follow the injected error; grade fails on a missing banner token")
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); sub = ap.add_subparsers(dest="c", required=True)
     c = sub.add_parser("compare"); c.add_argument("run"); c.add_argument("--task", action="append", required=True); c.add_argument("--arms", required=True)
     c.add_argument("--ref", default="fp32"); c.add_argument("--rep", type=int, default=0); c.add_argument("--ref-rep", type=int); c.add_argument("--rank-arm", default="e4m3"); c.add_argument("--out")
-    g = sub.add_parser("grade"); g.add_argument("run"); g.add_argument("--arms", required=True); g.add_argument("--tasks", required=True); g.add_argument("--reps", type=int, default=1); g.add_argument("--out")
+    g = sub.add_parser("grade"); g.add_argument("run"); g.add_argument("--arms", required=True); g.add_argument("--tasks", required=True); g.add_argument("--reps", type=int, default=1); g.add_argument("--fp32-layers", default=""); g.add_argument("--out")
     sub.add_parser("selftest")
     a = ap.parse_args()
     sys.exit({"compare": compare_cmd, "grade": grade_cmd, "selftest": lambda _a: (selftest(), 0)[1]}[a.c](a))

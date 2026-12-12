@@ -56,7 +56,6 @@ def main():
         layers = [int(x) for x in a.fp32_layers.split(",")] if a.fp32_layers else []
         names = arm_list(a.arms, layers)
         armopts = " ".join(f"--arm '{n}={arms.flags(n, layers)}'" for n in names)
-        garms = ",".join(n + (":" + ",".join(map(str, layers)) if n == "selective" else "") for n in names)
         lay = ",".join(map(str, layers))
         cmps = ""
         for k in range(a.repeat):
@@ -80,7 +79,7 @@ $SERVE_PY/bin/python3 $T/lv05_trace_run.py --engine $DBG --serve-py $SERVE_PY --
 TASKARGS=$(for t in $(echo {a.tasks} | tr , ' '); do printf -- "--task %s " $t; done)
 cmp=0
 {cmps}cp $B/stage0_rep0.json $B/stage0.json 2>/dev/null
-V=$($PY312 $T/cr03_selmatch.py grade $B/named --arms {garms} --tasks {a.tasks} --reps {a.repeat} --out $B/grade.json 2>$B/grade.err)
+V=$($PY312 $T/cr03_selmatch.py grade $B/named --arms {','.join(names)} --tasks {a.tasks} --reps {a.repeat}{' --fp32-layers ' + lay if layers else ''} --out $B/grade.json 2>$B/grade.err)
 cp $B/stage0*.json $B/floor*.json $B/grade.json $GPUQ_JOB_DIR/ 2>/dev/null
 if [ $st = 0 ] && [ $cmp = 0 ] && [ -s $B/stage0.json ] && [ "$V" = pass ]; then echo pass > $GPUQ_JOB_DIR/verdict; else echo fail > $GPUQ_JOB_DIR/verdict; fi
 exit 0
