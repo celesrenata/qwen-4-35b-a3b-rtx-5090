@@ -1,7 +1,7 @@
 # CROWN CR-03: sparse-indexer accuracy (scaled indexer key representations)
 
-Status of this file: implementation section written by FEAT-001 (engine, tests, screening tools). The screening results, the decision, the
-#2179 verdict and the job table are added by the later steps.
+Status: complete. Implementation, screening results, decision (no representation qualifies; the default stays FP32, no flag), the #2179 verdict
+(evaluated, not integrated) and the job table are below.
 
 ## What is implemented (basalt branch `crown-idx`, base 836ce585 = LV-01 BASIN + LV-05 serving fixes)
 
@@ -53,7 +53,7 @@ Engines (built from `.worktrees/crown-idx` commit `79aef18`, patch dir `patches/
 - `basalt-crown-idx` `/nix/store/s01d2vwnk7cj9sbi8fv9l87fyrvb1593-basalt-qwen4-crown-idx-0.7.2`, `bin/basalt` sha256 `5614a9803214aa3c2c7cfc292ea5cd09cea27ac147c6a17f1c665ef889b88555`
 - `basalt-crown-idx-tests` `/nix/store/npf20h145q21wmviv2l7hjj1vd5kqz46-basalt-qwen4-crown-idx-tests-0.7.2`
 - `basalt-crown-idx-dbg` (adds `patches/crown/indexer-dbg`, the selection and score traces) `/nix/store/yfh67inl2b9nv0pdkfigqczsg3a6ccf1-basalt-qwen4-crown-idx-dbg-0.7.2`, sha256 `cc5b7ef23a2b45afe95baf62d50884bce38454ebb66366a9bf5649f7f0e9abe7`
-- base for the equivalence job (same flake, empty indexer dir) `/nix/store/2811dn1j1zha3qzircnld5dl3yj7vmwb-basalt-q- base for the equivalence job (same flake, empty indexer dir) `/nix/store/2811dn12bb3b6450b27d`.
+- base for the equivalence job (same flake, empty indexer dir) `/nix/store/2811dn1j1zha3qzircnld5dl3yj7vmwb-basalt-qwen4-crown-idx-0.7.2`, sha256 `78682505ffdcdcadc6e2a42d19f2dd9cc966ea6f756fd4585892bb3b6450b27d`.
   `836ce585` has tree `c1c2ea59`, the tree `CROWN_BASE.md` names for `basalt-crown-base`, so crown-idx already sits on the CROWN base and needed no rebase.
 
 The first test run (`20261211-054217-cr03-tests`, engine `d42467f4`) was unsuccessful: `bf16` spare-row recode differed from the host reference on the
@@ -157,4 +157,56 @@ B/cell (10 * N / 4 + 10) equals the table above. No answer was garbage or missin
 | 20261211-080704-cr03b-s1a | succeeded | pass | Stage 1 wave A |
 | 20261211-080749-cr03b-boot | succeeded | pass | resident / tiered / elastic boots |
 | 20261211-124341-cr03b-s1b | succeeded | pass | Stage 1 wave B |
-Plan item 12 (#2179) compares against a winner representation. There is none, so FEAT-002 does not evaluate #2179.
+| 20261211-182930-cr03-2179 | unsuccessful | fail | #2179 parity and decode A/B: parity pass, A/B pass; the job verdict is `fail` because the bench grader's line regex missed the program's `keys warm :` spacing (harness defect, fixed in `cr03_2179_bench.py`, re-graded by the next job) |
+| 20261211-184625-cr03-2179-bench | succeeded | pass | #2179 kernel bench re-run and re-grade (`harness_ok` true, `gate` false) |
+
+## #2179 (butterfly indexer): evaluated, not integrated
+Plan item 12 compares #2179 with the winning representation. There is none, so the comparison is against the representation CROWN keeps, FP32 keys. #2179 changes only the
+FP32 launch, so FP32 is the only format it can speed up. A coded key format (`pooled_fp8 != nullptr`) keeps the existing `block_scores_rg_kernel`; no cp.async stage of a coded row
+was written because no coded row is the winner.
+
+**Head.** `jesdga95/basalt#2179` head `b613f886f396378b7d8ddb032655f76998116ad5`, fetched from `patch-diff.githubusercontent.com/raw/jesdga95/basalt/pull/2179.patch` on 2026-12-11. It equals the
+researched head, so it did not move. One commit, two files, 166 insertions and 66 deletions. `qsa_select.cu`: `block_scores_rg_kernel` reduces the NQ queries' 4 NQ values in one transposed xor butterfly with
+no per-query branch, the two-row launch (windows of 5 to 8 rows) keeps four key rows in flight a lane through shared memory with cp.async, and `heads_score` is replaced. `qsa_scores_parity.cpp`: a width-invariance check and bench rows for 1 to 8 queries at 65K, 129K and 223K cells.
+
+**Port.** The diff does not apply to crown-idx (a different base, and crown-idx templates the readers on the key format), so it was ported by hand onto basalt branch `crown-idx-2179` (on `crown-idx` 708e3c18a).
+`block_scores_bf_kernel<NQ, D>` is #2179's kernel for FP32 keys. The test change is commit `7e5218f83` (branch `crown-idx-2179t`, which is also the A/B baseline: same test, unported kernel). The kernel is `3784d1c67`;
+`598a70732` repairs a corrupted line in it (the first Gremlin build failed at `XorTree`, no GPU job used that build). The test extends #2179's check to both strides (own and 10 layers interleaved), the 65K, 129K and 223K cells, and compares the selection.
+Flake attrs `basalt-crown-idx-2179`, `-2179-tests`, `-2179t-tests` (patch dirs `patches/crown/indexer-2179`, `indexer-2179t`) are opt-in and are not part of `crownIdx`, so `basalt-crown-idx` and the dir CR-02 consumes are unchanged.
+- `basalt-crown-idx-2179` `/nix/store/99qx3yk400b1fs4jm5rg0dwrn802m8i2-basalt-qwen4-crown-idx-2179-0.7.2`, `bin/basalt` sha256 `025d8c8e0539335873ed899dd845b09ac23449ee948204f98ce1ee20a32edc49`
+- `basalt-crown-idx-2179-tests` `/nix/store/pj6n6y1f027kfaf1xjb0ihmx16pahma9-basalt-qwen4-crown-idx-2179-tests-0.7.2` (ctest passed in the check phase)
+- `basalt-crown-idx-2179t-tests` `/nix/store/ji5b7v6npl14zy2vs69hygx2mi5jraxq-basalt-qwen4-crown-idx-2179t-tests-0.7.2`
+- baseline engine `basalt-crown-idx` `/nix/store/s01d2vwnk7cj9sbi8fv9l87fyrvb1593-basalt-qwen4-crown-idx-0.7.2`, sha256 `5614a9803214aa3c2c7cfc292ea5cd09cea27ac147c6a17f1c665ef889b88555`
+
+**Gates (i) and (ii), equivalence: pass** (`20261211-182930-cr03-2179`, `qsa_scores_parity`, from both the ported and the unported test binary). The program's own line:
+`width invariance, windows 1..8, strides ID and 10 ID, 65K/129K/223K cells: 264 score comparisons bitwise; selection from them vs the reference scores 144 / 144 identical  ok`.
+Each window's scores are compared with `memcmp` against the reference kernel (`block_scores_kernel`) and each row against the row alone. The selection compares `qsa_block_topk` on those scores with `qsa_block_topk` on the reference scores
+at the 65K and 129K cells only (the 223K cell is scored, not selected). The nine coded-format checks and the top-k checks also passed (`qsa_scores_parity: OK`). The unported binary passes the same line, and the job's grader fails on any `DIFFERS` or `FAIL` line.
+
+**Gate (iii), kernel time: fail with cold keys, pass with warm keys.** Microbench rows of `qsa_scores_parity` (100 iterations, ported against unported binary, two alternating runs each, median; job `20261211-184625-cr03-2179-bench`;
+rows in `tools/crown/data/cr03_2179_bench_table.txt`, summary `cr03_2179_bench.json`). Geometric mean over windows of 1 to 8 rows of ported time divided by unported time:
+
+| cells | stride | keys cold | keys warm |
+|---|---|---:|---:|
+| 129K | session (10x) | 0.935 | 0.780 |
+| 129K | own (1x) | 0.915 | 0.793 |
+| 223K | session (10x) | 0.927 | 0.745 |
+| 223K | own (1x) | 0.904 | 0.736 |
+
+The pre-declared reading is cold keys at the session stride (the serving condition, with other decode kernels between the indexer calls), at most 0.90 at both cells. It is 0.935 and 0.927.
+At 223K, cold, session stride: windows of 1 to 4 rows are unchanged (0.99 to 1.00, 27.4 to 28.9 us), windows of 5 to 8 rows take 0.85 to 0.87 (35.1 to 37.0 us become 30.6 to 31.5 us). Warm keys give 0.62 to 0.99 a row.
+
+**Gate (iii), decode tok/s at about 128K context: fail** (`20261211-182930-cr03-2179`, `tools/crown/cr03_decode_ab.py`, data `tools/crown/data/cr03_2179_ab.json`). One prompt of 130,602 tokens (the server's `usage.prompt_tokens`), 600 greedy tokens,
+decode rate from the first to the last streamed content chunk, one server boot per arm per round, 3 rounds with the arms alternating, one warm-up request each:
+
+| mode | baseline tok/s | #2179 tok/s | mean change | baseline spread | #2179 spread |
+|---|---|---|---:|---:|---:|
+| native (`--spec 0`) | 311.62, 313.68, 313.47 | 313.36, 313.88, 313.85 | +0.8 (0.25%) | 2.06 | 0.52 |
+| DFlash2 depth 8 | 697.72, 695.62, 698.94 | 696.68, 699.73, 705.98 | +3.4 (0.5%) | 3.32 | 9.30 |
+
+All twelve runs produced the same output hash `c1ca0169...`: the greedy output is identical across engines, and between native and DFlash2. Each gain is inside a repeat spread (native 0.8 against 2.06, DFlash2 3.4 against 9.3).
+Native decode scores one row per call, which #2179 does not change (the bench: 0.99 to 1.00).
+
+**Verdict: rejected, not integrated.** #2179 is bitwise equivalent to the unported kernel for FP32 keys and selects identically, and it is faster in the microbench for windows of 5 to 8 rows (cold 0.85 to 0.87, warm 0.62 to 0.79).
+The cold-key gain stays under the 10% bar at both cells (6.5% and 7.3% less time over windows of 1 to 8 rows) and the decode throughput gain is smaller than the repeat spread in both modes. The branch `crown-idx-2179` and the opt-in attrs
+stay as an evaluation build; the default stack, `basalt-crown-idx` and the CR-02 patch dir are unchanged. Not tested: a DFlash2 deployment at much longer contexts, where the indexer is a larger share of decode time. The 223K rows bound the gain there at 13 to 15% of the indexer kernel for windows of 5 to 8 rows.

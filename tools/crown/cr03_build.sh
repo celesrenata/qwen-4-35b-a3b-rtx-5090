@@ -5,6 +5,7 @@
 # `sched.py build .worktrees/crown-idx ATTR...` from the main checkout (Gremlins only; nothing compiles on the Mac).
 # The patch dir is committed in the qwen worktree first: source_to_closure.sh stages `git archive HEAD`.
 # The dbg dir is a branch stacked on crown-idx: its patches are crown-idx..crown-idx-dbg.
+# indexer-2179 (branch crown-idx-2179: test + butterfly kernel) and indexer-2179t (branch crown-idx-2179t: the test only, the A/B baseline) are #2179.
 set -euo pipefail
 BW=${CR03_BW:-/tmp/wt-crown-idx}
 MC=${CR03_MC:-/Users/celes/sources/celesrenata/qwen-4-35b-a3b-rtx-5090}
@@ -19,7 +20,7 @@ while [ $# -gt 0 ]; do
     *) break;;
   esac
 done
-case "$dir" in indexer) from=$BASE;; indexer-dbg) from=crown-idx;; indexer-2179) from=crown-idx;; *) echo "unknown patch dir $dir" >&2; exit 2;; esac
+case "$dir" in indexer) from=$BASE;; indexer-dbg) from=crown-idx;; indexer-2179|indexer-2179t) from=crown-idx;; *) echo "unknown patch dir $dir" >&2; exit 2;; esac
 out="$QW/patches/crown/$dir"
 mkdir -p "$out"
 rm -f "$out"/*.patch
