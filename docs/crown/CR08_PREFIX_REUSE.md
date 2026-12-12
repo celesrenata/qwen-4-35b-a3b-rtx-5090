@@ -31,7 +31,7 @@ Any other divergence fails the bench (`guard_every_divergence_near_tie_or_pre_cr
 | `20261211-190843-crown-mem-r8-c-native-pool0` | succeeded, pass | c01..c15 as lv01 (pool cases not_applicable without the pool) |
 | `20261211-190843-crown-mem-r8-c-dflash-pool0` | succeeded, pass | c01..c15 incl. c02/c03 |
 | `20261211-190843-crown-mem-r8-c-native-pool16384` | succeeded, pass | c01..c19, c21, c22, c24, c25 pass; c02/c03/c20 need drafts; c23 not_applicable |
-| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `| `|sses except c23 (not_applicable) |
+| `20261211-190843-crown-mem-r8-c-dflash-pool16384` | succeeded, pass | c01..c25, every case passes except c23 (not_applicable) |
 | `20261211-185541-crown-mem-r7-prefix-native-cases`, `-r7-prefix-dflash-cases` | succeeded, pass | c21, c22, c24, c25 pass; c23 not_applicable |
 | `20261211-191103-crown-mem-r9-prefix-bench` | succeeded, pass | the three CR-08 criteria and the guard, below |
 | `20261211-190549-crown-mem-r7c-prefix-base626` | unsuccessful (a measurement job that writes no pass verdict) | the pre-CR-08 reference warm run (626c2b1a) |
@@ -46,3 +46,11 @@ c23 is not_applicable: this pack has no vision and the server refuses a picture 
 - (1) pool on == pool off in all 10 steps. (2) Both equal the pre-CR-08 engine's reuse-on replies in all 10 steps (same tree_hash, seed, scale). (3) The c-suite identity holds (r8 jobs).
 
 **Guard.** 9 of 10 steps diverge from reuse off (all but A0). The cold top-2 gaps at the first divergent byte, in nats: A1 1.95, A2 0.51, A3 3.63, F1 1.44, F2 0.56, A4 0.20, C0 2.16, B0 0.79, B1 0.68. Only A4 is a near-tie (< 0.5). The other 8 pass only through the second clause (same text as the pre-CR-08 engine). These gaps are larger than the "small rounding" the property suggests: decode-path vs prompt-path rounding moves the first token's choice by up to 3.6 nats here. Five steps diverge at byte 0 or 1. This does not come from CR-08 (the pre-CR-08 engine does the same, byte for byte), but it is a real numerical difference between warm and cold. It is recorded for the accuracy track, not investigated here.
+## Final engine 3d0d664d (r13, job `20261211-231435-crown-mem-r13-final-prefix-bench`: gpuq succeeded, verdict pass)
+Engine sha256 `3d0d664d87ab9443ce7e7bcfd657bdcba68797c16df214e1a4330c3cfbf482fb` (patches 0001-0011 on crownBase), native, scale 1.0. Numbers are from the bench's own totals lines.
+| Mode | Prompt tokens | Reused | Read | Avoided prefill | Prefill s | Decode s | Decode tok/s | TTFT sum s | TTFT max s |
+|---|---|---|---|---|---|---|---|---|---|
+| off | 964,709 | 0 | 964,709 | 0.0 % | 29.02 | 6.48 | 83.3 | 33.71 | 9.02 |
+| on, pool off | 967,659 | 668,671 | 298,988 | 69.1 % | 11.64 | 1.85 | 291.8 | 21.34 | 9.10 |
+| on, pool on | 967,659 | 668,671 | 298,988 | 69.1 % | 12.26 | 6.30 | 85.6 | 21.77 | 9.23 |
+Reuse equals r9 (668,671 tokens, 69.1 %). Decode tok/s differs between modes because the decoded token counts differ (see the divergence note above); it is not a decode-speed measurement (r9: 88.1 and 84.9). Pool on costs about 0.6 s of prefill over pool off and changes nothing in reuse. The job verdict is pass. The r13 Tier 0 c-suite on this engine is in CR07_ELASTIC_MEMORY.md (4 jobs, all pass).
