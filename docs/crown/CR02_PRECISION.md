@@ -182,3 +182,10 @@ Cheap follow-ups:
 - k8v5 vs int8 behaviour
 
 Indexer: CR-03 owns it. CR-03's decision so far keeps FP32 as the default.
+
+## Cross-FEAT integration check (2026-12-11)
+- `sched.py build` of `basalt-crown-acc` (gremlin-2) gives `/nix/store/2mxa4ap29azwamwsimn80a1ksfgc27dd-basalt-qwen4-crown-acc-0.7.2`, the path in `crown-qualified.json`. `bin/basalt` sha256 on esnixi is `b70a27b4...` (equal).
+- `basalt-crown-acc-tests` (gremlin-4) gives `/nix/store/p151vsq710cqcfza502533v8ivd6b5zj-basalt-qwen4-crown-acc-tests-0.7.2`; its build log reads ctest 134/134, 124 s.
+- `python3 -m pytest tools/convert -q` in `/tmp/wt-crown-acc` (027aebcfa): 427 passed, 6 skipped.
+- Pack sha256 on esnixi equals `def0a916...`; `QUALIFICATION_PROTOCOL.md` sha256 equals `168851f9...`. All five jobs named in the FEAT-003 hand-off have a read state and verdict (four succeeded/pass, `t3-e4` unsuccessful/fail, recorded above).
+- `crown-qualified.json`, this document and `CR01_EVIDENCE_INDEX.md` agree: FAIL on criteria 4 and 5, 158/185 corpus, engine and pack hashes as above. No seam needed a fix.
