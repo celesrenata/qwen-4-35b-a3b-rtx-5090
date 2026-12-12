@@ -1,4 +1,4 @@
-INCOMPLETE: K8V5 inside elastic BASIN passes correctness (Tier 0 parity, the c-suite and byte identity), but the capacity run had not run when this was written.
+COMPLETE: K8V5 inside elastic BASIN passed Tier 0 (parity, c-suite native and DFlash2, byte identity, nvfp4 regression) on engine /nix/store/2gbbr806idjyc1dwzma7dnifcsgcb7m8-basalt-qwen4-crown-k8v5-0.7.2 (bin/basalt sha256 7f15a8b17edbeaee5648b4f896acfc0685658ffc1dee21bd64da7acaedd6a8cd, tests /nix/store/5g2d64hh08pqm8nygcc73wwx1p7x2cr0-basalt-qwen4-crown-k8v5-tests-0.7.2), and the full 16x256K + 4x1M capacity run passed.
 
 # CR-07B: K8V5 KV inside elastic BASIN (CROWN, 2026-12-12)
 
@@ -7,7 +7,7 @@ INCOMPLETE: K8V5 inside elastic BASIN passes correctness (Tier 0 parity, the c-s
 - **int8** passes the native c-suite on the same engine. It needed no engine change.
 - **NVFP4** code paths are unchanged. The nvfp4 sections of `kv_stream_parity` and `kv_nvfp4_parity` pass, and the nvfp4 c-suites (native and DFlash, pool 16384) pass on the new engine.
 - **Not done.**
-  - The K8V5 capacity run, job `20261212-054246-crown-k8v5-r2-cap-m8m-dflash` (16x256K + 4x1M, dflash8). It is queued behind other teams' jobs. Its verdict is in `gpuq status` and `/var/lib/foxfire/crown/k8v5/cap/m8m_dflash.latest/summary.json`. The lower rungs have not been submitted.
+  - The K8V5 capacity run, job `20261212-054246-crown-k8v5-r2-cap-m8m-dflash`, ran and passed (see the capacity table). No lower rung was needed.
   - The int8 DFlash c-suite and int8 capacity were not run.
   - The header comment in `include/basalt/models/qwen4exp/kernels/kv_k8v5.hpp` still says "mode 0 only: no KV streaming and no ring". Fixing it would change the patch and the store path of the engine that was tested, so it was left as is.
 - **Behavioural qualification.** K8V5 accuracy belongs to the qualification track (CR02). This document covers storage correctness and capacity only.
@@ -73,7 +73,7 @@ The engine's own `load: kv slot` lines and `KV ledger:` lines come from probe bo
 ## Capacity
 | Rung | Job | State |
 |---|---|---|
-| 16x256K + 4x1M, dflash8, RES 20480, POOL 76,800 MiB | `20261212-054246-crown-k8v5-r2-cap-m8m-dflash` | queued (not run when this was written) |
+| 16x256K + 4x1M, dflash8, RES 20480, POOL 76,800 MiB | `20261212-054246-crown-k8v5-r2-cap-m8m-dflash` | succeeded, verdict pass. 20 sessions decoding at once, all exact, ledger max committed 8,386,396 tokens of 8,388,608 logical, held 8,388,448; min_expert_slots 10,240 of 10,240; no pool waits, overflow 0; peak VRAM 31,983 MiB; host min available 23.93 GiB (server RSS 0.35 GiB, the pool is outside RSS); PCIe rx mean 9,085 MB/s, max 13,794 MB/s; expert hit 75.86%; decode 1,244 tok/s total; boot 12.6 s, wall 850 s |
 | 16x256K + 4x1M native, 3x1M, 2x1M, 1x1M, 16x256K | wrappers in `tools/crown/jobs/job_crown_k8v5_cap_*.sh` | not submitted |
 
 ## gpuq jobs
@@ -100,7 +100,7 @@ States were read with `gpuq status`. Each verdict comes from the job's own pytho
 | `20261212-023718-crown-k8v5-r2-identity-pinned` | r2 | succeeded | |
 | `20261212-030854-crown-k8v5-r2-int8-c-native-pool16384` | r2 | succeeded | `--kv int8` |
 | `20261212-023730-crown-k8v5-r2-probe-*` (3) | r2 | unsuccessful (probe-only, see above) | bytes per cell |
-| `20261212-054246-crown-k8v5-r2-cap-m8m-dflash` | r2 | queued | capacity |
+| `20261212-054246-crown-k8v5-r2-cap-m8m-dflash` | r2 | succeeded | capacity |
 
 ## Reproduce
 - **Build** from the qwen repo root:
