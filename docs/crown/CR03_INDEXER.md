@@ -143,6 +143,21 @@ Every format booted resident, tiered (`--kv-resident`) and elastic (6 sessions a
 with N = 128/132/136/144/160/132/144/256/256 for e4m3/e4m3r/e4m3g2/e4m3g4/e4m3g8/i8r/i8g4/f16/bf16. These are the formula's row bytes, so the measured
 B/cell (10 * N / 4 + 10) equals the table above. No answer was garbage or missing: every miss was a near-duplicate decoy, which fp32 also picks.
 
+### Cross-FEAT integration check (2026-12-11, after FEAT-003)
+- Build: `sched.py build .worktrees/crown-idx basalt-crown-idx basalt-crown-idx-tests basalt-crown-idx-2179` (flake worktree `fe2b79a`, basalt `crown-idx` 708e3c18a,
+  `crown-idx-2179` 598a70732). All three evaluate to the store paths above and build with rc 0 (gremlin-4, gremlin-3, gremlin-2). Rooting the two engine outputs was refused
+  by the Gremlins' GC-root limits (`MAX_ROOTS=40`, `MAX_GB=60`), which is not a build failure.
+- CPU ctest from the `basalt-crown-idx-tests` check phase (`nix log` of `ijc6pb5b...-tests.drv`): `100% tests passed out of 133`.
+- Every job id in the table below was read again with `gpuq status` and its `verdict` file on esnixi: all 13 states and verdicts match the table, and so does the
+  LV-05 control `20261210-064733-lv05-ctx-think3` (succeeded, `pass`).
+- No flag, and `--indexer-fp8`: `cr03b-eq` gated on `bin/basalt` sha256 of `s01d2vwn` (`5614a980`) and the base `2811dn1j` (`78682505`). The current
+  `basalt-crown-idx` derivation still yields `s01d2vwn`, and the #2179 dirs are not in `crownIdx`, so that result covers the current default build.
+- Build reproducibility: gremlin-1 and gremlin-4 hold a different `bin/basalt` under `s01d2vwn` (sha256 `52702286`, narHash `1n161y07...` vs `0s1wqxpc...`
+  on esnixi, gremlin-2 and gremlin-3). gremlin-2 and gremlin-4 hold one under the base `2811dn1j` (sha256 `a5039e37`). Same file size; `cmp` finds 4 and 3
+  differing bytes, every one inside an nvcc host-stub symbol name `_GLOBAL__sub_I_tmpxft_<pid>_..._gemm/hc_fused/cvec/hc_fp8_mix.cudafe1.cpp`.
+  Code and data are identical. The esnixi copies, which every gpuq job above ran and gated on, are the evidence-bound identities. The 2179 (`025d8c8e`) and dbg
+  (`cc5b7ef2`) binaries agree on every node that holds them. Not done here: adding the divergent copies to `tools/infra/quarantine.tsv`.
+
 ## gpuq jobs used
 | job | state | verdict | note |
 |---|---|---|---|
