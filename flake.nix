@@ -270,6 +270,11 @@ engineUp07R0dCpuTests = mk {
       ocPr2022Src = ocSrc "5aaa6bf21aa90212bf44e9896f02735c4b41a677" "sha256-Aon75mifsAvLiGJ8IYQaDhPWEqdJIWGVieiADYpJTIE=";
       ocPr2037Src = ocSrc "4134dc72be7daaece78a8fe86c483031640ec919" "sha256-3DJRHR1jnZLM7e5ZNgQduxXkqx3qdMFl5UHrYkpWGis=";
       ocEngine = pname: src: patches: mkCandidate { inherit src patches pname; version = "0.7.2"; };
+      # PHOENIX A2: pristine upstream references (no local patches). v0.7.3 = latest tag (2026-12-10); main pinned 2026-12-13 (#2584).
+      phxU073Src = ocSrc "fc721dec25adfb0ea7fb1dcbc2bd05c6508599af" "sha256-EIzUCvE1L82L/+sjP4S5af1yfwetSD00Syob8agzgUM=";
+      phxMainSrc = ocSrc "cd902c868f0fd4c909e325a3002ba929ee2e254a" "sha256-14vMGqFozIbCZbxqSxdTbTWejcWf138rRQP1y2ebQEg=";
+      enginePhxU073 = mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; };
+      enginePhxMain = mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; };
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
       engineOcC072 = ocEngine "basalt-qwen4-oc-c072" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)));
       engineOcC072d = ocEngine "basalt-qwen4-oc-c072d" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)) ++ builtins.map (f: ./patches/overclock/c072d + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072d)));
@@ -816,6 +821,8 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-ktop-tests = engineCrownKtopTests;
         basalt-crown-rc2-pc = engineCrownRc2Pc;
         basalt-crown-rc2-p1 = engineCrownRc2P1;
+        basalt-phx-u073 = enginePhxU073;
+        basalt-phx-main = enginePhxMain;
         basalt-crown-rc2-pc-tests = engineCrownRc2PcTests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
