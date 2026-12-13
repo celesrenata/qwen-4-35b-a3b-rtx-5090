@@ -1,0 +1,2 @@
+# Read this first
+`report.md` and `report.json` here are the Gate v2 requalification of family C (job 20261212-233212-cr11-gate-C, 181 Gate v2 tool tasks, 340 coding tasks). They were produced by `cr06_heldout_report.py`, which prints the title "held-out evaluation" and the held-out manifest sha256 regardless of the task set. This is not a held-out run. The held-out run for family C is in `../graded-held-C/`. The generated files are left unedited.

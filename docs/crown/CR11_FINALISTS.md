@@ -33,7 +33,7 @@ Correctness (FEAT-002, all on the new pack): greedy spec0 vs dflash8 equal at in
 
 Probe throughput (short prompts, dflash8, mean aggregate): new pack nvfp4 c1 469, c6 606; int8 472 and 652; k8v5 415 and 571; R0M-KV nvfp4 c1 517-524, c6 799-838. The dense restoration costs about 9% at c1 and about 24% at c6 versus R0M-KV with equal acceptance. No arm reaches 2,000 tasks/GPU-h.
 
-E4 failure characteristics (FEAT-003, `results/crown/CR11/e4/failures.md`): A 20, B 17, C 25 failed slots, mostly decoy confusions; by context 32K/128K/256K the successes are A 350/262/88, B 354/261/88, C 353/261/81. Reference 708/720; every run had 720 paired slots and 0 token mismatches.
+E4 failure characteristics (FEAT-003, `results/crown/CR11/e4/failures.md`): A 20, B 17, C 25 failed slots, mostly decoy confusions; by context 32K/128K/256K the successes are A 350/262/88, B 354/261/88, C 353/261/81. Reference 708/720; every run had 720 paired slots and 0 token mismatches after the five-seed reference override (see Evidence notes).
 
 ### Gate v2 requalification and held-out (job ids below; R0 control at nvfp4, candidate at its KV, engine rc-k8v5, greedy, --spec 0, FP32 indexer)
 Tool grading uses grade_toolcall_v3 with raw and permission-filtered views kept apart (`results/crown/CR11/q/graded-*/report.md`). No FP16 transfer.
@@ -102,13 +102,44 @@ Unmet: [4, 5, 9]. Unmeasured: [2].
 Unmet: [1, 4, 5, 9]. Unmeasured: none.
 
 
-Criterion 2 (E3 BF16) was not run for B and C: the engine/pack combination has no E3 job. Criteria 6 to 8 for B and C rest on the FEAT-002 correctness checks (greedy equality, BASIN c-suite, proposal ownership); the full CR06 isolation job (`job_t3_iso.sh`) was not rerun on the new pack. Gate v2 retrieval cells (27) were not run. Family A's row uses the crown-acc pack (same target bytes) and the CR06 measurements.
+Criterion 2 (E3 BF16) was not run for B and C: the engine/pack combination has no E3 job. Criteria 6 to 8 for B and C rest on the FEAT-002 correctness checks (greedy equality, BASIN c-suite, proposal ownership); the full CR06 isolation job (`job_t3_iso.sh`) was not rerun on the new pack. Gate v2 retrieval cells (27) were not run. Family A's row uses the crown-acc pack (same target bytes) and the CR06 measurements. These are not DFlash2-pack runs. They also used the CR06 engine, not `rc-k8v5`; that the two engines agree was shown only for R0M-KV greedy output, not for int8 on the dense pack. The A verdict does not depend on it: corpus (156, 154) and E4 (700/720) are below threshold on the new pack itself.
 
 ## Family D: compatibility protocol
 D keeps the R0M-KV target pack with the integrated engine and DFlash2. It is evaluated on correctness (greedy equality, #2284, acceptance), corpus not below the incumbent's 147/185, then tool and held-out against R0M-KV. It makes no claim on the CROWN accuracy objectives. Result: corpus 145/185 (389.8 s, 1339.2 tasks/GPU-h), below 147, so D fails its own corpus gate and tool and held-out comparisons were not run (they would compare the R0M-KV pack with itself on a different engine). D acceptance 79.2% and 4.65 tokens per window are the reference for the dense pack's 78.9 to 79.5%: acceptance did not degrade on the Q8_0 dense target.
 
 ## Family E
 E1 closed at stage 1 (act1-027 fails raw, act1-026 regresses). E2 (restore gdn+qsa): tool and retrieval pass, coding 41/43 vs 42/43, but the KLD rule fails (subset +0.004281, CI half-width 0.004257, by 0.000024). It was closed and the rule was not adjusted; E2 is a near miss and is not qualified. Both packs were deleted.
+
+## Job ids by family and criterion
+| family | criterion | job (state/verdict) | pack |
+|---|---|---|---|
+| A | 1 corpus | `20261212-161813-cr11-corpus-A`, repeat `20261212-182113-cr11-corpus-A-r2` (succeeded/pass) | DFlash2 pack |
+| A | 4 E4 | `20261212-194241-cr11-e4-A` (succeeded/pass) | DFlash2 pack |
+| A | 2 E3 | `20261211-085807-t1-w6-dq8-kv-int8` (succeeded/pass) | crown-acc, CR06 |
+| A | 3 Gate v2 | `20261211-102327-t3-gate2-A` (succeeded/pass) | crown-acc, CR06 |
+| A | 5 tools | `20261212-012556-cr06-fact-tool` (succeeded/pass) | crown-acc, CR06 |
+| A | 6 to 8 isolation | `20261211-144407-t3-iso` (succeeded/pass) | crown-acc, CR06 |
+| A | 9 held-out | `20261212-082828-cr06-heldout2` (succeeded/pass); first attempt `20261212-070558-cr06-heldout` failed, harness defect, kept | crown-acc, CR06 |
+| A | 10 full vocabulary | `20261212-070930-cr06-fv` (succeeded/pass) | crown-acc, CR06 |
+| B | 1 corpus | `20261212-161813-cr11-corpus-B` | DFlash2 pack |
+| B | 4 E4 | `20261212-194241-cr11-e4-B` | DFlash2 pack |
+| B | 3, 5 Gate v2 | `20261212-233212-cr11-gate-B` (control `-gate-ctl`) | DFlash2 pack |
+| B | 9 held-out | `20261212-233212-cr11-held-B` (control `-held-ctl`) | DFlash2 pack |
+| B | 10 full vocabulary | `20261212-233212-cr11-fv` | DFlash2 pack |
+| C | 1 corpus | `20261212-161813-cr11-corpus-C` | DFlash2 pack |
+| C | 4 E4 | `20261212-194242-cr11-e4-C` | DFlash2 pack |
+| C | 3, 5 Gate v2 | `20261212-233212-cr11-gate-C` | DFlash2 pack |
+| C | 9 held-out | `20261212-233212-cr11-held-C` | DFlash2 pack |
+| C | 10 full vocabulary | `20261212-233212-cr11-fv` | DFlash2 pack |
+| D | corpus | `20261212-161813-cr11-corpus-D` | R0M-KV |
+| E | screen | `20261212-195447-cr11-e1-tool`, `-214502-cr11-e2-tool`, `-220923-cr11-e2-kld-a-ctl`, `-e2-kld-e2`, `-e2-coding`, `-e2-ret` | E packs (deleted) |
+| A, B, C, D | correctness, acceptance | `20261212-161801-cr11-t0b` (first attempt `20261212-124626-cr11-t0` unsuccessful/fail, harness defects, kept) | DFlash2 pack, R0M-KV |
+All states and verdicts are in `results/crown/CR11/job_reads.txt` (CR06 and Tier jobs in its last block, re-read 2026-12-13T12:15:49Z).
+
+## Evidence notes
+- E4 reference override. The raw E4 run (uncorrected) has 707 paired slots and 2 prompt-token mismatches (A 687 vs reference 695). The "720 paired slots, 0 token mismatches" figures hold only after the reference was replaced, for five 32K seeds (15 slots, whose stored reference build was not sized to the prompt), with CR06 replay data (`20261212-003935-cr06-e4-ref`), the CR06 convention. Details: `e4/pairing_*.txt`, `e4/A/e4.json` (`candidate_uncorrected` and `candidate`). The McNemar discordant counts (15/7, 13/8, 19/6) are the same with and without the override, so no verdict changes. The override is the same for A, B and C.
+- Gate v2 reports. `results/crown/CR11/q/graded-gate-{B,C}/report.md` carry the title "held-out evaluation" and the held-out manifest sha because `cr06_heldout_report.py` prints them. They report the 181-task Gate v2 set. See `NOTE.md` in each directory. The held-out reports are in `graded-held-{B,C}`.
+- Engine store paths. `sched.py` refused the gcroot step on the Gremlins (MAX_GB=60), so `zx54v6mk...-basalt-qwen4-crown-rc-k8v5-0.7.2` and its tests closure are not rooted there and can be garbage-collected. esnixi holds the engine, rooted at `/var/lib/foxfire/gcroots/keep-zx54v6mk...` (confirmed with `nix-store --gc --print-roots`, bin/basalt sha256 `7ff2705f...c62c4` re-read). Rebuild from branch `crown-packs` attr `basalt-crown-rc-k8v5` if the tests closure is needed again.
 
 ## gpuq jobs and reads
 Every job below was read from `gpuq status` and its verdict file (`results/crown/CR11/job_reads.txt`).
