@@ -36,7 +36,8 @@ class Server:
                "--prompt-cache", "2" if cache else "0"] + (["--spec", "8", "--drafter", "dflash2"] if spec == "dflash" else ["--spec", "0"])
         (self.d / "cmd.txt").write_text(" ".join(shlex.quote(x) for x in cmd) + "\n")
         e = dict(os.environ, HOME=str(self.d / "home"))
-        if dump: e["BASALT_QSA_DUMP"] = str(self.dump)
+        if dump and not a.no_dump: e["BASALT_QSA_DUMP"] = str(self.dump)
+        if a.digest: e["BASALT_QSA_SCORE_DIGEST"] = str(self.d / "digest.txt")
         self.f = open(self.d / "server.out", "w")
         self.p = subprocess.Popen(cmd, stdout=self.f, stderr=subprocess.STDOUT, env=e, start_new_session=True)
         self.up = False; t0 = time.monotonic()
@@ -94,6 +95,8 @@ def main():
     ap.add_argument("--out", required=True); ap.add_argument("--tree"); ap.add_argument("--fixture"); ap.add_argument("--port", type=int, default=18541)
     ap.add_argument("--kv", default="nvfp4"); ap.add_argument("--chunks", default="16384,8192,8193,4096,4097,2048,2050,9753")
     ap.add_argument("--spec", choices=["native", "dflash"], default="native")
+    ap.add_argument("--no-dump", action="store_true", help="no BASALT_QSA_DUMP (its files are large)")
+    ap.add_argument("--digest", action="store_true", help="set BASALT_QSA_SCORE_DIGEST per arm (engine basalt-phx-qsadbg)")
     a = ap.parse_args()
     if a.cmd == "freeze":
         import prefix_workload as pw
