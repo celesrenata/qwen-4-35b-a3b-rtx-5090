@@ -28,6 +28,8 @@ for arm in ctl:$INC new:$NEWE; do
   n=${arm%%:*}; e=${arm#*:}
   $SERVE_PY/bin/python3 $HERE/spec_probe_crown.py --engine $e --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/eq/$n \
     --modes spec0,dflash8 --kinds text,code,reasoning,json,tool --conc 1,6 --eq-conc 6 --nreq 4 --extra "$X" || BAD=1
+  # a probe that exits 0 without a loaded server is not a result (PHOENIX: job 20261213-113938 passed with neither mode loaded)
+  python3 -c "import json,sys; p=json.load(open(sys.argv[1])); sys.exit(0 if all(p['modes'].get(m,{}).get('loaded') for m in ('spec0','dflash8')) else 1)" $O/eq/$n/probe.json || { echo "$n: a mode did not load" >&2; BAD=1; }
 done
 fi
 if has tool; then
