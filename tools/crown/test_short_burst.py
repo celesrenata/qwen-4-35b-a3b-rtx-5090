@@ -58,6 +58,16 @@ class ShortBurst(unittest.TestCase):
         # an incomplete record makes the harness incomplete, so never reproduces
         d = SB.decide([run_json(slow, 1, incomplete=True)] * 2, [run_json(sizes, 0)] * 2)
         self.assertFalse(d["harness_complete"] or d["reproduces"])
+    def test_compare_arms(self):
+        a, b = {8: 2.0, 16: 2.0, 32: 2.0}, {8: 1.0, 16: 1.0, 32: 1.0}
+        c = SB.compare_arms([run_json(a, 1)] * 2, [run_json(b, 1)] * 2)
+        self.assertEqual(c["improved_sizes"], ["8", "16", "32"])
+        self.assertTrue(c["harness_complete"] and not c["regressed_sizes"])
+        c = SB.compare_arms([run_json(b, 1)] * 2, [run_json(a, 1)] * 2)
+        self.assertEqual(c["regressed_sizes"], ["8", "16", "32"])
+        c = SB.compare_arms([run_json(a, 1), run_json(b, 1)], [run_json(a, 1), run_json(b, 1)])
+        self.assertEqual((c["improved_sizes"], c["regressed_sizes"]), ([], []))
+        self.assertFalse(SB.compare_arms([run_json(a, 1, incomplete=True)], [run_json(b, 1)])["harness_complete"])
     def test_decide_cli(self):
         with tempfile.TemporaryDirectory() as t:
             for n, (tt, c) in {"d": ({8: 3.0, 16: 3.0, 32: 3.0}, 1), "o": ({8: 1.0, 16: 1.0, 32: 1.0}, 0)}.items():
