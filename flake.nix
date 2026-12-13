@@ -282,6 +282,8 @@ engineUp07R0dCpuTests = mk {
         ''; };
       phxU073Src = ocSrc "fc721dec25adfb0ea7fb1dcbc2bd05c6508599af" "sha256-EIzUCvE1L82L/+sjP4S5af1yfwetSD00Syob8agzgUM=";
       phxMainSrc = ocSrc "cd902c868f0fd4c909e325a3002ba929ee2e254a" "sha256-14vMGqFozIbCZbxqSxdTbTWejcWf138rRQP1y2ebQEg=";
+      # PHOENIX C2 diagnostic: rc2 + BASALT_QSA_SCORE_DIGEST (debug-only, off unless the variable is set). Never deployed.
+      enginePhxQsaDbg = ocEngine "basalt-qwen4-phx-qsadbg" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-digest ]));
       enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs phxNoUv;
       enginePhxMain = (mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
@@ -832,6 +834,7 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-rc2-p1 = engineCrownRc2P1;
         basalt-phx-u073 = enginePhxU073;
         basalt-phx-main = enginePhxMain;
+        basalt-phx-qsadbg = enginePhxQsaDbg;
         basalt-crown-rc2-pc-tests = engineCrownRc2PcTests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
