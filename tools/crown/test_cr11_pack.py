@@ -159,3 +159,29 @@ def test_rollback_restores_base_bit_for_bit(packs):
     (tmp / "sec.bin").write_bytes(b"Z" * 10)
     mf.append_section(str(out), "dflash2", str(tmp / "sec.bin"), b'{"x":1}', str(tmp / "undo2"))
     assert "dflash2" in mf.ModelFile(str(out)).names()
+RESTORE_PY = os.environ.get("BASALT_RESTORE_PY") or next((os.path.join(p, "convert", "restore.py") for p in (TOOLS,) if p and os.path.isfile(os.path.join(p, "convert", "restore.py"))), None)
+@pytest.mark.skipif(RESTORE_PY is None, reason="basalt tools/convert/restore.py not found")
+def test_family_e_specs_load_with_the_converter_parser():
+    import importlib.util
+    sp = importlib.util.spec_from_file_location("restore", RESTORE_PY)
+    R = importlib.util.module_from_spec(sp)
+    sp.loader.exec_module(R)
+    names = [f"blk.{l}.{p}" for l in range(40) for p in R.FAMILIES["dense"]]
+    got = {}
+    for f in ("restore_e1_revert_gdn.json", "restore_e2_revert_shared_expert.json", "restore_dense_q8.json"):
+        got[f] = R.load(json.load(open(HERE / "specs" / f)), 40, names)
+    e1, e2, dense = (set(got[f]) for f in got)
+    gdn = {f"blk.{l}.{p}" for l in range(40) for p in R.FAMILIES["gdn"]}
+    shx = {f"blk.{l}.{p}" for l in range(40) for p in R.FAMILIES["shared_expert"]}
+    assert e1 | gdn == dense and not (e1 & gdn)
+    assert e2 | shx == dense and not (e2 & shx)
+    assert all(v == "q8_0" for f in got for v in got[f].values())
+def test_e_pack_diff_reports_which_tensors_differ(tmp_path):
+    import cr11_e_pack_diff as D
+    a, b = tmp_path / "a.basalt", tmp_path / "b.basalt"
+    make_base(a, {"blk.0.attn_qkv.weight": b"\x01" * 512, "blk.0.attn_q.weight": b"\x02" * 512, "blk.0.ffn_up_shexp.weight": b"\x03" * 512, "token_embd.weight": b"\x04" * 512})
+    make_base(b, {"blk.0.attn_qkv.weight": b"\x01" * 512, "blk.0.attn_q.weight": b"\x09" * 512, "blk.0.ffn_up_shexp.weight": b"\x03" * 512, "token_embd.weight": b"\x04" * 512})
+    ha, hb = D.tensor_hashes(str(a), mf), D.tensor_hashes(str(b), mf)
+    r = D.compare(ha, hb)
+    assert r["differ"] == {"qsa": 1} and r["equal"] == {"gdn": 1, "shared_expert": 1, "other": 1} and not r["only_in_candidate"]
+    assert D.family("blk.12.ssm_out.weight") == "gdn" and D.family("blk.3.ffn_down_shexp.weight") == "shared_expert" and D.family("output.weight") == "other"
