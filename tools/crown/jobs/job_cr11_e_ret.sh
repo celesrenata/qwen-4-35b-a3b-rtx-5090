@@ -30,6 +30,6 @@ except Exception:
 print("ok" if ok else "bad")
 PY
 )
-cp $B/pack.sha256 $B/engine.sha256 $B/selftest.txt $B/a/32768/cand/result.json $B/a/32768/run.json $GPUQ_JOB_DIR/ 2>/dev/null
+cp $B/pack.sha256 $B/engine.sha256 $B/selftest.txt $GPUQ_JOB_DIR/ 2>/dev/null
 if [ $st = 0 ] && [ "$chk" = ok ]; then echo pass > $GPUQ_JOB_DIR/verdict; else echo fail > $GPUQ_JOB_DIR/verdict; fi
 exit 0
