@@ -1,21 +1,27 @@
 #!/usr/bin/env python3
 """Cancellation under concurrent elastic inference (CROWN up3, #2436 prefill-cancel stream sync).
-One engine, BASIN tiered KV (--kv-resident, --kv-ram-pool-mib) and the expert cache the prefill borrows from. Survivor streams decode (greedy) while long
+One engine, BASIN tiered KV (--kv-resident, --kv-ram-pool-mib); `--exp beside_loan=1` makes every read beside decoding slots lend expert-cache
+slots (by default a read with room keeps buffers of its own and lends nothing, so the loan path #2436 guards would not run). Survivor streams decode (greedy) while long
 prompts are sent and abandoned mid-prefill (the client closes the socket before the first token); repeated for --rounds.
 Evidence (graded from the engine's own log and the responses, nothing from file names):
-  cancelled_mid_read  engine lines "prompt N tokens = R reused + X of Y read" (a read the engine stopped before its end)
+  cancelled_mid_read  engine lines "prompt N tokens = R reused + X of Y read" with X <= MID_FRAC * Y (a read the engine stopped well before its end)
+  loans               engine lines "a read lends cache slots" and "async loan return" (the loan path ran)
   cancelled_summaries engine lines ending " (cancelled)"
   crash               CUDA error / SIGSEGV / SIGABRT / illegal memory access / terminate called in the server log, or the server exited
   survivors           every survivor reply during the storm equals the same prompt run alone before the storm and after it, and passes identity_guard
   after               a request after the last round completes (the engine still serves)
-verdict(): pass needs cancelled_mid_read >= 1, no crash, all survivors identical and complete, the post-storm request complete.
+verdict(): pass needs cancelled_mid_read >= 1, loan lines >= 1, no crash, all survivors identical and complete, the post-storm request complete.
 usage: cancel_probe.py --engine E --serve-py P --pack PACK --prof PROF --out DIR [--rounds 6] [--survivors 2] [--long-tokens 24000] [--mode native|dflash]"""
 import argparse, concurrent.futures as cf, hashlib, json, os, pathlib, random, re, shlex, signal, socket, subprocess, sys, time, urllib.error, urllib.request
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); import identity_guard as guard
 CRASH = re.compile(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access|CUDA error|terminate called")
 MID_READ = re.compile(r"prompt (\d+) tokens = (\d+) reused \+ (\d+) of (\d+) read")
 CANCELLED = re.compile(r"\(cancelled\)")
-LOAN = re.compile(r"loan|lent", re.I)
+LOAN = re.compile(r"a read lends cache slots|async loan return")
+MID_FRAC = 0.8
+def mid_reads(log):
+    """the engine's cancelled-read lines that stopped at most MID_FRAC of the way through the fresh tokens"""
+    return [m.group(0) for m in MID_READ.finditer(log) if int(m.group(3)) <= MID_FRAC * int(m.group(4))]
 EOS = "248046,248044"
 def code(n, tag, seed):
     r = random.Random(seed); L = [f"# module {tag}: generated source, do not edit"]
@@ -29,6 +35,7 @@ def grade(rec):
     ev = rec.get("evidence", {})
     if not rec.get("up"): bad.append("server did not come up")
     if ev.get("cancelled_mid_read", 0) < 1: bad.append("no mid-prefill cancelled read line in the engine log")
+    if ev.get("loan_lines", 0) < 1: bad.append("no expert-cache loan line in the engine log")
     if ev.get("crash"): bad.append(f"crash lines: {ev['crash'][:2]}")
     if rec.get("server_alive_at_end") is False: bad.append("server exited before the end")
     if not rec.get("survivors"): bad.append("no survivor records")
@@ -44,7 +51,7 @@ def main():
     ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", default="")
     ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18533); ap.add_argument("--mode", choices=["native", "dflash"], default="native")
     ap.add_argument("--rounds", type=int, default=6); ap.add_argument("--survivors", type=int, default=2); ap.add_argument("--longs", type=int, default=2)
-    ap.add_argument("--long-tokens", type=int, default=24000); ap.add_argument("--survivor-tokens", type=int, default=500)
+    ap.add_argument("--long-tokens", type=int, default=100000); ap.add_argument("--survivor-tokens", type=int, default=500)
     ap.add_argument("--kv", default="nvfp4"); ap.add_argument("--resident", type=int, default=20480); ap.add_argument("--pool-mib", type=int, default=16384)
     a = ap.parse_args()
     OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True); (OUT / "home").mkdir(exist_ok=True)
@@ -74,9 +81,9 @@ def main():
                 got += ch
             except socket.timeout: pass
         events = got.count(b"data:"); sk.close(); return {"delay": delay, "events_before_close": events}
-    cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", "65536",
+    cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", "131072",
            "--max-running", str(a.survivors + a.longs), "--kv", a.kv, "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--prompt-cache", "2",
-           "--conversation-cache-mib", "1024", "--eos-ids", EOS, "--prefill", "16384", "--kv-resident", str(a.resident), "--kv-ram-pool-mib", str(a.pool_mib)]
+           "--conversation-cache-mib", "1024", "--eos-ids", EOS, "--prefill", "16384", "--kv-resident", str(a.resident), "--kv-ram-pool-mib", str(a.pool_mib), "--exp", "beside_loan=1"]
     cmd += ["--spec", "8", "--drafter", "dflash2"] if a.mode == "dflash" else ["--spec", "0"]
     if a.prof: cmd += ["--expert-profile", a.prof]
     env = dict(os.environ, HOME=str(OUT / "home"), BASALT_QWEN4_BASIN_STATS="1", BASALT_QWEN4_BASIN_FORCE_TIER="1")
@@ -108,7 +115,7 @@ def main():
                     sf = {n: ex.submit(chat, m, a.survivor_tokens) for n, m in surv}
                     time.sleep(1.0)
                     r = random.Random(rnd)
-                    lf = [ex.submit(abandon, msg(code(nlong, f"lg{rnd}_{j}", 1000 + 10 * rnd + j) + "\n\nSummarize."), 1.0 + 1.5 * r.random()) for j in range(a.longs)]
+                    lf = [ex.submit(abandon, msg(code(nlong, f"lg{rnd}_{j}", 1000 + 10 * rnd + j) + "\n\nSummarize."), 0.25 + 0.75 * r.random()) for j in range(a.longs)]
                     rr["abandoned"] = [x.result() for x in lf]
                     rr["survivors"] = {n: x.result() for n, x in sf.items()}
                 rec["rounds"].append(rr)
@@ -124,8 +131,8 @@ def main():
     finally:
         stop()
     lg = log()
-    rec["evidence"] = {"cancelled_mid_read": len(MID_READ.findall(lg)), "mid_read_lines": [m.group(0) for m in MID_READ.finditer(lg)][:12], "cancelled_summaries": len(CANCELLED.findall(lg)),
-                       "crash": [l[:200] for l in lg.splitlines() if CRASH.search(l)][:10], "loan_lines": len(LOAN.findall(lg)), "server_rc": p.returncode}
+    rec["evidence"] = {"cancelled_mid_read": len(mid_reads(lg)), "mid_read_lines": mid_reads(lg)[:12], "cancelled_reads_any": [m.group(0) for m in MID_READ.finditer(lg)][:12], "cancelled_summaries": len(CANCELLED.findall(lg)),
+                       "crash": [l[:200] for l in lg.splitlines() if CRASH.search(l)][:10], "loan_lines": len(LOAN.findall(lg)), "loan_examples": [l[:200] for l in lg.splitlines() if LOAN.search(l)][:4], "server_rc": p.returncode}
     rec["verdict"], rec["why"] = grade(rec)
     (OUT / "probe.json").write_text(json.dumps(rec, indent=1))
     print("VERDICT", rec["verdict"]); [print("grader:", x) for x in rec["why"]]
