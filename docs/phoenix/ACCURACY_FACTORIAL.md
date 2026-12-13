@@ -55,3 +55,17 @@ Telemetry: busy-sample SM clock median 2,752 to 2,797 MHz on every run (within 2
 
 ## Amendment 2, 2026-12-13 11:52 (follow-up measurement, declared before its jobs)
 Question: what do K8V5 on R0M-KV and its cost look like under the production environment (`PROMPT_WHOLE=1`), and how much of K8V5's cost is decode rather than prefill? Jobs on the same engine `basalt-crown-rc-k8v5` (`7ff2705f…`) through `tools/phoenix/jobs/job_phx_run.sh` (exports `PROMPT_WHOLE=1`; default prefill): corpus P01w r1, r2 (`--kv k8v5`); CR-14 stream probe (single-stream 5 kinds x 3, aggregate at concurrency 2/4/6, spec 8) for P01w and P00w (`--kv nvfp4`). Reference for P00w corpus: CR-14 D r2/r3 (147, 147; 1558.8, 1565.1; same engine, same runner family, flag set). This measures; it does not reopen the closed P01 decision. It sets the value bound of the K8V5 prompt-attention kernel (proceed with that kernel only if P01w's median validated count is at least 151 and its decode-side single-stream and aggregate tok/s are at least 0.95 x P00w, so that prefill is the only gap).
+
+## Results of amendment 2 (jobs `20261213-115216` … `115219`, succeeded/pass)
+
+| measure | P00w (nvfp4) | P01w (k8v5) | ratio |
+|---|---:|---:|---:|
+| corpus validated (runs) | 147, 147 (CR-14 D r2, r3) | 151, 151 | +4 |
+| corpus wall s | 339.5, 338.1 | 460.0, 459.5 | 1.36 |
+| tasks/GPU-h (median) | 1,558.8 | 1,181.7 | 0.758 |
+| single-stream accepted tok/s (15 requests, spec 8) | 713.0 | 653.5 | **0.917** |
+| aggregate accepted tok/s at concurrency 2 / 4 / 6 | 831.3 / 1,162.8 / 1,308.6 | 783.2 / 1,114.2 / 1,252.2 | 0.942 / 0.958 / 0.957 |
+| prefill tok/s at 32K | prefill tok/s at 32K | prefill tok/s at 32K | prefill tok/s at 32K | prefill toke, single stream (accepted / proposed) | 4,055 / 5,483 (74.0 %) | 3,994 / 5,561 (71.8 %) | |
+
+Paired against CR-14 D r2: P01w r1 and r2 each gain 16 tasks and lose 12 (identical sets in both runs; McNemar p 0.57).
+**Gate of amendment 2 not met**: single-stream decode is 0.917 x (gate 0.95), so prefill is not K8V5's only cost. The governing directive makes 95 % single-stream a promotion constraint, so even a K8V5 prefill kernel at NVFP4's rate would leave a non-promotable candidate. **The K8V5-on-R0M-KV track is closed**; the v3 warp K8V5 kernel is not built. K8V5's +4 to +7 tasks are recorded as recoverable intelligence that does not fit the performance envelope on this hardware.
