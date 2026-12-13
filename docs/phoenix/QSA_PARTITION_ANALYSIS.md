@@ -21,5 +21,11 @@ Arms (chunk sizes; reference = 16384, one chunk): 8192 (boundary 8192, aligned),
 - If supported, the next step (C2/C3) is to read the pooling code for the open-block handling and test a bounded correction (pool a block only when complete, or re-pool on completion), evaluated across chunk sizes, checkpoint positions and both speculation modes. Aligning checkpoints to multiples of 4 is recorded as a mitigation, not a correction.
 - Budget: one fixture job (about 10 GPU-minutes) per engine; at most 1 GPU-hour for C before a correction exists.
 
+## Amendment 1, 2026-12-13 11:45 (second hypothesis, declared while job `20261213-111324-phx-qsa-rc2` is still queued)
+
+Reading `prefill/qsa.cpp` (v0.7.2 and main): the prompt path picks the block scorer per chunk from a cascade (BF16 MMA scorer when ready; the two-pass scorer when the chunk's block count reaches `tp::kMinBlocks`; the 3xTF32 tensor-core scorer, "FP32-level, not bitwise"; the FP32 scorer), and the select window from the chunk length. The indexer header states that a batch append leaves the pooled state exactly as single appends would, which argues against H-align.
+
+**H-kernel:** the scorer (or select) kernel depends on the chunk's shape, the scorers are not bitwise equal, and near-tie top-k decisions flip. Prediction on the fixture: arms whose chunks are all long (8192, 8193, 4096, 4097, 2048, 2050 against a 9,778-token prompt: every chunk at least about 1,580 rows) are bitwise equal to the reference whatever their alignment; the 9753 arm (last chunk 25 rows) differs. H-align predicts 8193, 4097 and 2050 differ. The fixture's arms separate the two; if both fail, neither holds. Next step if H-kernel holds: log which scorer each chunk used (one engine line per chunk) and test a fixed-scorer engine.
+
 ## Results
 (appended after the jobs)
