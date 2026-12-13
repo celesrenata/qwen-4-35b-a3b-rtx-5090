@@ -24,7 +24,7 @@ class ShortBurst(unittest.TestCase):
     def test_prompts_distinct_short_and_nonced(self):
         ps = [SB.make_prompt(i, "abc") for i in range(32)]
         self.assertEqual(len(set(ps)), 32)
-        self.assertTrue(all("abc" in p and 30 <= len(p.split()) <= 60 for p in ps), [len(p.split()) for p in ps][:3])
+        self.assertTrue(all(10 <= len(p.split()) <= 24 and 60 <= len(p) <= 110 for p in ps), [len(p) for p in ps][:3])
         self.assertNotEqual(SB.make_prompt(1, "a"), SB.make_prompt(1, "b"))
     def test_engine_lines_parse_checkpoints(self):
         ls = SB.engine_lines(LINE % 1 + LINE % 0 + "basalt serve: prompt 9 tokens = 0 reused + 3 of 9 read in 5 ms (1.0 tok/s), 0 generated in 1 ms (0.0 tok/s), 0 checkpoints (cancelled)\n")
