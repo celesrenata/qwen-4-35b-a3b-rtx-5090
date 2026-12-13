@@ -52,3 +52,9 @@ Reading:
 - Upstream does not carry BASIN host tiering, CROWN elastic memory or prefix-reuse sharing (`LOCAL_PATCH_INVENTORY.md`): pristine main cannot be the default under the governing directive whatever its speed.
 
 Next (A3 step 1): `basalt-phx-main-w` = main + the c072w port (`patches/phoenix/main-c072w`), to see whether upstream's faster kernels plus the deployed prompt scheduling beat the deployed engine on validated productivity.
+
+## A3 step 1 pre-registration (before any `basalt-phx-main-w` job)
+Question: does upstream main with the production one-part prompt read (U+W) give headroom over the deployed engine on validated productivity?
+Jobs: corpus x3 and mtbench at the production line (`--prefill 8192`, `PROMPT_WHOLE=1`), same runner as A2.
+- **Proceed with the full subsystem port** (BASIN, CROWN elastic memory, prefix reuse, AS-04 gates; `LOCAL_PATCH_INVENTORY.md` order) only if U+W's median tasks/GPU-h is above 1.02 x the deployed median (1,582.6) and its validated counts are not significantly worse (median >= 146, and McNemar against Rp r1 p >= 0.05 in every run).
+- Otherwise the modernization is recorded as offering no measured net headroom on this workload at this pin, and the port is not started in this tranche (the inventory and the pinned attrs stay for the next upstream release).
