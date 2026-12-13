@@ -5,7 +5,9 @@ slots (by default a read with room keeps buffers of its own and lends nothing, s
 prompts are sent and abandoned mid-prefill (the client closes the socket before the first token); repeated for --rounds.
 Evidence (graded from the engine's own log and the responses, nothing from file names):
   cancelled_mid_read  engine lines "prompt N tokens = R reused + X of Y read" with X <= MID_FRAC * Y (a read the engine stopped well before its end)
-  loans               engine lines "a read lends cache slots" and "async loan return" (the loan path ran)
+  loans               the loan path ran: the server line says exp=beside_loan=1, the engine says "the prompt path borrows N ... cache slots" (N > 0),
+                      and no read says it "lends no cache slot" (with beside_loan the engine lends without its "a read lends cache slots" line,
+                      which sits in the branch beside_loan skips)
   cancelled_summaries engine lines ending " (cancelled)"
   crash               CUDA error / SIGSEGV / SIGABRT / illegal memory access / terminate called in the server log, or the server exited
   survivors           every survivor reply during the storm equals the same prompt run alone before the storm and after it, and passes identity_guard
@@ -17,7 +19,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent)); import identit
 CRASH = re.compile(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access|CUDA error|terminate called")
 MID_READ = re.compile(r"prompt (\d+) tokens = (\d+) reused \+ (\d+) of (\d+) read")
 CANCELLED = re.compile(r"\(cancelled\)")
-LOAN = re.compile(r"a read lends cache slots|async loan return")
+LOAN = re.compile(r"the prompt path borrows ([1-9]\d*) \S+ cache slots")
+NO_LOAN = re.compile(r"lends no cache slot")
+def loan_evidence(log):
+    """0 unless the engine's own lines show the loan path forced on and never bypassed; else the number of borrow lines"""
+    if "exp=beside_loan=1" not in log or NO_LOAN.search(log): return 0
+    return len(LOAN.findall(log))
 MID_FRAC = 0.8
 def mid_reads(log):
     """the engine's cancelled-read lines that stopped at most MID_FRAC of the way through the fresh tokens"""
@@ -132,10 +139,20 @@ def main():
         stop()
     lg = log()
     rec["evidence"] = {"cancelled_mid_read": len(mid_reads(lg)), "mid_read_lines": mid_reads(lg)[:12], "cancelled_reads_any": [m.group(0) for m in MID_READ.finditer(lg)][:12], "cancelled_summaries": len(CANCELLED.findall(lg)),
-                       "crash": [l[:200] for l in lg.splitlines() if CRASH.search(l)][:10], "loan_lines": len(LOAN.findall(lg)), "loan_examples": [l[:200] for l in lg.splitlines() if LOAN.search(l)][:4], "server_rc": p.returncode}
+                       "crash": [l[:200] for l in lg.splitlines() if CRASH.search(l)][:10], "loan_lines": loan_evidence(lg), "no_loan_lines": len(NO_LOAN.findall(lg)), "loan_examples": [l[:200] for l in lg.splitlines() if LOAN.search(l)][:4], "server_rc": p.returncode}
     rec["verdict"], rec["why"] = grade(rec)
     (OUT / "probe.json").write_text(json.dumps(rec, indent=1))
     print("VERDICT", rec["verdict"]); [print("grader:", x) for x in rec["why"]]
     print(json.dumps(rec["evidence"]))
     return 0
-if __name__ == "__main__": sys.exit(main())
+def regrade(d):
+    """re-grade a stored probe dir from its own probe.json and the engine logs it holds (the grader changed, the run did not)"""
+    d = pathlib.Path(d); rec = json.loads((d / "probe.json").read_text())
+    lg = (d / "server.out").read_text(errors="replace") + "".join(q.read_text(errors="replace") for q in sorted((d / "home").glob(".cache/basalt/*/engine.log")))
+    rec["evidence"].update(loan_lines=loan_evidence(lg), no_loan_lines=len(NO_LOAN.findall(lg)), cancelled_mid_read=len(mid_reads(lg)),
+                           crash=[l[:200] for l in lg.splitlines() if CRASH.search(l)][:10])
+    rec["verdict"], rec["why"] = grade(rec); rec["regraded"] = True
+    (d / "probe.regraded.json").write_text(json.dumps(rec, indent=1))
+    print("VERDICT", rec["verdict"]); [print("grader:", x) for x in rec["why"]]
+    return 0
+if __name__ == "__main__": sys.exit(regrade(sys.argv[2]) if len(sys.argv) == 3 and sys.argv[1] == "--regrade" else main())

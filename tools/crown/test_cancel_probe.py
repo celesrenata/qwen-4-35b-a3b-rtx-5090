@@ -22,3 +22,9 @@ def test_no_loan_fails():
 def test_mid_reads_needs_an_early_stop():
     lg = "prompt 25884 tokens = 0 reused + 25879 of 25884 read\nprompt 100000 tokens = 0 reused + 32768 of 100000 read\n"
     assert cp.mid_reads(lg) == ["prompt 100000 tokens = 0 reused + 32768 of 100000 read"]
+def test_loan_evidence():
+    on = "[server] x exp=beside_loan=1 y\nbasalt serve: the prompt path borrows 2028 CUDA0 cache slots (3.34 GiB)\n"
+    assert cp.loan_evidence(on) == 1
+    assert cp.loan_evidence(on.replace("exp=beside_loan=1", "")) == 0
+    assert cp.loan_evidence(on + "basalt batch: a read keeps its buffers in 1.61 GiB of memory of its own and lends no cache slot\n") == 0
+    assert cp.loan_evidence(on.replace("2028", "0")) == 0
