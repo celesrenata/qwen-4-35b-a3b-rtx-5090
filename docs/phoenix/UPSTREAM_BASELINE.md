@@ -58,3 +58,16 @@ Question: does upstream main with the production one-part prompt read (U+W) give
 Jobs: corpus x3 and mtbench at the production line (`--prefill 8192`, `PROMPT_WHOLE=1`), same runner as A2.
 - **Proceed with the full subsystem port** (BASIN, CROWN elastic memory, prefix reuse, AS-04 gates; `LOCAL_PATCH_INVENTORY.md` order) only if U+W's median tasks/GPU-h is above 1.02 x the deployed median (1,582.6) and its validated counts are not significantly worse (median >= 146, and McNemar against Rp r1 p >= 0.05 in every run).
 - Otherwise the modernization is recorded as offering no measured net headroom on this workload at this pin, and the port is not started in this tranche (the inventory and the pinned attrs stay for the next upstream release).
+
+## A3 step 1 results (U+W = `basalt-phx-main-w` `/nix/store/0zyc9d9n6b7siqjcifivn06p0j984x6c-…`, sha256 `fc17a80f3541c35dd7a6202aef9d252fdbed22ac7ee2b39b23d58ddedc0a47c6`; jobs `20261213-134834` smoke, `-134835/-134836/-134838` corpus, `-134837` mtbench; all succeeded/pass)
+
+| measure | deployed | pristine main | U+W |
+|---|---:|---:|---:|
+| corpus validated | 147 x4 | 143, 144, 144 | **144, 144, 144** |
+| corpus wall s | 333.0 to 335.1 | 375.9 to 383.2 | **320.4, 320.6, 322.3** |
+| tasks/GPU-h (median) | 1,582.6 | 1,358.2 | **1,617.0 (1.022 x)** |
+| mtbench | 22/22, decode 574 | 22/22, decode 413 | 22/22, decode 415.7, TTFT p95 0.210 s |
+| busy SM clock median | about 2,752 MHz | | 2,617 to 2,632 MHz |
+Paired against Rp r1: U+W gains the same 9 tasks and loses the same 12 in all three runs (McNemar p 0.66).
+
+The one-part prompt read recovers all of main's corpus loss and turns it into +2.2 % productivity, but main's changed numerics validate 3 tasks fewer (deterministically, 144 in every run). **Decision (rule declared above): validated median 144 < 146, so the full subsystem port is not started in this tranche.** Main also decodes mtbench 28 % slower than rc2 (415.7 against 574 tok/s; not profiled). The pinned attrs (`basalt-phx-main`, `basalt-phx-main-w`), the packaging fixes and `LOCAL_PATCH_INVENTORY.md` remain as the base for the next upstream release.
