@@ -30,5 +30,25 @@ Paired analysis: per task, P01 vs P00 (each P01 run against the P00 run set), an
 - Between those: report as inconclusive with the numbers; no further runs are added except to settle a single run disturbed by a host event (disturbance rule: a run whose telemetry shows a throttle reason other than idle or power cap, or an SM clock median more than 5 % below the other runs, gets one replacement run; both are reported).
 - Budget: 5 corpus runs (about 40 GPU-minutes). Hard cap for B1: 1.5 GPU-hours.
 
-## Results
-(appended after the jobs)
+## Amendment 1, 2026-12-13 11:55 (environment finding, after the jobs; no rule changed)
+`BASALT_QWEN4_PROMPT_WHOLE=1` (local patch c072w: a prompt read beside running slots in one part; set in the production profile and exported by the CR-14/CR-15 runners) is **absent** from every factorial run: the CR-11 jobs (`env_nw01.sh` and `integ/env.sh` do not set it, job `cmd` files checked) and these B1 jobs (`env.txt` of each run). The factorial is therefore matched within itself (all four arms without it), but its P00 is not the CR-14/CR-15 incumbent measurement (147, ~339 s, with it). Engine lines "read gives way": 92 in P00-n1 against 32 in CR-14 D r2. The P00 baseline for every decision below is the matched one (without the flag): CR-11 D and B1 P00-n1, -n2.
+
+## Results (jobs `20261213-110322` … `110327`, all succeeded/pass; telemetry `results/phoenix/B1/telemetry_*.json`; grading `results/phoenix/B1/b1_taskdiff.*`)
+
+| arm | runs: validated (wall s) | median validated | tasks/GPU-h per run | median | vs P00 |
+|---|---|---:|---|---:|---:|
+| P00 R0M-KV / nvfp4 | CR-11 D 145 (389.8), n1 145 (397.9), n2 143 (402.4) | 145 | 1339.1, 1311.9, 1279.3 | 1311.9 | 1.000 |
+| **P01 R0M-KV / k8v5** | r1 151 (555.7), r2 152 (562.5), r3 155 (561.6) | **152** | 978.2, 972.8, 993.6 | 978.2 | **0.746** |
+| P02 dense / nvfp4 | CR-11 C 162 (508.2) | 162 | 1147.6 | 1147.6 | 0.875 |
+| P03 dense / k8v5 | CR-11 B 170 (635.9) | 170 | 962.4 | 962.4 | 0.734 |
+| (CR-14 D with PROMPT_WHOLE, reference only) | 147 (339.5), 147 (338.1) | 147 | 1558.8, 1565.1 | | |
+
+Effects on the matched medians: KV (P01 − P00) **+7**; weights (P02 − P00) +17; both (P03 − P00) +25; interaction (P03 − P02) − (P01 − P00) = +1: close to additive.
+Paired: every P01 run is above every P00 run (151 to 155 against 143 to 145). Single-run McNemar against P00-n1: r1 p 0.38, r2 0.30, r3 0.11 (not significant run by run). P01 recovers about 7 of P03's 25-task gain over matched P00 (28 %).
+Cost: generated tokens 74,208 (P01 r1) vs 71,896 (P00 with the flag); DFlash2 acceptance 67.8 % vs 66.8 %; **prefill 18.2K tok/s vs 33.7K**: K8V5's cost is the prompt path. In v0.7.2 and upstream main, K8V5 prompt attention has no tensor-core kernel (`qsa_prompt_attn_union`/`_gated` exclude it; it falls back to `qsa_prompt_attn_batch` or the decode kernel 32 queries at a time), unlike NVFP4 and K8V4 (mode 3).
+Telemetry: busy-sample SM clock median 2,752 to 2,797 MHz on every run (within 2 %); max temperature 82 to 84 C; throttle reasons only `0x4` (software power cap) and `0x400`; no run meets the disturbance rule.
+
+## Decision (rules above)
+- Advance condition (median >= 152 and every P01 run above every P00 run) is met on accuracy; the throughput condition (>= 0.95 x P00) is not (0.746), and 0.746 is below the closing threshold 0.90. **P01 as implemented is CLOSED.**
+- Follow-up with a concrete bottleneck (directive E2): a tensor-core K8V5 prompt-attention path (INT8 K, 5-bit V dequantised at gather, as K8V4's mode 3) is a new engine candidate, qualified separately. Its value bound: if prefill reached NVFP4's rate, P01's throughput would approach P00's while keeping the +7 (to be re-measured, since the tensor kernel's numerics differ from the decode kernel's).
+- The CR-13 family D "r1 outlier" (145, 389.8 s) is explained: that run lacked `PROMPT_WHOLE=1` while CR-14 D r2/r3 had it; B1 P00-n1/-n2 reproduce it (145, 143; 398, 402 s). CR-13's verdict text is not edited; this note is the correction of its "cause not established".
