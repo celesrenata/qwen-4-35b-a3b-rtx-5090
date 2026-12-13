@@ -58,3 +58,7 @@ Correctness fixes asserted from code or from runs on other engines are not (b). 
 ## 5. Outlier investigation (directive item 4)
 
 The rc-k8v5 D r1 run (145, 0.855x, TTFT p95 62.7 s, prefill 25.7K tok/s against 33.9K) is investigated from existing evidence only (its server log, job timing, host activity at that time). It stays in the record and in the D verdict whatever the cause. CR-15 runs that fall below a rule are reported and fail the rule; they are not rerun to replace them. A job that fails for a harness or host defect (job verdict not `pass` by the runner's own rule) is fixed and resubmitted, and the failed attempt stays listed.
+
+## Amendment 1, 2026-12-13 07:45 (job ordering, no rule change)
+
+The first submission (ids `20261213-074049-cr15-*`, `20261213-074050-cr15-*`) shared one-second id prefixes; the gpuq runner orders by id, so within a second it ran jobs by name and started `20261213-074049-cr15-corpus-Fp-r1` first, against the section 3 round order. The still-queued jobs of that submission were marked `cancelled` (with a `note` file) before they ran, and the whole set was resubmitted one per second in protocol order (`20261213-074311-cr15-prefix-F-nat` onward). `20261213-074049-cr15-corpus-Fp-r1` is kept in the record as an extra, out-of-order run; it is reported beside the results and is not one of the three graded Fp runs. No rule, threshold or check changed.
