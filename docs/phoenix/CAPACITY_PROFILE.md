@@ -23,3 +23,24 @@ This is the line of the passing capacity run `20261213-102126-cr15-cap-16x256k` 
 - **H as a separate high-capacity profile** (opt-in, not automatically routed) if H1 to H5 pass but H6 misses a constraint.
 - **H not qualified** if any of H1 to H5 fails.
 - Budget: about 2 GPU-hours.
+
+## Results (jobs `20261213-131124` … `131132`, all succeeded/pass; `results/phoenix/H/`)
+
+| # | check | result | rule |
+|---|---|---|---|
+| H1 | capacity 16x262144 at `--prefill 8192` | **pass**: 4,194,176 held tokens, 16 decoding at once, 10,240 experts, peak 31,400 MiB | pass |
+| H2 | corpus x3 | **147, 147, 147**, the same task ids as the deployed profile (McNemar p 1.0 each) | pass |
+| H3 | greedy identity vs incumbent | **70/70 equal**, DFlash2 acceptance 79.5 % | pass |
+| H4 | E4 retrieval | **706/720**, reference-only 2 (both at 256K), p 0.25, FP32-level | pass |
+| H5 | mtbench | **22/22**, decode 533.5 tok/s, TTFT p95 0.262 s, 56.8 % of prompt tokens avoided (deployed: 44.1 %) | pass |
+| H6 | throughput vs deployed | corpus wall 400.0 / 402.0 / 400.8 s against 333 to 335 (tasks/GPU-h 1,320 median, **0.834 x**); single-stream 705.2 against 703.5 (1.002 x); aggregate 789 / 1,142 / 1,302 against 820 / 1,171 / 1,287 (0.962 / 0.975 / 1.011 x); prefill 32.6K against 37.8K (0.86 x) | corpus constraint missed |
+| H7 | isolation, rollback, cancellation | rc2 Tier 0 csuite and CR-15 C1 (tiered) on this engine identity | pass (reused) |
+
+Telemetry: SM clock 2,752 MHz busy median, peak VRAM 31,111 to 31,121 MiB during the corpus, host MemAvailable at least 90.7 GiB.
+The two E4 slots H loses are the same two at 256K that the FP32 `--prefill 8193` noise-floor arm lost (`INDEXER_NOISE_FLOOR.md`): a prefill-partition effect, not tiering.
+
+## Decision
+**H is QUALIFIED AS THE HIGH-CAPACITY LONG-CONTEXT PROFILE** (directive section 10: profiles for genuinely different workloads are qualified individually). It is **not the default**: on the prompt-heavy corpus its tiered prefill costs 17 % of validated productivity (0.834 x), which the governing directive does not allow for the primary engine. Single-stream decode, aggregate decode, correctness, retrieval and expert residency are all preserved. Capacity categories after this result:
+- deployed (default): 6 x 149,504 = 897,024 logical tokens;
+- **qualified (profile H): 16 x 262,144 = 4,194,304 logical tokens, FP32 indexer, all experts resident**;
+- experimental: 8.39M to 12.58M (FP8 indexer, CR-07), not qualified.
