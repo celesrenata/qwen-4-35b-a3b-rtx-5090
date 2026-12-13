@@ -30,4 +30,25 @@ Merged since RC2's base and already carried locally (now free on main): #2194, #
 | basalt-phx-u073 | `p1bck0x3…` | `cae4715d…` | built; not measured (main is the foundation candidate) |
 
 ## Measurements (pristine main against the deployed configuration, both R0M-KV, production line `--prefill 8192`)
-(appended after jobs `20261213-124424` onward)
+Jobs: smoke `20261213-124424` (pass), D3 `-124426`, corpus `-124427/-124428/-124429`, stream `-124431`, mtbench `-124432` (all succeeded/pass); deployed-profile references: CR-15 Rp r1 to r3, A2 `Rp-corpus-r4` `20261213-113940`, `Rp-stream` `20261213-113945`. Raw: `results/phoenix/A2/`.
+
+| measure | deployed (rc2 + `--prefill 8192`) | upstream main | ratio |
+|---|---:|---:|---:|
+| corpus validated | 147, 147, 147, 147 | 143, 144, 144 | −3 to −4 |
+| corpus wall s | 334.3, 334.4, 333.0, 335.1 | 383.2, 375.9, 381.7 | 1.14 |
+| tasks/GPU-h (median) | 1,582.6 | 1,358.2 | 0.858 |
+| single-stream accepted tok/s | 703.5 | 753.3 | **1.071** |
+| aggregate tok/s at 2 / 4 / 6 | 820.2 / 1,170.5 / 1,287.4 | 882.5 / 1,181.1 / 1,331.6 | 1.08 / 1.01 / 1.03 |
+| prefill tok/s 32K / 100K | 37.8K / 36.8K | 39.7K / 38.0K | 1.05 / 1.03 |
+| DFlash2 acceptance (single) | 74.0 % | 66.8 % | |
+| mtbench | 22/22, decode 574 tok/s | 22/22, decode 413 tok/s, TTFT p95 0.207 s | 0.72 decode |
+| greedy identity vs incumbent (D3, 70 rows) | 70 equal | 21 equal, 49 "differs, valid", 0 fail | numerics changed |
+
+Per task against Rp r1: upstream gains 9 and loses 12 to 13 tasks (the same 9 gained in every run). Corpus validation was graded by `t2_taskdiff.py`.
+
+Reading:
+- Upstream's kernels are faster: +7.1 % single-stream, +1 to +8 % aggregate, +3 to +5 % prefill. Its numerics differ (49 of 70 greedy hashes) and its DFlash2 acceptance is lower on these probes.
+- Upstream's serving loses on the corpus: wall +14 %, the same signature as an engine without the local one-part prompt read (`PROMPT_WHOLE`, patch c072w): B1's P00 without that flag also ran 398 to 402 s at 143 to 145. Upstream main reads a prompt beside running slots in 8,192-row parts.
+- Upstream does not carry BASIN host tiering, CROWN elastic memory or prefix-reuse sharing (`LOCAL_PATCH_INVENTORY.md`): pristine main cannot be the default under the governing directive whatever its speed.
+
+Next (A3 step 1): `basalt-phx-main-w` = main + the c072w port (`patches/phoenix/main-c072w`), to see whether upstream's faster kernels plus the deployed prompt scheduling beat the deployed engine on validated productivity.
