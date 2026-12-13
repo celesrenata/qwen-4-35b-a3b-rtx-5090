@@ -542,6 +542,23 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      # CROWN upstream track 3 (rc2-pc): rc2 + #2434 prefix checkpoint batching (issue #2429). The patch dir carries upstream 67bf76a6f and cf1bf951f (qwen4exp prompt folding, which
+      # crown-rc lacks and #2434 builds on) and cb72dff29 (#2434; its merge 42b23672e only follows upstream's file split). rc2 itself is unchanged.
+      crownRc2Pc = crownRc2 ++ [ ./patches/crown/up2434-prefix-batching ];
+      engineCrownRc2Pc = ocEngine "basalt-qwen4-crown-rc2-pc" ocU072Src (ocDirs crownRc2Pc);
+      engineCrownRc2PcTests = (mkCandidate {
+        src = ocU072Src; patches = ocDirs crownRc2Pc; withTests = true; pname = "basalt-qwen4-crown-rc2-pc-tests"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ]; ctestExclude = "platform_cpu_test|model_layering|pdl_order"; pdlOrderCuobjdump = cuda135.cuda_cuobjdump;
+      }).overrideAttrs (old: {
+        preferLocalBuild = true;
+        installPhase = old.installPhase + ''
+          for t in kv_stream_parity kv_nvfp4_parity kv_host_vmm_probe mid_chain_parity dec_moe_parity hc_fp8_mix_parity hc_fused_parity mmvf_multi_parity prefill_cancel_stream_sync_test; do
+            f=$(find . -maxdepth 4 -type f -executable -name "$t" | head -n 1)
+            if [ -z "$f" ]; then echo "crown-rc2-pc-tests: $t was not built" >&2; exit 1; fi
+            cp "$f" $out/bin/$t
+          done
+        '';
+      });
       # CROWN FEAT-003 diagnostic (sanitizer baseline): crown-up without #2230, tests only, ships mid_chain_parity
       crownUpNo2230 = builtins.filter (d: d != ./patches/crown/up2230-midchain-staging) crownUp;
       engineCrownUpNo2230 = ocEngine "basalt-qwen4-crown-up-no2230" ocU072Src (ocDirs crownUpNo2230);   # the native-decode probe's middle arm
@@ -775,6 +792,8 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-rc2-tests = engineCrownRc2Tests;
         basalt-crown-ktop = engineCrownKtop;
         basalt-crown-ktop-tests = engineCrownKtopTests;
+        basalt-crown-rc2-pc = engineCrownRc2Pc;
+        basalt-crown-rc2-pc-tests = engineCrownRc2PcTests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
         basalt-crown-mem = engineCrownMem;
