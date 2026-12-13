@@ -4,6 +4,7 @@ N concurrent, distinct, short (about 48 tokens) greedy prompts, each starting wi
 Client side: TTFT per request (p50/p95/mean), aggregate output tok/s. Engine side: the `prompt N tokens = R reused + X read in T ms ... K checkpoints`
 lines of the burst, so the split read at the turn checkpoint (K >= 1) is counted from the engine's own log, not inferred.
 Subcommands
+  compare control engine vs new engine under the same flags (gain beyond the A/A spread)
   run     boot basalt serve (mtbench runner's Server) with --server-args, run bursts of --sizes, --repeats times, write burst.json
   decide  read several burst.json of the default-cache arm and of the cache-off arm, write decision.json
 The decision rule (decide): per burst size, the default arm's mean TTFT (mean of the per-run means) must exceed the cache-off arm's by more than the
@@ -118,6 +119,25 @@ def decide(default_runs, off_runs, sizes=(8, 16, 32)):
     return {"rule": __doc__.split("Subcommands")[1].split("Every request")[0].strip(), "issue_size": ISSUE_SIZE, "per_size": per,
             "harness_complete": complete, "reproduces": bool(complete and key.get("reproduces")),
             "reproduces_at_sizes": [s for s, p in per.items() if p["reproduces"]]}
+def compare_arms(ctl_runs, new_runs, sizes=(8, 16, 32)):
+    """control engine vs new engine under the same flags: per size, TTFT mean improvement (ctl - new) against the A/A spread of both arms"""
+    per = {}
+    for size in sizes:
+        c, n = arm_numbers(ctl_runs, size), arm_numbers(new_runs, size)
+        if c["ttft_mean_s"] is None or n["ttft_mean_s"] is None:
+            per[str(size)] = {"ctl": c, "new": n, "improved": False, "regressed": False}
+            continue
+        gain = c["ttft_mean_s"] - n["ttft_mean_s"]
+        spread = max(c["ttft_aa_range_s"] or 0.0, n["ttft_aa_range_s"] or 0.0)
+        tok = (n["agg_tok_s_mean"] / c["agg_tok_s_mean"]) if c["agg_tok_s_mean"] else None
+        tok_spread = max(rng(c["agg_tok_s_runs"]) or 0.0, rng(n["agg_tok_s_runs"]) or 0.0)
+        per[str(size)] = {"ctl": c, "new": n, "ttft_gain_s": round(gain, 4), "ttft_gain_pct": round(100 * gain / c["ttft_mean_s"], 1), "aa_spread_s": spread,
+                          "improved": gain > spread and gain > 0, "regressed": -gain > spread and gain < 0, "tok_s_new_over_ctl": round(tok, 3) if tok else None,
+                          "tok_s_gain": round(n["agg_tok_s_mean"] - c["agg_tok_s_mean"], 2), "tok_s_aa_spread": tok_spread,
+                          "tok_s_improved": (n["agg_tok_s_mean"] - c["agg_tok_s_mean"]) > tok_spread}
+    complete = all(p["ctl"]["incomplete"] == 0 and p["new"]["incomplete"] == 0 and p["ctl"]["bursts"] > 0 and p["new"]["bursts"] > 0 for p in per.values())
+    return {"per_size": per, "harness_complete": complete, "improved_sizes": [k for k, p in per.items() if p["improved"]],
+            "regressed_sizes": [k for k, p in per.items() if p["regressed"]]}
 def run(a):
     sys.path.insert(0, str(HERE / "mtbench"))
     import runner as RN
@@ -183,9 +203,21 @@ def main(argv=None):
     d.add_argument("--default", nargs="+", required=True, help="burst.json files of the default prompt-cache arm")
     d.add_argument("--off", nargs="+", required=True, help="burst.json files of the --prompt-cache 0 arm")
     d.add_argument("--out", required=True)
+    cmp_ = sub.add_parser("compare")
+    cmp_.add_argument("--ctl", nargs="+", required=True)
+    cmp_.add_argument("--new", nargs="+", required=True)
+    cmp_.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if a.cmd == "run":
         return run(a)
+    if a.cmd == "compare":
+        res = compare_arms([json.load(open(p)) for p in a.ctl], [json.load(open(p)) for p in a.new])
+        Path(a.out).write_text(json.dumps(res, indent=1, sort_keys=True))
+        for s, p in res["per_size"].items():
+            print(f"n={s}: ctl {p['ctl']['ttft_mean_s']} s, new {p['new']['ttft_mean_s']} s, gain {p.get('ttft_gain_s')} s ({p.get('ttft_gain_pct')}%), A/A {p.get('aa_spread_s')} s, "
+                  f"tok/s ctl {p['ctl']['agg_tok_s_mean']} new {p['new']['agg_tok_s_mean']} -> improved {p['improved']} regressed {p['regressed']}")
+        print(f"harness_complete {res['harness_complete']} improved {res['improved_sizes']} regressed {res['regressed_sizes']}")
+        return 0 if res["harness_complete"] else 1
     dr = [json.load(open(p)) for p in a.default]
     orr = [json.load(open(p)) for p in a.off]
     dec = decide(dr, orr)
