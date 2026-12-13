@@ -27,5 +27,23 @@ Reading `prefill/qsa.cpp` (v0.7.2 and main): the prompt path picks the block sco
 
 **H-kernel:** the scorer (or select) kernel depends on the chunk's shape, the scorers are not bitwise equal, and near-tie top-k decisions flip. Prediction on the fixture: arms whose chunks are all long (8192, 8193, 4096, 4097, 2048, 2050 against a 9,778-token prompt: every chunk at least about 1,580 rows) are bitwise equal to the reference whatever their alignment; the 9753 arm (last chunk 25 rows) differs. H-align predicts 8193, 4097 and 2050 differ. The fixture's arms separate the two; if both fail, neither holds. Next step if H-kernel holds: log which scorer each chunk used (one engine line per chunk) and test a fixed-scorer engine.
 
-## Results
+## Results 1: fixture on rc2 (job `20261213-111324-phx-qsa-rc2`, succeeded/pass; `results/phoenix/C/fixture_rc2_*.json`)
+The engine does not cut at the requested `--prefill N`: it reads the 9,778-token prompt in equal chunks of its own choosing (engine record per chunk, layer 0):
+
+| requested | actual chunks | vs one-chunk read (16384) |
+|---|---|---|
+| 8192, 8193, 9753 | 5120 + 4657 | **bitwise equal** logprobs (48 tokens, top-20), same reply |
+| 4096, 4097 | 3328 + 3328 + 3121 | differs: max top-20 |dlogprob| 5.81, different reply |
+| 2048, 2050 | 2048 x 4 + 1585 | differs: 5.81, different reply |
+
+DFlash2 depth 8 (16384, 8193, 9753): the same as native (8193 and 9753 bitwise equal to 16384).
+- **H-align rejected**: every actual boundary is a multiple of 256, and two partitions still differ.
+- **H-kernel rejected as stated**: `tp::kMinBlocks` is 16,384 blocks, so the two-pass scorer never runs on this prompt; and long chunks (2048, 3328) differ.
+- The fixture's QSA row comparison is not usable: it reports differing rows even for the bitwise-equal arms (it compares every selection slot, including slots past each row's valid count). Logits are the clean evidence.
+- The requested chunk sizes 8193 and 9753 are therefore not the partitions the fixture was meant to create; the CR-15 checkpoint split at 9,753 (a cut the serve layer makes, not `--prefill`) is not reproduced by `--prefill` alone.
+
+## Amendment 2, 2026-12-13 12:40 (H-tie, declared before its job)
+On the 5090 the prompt path scores with the BF16 MMA scorer (`qsa_block_scores_bf16_ready` is true), followed by the partitioned radix select (`qsa_block_topk_part`) over `active` blocks with a row stride and a select window derived from the chunk's last row. Index scores are per-head ReLU sums, so many blocks score exactly 0 and BF16-rounded scores tie.
+**H-tie:** the score of a given row and layer is identical across partitions, but when the cap-th score is tied the selected set depends on the select's partitioning (window, stride, active), which depends on chunk geometry.
+Test: engine `basalt-phx-qsadbg` = rc2 + `BASALT_QSA_SCORE_DIGEST` (debug only; per row and layer: hash of the valid scores, hash of the sorted selected ids, cap-th score, its tie count, zero count). Arms 16384 and 4096 of the frozen fixture. Reading: at the first (position, layer) whose selected-set hash differs between the arms, (a) equal score hashes and a tie count at the cutoff > 1 support H-tie; (b) different score hashes reject it (the scores themselves depend on the partition; the cause is upstream of the select); (c) no differing selected set anywhere rejects the QSA selection as the cause (look at attention or GDN next).
 (appended after the jobs)
