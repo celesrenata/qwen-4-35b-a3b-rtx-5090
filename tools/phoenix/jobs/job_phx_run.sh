@@ -4,7 +4,7 @@
 # Verdict is the tool's own (result.json / bench.json / responses.jsonl count == 185); corpus validation is graded later on the Mac with t2_taskdiff.py.
 . /var/lib/foxfire/nw01/scripts/env_nw01.sh
 . /root/integ/tools/integrated/env.sh
-export BASALT_QWEN4_PROMPT_WHOLE=1
+export BASALT_QWEN4_PROMPT_WHOLE=1 BASALT_PYTHON_VERSIONS=any   # the second only matters to upstream-main engines (packaging patch)
 [ -n "${ENG:-}" ] && [ -n "${ESHA:-}" ] || { echo "ENG/ESHA?" >&2; exit 2; }
 SP=/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env
 C=/var/lib/foxfire/crown/cr14

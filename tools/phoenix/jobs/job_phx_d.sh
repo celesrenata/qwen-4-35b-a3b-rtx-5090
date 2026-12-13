@@ -22,7 +22,7 @@ BAD=0
 if has eq; then
 NEWE=$D_ENGINE; [ "${NEW:-rc2}" = inc ] && NEWE=$INC
 [ "${NEW:-rc2}" = p1 ] && NEWE=/nix/store/72y71sg11ygk16qv2pvbfx4h7fnz74dz-basalt-qwen4-crown-rc2-p1-0.7.2
-[ "${NEW:-rc2}" = up ] && NEWE=/nix/store/bnd40p18ma7zch8sz0a1brcdvqwk505d-basalt-qwen4-phx-main-0.7.3-cd902c8
+[ "${NEW:-rc2}" = up ] && NEWE=/nix/store/ni2i5m87f35qnzipbbhn69xdpdyx77nl-basalt-qwen4-phx-main-0.7.3-cd902c8
 for arm in ctl:$INC new:$NEWE; do
   X="--kv nvfp4"; [ ${arm%%:*} = new ] && X="${NEW_EXTRA:---kv nvfp4}"
   n=${arm%%:*}; e=${arm#*:}
