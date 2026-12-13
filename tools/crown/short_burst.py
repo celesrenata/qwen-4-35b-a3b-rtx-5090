@@ -12,6 +12,7 @@ checkpoint (checkpoints >= 1) that the cache-off arm does not show. The issue's 
 Every request must be complete by identity_guard (finish_reason stop|length, completion_tokens > 0, no error) or the run fails.
 Standard library only."""
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -32,13 +33,15 @@ ISSUE_SIZE = 32
 TOPICS = ["the water cycle", "binary search", "how vaccines work", "the French revolution", "a sourdough starter", "tide pools", "TCP congestion control",
           "the Doppler effect", "composting at home", "the rules of chess", "plate tectonics", "how a bill becomes law", "photosynthesis", "garbage collection",
           "the Silk Road", "mortgage amortization", "bird migration", "public key encryption", "the moon landing", "how espresso is made"]
-FORMS = ["Explain {t} to a curious teenager in a few clear sentences.", "Give me a short, practical summary of {t} with one concrete example.",
-         "What are the three most common misunderstandings about {t}? Answer briefly.", "Write a friendly paragraph about {t}, then list two follow-up questions."]
+FORMS = ["Explain {t} to a curious teenager in two sentences.", "Give a short, practical summary of {t}.",
+         "Name the three most common myths about {t}.", "Write a friendly paragraph about {t}."]
 def make_prompt(i, nonce):
-    """distinct short prompt number i: a nonce tag first (no shared prefix beyond the tag's own characters), then a varied request"""
+    """distinct short prompt number i: a short nonce tag first (no shared prefix beyond the tag's own characters), then a varied request;
+    with the chat template this is about 48 prompt tokens (the engine's own `prompt N tokens` line says exactly)"""
     t = TOPICS[i % len(TOPICS)]
     f = FORMS[(i // len(TOPICS) + i) % len(FORMS)].format(t=t)
-    return f"[req {nonce}-{i:03d}] Please answer this as plain text without lists or headings unless asked. {f} Keep it under 150 words."
+    tag = hashlib.sha1(str(nonce).encode()).hexdigest()[:6]
+    return f"[{tag}-{i:03d}] {f} Be brief."
 def engine_lines(log):
     """one dict per request-end line of the log; checkpoints = the `K checkpoints` count of the line (0 when absent)"""
     out = []
