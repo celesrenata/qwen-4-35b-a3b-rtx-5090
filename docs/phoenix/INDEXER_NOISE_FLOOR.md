@@ -22,5 +22,12 @@ Engine: deployed rc2 (`54917840…`), R0M-KV pack (`713ac2fb…`), FP32 indexer,
 - If supported, the FP8 track (D2) evaluates `e4m3r` against the FP32 noise distribution (R0 and R1 as FP32 replicates), not against bitwise FP32 alone. The existing 705/720 rule is not lowered and not edited; any change to the promotion rule for a compressed indexer is a separate, owner-level protocol change and is reported as such.
 - Budget: 2 arms, about 50 GPU-minutes.
 
+## External implementations (source review, 2026-12-13; paraphrased, sources linked)
+vLLM `vllm/models/qwen4_exp/nvidia/ops` ([qsa_prepare.py](https://github.com/vllm-project/vllm/blob/main/vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py), [qsa_indexer.py](https://github.com/vllm-project/vllm/blob/main/vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py), main on 2026-12-13):
+- The pooled index key is the mean of the `compress_ratio` (4) raw keys, rounded to BF16, then RMS-normalised with the norm weight (+1) and rotated (NeoX RoPE). With an FP8 index cache it is stored as E4M3 at **unit scale** (the code notes the normalised values lie well inside E4M3's range). There is no per-row or per-group scale.
+- Index scores: `dot(keys, query)` in an FP32 accumulator, ReLU per head, summed over heads; top-k over compressed blocks plus the open tail (`seq_len % compress_ratio` raw rows).
+- The non-FP8 reference path is BF16 throughout (pooled mean, normalised key, queries), not FP32.
+Reading: vLLM's FP8 indexer has the representation of our plain `--indexer-fp8` (unit-scale E4M3 of the normalised pooled key), which LV-05 and CR-03 measured at 693/720 and 489/510. There is no preparation step in it that our implementation lacks. Its viability claim is task-level accuracy against a BF16 path, never a slot-level comparison with an FP32 path. So the question for FOXFIRE is not "what do they do differently" but "how far from FP32 is any non-bitwise path", which is H-noise. SGLang keeps the same structure (raw keys of the open group in a per-request pending ring, [sglang #46125](https://github.com/sgl-project/sglang/pull/46125/files)); its index-key dtype was not reviewed further.
+
 ## Results
 (appended after the job)
