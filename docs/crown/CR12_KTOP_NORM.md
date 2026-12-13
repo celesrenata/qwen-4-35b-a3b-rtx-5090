@@ -136,3 +136,9 @@ python3 tools/crown/ktop/gate.py --results <results.json> --arm K12n --ref K8 --
 | `20261212-193047-crown-ktop-s1` | succeeded (no work done, see above) | none |
 | `20261212-194125-crown-ktop-s1` | succeeded | pass |
 | `20261212-194731-crown-ktop-s2` | succeeded | pass (job); gate G2 CLOSE |
+## Integration verification (iteration 1)
+- Rebuilt `basalt-crown-ktop-tests` via `sched.py` on gremlin-2: same store path `881q8p2c...`, ctest 138 of 138 passed (read from `nix log`). `basalt-crown-ktop` resolves to the same store path `054acy7h...` on gremlin-4, `bin/basalt` sha256 `ae6bd6fa...` equals the recorded value. The sched.py run exited 3 only because `gcroots.sh` refused to add a root for the engine (MAX_GB=60); no build error.
+- `patches/crown/ktop-norm/0001..0004` have the same `git patch-id` as basalt `7438b963d`, `5f8b73c58`, `f68eb99cf`, `0df1b3550`.
+- `python3 -m pytest tests/crown/test_ktop_gate.py`: 35 passed.
+- Every table number in this document was found in the copied `results.json` of s1 or s2. gpuq states re-read with `gpuq status` match the table.
+- Since the merge of crown-rc, the only `flake.nix` change adds `crownKtop`, `engineCrownKtop(Tests)` and attrs `basalt-crown-ktop(-tests)`. `packages.default` (`qwen4`), the NixOS module and deployment configs are unchanged.
