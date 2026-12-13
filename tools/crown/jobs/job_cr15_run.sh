@@ -8,6 +8,7 @@ export BASALT_QWEN4_PROMPT_WHOLE=1
 case $ENGSEL in
   F) ENG=/nix/store/gwhkwybh9kp07q4585b5fz79j5vg5lkg-basalt-qwen4-oc-c072w-0.7.2; ESHA=9450ff8aceb5086230654e7d0724700e9d8cabdb9072bc9ac616744f052cd7e5;;
   R) ENG=/nix/store/x0rs6pki3cf8ysrdq3pw4y7xx4izwbvb-basalt-qwen4-crown-rc2-0.7.2; ESHA=549178402b3502e8d4b14c89157b93f59b97e69d930aad5a5883dc3ce88504ec;;
+  P) ENG=/nix/store/72y71sg11ygk16qv2pvbfx4h7fnz74dz-basalt-qwen4-crown-rc2-p1-0.7.2; ESHA=f31087cdf7681b39d059dbcd6a0e51d3961ee0e3e84db8cf4033977900028ae8;;
   *) echo "ENGSEL?" >&2; exit 2;;
 esac
 SP=/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env

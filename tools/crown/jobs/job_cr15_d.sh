@@ -21,6 +21,7 @@ gi=$(sha256sum $INC/bin/basalt | cut -d" " -f1); gd=$(sha256sum $D_ENGINE/bin/ba
 BAD=0
 if has eq; then
 NEWE=$D_ENGINE; [ "${NEW:-rc2}" = inc ] && NEWE=$INC
+[ "${NEW:-rc2}" = p1 ] && NEWE=/nix/store/72y71sg11ygk16qv2pvbfx4h7fnz74dz-basalt-qwen4-crown-rc2-p1-0.7.2
 for arm in ctl:$INC new:$NEWE; do
   X="--kv nvfp4"; [ ${arm%%:*} = new ] && X="${NEW_EXTRA:---kv nvfp4}"
   n=${arm%%:*}; e=${arm#*:}
