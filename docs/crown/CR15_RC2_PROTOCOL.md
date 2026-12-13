@@ -76,10 +76,10 @@ Screen (runs after every R, Fp, Rp job): `eq` probe as D3 (ctl incumbent, new P1
 
 Section 3 row P1 names F and R only; the flag `--prefill 8192` changes prompt partitions, so Rp's and Fp's P1 is measured at their own flag: the CR-14 prefix bench (`KIND=prefix`, spec 8) with `PREFILL=8192` on rc2 (Rp) and on the incumbent (Fp), and Rp's replies are compared with Fp's in each mode under the same classification rule (an Rp reply that differs from Fp's in the same mode is a new regression and rejects Rp). Rows D5, D6 and the Tier 0 parts of D7 are engine-identity evidence: Rp shares R's engine identity and takes R's; Fp's engine is the incumbent, which has no CR-08 Tier 0 prefix run (its build has no host pool), so Fp's D6 is unmeasured unless it can be measured, and Fp is PROVISIONAL on D6. No threshold changed.
 
-## Amendment 5, 2026-12-13 10:35 (D8 capacity run, declared before the job)
+## Amendment 5, 2026-12-13 10:17 (D8 capacity run, declared before the job)
 
 D8's elastic capacity probe runs on rc2 with the release indexer (FP32; the CR-07 job scripts passed `--indexer fp8`, so CR-07's 8.39M figure was not taken at the release indexer). Two runs of `basin_capacity.py` (unchanged) on rc2, NVFP4 KV, dflash8: the CR-07 8M mixed shape `--slot-contexts 262144x16,1048576x4 --kv-resident 20480 --kv-ram-pool-mib 49152`, and the release shape without tiering cannot be probed by this tool (it requires `--kv-resident`), so the release configuration's capacity is the engine's own admission line in every corpus run (`elastic slots=6 ceiling=897024`). Reported, not gated (D8).
 
-## Amendment 6, 2026-12-13 10:40 (C1 for Rp, declared before the job)
+## Amendment 6, 2026-12-13 10:19 (C1 for Rp, declared before the job)
 
 C1 is not inherited by flag variants: cancellation stops a read between prefill chunks, and `--prefill 8192` changes the chunks. `cancel_probe.py` fixes `--prefill 16384`; a copy `tools/crown/jobs/cr15_cancel_probe.py` takes `--prefill N` (default 16384, so the R runs' behaviour is unchanged) and the C1 job runs it on rc2 at 8192, native and dflash, twice each, same pass rule. Fp's C1 cannot be measured (the incumbent refuses `--kv-ram-pool-mib`: job `20261213-074333-cr15-cancel`, its own line `command line: --kv-ram-pool-mib is not an engine flag`) and stays unmeasured.
