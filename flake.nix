@@ -289,6 +289,8 @@ engineUp07R0dCpuTests = mk {
       # PHOENIX C2 diagnostic: rc2 + BASALT_QSA_SCORE_DIGEST (debug-only, off unless the variable is set). Never deployed.
       enginePhxQsaDbg = ocEngine "basalt-qwen4-phx-qsadbg" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-digest ]));
       enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs phxNoUv;
+      # PHOENIX A3 step 1: main + the production one-part prompt read (c072w port); main itself unchanged
+      enginePhxMainW = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ]; pname = "basalt-qwen4-phx-main-w"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMain = (mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
       engineOcC072 = ocEngine "basalt-qwen4-oc-c072" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)));
@@ -838,6 +840,7 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-rc2-p1 = engineCrownRc2P1;
         basalt-phx-u073 = enginePhxU073;
         basalt-phx-main = enginePhxMain;
+        basalt-phx-main-w = enginePhxMainW;
         basalt-phx-qsadbg = enginePhxQsaDbg;
         basalt-crown-rc2-pc-tests = engineCrownRc2PcTests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
