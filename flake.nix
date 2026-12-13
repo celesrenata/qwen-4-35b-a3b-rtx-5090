@@ -575,6 +575,10 @@ engineUp07R0dCpuTests = mk {
           done
         '';
       });
+      # CROWN release closeout P1 (rc2-p1): rc2 + #2361 (upstream d8103e666, one ring-write launch per layer for a DFlash2 batch commit). #2545 (GDN fold) and #2509 (SpecPolicy)
+      # do not apply to rc2 (they need upstream's verify_kernels split cc2da3ef4, batch draft graphs and window chains). rc2 itself is unchanged; qualified separately (CR15_RC2_PROTOCOL.md section 2).
+      crownRc2P1 = crownRc2 ++ [ ./patches/crown/up2361-dflash2-batch-commit ];
+      engineCrownRc2P1 = ocEngine "basalt-qwen4-crown-rc2-p1" ocU072Src (ocDirs crownRc2P1);
       # CROWN FEAT-003 diagnostic (sanitizer baseline): crown-up without #2230, tests only, ships mid_chain_parity
       crownUpNo2230 = builtins.filter (d: d != ./patches/crown/up2230-midchain-staging) crownUp;
       engineCrownUpNo2230 = ocEngine "basalt-qwen4-crown-up-no2230" ocU072Src (ocDirs crownUpNo2230);   # the native-decode probe's middle arm
@@ -811,6 +815,7 @@ engineUp07R0dCpuTests = mk {
         basalt-crown-ktop = engineCrownKtop;
         basalt-crown-ktop-tests = engineCrownKtopTests;
         basalt-crown-rc2-pc = engineCrownRc2Pc;
+        basalt-crown-rc2-p1 = engineCrownRc2P1;
         basalt-crown-rc2-pc-tests = engineCrownRc2PcTests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
