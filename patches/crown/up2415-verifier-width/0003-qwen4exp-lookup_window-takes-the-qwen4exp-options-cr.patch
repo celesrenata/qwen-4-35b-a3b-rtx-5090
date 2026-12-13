@@ -1,0 +1,77 @@
+From ecc610cb29e7f940352caab1033371ee03234dda Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 12 Dec 2026 12:36:55 -0800
+Subject: [PATCH 3/3] qwen4exp: lookup_window takes the qwen4exp options
+ (crown-rc keeps mtp_max_t there, not in CommonOptions)
+
+Adapts the #2415 port to crown-rc; the first build failed with 'CommonOptions has no member mtp_max_t'.
+---
+ src/models/qwen4exp/adapter.cpp      | 2 +-
+ src/models/qwen4exp/cli/options.cpp  | 2 +-
+ src/models/qwen4exp/cli/options.hpp  | 2 +-
+ tests/model/adapter_builtin_test.cpp | 3 ++-
+ 4 files changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/src/models/qwen4exp/adapter.cpp b/src/models/qwen4exp/adapter.cpp
+index c5bb265d3..e766a63b3 100644
+--- a/src/models/qwen4exp/adapter.cpp
++++ b/src/models/qwen4exp/adapter.cpp
+@@ -86,7 +86,7 @@ public:
+     }
+     // The verifier includes the extra rows for prompt lookup. A pack's drafter defaults to 8.
+     int planned_spec(const program::CommonOptions& o) const override {
+-        if (o.spec_given) return o.spec >= 2 ? cli::lookup_window(o).value_or(o.spec) : 0;
++        if (o.spec_given) return o.spec >= 2 ? cli::lookup_window(static_cast<const Options&>(o)).value_or(o.spec) : 0;
+         core::ModelFile file;
+         std::string err;
+         if (o.model.empty() || !file.open(o.model, err)) return 0;
+diff --git a/src/models/qwen4exp/cli/options.cpp b/src/models/qwen4exp/cli/options.cpp
+index bd1633d32..931d320ae 100644
+--- a/src/models/qwen4exp/cli/options.cpp
++++ b/src/models/qwen4exp/cli/options.cpp
+@@ -167,7 +167,7 @@ std::optional<int> validate_kv_streaming(const Options& o) {
+     return std::nullopt;
+ }
+ 
+-std::optional<int> lookup_window(const CommonOptions& o) {
++std::optional<int> lookup_window(const Options& o) {
+     if (o.suffix_draft <= 0 || o.spec < 2 || o.mtp_max_t != 0) return std::nullopt;
+     return std::min(o.spec, basalt::kernels::kVerifySegMaxT - 2) + 2;
+ }
+diff --git a/src/models/qwen4exp/cli/options.hpp b/src/models/qwen4exp/cli/options.hpp
+index 28a2f5cae..4e62ce726 100644
+--- a/src/models/qwen4exp/cli/options.hpp
++++ b/src/models/qwen4exp/cli/options.hpp
+@@ -28,7 +28,7 @@ std::optional<int> prepare_input_options(Options& o);
+ std::optional<int> validate_kv_streaming(const Options& o);
+ 
+ // The verifier width when prompt lookup gives the MTP its own cap.
+-std::optional<int> lookup_window(const CommonOptions& o);
++std::optional<int> lookup_window(const Options& o);
+ 
+ // Normalize the draft window options; returns whether serving uses one-token windows.
+ bool normalize_speculation_options(Options& o);
+diff --git a/tests/model/adapter_builtin_test.cpp b/tests/model/adapter_builtin_test.cpp
+index d7a0d12a6..ece2ab661 100644
+--- a/tests/model/adapter_builtin_test.cpp
++++ b/tests/model/adapter_builtin_test.cpp
+@@ -6,6 +6,7 @@
+ #include "basalt/model/adapter.hpp"
+ #include "basalt/model/flags.hpp"
+ #include "basalt/models/builtin.hpp"
++#include "basalt/models/qwen4exp/options.hpp"
+ #include "basalt/platform/file.hpp"
+ #include "basalt/program/options.hpp"
+ #include "basalt/program/grammar/grammar.hpp"
+@@ -145,7 +146,7 @@ int main(int argc, char** argv) {
+         o->suffix_draft = 0;
+         check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec without prompt lookup");
+         o->suffix_draft = 3;
+-        o->mtp_max_t = 4;
++        static_cast<models::qwen4exp::Options&>(*o).mtp_max_t = 4;   // crown-rc keeps mtp_max_t in the qwen4exp options
+         check(q->planned_spec(*o) == 6, "qwen4exp keeps --spec with a separate MTP cap");
+ 
+         check(lossy_of(*q, {}).empty(), "qwen4exp with no flag is not lossy");
+-- 
+2.56.1
+

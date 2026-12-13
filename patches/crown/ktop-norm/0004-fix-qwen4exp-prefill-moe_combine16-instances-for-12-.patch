@@ -1,0 +1,31 @@
+From 0df1b355094c2fafb0bad94cc854ba8d7a2af6c8 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 12 Dec 2026 14:36:46 -0800
+Subject: [PATCH 4/4] fix(qwen4exp): prefill moe_combine16 instances for 12 and
+ 16 picks (BASALT_QWEN4_KTOP)
+
+gpuq 20261212-124156-crown-ktop-t0 (engine 8f3bb0e1): KTOP unset was byte-identical to crown-rc 11339b4b on R0-dense-q8
+--kv int8 --spec 0 (5 kinds, reply and logprob hashes), parity programs and the 8 refusals (exit 2) passed, but every
+KTOP=12 boot stopped at the first prompt with 'moe_combine16: 12 picks' (the prompt path's BF16 combine switch had 8
+and 10 only). moe_combine16_kernel is loop-generic over KT: two template instances added.
+---
+ src/models/qwen4exp/prefill/kernels_body.inc | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/models/qwen4exp/prefill/kernels_body.inc b/src/models/qwen4exp/prefill/kernels_body.inc
+index b7d4168b3..849d9d7bc 100644
+--- a/src/models/qwen4exp/prefill/kernels_body.inc
++++ b/src/models/qwen4exp/prefill/kernels_body.inc
+@@ -1216,6 +1216,9 @@ void moe_combine16(const uint16_t* Dm, const int32_t* slot, const float* w, cons
+     switch (k) {
+         case 10: moe_combine16_kernel<10><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
+         case 8: moe_combine16_kernel<8><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
++        // BASALT_QWEN4_KTOP (opt-in): 12 or 16 routed experts a token
++        case 12: moe_combine16_kernel<12><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
++        case 16: moe_combine16_kernel<16><<<blocks_for(T * N), 256, 0, (cudaStream_t) stream>>>(Dm, slot, w, shared, sg, bo, T); break;
+         default: basalt::log::error("basalt", "moe_combine16: %lld picks", (long long) k); std::exit(1);
+     }
+     check("moe_combine16");
+-- 
+2.56.1
+

@@ -10,6 +10,7 @@ Nothing is graded from file names or substrings of prompts. A case passes only i
 Modes: native (--spec 0) and dflash (--spec 8 --drafter dflash2). Cases that need drafts (forced rejection, partial acceptance) are recorded as
 not_applicable in native mode and counted as such in the verdict (the DFlash job must pass them)."""
 import argparse, concurrent.futures as cf, hashlib, json, os, pathlib, random, re, shlex, signal, socket, subprocess, sys, time, traceback, urllib.error, urllib.request
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "crown")); import identity_guard as _guard
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", default="")
 ap.add_argument("--out", required=True); ap.add_argument("--mode", choices=["native", "dflash"], required=True); ap.add_argument("--port", type=int, default=18521)
@@ -405,7 +406,8 @@ def f_incompatible_key():
     return recs
 # ---------------------------------------------------------------- generic comparison
 def same(r, t):
-    if r.get("error") or t.get("error"): return bool(r.get("error") and t.get("error") and r.get("status") == t.get("status"))
+    """identity needs two complete requests (identity_guard): an equal error pair, a cancelled or zero-token pair is a failure, not a match"""
+    if not (_guard.complete(r) and _guard.complete(t)): return False
     return all(r.get(k) == t.get(k) for k in ("sha", "completion_tokens", "prompt_tokens", "finish_reason")) and bool(r.get("text", "").strip())
 def compare(res, tier, names=None):
     out = {}
@@ -500,7 +502,9 @@ def case_checks(c, ref, vname, tier, ev, rev):
         k["map_reset_between_requests"] = reset_n(ev, 1) > 0 and all(start_n(ev, i) > 0 for i in (2, 3))   # one slot: A->B (fresh) resets the map; B->A2 and A2->B2 resume the conversation cache, which the engine logs as a restore
     if n == "c08_exhaustion":
         e1 = tier["E1"]; k["stopped_at_context_limit"] = (not e1.get("error")) and e1["finish_reason"] == "length" and c["cfg"]["ctx"] - 16 <= e1["prompt_tokens"] + e1["completion_tokens"] <= c["cfg"]["ctx"] and tier["E1_probe"]["room"] == e1["completion_tokens"] and tier["E1_probe"] == ref["E1_probe"]
-        k["oversize_prompt_refused"] = bool(tier["E2"].get("error")) and bool(ref["E2"].get("error")); k["follow_up_ok"] = not tier["E3"].get("error") and bool(tier["E3"].get("text", "").strip())
+        # E2 is an expected refusal, not an identity record (identity_guard makes an equal error pair a non-match): both servers must refuse it with HTTP 400 and the same message
+        k.pop("same_E2", None)
+        k["oversize_prompt_refused"] = all(x["E2"].get("error") and x["E2"].get("status") == 400 and "exceeds the context window" in (x["E2"].get("body") or "") for x in (tier, ref)) and tier["E2"].get("body") == ref["E2"].get("body"); k["follow_up_ok"] = not tier["E3"].get("error") and bool(tier["E3"].get("text", "").strip())
     if n == "c09_concurrent":
         k["batch_windows_streamed"] = ev["batch_stream_line"] and not ev["turns_notice"]
         k["window_of_2plus_rows_captured"] = any(r >= 2 for r in ev["captured_rows"])
