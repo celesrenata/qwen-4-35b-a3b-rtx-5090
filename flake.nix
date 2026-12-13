@@ -273,8 +273,8 @@ engineUp07R0dCpuTests = mk {
       # PHOENIX A2: pristine upstream references (no local patches). v0.7.3 = latest tag (2026-12-10); main pinned 2026-12-13 (#2584).
       phxU073Src = ocSrc "fc721dec25adfb0ea7fb1dcbc2bd05c6508599af" "sha256-EIzUCvE1L82L/+sjP4S5af1yfwetSD00Syob8agzgUM=";
       phxMainSrc = ocSrc "cd902c868f0fd4c909e325a3002ba929ee2e254a" "sha256-14vMGqFozIbCZbxqSxdTbTWejcWf138rRQP1y2ebQEg=";
-      enginePhxU073 = mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; };
-      enginePhxMain = mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; };
+      enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs (o: { cmakeFlags = o.cmakeFlags ++ [ "-DBASALT_PYTHON_ENV=OFF" ]; });
+      enginePhxMain = (mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; }).overrideAttrs (o: { cmakeFlags = o.cmakeFlags ++ [ "-DBASALT_PYTHON_ENV=OFF" ]; });
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
       engineOcC072 = ocEngine "basalt-qwen4-oc-c072" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)));
       engineOcC072d = ocEngine "basalt-qwen4-oc-c072d" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)) ++ builtins.map (f: ./patches/overclock/c072d + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072d)));
