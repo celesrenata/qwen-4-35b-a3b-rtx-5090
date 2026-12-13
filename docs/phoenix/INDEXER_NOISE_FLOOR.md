@@ -29,5 +29,15 @@ vLLM `vllm/models/qwen4_exp/nvidia/ops` ([qsa_prepare.py](https://github.com/vll
 - The non-FP8 reference path is BF16 throughout (pooled mean, normalised key, queries), not FP32.
 Reading: vLLM's FP8 indexer has the representation of our plain `--indexer-fp8` (unit-scale E4M3 of the normalised pooled key), which LV-05 and CR-03 measured at 693/720 and 489/510. There is no preparation step in it that our implementation lacks. Its viability claim is task-level accuracy against a BF16 path, never a slot-level comparison with an FP32 path. So the question for FOXFIRE is not "what do they do differently" but "how far from FP32 is any non-bitwise path", which is H-noise. SGLang keeps the same structure (raw keys of the open group in a per-request pending ring, [sglang #46125](https://github.com/sgl-project/sglang/pull/46125/files)); its index-key dtype was not reviewed further.
 
-## Results
-(appended after the job)
+## Results (jobs `20261213-111821-phx-e4-R0`, `-111822-phx-e4-R1`, succeeded/pass, `harness_ok` true, 0 prompt-token mismatches; `results/phoenix/D1/`)
+
+| arm | 32K (360) | 128K (270) | 256K (90) | total (720) | vs reference: ref-only / arm-only, one-sided p | FP32-level |
+|---|---:|---:|---:|---:|---|---|
+| reference (stored FP32 arm) | 354 | 267 | 87 | 708 | | |
+| R0 rc2 FP32 | 354 | 267 | 87 | **708** | 0 / 0, 1.0 (slot for slot equal) | yes |
+| R1 rc2 FP32 `--prefill 8193` | 354 | 267 | | R1 rc2 FP32 `--prefill 8193` | 354 | 267 | | R1 rc2 FP32 `--prefill 8193` | 354 ctly (engine equivalence for E4).
+- The neutral perturbation moves 2 slots, both at 256K (where the prompt partition changes most).
+- **H-noise rejected** (rule: within 3 slots of R0 and passing). E4 does not merely measure perturbation sensitivity: plain FP8 (693, −15), CR-03's scaled E4M3 (−5 of 510, about −7 of 720) and even CR-03's FP16 copy (−7 of 510) are below the noise floor this test shows for an FP32 partition change. The FP32 indexer's advantage is real.
+
+## Decision for directive section 5 (FP8 indexer)
+The external FP8 indexers use the representation already measured here (unit-scale E4M3 of the normalised pooled key) and are validated against a BF16 path on task benchmarks, not against FP32 retrieval slots. No preparation step exists in them that FOXFIRE lacks. CR-03 already measured per-row and per-group scaled E4M3, INT8 and 16-bit keys and selective FP32 layers; all lose to FP32 by more than the noise floor measured now. With no concrete implementation hypothesis left, the compressed-indexer track is **closed** (directive section 5: do not reopen without one). FP32 stays; the 8 to 12M FP8 capacity stays experimental (`docs/crown/CR07_ELASTIC_MEMORY.md`), not qualified. Capacity gains must come from exact memory management (workstream E4), not from indexer precision.
