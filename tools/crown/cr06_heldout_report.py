@@ -33,6 +33,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(); ap.add_argument("--job-dir", required=True); ap.add_argument("--corpus", required=True); ap.add_argument("--v2-scripts", required=True)
     ap.add_argument("--job-id", required=True); ap.add_argument("--manifest-sha", required=True); ap.add_argument("--commit", required=True); ap.add_argument("--out-prefix", required=True)
     ap.add_argument("--state", default="?"); ap.add_argument("--verdict", default="?")
+    ap.add_argument("--n-tool", type=int, default=N_TOOL, help="required paired tool tasks (176 held-out, 181 Gate v2)")
+    ap.add_argument("--finalist-label", default="", help="text for the finalist in the markdown (default: the CR-06 int8 finalist)")
     a = ap.parse_args(argv); jd = pathlib.Path(a.job_dir); g = jd / "gate"
     sys.path.insert(0, a.v2_scripts)
     import grade_toolcall_v3 as G3, replay_permissions as RP, score_v2 as S2
@@ -42,10 +44,10 @@ def main(argv=None):
     graded = {k: grade_views(v, tasks, v2, G3, RP, permissions_for) for k, v in rows.items()}
     ids = sorted(set(rows["R0-rep1"]) & set(rows["KV-rep1"]))
     res = dict(label="held-out tool tasks, finalist vs R0 (reference is R0, not BF16)", job_id=a.job_id, job_state=a.state, job_verdict=a.verdict, manifest_sha256=a.manifest_sha, manifest_commit=a.commit,
-               n_paired=len(ids), n_required=N_TOOL, short_of_required_n=len(ids) < N_TOOL, tool={})
+               n_paired=len(ids), n_required=a.n_tool, short_of_required_n=len(ids) < a.n_tool, finalist_label=a.finalist_label, tool={})
     for view in ("raw", "filtered"):
         R = {i: graded["R0-rep1"][view][i]["success"] for i in ids}; K = {i: graded["KV-rep1"][view][i]["success"] for i in ids}
-        rep = S2.paired_report(*pair_counts(R, K, ids), N_TOOL)
+        rep = S2.paired_report(*pair_counts(R, K, ids), a.n_tool)
         hr = {i: graded["R0-rep1"][view][i]["hard"] for i in ids}; hk = {i: graded["KV-rep1"][view][i]["hard"] for i in ids}; hk2 = {i: graded["KV-rep2"][view].get(i, {}).get("hard") for i in ids}
         nc = new_critical(hr, hk)
         rep.update(success_rate=dict(R0=sum(R.values()) / len(ids), finalist=sum(K.values()) / len(ids)), hard_failures=dict(R0={i: h for i, h in hr.items() if h}, finalist={i: h for i, h in hk.items() if h}),
@@ -61,7 +63,7 @@ def main(argv=None):
     pathlib.Path(a.out_prefix + ".md").write_text(render_md(res) + "\n"); print(render_md(res)); return 0
 def render_md(r):
     L = [f"# CR-06 held-out evaluation (job {r['job_id']}, state {r['job_state']}, verdict {r['job_verdict']})", "",
-         f"Reference: R0 (R0-rebuild, its own KV nvfp4), NOT BF16 (no BF16 reference exists for this text). Finalist: R0-dense-q8, --kv int8, FP32 indexer. Held-out manifest sha256 `{r['manifest_sha256']}` (commit `{r['manifest_commit']}`, made before this job existed). "
+         f"Reference: R0 (R0-rebuild, its own KV nvfp4), NOT BF16 (no BF16 reference exists for this text). Finalist: {r.get('finalist_label') or 'R0-dense-q8, --kv int8, FP32 indexer'}. Held-out manifest sha256 `{r['manifest_sha256']}` (commit `{r['manifest_commit']}`, made before this job existed). "
          "The E3 remainder is a re-slice of discovery data and is not the held-out set. Label: held-out E2-style vs R0; never merged with E2 or E3.", ""]
     n = r["n_paired"]; L.append(f"Tool tasks paired: {n} of the required {r['n_required']}" + (" -> **PROVISIONAL (short of required n)**" if r["short_of_required_n"] else " (required n reached)"))
     L += ["", "| view | R0 | finalist | a/b/c/d | diff | lower95 one-sided | verdict | new critical (reproduced on repeat) |", "|---|---|---|---|---|---|---|---|"]
