@@ -35,6 +35,7 @@ Use column: **D** = Tier 1 discovery (historical failures may be mined to choose
 | NVFP4 KV writer characterization | IGNITION section 5 | F0-F3 writer policies | E6 | 3,300,000 synthetic blocks (11 families) | 0 scale or value mismatches after sign-of-zero fix | none | `docs/F6_NUMERICAL_CHARACTERIZATION.md`; `tools/quantize/f6_investigation.py`; `results/ignition_kv/f6_characterization.json` (`7938f53729d909fa`) | X (no model-level data) |
 | Checkpoint tensor-class precision map | FIRST LIGHT | R0-Basalt vs R0-HF | tensor comparison | 30,720 routed-expert matrices bit-exact; Q2_0 MTP experts, Q6_K attention/GDN/shared, Q8_0 head/embedding/PLE | map of what the converter changes | none | `docs/CHECKPOINT_IDENTITIES.md`; `docs/NATIVE_ARTIFACT_INSPECTION.md` | D (candidate list) |
 | Precision policy | requirements 8.x | n/a | n/a | n/a | layer-streaming design, source sizes | design only, no GPU run | `docs/PRECISION_POLICY.md` | X |
+| KTOP-NORM bounded experiment | CR12 | R0-dense-q8, INT8 KV, opt-in routed top-12 with token_alpha weights (behavior-changing, not a restoration) | greedy, 40-task coding slice, 240 retrieval slots | s2: 40 coding, 240 slots | CLOSED at gate G2: coding validated 31 vs 35 (K8), tasks/GPU-hour 0.80 x K8; K16n not run | none; job `20261212-193047-crown-ktop-s1` succeeded with no work done (script defect, rerun) | `docs/crown/CR12_KTOP_NORM.md`; gpuq `20261212-194731-crown-ktop-s2` | X (Tier 1 discovery only) |
 
 ## Counts named in the directive and where they come from
 
