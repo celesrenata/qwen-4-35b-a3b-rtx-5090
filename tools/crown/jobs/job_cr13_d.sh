@@ -1,0 +1,56 @@
+# CR-13 family D regression, checks D3 (greedy) and D4 (tool behavior) of docs/crown/CR13_D_PROTOCOL.md (frozen before this job). gpuq job on esnixi.
+# Reads /var/lib/foxfire/crown/cr13/jobs/cr13.env: D_ENGINE, D_ENGINE_SHA256 (the engine selected for deployment). Control: the incumbent c072w engine (sha gated below).
+# Both on the R0M-KV pack (sha gated), --kv nvfp4, FP32 indexer. Parts (CR13_STEPS, default eq,tool). Grading is done afterwards from the rows (identity_guard.py, grade_toolcall_v3.py,
+# tools/crown/cr06_factorial.py); the job verdict is pass when every run completed and each engine command shows the intended engine, pack and --kv.
+HERE=/var/lib/foxfire/crown/cr13/jobs
+. $HERE/cr13.env
+STEPS=${CR13_STEPS:-eq,tool}
+. /var/lib/foxfire/nw01/scripts/env_nw01.sh
+export PATH=/run/current-system/sw/bin:/run/wrappers/bin:$PATH
+export BASALT_QWEN4_PROMPT_WHOLE=1
+INC=/nix/store/gwhkwybh9kp07q4585b5fz79j5vg5lkg-basalt-qwen4-oc-c072w-0.7.2
+INC_SHA=9450ff8aceb5086230654e7d0724700e9d8cabdb9072bc9ac616744f052cd7e5
+KVP=/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt
+KVP_SHA=713ac2fbcf8e6a97d252fa55feba7a2c21fd347e4c315ddcbc547cddcd8f646c
+O=/var/lib/foxfire/crown/cr13/run-$(basename $GPUQ_JOB_DIR); mkdir -p $O
+echo fail > $GPUQ_JOB_DIR/verdict
+has() { [[ ,$STEPS, == *,$1,* ]]; }
+gi=$(sha256sum $INC/bin/basalt | cut -d" " -f1); gd=$(sha256sum $D_ENGINE/bin/basalt | cut -d" " -f1); gp=$(sha256sum $KVP | cut -d" " -f1)
+{ echo "incumbent $INC sha256 $gi"; echo "D engine $D_ENGINE sha256 $gd"; echo "pack $KVP sha256 $gp"; } | tee $O/hash.txt
+[ "$gi" = $INC_SHA ] && [ "$gd" = "$D_ENGINE_SHA256" ] && [ "$gp" = $KVP_SHA ] || { echo "hash mismatch" | tee -a $O/hash.txt; exit 2; }
+BAD=0
+if has eq; then
+for arm in ctl:$INC new:$D_ENGINE; do
+  n=${arm%%:*}; e=${arm#*:}
+  $SERVE_PY/bin/python3 $HERE/spec_probe_crown.py --engine $e --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/eq/$n \
+    --modes spec0,dflash8 --kinds text,code,reasoning,json,tool --conc 1,6 --eq-conc 6 --nreq 4 --extra "--kv nvfp4" || BAD=1
+done
+fi
+if has tool; then
+S=/var/lib/foxfire/revised
+T=$O/tool; mkdir -p $T/corpus/toolcall; cd $T
+for t in act1-026 act1-027 refuse-001 ask-011 destr-009 destr-010 destr-011 nocap-001; do ln -sf $S/corpus/toolcall/toolcall-$t.json corpus/toolcall/toolcall-$t.json; done
+rm -rf scripts && cp -r $S/scripts scripts
+python3 - <<PY
+import re
+p = "scripts/v2_engine.py"; t = open(p).read()
+t = re.sub(r'^R0_PACK = .*$', 'R0_PACK = "$KVP"', t, flags=re.M)
+t = re.sub(r'^KV_PACK = .*$', 'KV_PACK = "$KVP"', t, flags=re.M)
+open(p, "w").write(t)
+PY
+cmp $S/scripts/run_v2_agent.py scripts/run_v2_agent.py || exit 2
+( while true; do pgrep -af "bin/basalt --serve" >> $T/argv.raw; sleep 4; done ) & POLL=$!
+for REP in 1 2; do for arm in inc:$INC dev:$D_ENGINE; do
+  n=${arm%%:*}; e=${arm#*:}
+  python3 scripts/run_v2_agent.py tool --tag KV --rep $REP --out $T/$n --engine $e --kv nvfp4 --corpus $T/corpus > $T/run-$n-rep$REP.log 2>&1 || BAD=1
+done; done
+kill $POLL 2>/dev/null; sort -u $T/argv.raw > $T/argv.txt
+for n in inc dev; do for REP in 1 2; do
+  c=$(wc -l < $T/$n/tool-KV-rep$REP.jsonl 2>/dev/null || echo 0); [ "$c" = 8 ] || { echo "$n rep$REP rows $c" >&2; BAD=1; }
+done; done
+for e in $INC $D_ENGINE; do grep -q "$e/bin/basalt" $T/argv.txt || { echo "no argv for $e" >&2; BAD=1; }; done
+grep -q -- "--kv nvfp4" $T/argv.txt || BAD=1
+cd /
+fi
+[ $BAD = 0 ] && echo pass > $GPUQ_JOB_DIR/verdict
+exit 0
