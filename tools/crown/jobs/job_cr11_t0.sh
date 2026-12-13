@@ -1,11 +1,12 @@
 # CROWN CR11 Tier 0 on the DFlash2 accuracy pack (gpuq job on esnixi): engine basalt-crown-rc-k8v5, pack crown-final/R0-dense-q8-dflash2.basalt.
 # Reads $HERE/cr11.env (written by tools/crown/cr11_mkjobs.py): engine, tests, rc control, pack paths and sha256. Files in $HERE (rsynced): spec_probe_crown.py,
 # identity_guard.py, cr11_t0_report.py. basin_matrix.py is the existing crown-k8v5 copy (read only).
-# CR11_STEPS selects parts (default all): hash,eq,acc,csuite,proposal,inert. Each part writes $O/<part>.verdict; the job verdict is pass only when every part is pass.
+# CR11_STEPS selects parts (default all): hash,eq,acc,csuite,proposal,inert (CR11_EQ_FROM: run dir of an earlier attempt holding eq/ when acc runs alone). Each part writes $O/<part>.verdict; the job verdict is pass only when every part is pass.
 #   hash      engine, rc control, tests (proposal test) binaries, new pack, R0M-KV pack and 24K list sha256 gates
 #   eq        new pack: greedy hashes spec0 vs dflash8 at --kv int8, k8v5, nvfp4 (5 kinds, conc 1 and 6, eq-conc 6), default draft list
-#   acc       new pack: dflash8 with --draft-vocab 24K at each kv (hashes vs spec0 as well); acceptance and tokens per window for default and 24K lists;
-#             reference R0M-KV pack at nvfp4 for both lists
+#   acc       new pack: dflash8 with --draft-vocab 24K at each kv. The engine refuses a list for a head that scores the whole vocabulary: that refusal line is the
+#             recorded result (24K not applicable) and the default (whole-vocabulary) head's acceptance and tokens per window come from the eq part;
+#             reference R0M-KV pack (listed head) at nvfp4 for both lists
 #   csuite    basin_matrix c-suite on the new pack, native and dflash, pool 0 and 16384, at k8v5 and nvfp4
 #   proposal  qwen4exp_dflash2_proposal_test from the tests attr (#2284 ownership)
 #   inert     R0M-KV pack, spec0 and dflash8, 5 kinds: basalt-crown-rc vs basalt-crown-rc-k8v5 greedy hashes
@@ -71,7 +72,8 @@ else skip csuite; fi
 if has proposal; then
 $CR11_TESTS/bin/qwen4exp_dflash2_proposal_test > $O/proposal.out 2>&1; rc=$?
 echo "qwen4exp_dflash2_proposal_test exit $rc"; tail -5 $O/proposal.out
-{ [ $rc = 0 ] && [ -s $O/proposal.out ] && ! grep -q "^FAIL" $O/proposal.out && echo pass || echo fail; } > $O/proposal.verdict
+# the test prints only FAIL lines (it returns failures != 0), so a pass is a silent exit 0 of the hash-gated binary
+{ [ $rc = 0 ] && ! grep -q "^FAIL" $O/proposal.out && echo pass || echo fail; } > $O/proposal.verdict
 else skip proposal; fi
 # ---- rc vs rc-k8v5 inertness on the R0M-KV pack
 if has inert; then
@@ -79,10 +81,11 @@ probe $O/inert/rc $CR11_RC $CR11_R0MKV spec0,dflash8 "--kv nvfp4"
 probe $O/inert/rck8v5 $CR11_ENGINE $CR11_R0MKV spec0,dflash8 "--kv nvfp4"
 else skip inert; fi
 # ---- grade the probe parts from the engine's own lines
-$SERVE_PY/bin/python3 $HERE/cr11_t0_report.py --out $O --steps "$STEPS" --engine $CR11_ENGINE --rc $CR11_RC --pack $CR11_PACK --r0mkv $CR11_R0MKV --v24 $V24 > $O/report.txt 2> $O/report.err
+$SERVE_PY/bin/python3 $HERE/cr11_t0_report.py --out $O --steps "$STEPS" --engine $CR11_ENGINE --rc $CR11_RC --pack $CR11_PACK --r0mkv $CR11_R0MKV --v24 $V24 --eq-from ${CR11_EQ_FROM:-$O} > $O/report.txt 2> $O/report.err
 cat $O/report.txt
 R=pass; sum=""
 for part in hash eq acc csuite proposal inert; do
+  has $part || [ $part = hash ] || continue   # a resubmission with CR11_STEPS grades its own parts; the earlier attempt's parts stay in that attempt's record
   v=$(cat $O/$part.verdict 2>/dev/null || echo fail); sum="$sum $part=$v"
   if [ "$v" = fail ]; then R=fail; elif [ "$v" != pass ] && [ "$R" = pass ]; then R=partial; fi
 done

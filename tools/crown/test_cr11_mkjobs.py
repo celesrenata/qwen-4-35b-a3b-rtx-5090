@@ -58,18 +58,21 @@ def write(root, rel, engine, pack, kv, modes, banner_extra="", vocab=""):
     (d / "probe.json").write_text(json.dumps({"engine": engine, "pack": pack, "modes": modes}))
     for name in modes:
         (d / name).mkdir(exist_ok=True)
-        (d / name / "server.out").write_text(f"[server] pack ctx=98304 drafter=dflash2 kv={kv} spec=8 {banner_extra}\n")
-        (d / name / "vocab_lines.txt").write_text(vocab)
+        (d / name / "server.out").write_text(f"[server] pack ctx=98304 drafter=dflash2 kv={kv} spec=8 {banner_extra}\n{vocab}")
 
 
 class Grader(unittest.TestCase):
-    def build(self, root, break_eq=False, no_windows=False, bad_v24=False):
+    def build(self, root, break_eq=False, no_windows=False, bad_v24=False, refuse=False):
         v24 = "draft vocabulary: 24000 tokens from x\ndraft head over 24000 listed tokens\n" if not bad_v24 else "draft head over 40282 listed tokens\n"
         for kv in ("int8", "k8v5", "nvfp4"):
             d8 = (lambda m: m["equivalence"].update({"code": rec("other")})) if (break_eq and kv == "k8v5") else None
             nw = (lambda m: m.update({"windows": 0, "acc_pct": None})) if (no_windows and kv == "nvfp4") else None
             write(root, f"eq/{kv}", E, P, kv, {"spec0": mode(E, kv, P, 0), "dflash8": mode(E, kv, P, 8, lambda m: (d8 or (lambda _: None))(m) or (nw or (lambda _: None))(m))})
-            write(root, f"acc/new-{kv}-24k", E, P, kv, {"dflash8": mode(E, kv, P, 8, lambda m: m["cmd"].extend(["--draft-vocab", V]))}, vocab=v24)
+            if refuse:
+                write(root, f"acc/new-{kv}-24k", E, P, kv, {"dflash8": mode(E, kv, P, 8, lambda m: (m["cmd"].extend(["--draft-vocab", V]), m.update({"loaded": False})))},
+                      vocab="[server] error: dflash2: --draft-vocab: this head scores the whole vocabulary\n" if refuse is True else "")
+            else:
+                write(root, f"acc/new-{kv}-24k", E, P, kv, {"dflash8": mode(E, kv, P, 8, lambda m: m["cmd"].extend(["--draft-vocab", V]))}, vocab=v24)
         write(root, "acc/r0mkv-nvfp4-default", E, M, "nvfp4", {"dflash8": mode(E, "nvfp4", M, 8)})
         write(root, "acc/r0mkv-nvfp4-24k", E, M, "nvfp4", {"dflash8": mode(E, "nvfp4", M, 8)}, vocab=v24)
         for n, eng in (("rc", RC), ("rck8v5", E)):
@@ -97,6 +100,14 @@ class Grader(unittest.TestCase):
 
     def test_no_spec_windows_fails(self):
         v, _ = self.grade(no_windows=True); self.assertEqual(v["eq"], "fail\n")
+
+    def test_engine_refusal_of_24k_is_recorded_as_not_applicable(self):
+        v, r = self.grade(refuse=True)
+        self.assertEqual(v["acc"], "pass\n"); self.assertFalse(r["acc"]["int8"]["applicable"])
+        self.assertIn("scores the whole vocabulary", r["acc"]["int8"]["engine_refusal"])
+
+    def test_unexplained_load_failure_fails(self):
+        v, _ = self.grade(refuse="silent"); self.assertEqual(v["acc"], "fail\n")
 
     def test_list_flag_must_be_read(self):
         v, _ = self.grade(bad_v24=True); self.assertEqual(v["acc"], "fail\n")

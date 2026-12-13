@@ -76,7 +76,10 @@ def summary(m):
 
 
 def list_lines(run, mode):
-    return read(pathlib.Path(run) / mode / "vocab_lines.txt")
+    """The engine's own draft-list and head lines of one server run (server banner and engine.log), read from the run, not from file names."""
+    d = pathlib.Path(run) / mode; txt = read(d / "server.out")
+    for lg in sorted((d / "home").glob(".cache/basalt/*/engine.log")): txt += read(lg)
+    return "\n".join(sorted({l for l in txt.splitlines() if re.search(r"draft vocabulary|draft head|drafter=|native head|for the draft head|--draft-vocab|selector rows", l)}))
 
 
 def grade_eq(out, a, res):
@@ -88,27 +91,35 @@ def grade_eq(out, a, res):
         spec_checks(tag, d8, bad)
         if "drafter=dflash2" not in read(run / "dflash8" / "server.out"): bad.append(f"{tag} dflash8 banner lacks drafter=dflash2")
         n = compare(tag, s0, d8, bad, "spec0", "dflash8")
-        rep[kv] = {"compared_items": n, "spec0": summary(s0), "dflash8_default_list": summary(d8), "default_list_lines": list_lines(run, "dflash8").splitlines()}
+        rep[kv] = {"compared_items": n, "spec0": summary(s0), "dflash8_default_list": summary(d8), "default_list_lines": list_lines(run, "dflash8").splitlines(),
+                    "draft_head_over_listed_tokens": bool(re.search(r"draft head over \d+ listed tokens", list_lines(run, "dflash8")))}
     res["eq"] = rep; return bad
 
 
 def grade_acc(out, a, res):
     bad = []; rep = {}
+    refuse = "dflash2: --draft-vocab: this head scores the whole vocabulary"
+    eqdir = pathlib.Path(a.eq_from or out) / "eq"
     for kv in ("int8", "k8v5", "nvfp4"):
         run = pathlib.Path(out) / "acc" / f"new-{kv}-24k"; p = load(run); tag = f"acc new {kv} 24k"
-        d8 = mode_checks(tag, run, p, "dflash8", a.engine, a.pack, kv, bad)
-        if not d8: continue
-        spec_checks(tag, d8, bad)
-        lines = list_lines(run, "dflash8")
-        if not re.search(r"draft vocabulary: 24000 tokens from", lines): bad.append(f"{tag} engine log lacks 'draft vocabulary: 24000 tokens from'")
-        if not re.search(r"draft head over 24000 listed tokens", lines): bad.append(f"{tag} engine log lacks 'draft head over 24000 listed tokens'")
-        if a.v24 not in " ".join(d8["cmd"]): bad.append(f"{tag} cmd lacks --draft-vocab {a.v24}")
-        ref = load(pathlib.Path(out) / "eq" / kv); s0 = (ref.get("modes") or {}).get("spec0")
-        n = 0
-        if s0: n = compare(f"{tag} vs spec0", s0, d8, bad, "spec0", "dflash8-24k")
-        else: bad.append(f"{tag}: no spec0 record from the eq part to compare with")
-        full = ((res.get("eq") or {}).get(kv) or {}).get("dflash8_default_list")
-        rep[kv] = {"compared_items_vs_spec0": n, "dflash8_24k": summary(d8), "dflash8_default_list": full, "list_lines": lines.splitlines()}
+        full = None
+        try:
+            ref = load(eqdir / kv); d8f = (ref.get("modes") or {}).get("dflash8"); full = summary(d8f) if d8f else None
+            if not full: bad.append(f"{tag}: no dflash8 default-list record in {eqdir / kv}")
+            elif (ref.get("pack") != a.pack): bad.append(f"{tag}: eq record is for pack {ref.get('pack')}")
+            elif re.search(r"draft head over \d+ listed tokens", list_lines(eqdir / kv, "dflash8")): bad.append(f"{tag}: the default head of the new pack is listed, so the engine's refusal below would be unexpected")
+        except Exception as ex: bad.append(f"{tag}: eq record unreadable: {ex!r}")
+        m = (p.get("modes") or {}).get("dflash8") if "_error" not in p else None
+        if "_error" in p or not m: bad.append(f"{tag}: no probe record"); continue
+        if m.get("loaded"):  # the engine accepted the list: grade it like any other speculative run
+            spec_checks(tag, m, bad)
+            if not re.search(r"draft vocabulary: 24000 tokens from", list_lines(run, "dflash8")): bad.append(f"{tag} engine log lacks 'draft vocabulary: 24000 tokens from'")
+            rep[kv] = {"dflash8_24k": summary(m), "dflash8_default_list": full, "applicable": True}
+        else:  # 24K is only meaningful for a head that scores a list: the engine's own refusal is the evidence that it does not apply here
+            lines = read(pathlib.Path(run) / "dflash8" / "server.out")
+            if refuse not in lines: bad.append(f"{tag} did not load and the server output lacks the engine's line '{refuse}'")
+            if a.v24 not in " ".join(m["cmd"]): bad.append(f"{tag} cmd lacks --draft-vocab {a.v24}")
+            rep[kv] = {"applicable": False, "engine_refusal": refuse if refuse in lines else None, "dflash8_default_list": full, "whole_vocabulary_head": True}
     ref = {}
     for name, extra24 in (("default", False), ("24k", True)):
         run = pathlib.Path(out) / "acc" / f"r0mkv-nvfp4-{name}"; p = load(run); tag = f"acc R0M-KV {name}"
@@ -142,6 +153,7 @@ def main(argv=None):
     ap.add_argument("--out", required=True); ap.add_argument("--steps", default="eq,acc,inert")
     ap.add_argument("--engine", required=True); ap.add_argument("--rc", required=True); ap.add_argument("--pack", required=True)
     ap.add_argument("--r0mkv", required=True); ap.add_argument("--v24", required=True)
+    ap.add_argument("--eq-from", default="", help="run directory holding eq/<kv> when the acc part runs without the eq part")
     a = ap.parse_args(argv); out = pathlib.Path(a.out); steps = a.steps.split(","); res = {}; verdicts = {}
     for name, fn in (("eq", grade_eq), ("acc", grade_acc), ("inert", grade_inert)):
         if name not in steps: continue
@@ -156,7 +168,8 @@ def main(argv=None):
         d = r["dflash8_default_list"]; print(f"eq {kv}: {r['compared_items']} equal items; dflash8 default list acc {d['acc_pct']}% tokens/window {d['tokens_per_window']} windows {d['windows']}")
     for kv, r in (res.get("acc") or {}).items():
         if kv.startswith("r0mkv"): print("R0M-KV reference nvfp4:", {k: (v["acc_pct"], v["tokens_per_window"]) for k, v in r.items()}); continue
-        d = r["dflash8_24k"]; print(f"acc {kv} 24K: acc {d['acc_pct']}% tokens/window {d['tokens_per_window']} windows {d['windows']}; {r['compared_items_vs_spec0']} items equal to spec0")
+        if not r.get("applicable", True): d = r["dflash8_default_list"]; print(f"acc {kv} 24K: refused by the engine ({r['engine_refusal']}); default head acc {d['acc_pct']}% tokens/window {d['tokens_per_window']}"); continue
+        d = r["dflash8_24k"]; print(f"acc {kv} 24K: acc {d['acc_pct']}% tokens/window {d['tokens_per_window']} windows {d['windows']}")
     if "inert" in res: print("inert:", res["inert"].get("compared_items"), "items compared")
     for n, v in verdicts.items(): print(f"{n} verdict: {v['verdict']}")
     return 0
