@@ -273,6 +273,10 @@ engineUp07R0dCpuTests = mk {
       # PHOENIX A2: pristine upstream references (no local patches). v0.7.3 = latest tag (2026-12-10); main pinned 2026-12-13 (#2584).
       # Upstream after 0.7.2 syncs a uv venv at configure (no network in the sandbox) and ships pyproject.toml/uv.lock, not requirements.txt.
       phxNoUv = o: { cmakeFlags = o.cmakeFlags ++ [ "-DBASALT_PYTHON_ENV=OFF" ];
+        patches = (o.patches or [ ]) ++ (ocDirs [ ./patches/phoenix/packaging ]);
+        nativeBuildInputs = o.nativeBuildInputs ++ [ pkgs.patchelf ];
+        # upstream dlopens NVML, the driver and cuBLAS 13 at start (serve preflight): give bin/basalt their directories
+        postFixup = (o.postFixup or "") + "\n" + "patchelf --add-rpath /run/opengl-driver/lib:${pkgs.lib.getLib cuda135.libcublas}/lib $out/bin/basalt";
         installPhase = ''
           runHook preInstall
           mkdir -p $out

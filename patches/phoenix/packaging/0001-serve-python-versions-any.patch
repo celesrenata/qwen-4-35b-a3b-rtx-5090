@@ -1,0 +1,27 @@
+From 7557b8e8a00af7a09dca27e6704d99f018a03303 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sun, 13 Dec 2026 12:37:25 -0800
+Subject: [PATCH] serve: BASALT_PYTHON_VERSIONS=any accepts other versions of
+ the locked packages (a caller-provided environment, -DBASALT_PYTHON_ENV=OFF);
+ missing packages still fail
+
+---
+ serve/doctor.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/serve/doctor.py b/serve/doctor.py
+index 8b3dabf0d..13afc1bdc 100644
+--- a/serve/doctor.py
++++ b/serve/doctor.py
+@@ -55,7 +55,7 @@ def package_problem(wanted: dict[str, str], installed) -> str | None:
+         have = installed(name)
+         if have is None:
+             missing.append(name)
+-        elif version and have != version:
++        elif version and have != version and os.environ.get("BASALT_PYTHON_VERSIONS") != "any":
+             other.append(f"{name} {have} (uv.lock: {version})")
+     if not missing and not other:
+         return None
+-- 
+2.56.1
+
