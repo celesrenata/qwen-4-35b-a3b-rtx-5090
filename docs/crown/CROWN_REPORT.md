@@ -458,3 +458,16 @@ Key jobs by track (state/verdict as read): rc Tier 0 final `20261212-072613-crow
 20261213-063713-cr14-prefix-Fpf|unsuccessful|fail
 20261213-063713-cr14-stream-Fpf|succeeded|pass
 ```
+
+## 15. Release closeout (CR-15, 2026-12-13): decision superseding section 14's deployment
+
+Owner directive `RELEASE_CLOSEOUT_DIRECTIVE.md`; protocol `CR15_RC2_PROTOCOL.md` (prospective, frozen before any job); results `CR15_RESULTS.md`; upstream review `CR15_UPSTREAM.md`. Sections 1 to 14 stand unchanged, including the CR-13 family D verdict (REJECTED on rc-k8v5) and every precision-candidate rejection.
+
+**Installed: profile `crown-rc2-pf8192` = `basalt-crown-rc2` (`549178402b35…`) + `--prefill 8192`, R0M-KV pack (`713ac2fb…`), incumbent serving line otherwise.** Qualified as release compatibility configuration (not a CROWN accuracy qualification; Gate v1/v2 FAIL; corpus 147/185). Rollback: profile `c072w-d8` (unchanged in the module; previous generation kept). NixOS commit `41f09c1`, generation `/nix/store/6w0645g2…-nixos-system-esnixi`, verified live: engine hash, banner `prefill=8192 … spec=8`, `/v1/models` loaded, both model ids, OmniRoute `vllm/qwen4-35b-a3b`.
+
+- Corpus, 3 matched rounds each: F 1559.9, R 1560.5 (1.0004), Fp 1579.7 (1.0127), **Rp 1582.8 (1.0147)** median tasks/GPU-h; all 13 runs 147/185 with the same task ids.
+- Greedy identity 70/70 on R, Rp, Fp, P1; tool behaviour byte-identical to the incumbent, 0 new critical failures; mtbench 22/22, replies identical on all four arms; Tier 0 isolation/rollback/prefix/serve on this engine identity pass; cancellation 4/4 at default prefill and 4/4 at 8192 (the incumbent cannot run the probe).
+- Capacity: release 897,024 logical tokens (6 x 149,504, all experts resident). Tiered at FP32 indexer: 16x256K pass (4.19M held, 31,419 MiB peak); the 8M mixed shape is infeasible at FP32 (−5,909.5 MiB). CR-07's 8.39M needed the FP8 indexer.
+- Cold vs warm (open finding, inherited, not waived): identical on F and rc2 at every spec and prefill. Cause located: not speculation (spec 0 = spec 8; unlike upstream #2300) and not the restore (warm = a non-reused read with checkpointing on, bitwise logits); the checkpoint boundary changes the prompt chunk partition, which changes QSA selections and logits of the rows after it. The CR-14 1.97-nat step had different cold and warm prompts.
+- D r1 outlier: cause not established; disk contention excluded; kept in the record.
+- Upstream: #2361 screened (no gain, not installed); #2545, #2509, #2511, #2553 do not apply to rc2 without porting upstream's restructured kernels/memory code.
