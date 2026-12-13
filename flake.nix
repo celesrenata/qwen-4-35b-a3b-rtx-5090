@@ -271,10 +271,19 @@ engineUp07R0dCpuTests = mk {
       ocPr2037Src = ocSrc "4134dc72be7daaece78a8fe86c483031640ec919" "sha256-3DJRHR1jnZLM7e5ZNgQduxXkqx3qdMFl5UHrYkpWGis=";
       ocEngine = pname: src: patches: mkCandidate { inherit src patches pname; version = "0.7.2"; };
       # PHOENIX A2: pristine upstream references (no local patches). v0.7.3 = latest tag (2026-12-10); main pinned 2026-12-13 (#2584).
+      # Upstream after 0.7.2 syncs a uv venv at configure (no network in the sandbox) and ships pyproject.toml/uv.lock, not requirements.txt.
+      phxNoUv = o: { cmakeFlags = o.cmakeFlags ++ [ "-DBASALT_PYTHON_ENV=OFF" ];
+        installPhase = ''
+          runHook preInstall
+          mkdir -p $out
+          cp -r "$NIX_BUILD_TOP/$sourceRoot/bin" $out/bin
+          for f in data serve tools LICENSE requirements.txt pyproject.toml uv.lock; do [ -e "$NIX_BUILD_TOP/$sourceRoot/$f" ] && cp -r "$NIX_BUILD_TOP/$sourceRoot/$f" $out/; done
+          runHook postInstall
+        ''; };
       phxU073Src = ocSrc "fc721dec25adfb0ea7fb1dcbc2bd05c6508599af" "sha256-EIzUCvE1L82L/+sjP4S5af1yfwetSD00Syob8agzgUM=";
       phxMainSrc = ocSrc "cd902c868f0fd4c909e325a3002ba929ee2e254a" "sha256-14vMGqFozIbCZbxqSxdTbTWejcWf138rRQP1y2ebQEg=";
-      enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs (o: { cmakeFlags = o.cmakeFlags ++ [ "-DBASALT_PYTHON_ENV=OFF" ]; });
-      enginePhxMain = (mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; }).overrideAttrs (o: { cmakeFlags = o.cmakeFlags ++ [ "-DBASALT_PYTHON_ENV=OFF" ]; });
+      enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs phxNoUv;
+      enginePhxMain = (mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
       engineOcC072 = ocEngine "basalt-qwen4-oc-c072" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)));
       engineOcC072d = ocEngine "basalt-qwen4-oc-c072d" ocU072Src (builtins.map (f: ./patches/overclock/c072 + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072)) ++ builtins.map (f: ./patches/overclock/c072d + "/${f}") (builtins.attrNames (builtins.readDir ./patches/overclock/c072d)));
