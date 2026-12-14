@@ -288,6 +288,7 @@ engineUp07R0dCpuTests = mk {
       phxMainSrc = ocSrc "cd902c868f0fd4c909e325a3002ba929ee2e254a" "sha256-14vMGqFozIbCZbxqSxdTbTWejcWf138rRQP1y2ebQEg=";
       # PHOENIX C2 diagnostic: rc2 + BASALT_QSA_SCORE_DIGEST (debug-only, off unless the variable is set). Never deployed.
       enginePhxQsaDbg = ocEngine "basalt-qwen4-phx-qsadbg" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-digest ]));
+      enginePhxQsaR = ocEngine "basalt-qwen4-phx-qsar" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-restore ]));
       enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs phxNoUv;
       # PHOENIX A3 step 1: main + the production one-part prompt read (c072w port); main itself unchanged
       enginePhxMainW = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ]; pname = "basalt-qwen4-phx-main-w"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
@@ -845,6 +846,7 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-main-w = enginePhxMainW;
         basalt-phx-main-wr = enginePhxMainWR;
         basalt-phx-qsadbg = enginePhxQsaDbg;
+        basalt-phx-qsar = enginePhxQsaR;
         basalt-crown-rc2-pc-tests = engineCrownRc2PcTests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
