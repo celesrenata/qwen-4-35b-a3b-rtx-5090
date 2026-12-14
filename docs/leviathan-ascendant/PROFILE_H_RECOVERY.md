@@ -32,7 +32,7 @@ The knob lowers the depth of the prompt-path buffer ring from 256 to 33. The pre
 | Preserves numerics | Yes at the level measured. A/B ring off vs on, six requests including two 29K-token recalls: **6 of 6 replies identical**. The 15 single-stream outputs of the stream probe have identical hashes to F8-H. Corpus validation is task for task identical to F8-H (148 / 148, same task set). |
 | Throughput | Corpus wall 366.0 and 367.3 s: **1,456 and 1,451 validated tasks/GPU-h**, 4.1 % faster than plain F8-H, 10 % above FP32 H. Prefill at 32K: 35.6 to 36.4K tok/s (+11 % over F8-H); at 100K: 34.2K (+6 %). Decode is lower: single stream 687.5 vs 704.3 tok/s (−2.4 %), aggregate C2 / C4 / C6 779.4 / 1,123.0 / 1,271.1 vs 787.2 / 1,143.2 / 1,293.3 (−1.0 % to −1.8 %). |
 | Full expert residency | Yes: the capacity probes below ran with 10,240 experts. |
-| Occupied-context capacity | See `RETRIEVAL_AND_CORRECTNESS.md` (20 × 262,144 and 12 × 1,048,576 with the knob). |
+| Occupied-context capacity | Preserved: the 20-session and 12-session probes ran with the knob and held 10,240 experts (`CAPACITY_FRONTIER.md`). Loans are **not** eliminated there: at 20 sessions 185 of 185 corpus reads lend (1,892 MiB free after load), at 12 × 1M 31 of 31. The elimination holds for 16 sessions in the corpus mix. |
 
 Timing caveat: an analysis script of mine ran on esnixi for a few minutes during the end of ring-c1 and the start of ring-c2. The two wall times agree to 1.3 s, and the lend counts do not depend on timing, so the conclusions stand, but those two timings are not a clean control.
 

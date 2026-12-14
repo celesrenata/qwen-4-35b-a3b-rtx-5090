@@ -77,7 +77,7 @@ Probe: `tools/phoenix/conc_probe.py` (job wrapper `tools/phoenix/jobs/job_conc.s
 | F8-12M | C cold then warm | 2 × 1.031M | 12 / 12 | 0 | warm 1.3 and 0.9 s; 1,031,014 and 1,031,320 tokens cached |
 | F8-12M | D 512K sequential | 4 × 513K | 10 / 12 | 0 | one decoy, one other |
 
-* **Slot isolation / cross-session contamination: none observed** in 118 + 168 graded slots at 20 and 12 occupied slots. This is the directive's "cross-session contamination" criterion and it is not triggered.
+* **Slot isolation / cross-session contamination: none observed** in 144 graded slots at 20 occupied slots and 99 at 12 occupied slots (including the first probe's earlier warm-phase reads). This is the directive's "cross-session contamination" criterion and it is not triggered.
 * **Systematic failure at a context length: not shown** by these data. F8-20 at 250K matches FP32 H on identical prompts (45 / 48 each). The 128K bucket result (section 2 and 3) stays a documented watch item.
 * **Prefix restore.** Warm reads of identical prompts hit the idle slot's cache at 253K and 1.03M tokens (cached counts are the engine's own `done` lines) and give the same replies. Restore from host RAM after eviction was not forced as a separate test; the 1M phase shows `KV pool: ... idle conversation ... left VRAM to RAM` lines, so eviction and re-admission happened under load, and the later reads graded without a contamination.
 * **Not measured:** an FP32 comparator at 512K and 1M, FP8 vs FP32 at 64K, forced prefix restore after eviction, 24/32-session isolation (infeasible).
