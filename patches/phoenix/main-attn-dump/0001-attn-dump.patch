@@ -1,121 +1,166 @@
 diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn.cu b/src/models/qwen4exp/kernels/qsa_dec_attn.cu
-index 57c2246c4..bf23b8ed0 100644
+index 57c2246c4..a4fb36d66 100644
 --- a/src/models/qwen4exp/kernels/qsa_dec_attn.cu
 +++ b/src/models/qwen4exp/kernels/qsa_dec_attn.cu
-@@ -19,6 +19,9 @@
+@@ -19,6 +19,12 @@
  #include <cfloat>
  #include <cstdio>
  #include <cstdlib>
 +#include <string>
 +#include <vector>
 +#include <algorithm>
++#include <thread>
++#include <mutex>
++#include <chrono>
  #include "basalt/log.hpp"
  
  // `ushort` comes from the POSIX sys/types.h where there is one; redeclaring the same type is harmless.
 diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
-index 0cb71bbec..2be1f00f6 100644
+index 0cb71bbec..dab90c499 100644
 --- a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
 +++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
-@@ -36,6 +36,41 @@ int max_draft_chunks(int64_t cap) {
+@@ -36,6 +36,97 @@ int max_draft_chunks(int64_t cap) {
  
  namespace Q4_NS {
  
-+// PHOENIX III attention capture (BASALT_PHX_ATTN_DUMP=DIR, _N calls, _MINW minimum selection width): for an NVFP4 solo
-+// call, the inputs (q, ids, steps, page table, the referenced K/V pool pages) and the merged outputs of both
-+// implementations (tensor-core verify_attn and scalar attn_chunk_v2<6>) on the same inputs, ungated, with the call's
-+// rotate_out. The real call runs afterwards unchanged.
-+namespace phx_dump {
-+inline bool want(int64_t n_q, const int32_t* steps_dev, cudaStream_t st, std::vector<int32_t>& steps_h, int& idx) {
++// PHOENIX III attention capture (BASALT_PHX_ATTN_DUMP=DIR): NVFP4 solo calls, also inside CUDA graph captures. Each call
++// site gets a slot in a device arena (allocated from a helper thread, so a capturing thread makes no unsafe call); every
++// execution of the call copies the first rows' q, ids and steps there, gathers their selected K/V rows, and runs both
++// implementations (tensor-core verify_attn, scalar attn_chunk_v2<6> + attn_merge_v2) into the slot's outputs, ungated,
++// with the call's rotate_out. The real call runs afterwards unchanged. When DIR/trigger appears, a helper thread copies
++// the arena out (the engine is idle then) and writes DIR/slotN/*, then DIR/done.
++namespace phx_cap {
++constexpr int kRows = 4, kSlots = 48, kMaxQ = 64;
++struct Meta { int n_q, rows, cap, nh, nkv, page_size; bool rot; };
++struct Arena {
++    unsigned char* base = nullptr;
++    size_t slot_bytes = 0;
++    std::atomic<int> used{0};
++    Meta meta[kSlots];
++    int dev = 0;
++};
++inline size_t off_q() { return 0; }
++inline size_t sz_q(int nh) { return (size_t) kRows * nh * HD * 4; }
++inline Arena* arena(int nh, int cap, int nkv) {
++    static Arena* a = nullptr;
++    static std::once_flag once;
 +    static const char* dir = std::getenv("BASALT_PHX_ATTN_DUMP");
-+    static int limit = std::getenv("BASALT_PHX_ATTN_DUMP_N") ? std::atoi(std::getenv("BASALT_PHX_ATTN_DUMP_N")) : 8;
-+    static int minw = std::getenv("BASALT_PHX_ATTN_DUMP_MINW") ? std::atoi(std::getenv("BASALT_PHX_ATTN_DUMP_MINW")) : 0;
-+    static std::atomic<int> taken{0};
-+    if (dir == nullptr || taken.load() >= limit) return false;
-+    cudaStreamCaptureStatus cap_st = cudaStreamCaptureStatusNone;
-+    if (cudaStreamIsCapturing(st, &cap_st) != cudaSuccess || cap_st != cudaStreamCaptureStatusNone) {
-+        (void) cudaGetLastError();
-+        return false;   // inside a graph capture: nothing can be read back here
++    if (dir == nullptr) return nullptr;
++    std::call_once(once, [&] {
++        a = new Arena();
++        cudaGetDevice(&a->dev);
++        const size_t rows = (size_t) kRows * nkv * cap * 144;
++        a->slot_bytes = ((sz_q(nh) + (size_t) kRows * cap * 4 + (size_t) kRows * kStepCount * 4 + 2 * rows + (size_t) kRows * nkv * cap +
++                          2 * (size_t) kMaxQ * nh * HD * 4) + 4095) & ~(size_t) 4095;
++        const int dev = a->dev;
++        std::thread([&] {
++            cudaSetDevice(dev);
++            if (cudaMalloc(&a->base, a->slot_bytes * kSlots) != cudaSuccess) a->base = nullptr;
++        }).join();
++        const std::string d = dir;
++        Arena* ap = a;
++        std::thread([ap, d, nh, cap, nkv] {
++            cudaSetDevice(ap->dev);
++            for (;;) {
++                std::this_thread::sleep_for(std::chrono::seconds(1));
++                FILE* t = std::fopen((d + "/trigger").c_str(), "r");
++                if (!t) continue;
++                std::fclose(t);
++                std::remove((d + "/trigger").c_str());
++                cudaDeviceSynchronize();
++                std::vector<unsigned char> h(ap->slot_bytes);
++                const int n = std::min(ap->used.load(), kSlots);
++                for (int i = 0; i < n; ++i) {
++                    cudaMemcpy(h.data(), ap->base + (size_t) i * ap->slot_bytes, ap->slot_bytes, cudaMemcpyDeviceToHost);
++                    const std::string sd = d + "/slot" + std::to_string(i);
++                    (void) !std::system(("mkdir -p '" + sd + "'").c_str());
++                    FILE* f = std::fopen((sd + "/arena.bin").c_str(), "wb");
++                    if (f) { std::fwrite(h.data(), 1, h.size(), f); std::fclose(f); }
++                    const Meta& m = ap->meta[i];
++                    const std::string js = "{\"n_q\":" + std::to_string(m.n_q) + ",\"rows\":" + std::to_string(m.rows) +
++                        ",\"cap\":" + std::to_string(m.cap) + ",\"n_head\":" + std::to_string(m.nh) + ",\"n_kv\":" +
++                        std::to_string(m.nkv) + ",\"page_size\":" + std::to_string(m.page_size) + ",\"step_count\":" +
++                        std::to_string((int) kStepCount) + ",\"step_width\":" + std::to_string((int) kStepWidth) +
++                        ",\"k_rows\":" + std::to_string(kRows) + ",\"max_q\":" + std::to_string(kMaxQ) + ",\"rot\":" + (m.rot ? "true" : "false") + "}";
++                    FILE* g = std::fopen((sd + "/meta.json").c_str(), "wb");
++                    if (g) { std::fwrite(js.data(), 1, js.size(), g); std::fclose(g); }
++                }
++                FILE* dn = std::fopen((d + "/done").c_str(), "w");
++                if (dn) { std::fprintf(dn, "%d slots\n", n); std::fclose(dn); }
++            }
++        }).detach();
++    });
++    return a != nullptr && a->base != nullptr ? a : nullptr;
++}
++// the selected K/V rows of the first rows, gathered: [row][kvh][e][144] and a valid byte per (row, kvh, e)
++__global__ void gather_rows(const QsaAttnPools p, const int32_t* ids, const int32_t* steps, int cap, int nkv, int ps, int rows,
++                            unsigned char* kd, unsigned char* vd, unsigned char* valid) {
++    const int r = blockIdx.x, h = blockIdx.y;
++    if (r >= rows) return;
++    const int w = steps[(size_t) r * kStepCount + kStepWidth];
++    for (int e = threadIdx.x; e < cap; e += blockDim.x) {
++        const size_t o = (((size_t) r * nkv + h) * cap + e);
++        long long row = -1;
++        if (e < w) {
++            const int cell = ids[(size_t) r * cap + e];
++            const int page = p.page_table[cell / ps];
++            if (page >= 0) row = ((long long) page * nkv + h) * ps + cell % ps;
++        }
++        valid[o] = row >= 0 ? 1 : 0;
++        for (int b = 0; b < 144; ++b) {
++            kd[o * 144 + b] = row >= 0 ? p.k_q4[row * 144 + b] : 0;
++            vd[o * 144 + b] = row >= 0 ? p.v_q4[row * 144 + b] : 0;
++        }
 +    }
-+    steps_h.resize((size_t) n_q * kStepCount);
-+    cudaStreamSynchronize(st);
-+    cudaMemcpy(steps_h.data(), steps_dev, steps_h.size() * 4, cudaMemcpyDeviceToHost);
-+    int w = 0;
-+    for (int64_t r = 0; r < n_q; ++r) w = std::max(w, steps_h[(size_t) r * kStepCount + kStepWidth]);
-+    if (w < minw) return false;
-+    idx = taken.fetch_add(1);
-+    return idx < limit;
 +}
-+inline void put(const std::string& path, const void* host, size_t bytes) {
-+    FILE* f = std::fopen(path.c_str(), "wb");
-+    if (f) { std::fwrite(host, 1, bytes, f); std::fclose(f); }
-+}
-+inline void put_dev(const std::string& path, const void* dev, size_t bytes) {
-+    std::vector<unsigned char> h(bytes);
-+    cudaMemcpy(h.data(), dev, bytes, cudaMemcpyDeviceToHost);
-+    put(path, h.data(), bytes);
-+}
-+}  // namespace phx_dump
++}  // namespace phx_cap
  bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s) {
      return s.head_dim == HD && s.n_head == (int64_t) G * s.n_head_kv && kv_mode_of(pools) >= 0 &&
             pools.page_table != nullptr;
-@@ -63,6 +98,62 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
+@@ -63,6 +154,48 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
      a.xq = a.attn_gated != nullptr ? xq : nullptr;
      a.rot = rotate_out;
      const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
-+    {
-+        std::vector<int32_t> steps_h;
-+        int idx = -1;
-+        if (mode == 6 && G == 8 && phx_dump::want(n_q, steps, st, steps_h, idx)) {
-+            const std::string d = std::string(std::getenv("BASALT_PHX_ATTN_DUMP")) + "/call" + std::to_string(idx);
-+            std::string mk = "mkdir -p '" + d + "'";
-+            (void) !std::system(mk.c_str());
-+            const int NH = (int) s.n_head;
-+            std::vector<int32_t> ids_h((size_t) n_q * cap);
-+            cudaMemcpy(ids_h.data(), ids, ids_h.size() * 4, cudaMemcpyDeviceToHost);
-+            int max_cell = 0;
-+            for (int64_t r = 0; r < n_q; ++r) {
-+                const int wdt = steps_h[(size_t) r * kStepCount + kStepWidth];
-+                for (int e = 0; e < wdt && e < cap; ++e) max_cell = std::max(max_cell, ids_h[(size_t) r * cap + e]);
++    if (mode == 6 && G == 8 && n_q <= phx_cap::kMaxQ) {
++        if (phx_cap::Arena* ar = phx_cap::arena((int) s.n_head, (int) cap, a.n_kv_heads)) {
++            const int slot = ar->used.fetch_add(1);
++            if (slot < phx_cap::kSlots) {
++                const int NH = (int) s.n_head, R = (int) std::min<int64_t>(n_q, phx_cap::kRows);
++                ar->meta[slot] = {(int) n_q, R, (int) cap, NH, a.n_kv_heads, a.page_size, rotate_out};
++                unsigned char* b0 = ar->base + (size_t) slot * ar->slot_bytes;
++                size_t at = 0;
++                auto take = [&](size_t bytes) { unsigned char* p = b0 + at; at += bytes; return p; };
++                unsigned char* dq = take(phx_cap::sz_q(NH));
++                unsigned char* di = take((size_t) phx_cap::kRows * cap * 4);
++                unsigned char* ds = take((size_t) phx_cap::kRows * kStepCount * 4);
++                const size_t rows_b = (size_t) phx_cap::kRows * a.n_kv_heads * cap * 144;
++                unsigned char* dk = take(rows_b);
++                unsigned char* dv = take(rows_b);
++                unsigned char* dm = take((size_t) phx_cap::kRows * a.n_kv_heads * cap);
++                float* o_tc = reinterpret_cast<float*>(take((size_t) phx_cap::kMaxQ * NH * HD * 4));
++                float* o_sc = reinterpret_cast<float*>(take((size_t) phx_cap::kMaxQ * NH * HD * 4));
++                cudaMemcpyAsync(dq, q, (size_t) R * NH * HD * 4, cudaMemcpyDeviceToDevice, st);
++                cudaMemcpyAsync(di, ids, (size_t) R * cap * 4, cudaMemcpyDeviceToDevice, st);
++                cudaMemcpyAsync(ds, steps, (size_t) R * kStepCount * 4, cudaMemcpyDeviceToDevice, st);
++                phx_cap::gather_rows<<<dim3((unsigned) R, (unsigned) a.n_kv_heads), 128, 0, st>>>(pools, ids, steps, (int) cap,
++                                                                                               a.n_kv_heads, a.page_size, R, dk, dv, dm);
++                AttnArgs b = a;
++                b.q_full = nullptr; b.attn_gated = nullptr; b.xq = nullptr;
++                b.n_rows = (int) n_q;
++                b.attn = o_tc;
++                verify_attn_launch<false, true>(b, (int) n_q, st, nullptr);
++                b.attn = o_sc;
++                {
++                    constexpr size_t bytes = sizeof(ChunkSmem<6>);
++                    opt_in<6>(attn_chunk_v2<6, false>, bytes);
++                    launch_pdl(attn_chunk_v2<6, false>, grid, dim3(THREADS), bytes, st, b);
++                    const size_t mbytes = (size_t) (2 * b.n_chunks + WARPS + HD) * sizeof(float);
++                    opt_in_merge<1>(attn_merge_v2, mbytes);
++                    launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, b);
++                }
++                basalt::log::info("basalt", "phx attn capture slot %d: n_q %lld cap %lld rot %d", slot, (long long) n_q,
++                                  (long long) cap, (int) rotate_out);
 +            }
-+            const int n_pages = max_cell / a.page_size + 1;
-+            std::vector<int32_t> pt(n_pages);
-+            cudaMemcpy(pt.data(), pools.page_table, (size_t) n_pages * 4, cudaMemcpyDeviceToHost);
-+            int max_page = 0;
-+            for (int v : pt) max_page = std::max(max_page, v);
-+            const size_t pool_bytes = (size_t) (max_page + 1) * a.n_kv_heads * a.page_size * (HD / 32 * 18);
-+            phx_dump::put_dev(d + "/q.f32", q, (size_t) n_q * NH * HD * 4);
-+            phx_dump::put(d + "/ids.i32", ids_h.data(), ids_h.size() * 4);
-+            phx_dump::put(d + "/steps.i32", steps_h.data(), steps_h.size() * 4);
-+            phx_dump::put(d + "/page_table.i32", pt.data(), pt.size() * 4);
-+            phx_dump::put_dev(d + "/k_q4.u8", pools.k_q4, pool_bytes);
-+            phx_dump::put_dev(d + "/v_q4.u8", pools.v_q4, pool_bytes);
-+            float* out = nullptr;
-+            cudaMalloc(&out, (size_t) n_q * NH * HD * 4);
-+            AttnArgs b = a;
-+            b.attn = out; b.q_full = nullptr; b.attn_gated = nullptr; b.xq = nullptr;
-+            b.n_rows = (int) n_q;
-+            verify_attn_launch<false, true>(b, (int) n_q, st, nullptr);
-+            cudaStreamSynchronize(st);
-+            phx_dump::put_dev(d + "/out_tc.f32", out, (size_t) n_q * NH * HD * 4);
-+            {
-+                constexpr size_t bytes = sizeof(ChunkSmem<6>);
-+                opt_in<6>(attn_chunk_v2<6, false>, bytes);
-+                launch_pdl(attn_chunk_v2<6, false>, grid, dim3(THREADS), bytes, st, b);
-+                const size_t mbytes = (size_t) (2 * b.n_chunks + WARPS + HD) * sizeof(float);
-+                opt_in_merge<1>(attn_merge_v2, mbytes);
-+                launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, b);
-+            }
-+            cudaStreamSynchronize(st);
-+            phx_dump::put_dev(d + "/out_scalar.f32", out, (size_t) n_q * NH * HD * 4);
-+            cudaFree(out);
-+            const std::string meta = "{\"n_q\":" + std::to_string(n_q) + ",\"cap\":" + std::to_string(cap) +
-+                ",\"n_head\":" + std::to_string(NH) + ",\"n_kv\":" + std::to_string(a.n_kv_heads) +
-+                ",\"page_size\":" + std::to_string(a.page_size) + ",\"step_count\":" + std::to_string((int) kStepCount) +
-+                ",\"step_width\":" + std::to_string((int) kStepWidth) + ",\"step_nkv\":" + std::to_string((int) kStepNKv) +
-+                ",\"rot\":" + (rotate_out ? "true" : "false") + ",\"gated\":" + (a.attn_gated ? "true" : "false") +
-+                ",\"kv_fp4\":" + (pools.kv_fp4 ? "true" : "false") + "}";
-+            phx_dump::put(d + "/meta.json", meta.data(), meta.size());
-+            basalt::log::info("basalt", "phx attn dump %d: n_q %lld cap %lld -> %s", idx, (long long) n_q, (long long) cap, d.c_str());
 +        }
 +    }
      if (mode == 6 && G == 8) {   // NVFP4 stores rotated keys, q arrives rotated; the merge un-turns when asked (rotate_out)
