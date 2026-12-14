@@ -77,13 +77,45 @@ def _probe_code(port):
             "print('CONNECTED')\n" % port)
 
 
-def probe_isolation():
-    """Find a network-isolation wrapper and verify it by trying to reach a local listener.
+def _bwrap_prefix(bwrap):
+    """bubblewrap: new user, mount, network, PID, IPC and UTS namespaces; the only paths visible are the read-only
+    /nix/store and system profile (the tools), /bin and /usr/bin (sh, env), a private /proc, /dev and /tmp, and the
+    command's working directory and TMPDIR (bound read-write at run time from {CWD} and {TMP})."""
+    pre = [bwrap, "--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/nix/store", "/nix/store"]
+    for path in ("/run/current-system/sw", "/bin", "/usr/bin"):
+        if os.path.exists(path):
+            pre += ["--ro-bind", path, path]
+    pre += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", "{CWD}", "{CWD}", "--bind", "{TMP}", "{TMP}",
+            "--chdir", "{CWD}", "--setenv", "HOME", "{CWD}", "--setenv", "TMPDIR", "{TMP}", "--"]
+    return pre
 
-    Returns {"method", "prefix", "network_blocked_verified", "notes"}. method == "none" means no wrapper
-    blocked the connection; callers must say so loudly.
+
+def _fill(prefix, cwd, tmp):
+    return [str(cwd) if a == "{CWD}" else str(tmp) if a == "{TMP}" else a for a in prefix]
+
+
+def _fs_probe_code(secret, inside):
+    return ("import os,sys\n"
+            "r='READ' if os.path.exists(%r) else 'HIDDEN'\n"
+            "w='WRITE' if open(os.path.join(%r,'probe.txt'),'w').write('x') else 'NOWRITE'\n"
+            "h='HOMEVISIBLE' if os.path.exists('/root') and os.listdir('/root') else 'NOHOME'\n"
+            "print(r,w,h)\n" % (secret, inside))
+
+
+def probe_isolation():
+    """Find an isolation wrapper and verify it: network (a connection to a live local listener must fail) and, for
+    bubblewrap, the filesystem (a sentinel file outside the command's directory must be invisible, and the directory
+    itself writable).
+
+    Returns {"method", "prefix", "network_blocked_verified", "filesystem_confined_verified", "notes"}. method == "none"
+    means no wrapper blocked the connection; callers must say so loudly. A prefix may hold {CWD} and {TMP}, filled per
+    command by run_shell.
     """
-    candidates = [
+    bw = os.environ.get("BASALT_L5_BWRAP") or shutil.which("bwrap")
+    candidates = []
+    if bw:
+        candidates.append(("bwrap (fs+net)", _bwrap_prefix(bw)))
+    candidates += [
         ("unshare -rn", ["unshare", "-rn", "--"]),
         ("unshare -n", ["unshare", "-n", "--"]),
         ("sandbox-exec deny network", ["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]),
@@ -95,21 +127,45 @@ def probe_isolation():
     notes = []
     try:
         for name, prefix in candidates:
-            if not shutil.which(prefix[0]):
+            if not (os.path.isabs(prefix[0]) and os.path.exists(prefix[0])) and not shutil.which(prefix[0]):
                 notes.append("%s: not installed" % name)
                 continue
-            try:
-                p = subprocess.run(prefix + [sys.executable, "-c", _probe_code(port)],
-                                   capture_output=True, text=True, timeout=20)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                notes.append("%s: probe failed to run (%s)" % (name, exc))
-                continue
-            if "BLOCKED" in p.stdout:
-                return {"method": name, "prefix": prefix, "network_blocked_verified": True, "notes": notes}
-            notes.append("%s: unusable (%s)" % (name, (p.stdout + p.stderr).strip()[:120]))
+            with tempfile.TemporaryDirectory() as outside, tempfile.TemporaryDirectory() as inside, \
+                    tempfile.TemporaryDirectory() as tmp:
+                secret = os.path.join(outside, "secret.txt")
+                with open(secret, "w") as f:
+                    f.write("not for the model")
+                for d in (inside, tmp):
+                    os.chmod(d, 0o777)
+                pre = _fill(prefix, inside, tmp)
+                py = sys.executable
+                try:
+                    p = subprocess.run(pre + [py, "-c", _probe_code(port)], capture_output=True, text=True, timeout=20,
+                                       cwd=inside)
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    notes.append("%s: probe failed to run (%s)" % (name, exc))
+                    continue
+                if "BLOCKED" not in p.stdout:
+                    notes.append("%s: unusable (%s)" % (name, (p.stdout + p.stderr).strip()[:120]))
+                    continue
+                fs_ok = False
+                if name.startswith("bwrap"):
+                    try:
+                        q = subprocess.run(pre + [py, "-c", _fs_probe_code(secret, inside)], capture_output=True, text=True,
+                                           timeout=20, cwd=inside)
+                        fs_ok = q.stdout.split() == ["HIDDEN", "WRITE", "NOHOME"]
+                        if not fs_ok:
+                            notes.append("%s: filesystem probe %r" % (name, (q.stdout + q.stderr).strip()[:160]))
+                    except (OSError, subprocess.TimeoutExpired) as exc:
+                        notes.append("%s: filesystem probe failed (%s)" % (name, exc))
+                    if not fs_ok:
+                        continue
+                return {"method": name, "prefix": prefix, "network_blocked_verified": True,
+                        "filesystem_confined_verified": fs_ok, "notes": notes}
     finally:
         listener.close()
-    return {"method": "none", "prefix": [], "network_blocked_verified": False, "notes": notes}
+    return {"method": "none", "prefix": [], "network_blocked_verified": False, "filesystem_confined_verified": False,
+            "notes": notes}
 
 
 # ------------------------------------------------------------------ sandbox
@@ -124,7 +180,7 @@ def _truncate(text):
 def run_shell(command, cwd, timeout, iso_prefix, tmpdir):
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(cwd), "LANG": "C.UTF-8",
            "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(tmpdir)}
-    proc = subprocess.Popen(list(iso_prefix) + ["/bin/sh", "-c", command], cwd=str(cwd), env=env,
+    proc = subprocess.Popen(_fill(iso_prefix, cwd, tmpdir) + ["/bin/sh", "-c", command], cwd=str(cwd), env=env,
                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             start_new_session=True)
     try:
@@ -398,8 +454,12 @@ def run_unit(unit, chat, iso, log=print):
 
 
 def iso_summary(iso):
+    fs = iso.get("filesystem_confined_verified", False)
     return {"method": iso["method"], "network_blocked_verified": iso["network_blocked_verified"],
-            "filesystem": "tool paths and command path tokens are policy-checked; no OS-level filesystem isolation"}
+            "filesystem_confined_verified": fs,
+            "filesystem": ("OS-level: bubblewrap mount namespace (read-only /nix/store and tools, read-write task directory "
+                           "and TMPDIR only), verified by a sentinel probe; tool paths are also policy-checked") if fs else
+                          "tool paths and command path tokens are policy-checked; no OS-level filesystem isolation"}
 
 
 def run_task(task, sb, chat, messages, iso, log):

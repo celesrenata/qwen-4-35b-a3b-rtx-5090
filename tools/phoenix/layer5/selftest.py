@@ -4,6 +4,7 @@ fail-before/pass-after verification of every task, and an end-to-end run against
 
   python3 tools/phoenix/layer5/selftest.py
 """
+import os
 import json
 import pathlib
 import shutil
@@ -131,6 +132,23 @@ class PolicyTests(unittest.TestCase):
         cls.iso = harness.probe_isolation()
         print("\nisolation used by the tests: %s (verified=%s)" % (cls.iso["method"], cls.iso["network_blocked_verified"]))
 
+
+    def test_fs_confinement_when_bwrap(self):
+        """under bubblewrap a command cannot read a file outside its directory, even by absolute path (run_shell
+        directly, past the token policy), and can write inside it"""
+        if not self.iso.get("filesystem_confined_verified"):
+            self.skipTest("no bubblewrap here")
+        import tempfile
+        with tempfile.TemporaryDirectory() as outside, tempfile.TemporaryDirectory() as inside, tempfile.TemporaryDirectory() as tmp:
+            for d in (inside, tmp):
+                os.chmod(d, 0o777)
+            secret = os.path.join(outside, "s.txt")
+            open(secret, "w").write("secret")
+            code, out = harness.run_shell("cat %s; echo ok > here.txt && cat here.txt" % secret, inside, 20, self.iso["prefix"], tmp)
+            self.assertNotIn("secret", out)
+            self.assertIn("ok", out)
+            code, out = harness.run_shell("ls /var/lib /root /home 2>&1 | head -5", inside, 20, self.iso["prefix"], tmp)
+            self.assertNotIn("foxfire", out)
     def setUp(self):
         self.sb = harness.Sandbox(HERE / "tasks" / "dev" / "d-debug-1" / "fixture", self.iso)
         self.outside = pathlib.Path(tempfile.mkdtemp(prefix="l5out-"))
@@ -238,7 +256,7 @@ class EndToEndMockTests(unittest.TestCase):
         self.assertEqual(sm["first_attempt_success"], 12)  # the multi-turn task is rejected once by design
         self.assertEqual(sm["corrective_interventions"], 1)
         self.assertEqual(sm["fabricated_execution_tasks"], 0)
-        self.assertIn(s["isolation"]["method"], ("unshare -rn", "unshare -n", "sandbox-exec deny network", "none"))
+        self.assertIn(s["isolation"]["method"], ("bwrap (fs+net)", "unshare -rn", "unshare -n", "sandbox-exec deny network", "none"))
         for body in server.requests:
             self.assertEqual(body["temperature"], 0)
             self.assertNotIn("reasoning_effort", body)

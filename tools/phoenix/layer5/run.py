@@ -8,6 +8,7 @@ Writes DIR/tasks/<id>.json (raw transcript, filtered view, harness events, grade
 The final split is only run when freeze.py verify passes. Temperature is always 0.
 """
 import argparse
+import os
 import hashlib
 import json
 import pathlib
@@ -33,6 +34,8 @@ def main(argv=None):
     ap.add_argument("--reasoning-effort", help="sent as reasoning_effort when given, e.g. none")
     ap.add_argument("--max-tokens", type=int, default=4096)
     ap.add_argument("--timeout", type=int, default=900, help="per-request timeout in seconds")
+    ap.add_argument("--allow-no-fs-confinement", action="store_true",
+                    help="run the final split without verified OS-level filesystem confinement (recorded in the results)")
     ap.add_argument("--allow-no-isolation", action="store_true",
                     help="run even if no network-isolation wrapper could be verified (recorded in the results)")
     args = ap.parse_args(argv)
@@ -48,7 +51,7 @@ def main(argv=None):
         manifest_sha = freeze.sha256(HERE / freeze.MANIFEST)
 
     iso = harness.probe_isolation()
-    print("isolation: %s (network block verified: %s)" % (iso["method"], iso["network_blocked_verified"]))
+    print("isolation: %s (network block verified: %s, filesystem confined: %s)" % (iso["method"], iso["network_blocked_verified"], iso.get("filesystem_confined_verified", False)))
     for note in iso["notes"]:
         print("  note:", note)
     if iso["method"] == "none" and not args.allow_no_isolation:
@@ -56,6 +59,12 @@ def main(argv=None):
               "pass --allow-no-isolation to run unisolated; the result will record isolation=none.")
         return 2
 
+    if args.split == "final" and not iso.get("filesystem_confined_verified") and not args.allow_no_fs_confinement:
+        print("refusing to run the final split: model-generated commands need verified OS-level filesystem confinement "
+              "(bubblewrap); pass --allow-no-fs-confinement to override (recorded in the results).")
+        return 2
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        print("  note: running as root; the final split should run as an unprivileged user (see LAYER5_SUITE.md)")
     ids = set(args.tasks.split(",")) if args.tasks else None
     units = harness.load_units(args.split, ids)
     out = pathlib.Path(args.out)

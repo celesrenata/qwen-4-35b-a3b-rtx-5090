@@ -5,6 +5,11 @@
 export BASALT_QWEN4_PROMPT_WHOLE=1 BASALT_QSA_FP8_BUDGET_MULT=1 BASALT_PYTHON_VERSIONS=any
 SP=/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env
 L5=/var/lib/foxfire/phoenix/layer5
+# the harness runs as nobody from /var/lib/l5eval (outside /var/lib/foxfire, which nobody cannot enter); model-generated
+# commands run under bubblewrap (read-only /nix/store and tools, read-write task directory only, no network)
+EV=/var/lib/l5eval; BW=/nix/store/dk88liwfgr1c3zgv1ic54kd01x58if5q-bubblewrap-0.13.1/bin/bwrap
+rsync -a --delete --exclude __pycache__ $L5/ $EV/layer5/; mkdir -p $EV/tmp $EV/runs; chown -R nobody:nogroup $EV
+LOWPRIV="setpriv --reuid=65534 --regid=65534 --clear-groups env -i PATH=/run/current-system/sw/bin HOME=$EV TMPDIR=$EV/tmp BASALT_L5_BWRAP=$BW"
 O=/var/lib/foxfire/phoenix/l5/${SPLIT:?}-$(basename $GPUQ_JOB_DIR); mkdir -p $O; echo fail > $GPUQ_JOB_DIR/verdict
 bash /var/lib/foxfire/phoenix/tools/telemetry.sh start $O
 BAD=0
@@ -18,7 +23,10 @@ for arm in $ARMS; do
     --vram-reserve-mib 1024 --drafter dflash2 --prefill 8192 > $A/server.out 2>&1 & PID=$!
   ok=0; for i in $(seq 1 300); do curl -s -m 2 http://127.0.0.1:18597/v1/models | grep -q '"loaded"' && { ok=1; break; }; kill -0 $PID 2>/dev/null || break; sleep 1; done
   if [ $ok = 1 ]; then
-    python3 $L5/run.py --base-url http://127.0.0.1:18597/v1 --model qwen4 --split $SPLIT --out $A/run > $A/run.out 2>&1 || BAD=1
+    R=$EV/runs/$(basename $O)-$L; rm -rf $R
+    (cd $EV/layer5 && $LOWPRIV python3 run.py --base-url http://127.0.0.1:18597/v1 --model qwen4 --split $SPLIT --out $R) > $A/run.out 2>&1 || BAD=1
+    cp -r $R $A/run
+    grep -q "filesystem confined: True" $A/run.out || { echo "$L: no verified filesystem confinement" >&2; BAD=1; }
     tail -5 $A/run.out
   else BAD=1; fi
   kill -INT $PID 2>/dev/null; for i in $(seq 1 30); do kill -0 $PID 2>/dev/null || break; sleep 1; done; kill -9 $PID 2>/dev/null
