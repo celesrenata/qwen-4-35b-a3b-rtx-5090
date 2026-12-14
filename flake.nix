@@ -288,6 +288,12 @@ engineUp07R0dCpuTests = mk {
       phxMainSrc = ocSrc "cd902c868f0fd4c909e325a3002ba929ee2e254a" "sha256-14vMGqFozIbCZbxqSxdTbTWejcWf138rRQP1y2ebQEg=";
       # PHOENIX C2 diagnostic: rc2 + BASALT_QSA_SCORE_DIGEST (debug-only, off unless the variable is set). Never deployed.
       enginePhxQsaDbg = ocEngine "basalt-qwen4-phx-qsadbg" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-digest ]));
+      # PHOENIX II upstream attribution bisection: first-parent commits of c696074aa..cd902c8 with the PROMPT_WHOLE port
+      phxNoUvNP = o: (phxNoUv o) // { patches = o.patches or [ ]; };
+      phxBis = tag: rev: narHash: pk: (mkCandidate { src = ocSrc rev narHash; patches = ocDirs [ ./patches/phoenix/main-c072w ]; pname = "basalt-qwen4-phx-bis-${tag}"; version = "0.7.3-${builtins.substring 0 8 rev}"; }).overrideAttrs (if pk then phxNoUv else phxNoUvNP);
+      enginePhxBis155 = phxBis "155" "2ffd71e113958eb7b2029224818fbb74ff1f3353" "sha256-NkWHqYsBUoUoQkhw4Zv8+S5u/H8OSG4j4zKDL6atrCg=" false;
+      enginePhxBis310 = phxBis "310" "57f98a4ce5a9953c5a5b5cee45c6ccff66664b7c" "sha256-ZnM2PxK4NyMbhHiAskPQmOV6lLQlAXp5LnZdBD9GmXw=" false;
+      enginePhxBis465 = phxBis "465" "18851d5471ce20e6d94aa5ea978cdafc4e227caf" "sha256-pSTJhbCFvoSI7kwtTpt4EaIiTDcn1Mp6ZWJYtiLQC6g=" true;
       enginePhxQsaR = ocEngine "basalt-qwen4-phx-qsar" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-restore ]));
       enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs phxNoUv;
       # PHOENIX A3 step 1: main + the production one-part prompt read (c072w port); main itself unchanged
@@ -847,6 +853,9 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-main-wr = enginePhxMainWR;
         basalt-phx-qsadbg = enginePhxQsaDbg;
         basalt-phx-qsar = enginePhxQsaR;
+        basalt-phx-bis155 = enginePhxBis155;
+        basalt-phx-bis310 = enginePhxBis310;
+        basalt-phx-bis465 = enginePhxBis465;
         basalt-crown-rc2-pc-tests = engineCrownRc2PcTests;
         basalt-crown-up-no2230 = engineCrownUpNo2230;
         basalt-crown-up-no2230-tests = engineCrownUpNo2230Tests;
