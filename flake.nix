@@ -291,6 +291,10 @@ engineUp07R0dCpuTests = mk {
       # PHOENIX II upstream attribution bisection: first-parent commits of c696074aa..cd902c8 with the PROMPT_WHOLE port
       phxNoUvNP = o: (phxNoUv o) // { patches = o.patches or [ ]; };
       phxBis = tag: rev: narHash: pk: (mkCandidate { src = ocSrc rev narHash; patches = ocDirs [ ./patches/phoenix/main-c072w ]; pname = "basalt-qwen4-phx-bis-${tag}"; version = "0.7.3-${builtins.substring 0 8 rev}"; }).overrideAttrs (if pk then phxNoUv else phxNoUvNP);
+      phxBisP = tag: rev: narHash: wdir: (mkCandidate { src = ocSrc rev narHash; patches = ocDirs [ wdir ]; pname = "basalt-qwen4-phx-bis-${tag}"; version = "0.7.3-${builtins.substring 0 8 rev}"; }).overrideAttrs phxNoUvNP;
+      enginePhxBisC21 = phxBisP "c21" "53e40859528ecf19fd4c432dfeb77c69e7b38c3d" "sha256-hbWx6n86xnRXcY3fKm2KQId5+zD8VUXWHt3q4pcF+jA=" ./patches/overclock/c072w;
+      enginePhxBisC42 = phxBisP "c42" "6624029777ac3bf025e014a0f9e841feac0d7d50" "sha256-66XN0ZwluInfstTaTWriBUfGnUl0D1H5POoAkDIXBFs=" ./patches/phoenix/main-c072w;
+      enginePhxBisC63 = phxBisP "c63" "7b0a6fa385123477e4b79b88ba6b289deb4df7e3" "sha256-0s0qwSCkXlP0tPxDT4gvb3/cUd5j4w7a1exGR+VXtFQ=" ./patches/phoenix/main-c072w;
       enginePhxBis155 = phxBis "155" "2ffd71e113958eb7b2029224818fbb74ff1f3353" "sha256-NkWHqYsBUoUoQkhw4Zv8+S5u/H8OSG4j4zKDL6atrCg=" false;
       enginePhxBis310 = phxBis "310" "57f98a4ce5a9953c5a5b5cee45c6ccff66664b7c" "sha256-ZnM2PxK4NyMbhHiAskPQmOV6lLQlAXp5LnZdBD9GmXw=" false;
       enginePhxBis465 = phxBis "465" "18851d5471ce20e6d94aa5ea978cdafc4e227caf" "sha256-pSTJhbCFvoSI7kwtTpt4EaIiTDcn1Mp6ZWJYtiLQC6g=" true;
@@ -854,6 +858,9 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-qsadbg = enginePhxQsaDbg;
         basalt-phx-qsar = enginePhxQsaR;
         basalt-phx-bis155 = enginePhxBis155;
+        basalt-phx-bisc21 = enginePhxBisC21;
+        basalt-phx-bisc42 = enginePhxBisC42;
+        basalt-phx-bisc63 = enginePhxBisC63;
         basalt-phx-bis310 = enginePhxBis310;
         basalt-phx-bis465 = enginePhxBis465;
         basalt-crown-rc2-pc-tests = engineCrownRc2PcTests;
