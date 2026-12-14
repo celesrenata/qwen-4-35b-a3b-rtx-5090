@@ -355,8 +355,8 @@ The wrappers expect the serving host's job environment (`/var/lib/foxfire/...`);
 
 * **Basalt** (https://github.com/jesdga95/basalt, MIT licence) is the inference engine this work builds on. FOXFIRE builds `basalt-phx-fp8h` from Basalt 0.7.2 sources with a local patch set.
 * **Qwen4-35B-A3B** is the model, by the Qwen team (Apache-2.0 per its model card on Hugging Face).
-* The **R0M-KV NVFP4 pack** is derived from the `kaushikvira/Qwen4-35B-A3B-NVFP4` checkpoint. Its licence could not be verified from here (the Hugging Face API required authentication), so no weights are redistributed.
-* The **DFlash2 drafter** is implemented in Basalt; this repository's records do not name an independent provider of the drafter weights.
+* The **R0M-KV NVFP4 pack** is derived from the `kaushikvira/Qwen4-35B-A3B-NVFP4` checkpoint, which is licensed Apache-2.0. Its model card states that it redistributes the Apache-2.0 base model (Qwen/Qwen4-35B-A3B) quantized under the same licence, and that it is quantization and packaging only, with no re-training. This repository still contains no weights; build the pack from that checkpoint.
+* The **DFlash2 drafter** code is part of Basalt. The drafter weights, like the RadixArk checkpoint the pack is built on, come with `kaushikvira/Qwen4-35B-A3B-NVFP4` and are redistributed there under RadixArk's own Apache-2.0 terms.
 * Upstream contributions referenced in the patch set keep their upstream attribution in `patches/` and `docs/`.
 * **OmniRoute**, **NixOS** and the **NVIDIA** driver and CUDA toolchain are third-party.
 * **Original FOXFIRE work:** the engine patch set (CROWN, PHOENIX and LEVIATHAN series, including the FP8 selection-budget and minimum-ring changes), the serving profiles and NixOS module, the `gpuq` experiment queue, the benchmark and qualification harnesses, and the evaluation records in `docs/`.
