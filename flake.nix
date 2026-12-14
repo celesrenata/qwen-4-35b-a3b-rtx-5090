@@ -295,6 +295,7 @@ engineUp07R0dCpuTests = mk {
       enginePhxBisC21 = phxBisP "c21" "53e40859528ecf19fd4c432dfeb77c69e7b38c3d" "sha256-hbWx6n86xnRXcY3fKm2KQId5+zD8VUXWHt3q4pcF+jA=" ./patches/overclock/c072w;
       enginePhxBisC42 = phxBisP "c42" "6624029777ac3bf025e014a0f9e841feac0d7d50" "sha256-66XN0ZwluInfstTaTWriBUfGnUl0D1H5POoAkDIXBFs=" ./patches/phoenix/main-c072w;
       enginePhxBisC63 = phxBisP "c63" "7b0a6fa385123477e4b79b88ba6b289deb4df7e3" "sha256-0s0qwSCkXlP0tPxDT4gvb3/cUd5j4w7a1exGR+VXtFQ=" ./patches/phoenix/main-c072w;
+      enginePhxBisR3A = phxBisP "r3a" " cc48d62c6b8f9af6a9b096b2d47ebf4da0b555b0" "sha256-7RQSCBOIMQt2wq7joaOlkwemAkoCPx473R/pwwMnm1U= 641cb6f0d2f86ac458b60ef28b87d766efa6f336:sha256-E1WUpf7z7tWQ//NNVk569qOWsIirMTfCJQ1DdE47QlA= 80b9e531f6c62ac4a2ca9a44adde1b8c52eae43d:sha256-Whk7evtiLq4sAP/wdu3Hlbtf9MnwPem+Hhc+++y6wdg=" ./patches/phoenix/main-c072w;
       enginePhxBis155 = phxBis "155" "2ffd71e113958eb7b2029224818fbb74ff1f3353" "sha256-NkWHqYsBUoUoQkhw4Zv8+S5u/H8OSG4j4zKDL6atrCg=" false;
       enginePhxBis310 = phxBis "310" "57f98a4ce5a9953c5a5b5cee45c6ccff66664b7c" "sha256-ZnM2PxK4NyMbhHiAskPQmOV6lLQlAXp5LnZdBD9GmXw=" false;
       enginePhxBis465 = phxBis "465" "18851d5471ce20e6d94aa5ea978cdafc4e227caf" "sha256-pSTJhbCFvoSI7kwtTpt4EaIiTDcn1Mp6ZWJYtiLQC6g=" true;
@@ -858,6 +859,9 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-qsadbg = enginePhxQsaDbg;
         basalt-phx-qsar = enginePhxQsaR;
         basalt-phx-bis155 = enginePhxBis155;
+        basalt-phx-bisr3a = enginePhxBisR3A;
+        basalt-phx-bisr3b = enginePhxBisR3B;
+        basalt-phx-bisr3c = enginePhxBisR3C;
         basalt-phx-bisc21 = enginePhxBisC21;
         basalt-phx-bisc42 = enginePhxBisC42;
         basalt-phx-bisc63 = enginePhxBisC63;
