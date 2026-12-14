@@ -47,3 +47,5 @@ The emulation agrees with each GPU kernel at its own level (scalar vs FP32 emula
 | scalar FP32 (same captures) | 2.0e-7 (3.1e-7) | |
 
 FIX 3 brings the tensor-core kernel to FP32 level (1.8x the scalar kernel's error, 210x below 631600e40's). It is the candidate; bit 4 adds nothing on top of it.
+## Candidate U+W+f (pre-registered before its runs)
+Engine `basalt-phx-main-wf` = upstream main `cd902c8` + W + `patches/phoenix/main-attn-fix`, run with `BASALT_PHX_ATTN_FIX=3`. Jobs: six-request A/B against rc2 (reported: equality with the scalar kernel's bits is not required), corpus x3, stream. Rule: the unchanged A3 entry rule for the upstream port: median tasks/GPU-h > 1.02 x 1,582.6 = 1,614.3, validated >= 146 in every run, McNemar p >= 0.05 against Rp r1 in every run. If U+W+f validates like rc2 but misses the productivity bar, PR #2606 (direct-decode NVFP4 verify attention, reported 31 to 39 % faster kernels) is the one upstream optimization that could pay for the correction; it is screened only then, with the same correction ported onto its kernel.
