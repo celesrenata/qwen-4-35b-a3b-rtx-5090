@@ -1,0 +1,67 @@
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
+index 6ea11a6e1..24b37ca19 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
+@@ -174,7 +174,11 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+         const int row = r0 + (live ? g : 0);
+         const int n_ids = __ldg(a.steps + (size_t) row * kStepCount + kStepWidth);
+         // the query heads as the B operand (dimensions x heads), fp16
++        // NVFP4: q is not exactly representable in fp16 and its rounding moves the scores by up to ~2e-3 (log2 domain), so
++        // the B operand is split in two fp16 halves, q = hi + lo, and K . q takes two MMAs into the same fp32 accumulators
++        // (the K values are exact in fp16)
+         uint32_t qf[HD / 16][2];
++        uint32_t ql[FP4 ? HD / 16 : 1][2];
+         {
+             const float* q = a.q + ((size_t) row * (a.n_kv_heads * G) + kvh * G + gid) * HD + 2 * lid;
+ #pragma unroll
+@@ -183,6 +187,10 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                 const float2 x1 = __ldg(reinterpret_cast<const float2*>(q + 16 * k + 8));
+                 qf[k][0] = pack_h2(x0.x, x0.y);
+                 qf[k][1] = pack_h2(x1.x, x1.y);
++                if constexpr (FP4) {
++                    ql[k][0] = pack_h2(x0.x - __half2float(__float2half_rn(x0.x)), x0.y - __half2float(__float2half_rn(x0.y)));
++                    ql[k][1] = pack_h2(x1.x - __half2float(__float2half_rn(x1.x)), x1.y - __half2float(__float2half_rn(x1.y)));
++                }
+             }
+         }
+         for (int j = t; j < ntiles * VT; j += NT) {
+@@ -271,6 +279,7 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                 cp_async_commit();
+             }
+             uint32_t pb[2] = {0u, 0u};
++            uint32_t pl[2] = {0u, 0u};   // NVFP4: the fp16 residual of the probabilities, p = pb + pl
+             float al[2] = {1.0f, 1.0f};
+             if (live) {
+                 // four independent accumulators over the dimensions (k mod 4), added pairwise
+@@ -280,6 +289,7 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                     uint32_t af[4];
+                     ldsm_x4(af, &sm.tile[w * 16 + (lane & 7) + ((lane >> 3) & 1) * 8][k * 16 + (lane >> 4) * 8]);
+                     mma_16816(sq[k & 3], af, qf[k][0], qf[k][1]);
++                    if constexpr (FP4) mma_16816(sq[k & 3], af, ql[k][0], ql[k][1]);
+                 }
+                 float sc[4];
+ #pragma unroll
+@@ -312,6 +322,15 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                 const unsigned sel = (gid & 1) ? 0x7632 : 0x5410;
+                 pb[0] = __byte_perm(__shfl_sync(0xffffffffu, pk0, src), __shfl_sync(0xffffffffu, pk0, src + 4), sel);
+                 pb[1] = __byte_perm(__shfl_sync(0xffffffffu, pk1, src), __shfl_sync(0xffffffffu, pk1, src + 4), sel);
++                if constexpr (FP4) {
++                    // the probabilities are rounded to fp16 for V^T . P while the row sum l adds them unrounded: the residual
++                    // goes through a second MMA, so numerator and sum agree to fp32
++                    const float2 r0 = __half22float2(*reinterpret_cast<const __half2*>(&pk0));
++                    const float2 r1 = __half22float2(*reinterpret_cast<const __half2*>(&pk1));
++                    const uint32_t lk0 = pack_h2(p0 - r0.x, p1 - r0.y), lk1 = pack_h2(p2 - r1.x, p3 - r1.y);
++                    pl[0] = __byte_perm(__shfl_sync(0xffffffffu, lk0, src), __shfl_sync(0xffffffffu, lk0, src + 4), sel);
++                    pl[1] = __byte_perm(__shfl_sync(0xffffffffu, lk1, src), __shfl_sync(0xffffffffu, lk1, src + 4), sel);
++                }
+             }
+             v_wait(issued + (more ? 1 : 0) - (2 * i + 2));
+             __syncthreads();   // the K tile read, V's codes here
+@@ -331,6 +350,7 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                     uint32_t af[4];
+                     ldsm_x4_t(af, &sm.tile[w * 16 + (lane & 7) + (lane >> 4) * 8][n * 16 + ((lane >> 3) & 1) * 8]);
+                     mma_16816(acc[n], af, pb[0], pb[1]);
++                    if constexpr (FP4) mma_16816(acc[n], af, pl[0], pl[1]);
+                 }
+             }
+         }

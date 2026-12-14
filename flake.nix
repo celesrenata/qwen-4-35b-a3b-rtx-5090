@@ -315,6 +315,16 @@ engineUp07R0dCpuTests = mk {
       enginePhxMainWF = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-attn-fix ]; pname = "basalt-qwen4-phx-main-wf"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMainWP = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/pr2606 ]; pname = "basalt-qwen4-phx-main-wp"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMainWPF = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/pr2606 ./patches/phoenix/pr2606-fix ]; pname = "basalt-qwen4-phx-main-wpf"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
+      # post-PHOENIX: the verify-attention parity program of upstream main 7bef9ec34, with the tightened NVFP4 tolerance, without (base) and with the
+      # high/low correction (patches/upstream-nvfp4-attn), built alone (BUILD_TESTING, one target) and installed as bin/qsa_verify_attn_parity
+      phxUpSrc = ocSrc "7bef9ec3416f0efc8afefed55cce26d8d8ca0963" "sha256-S+sgJf1zHDD5UwwllSZT9tqN9NFTu2HhWuguooJq9CE=";
+      phxParityTest = pn: ps: (mkCandidate { src = phxUpSrc; patches = ps; pname = pn; version = "0.7.3-7bef9ec"; }).overrideAttrs (o: {
+        cmakeFlags = (o.cmakeFlags or [ ]) ++ [ "-DBASALT_PYTHON_ENV=OFF" "-DBUILD_TESTING=ON" ];
+        buildPhase = "cmake --build . --target qsa_verify_attn_parity -j$NIX_BUILD_CORES";
+        installPhase = "mkdir -p $out/bin && cp qsa_verify_attn_parity $out/bin/";
+        doCheck = false; postFixup = ""; });
+      phxParityBase = phxParityTest "basalt-phx-parity-base" (ocDirs [ ./patches/upstream-nvfp4-attn-testonly ]);
+      phxParityFix = phxParityTest "basalt-phx-parity-fix" (ocDirs [ ./patches/upstream-nvfp4-attn ]);
       enginePhxMainWR = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-revert-80b9e531f ]; pname = "basalt-qwen4-phx-main-wr"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMain = (mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
@@ -867,6 +877,8 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-main = enginePhxMain;
         basalt-phx-main-w = enginePhxMainW;
         basalt-phx-main-wr = enginePhxMainWR;
+        basalt-phx-parity-base = phxParityBase;
+        basalt-phx-parity-fix = phxParityFix;
         basalt-phx-main-wp = enginePhxMainWP;
         basalt-phx-main-wpf = enginePhxMainWPF;
         basalt-phx-main-wdf = enginePhxMainWDF;
