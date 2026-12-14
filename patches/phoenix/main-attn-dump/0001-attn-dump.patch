@@ -13,10 +13,10 @@ index 57c2246c4..bf23b8ed0 100644
  
  // `ushort` comes from the POSIX sys/types.h where there is one; redeclaring the same type is harmless.
 diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
-index 0cb71bbec..af8af1c52 100644
+index 0cb71bbec..2be1f00f6 100644
 --- a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
 +++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
-@@ -36,6 +36,36 @@ int max_draft_chunks(int64_t cap) {
+@@ -36,6 +36,41 @@ int max_draft_chunks(int64_t cap) {
  
  namespace Q4_NS {
  
@@ -31,6 +31,11 @@ index 0cb71bbec..af8af1c52 100644
 +    static int minw = std::getenv("BASALT_PHX_ATTN_DUMP_MINW") ? std::atoi(std::getenv("BASALT_PHX_ATTN_DUMP_MINW")) : 0;
 +    static std::atomic<int> taken{0};
 +    if (dir == nullptr || taken.load() >= limit) return false;
++    cudaStreamCaptureStatus cap_st = cudaStreamCaptureStatusNone;
++    if (cudaStreamIsCapturing(st, &cap_st) != cudaSuccess || cap_st != cudaStreamCaptureStatusNone) {
++        (void) cudaGetLastError();
++        return false;   // inside a graph capture: nothing can be read back here
++    }
 +    steps_h.resize((size_t) n_q * kStepCount);
 +    cudaStreamSynchronize(st);
 +    cudaMemcpy(steps_h.data(), steps_dev, steps_h.size() * 4, cudaMemcpyDeviceToHost);
@@ -53,7 +58,7 @@ index 0cb71bbec..af8af1c52 100644
  bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s) {
      return s.head_dim == HD && s.n_head == (int64_t) G * s.n_head_kv && kv_mode_of(pools) >= 0 &&
             pools.page_table != nullptr;
-@@ -63,6 +93,62 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
+@@ -63,6 +98,62 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
      a.xq = a.attn_gated != nullptr ? xq : nullptr;
      a.rot = rotate_out;
      const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
