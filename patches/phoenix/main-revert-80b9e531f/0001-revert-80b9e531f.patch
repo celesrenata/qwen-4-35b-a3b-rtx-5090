@@ -1,0 +1,44 @@
+From a8070e0deec9e98fa83f6ab35fe159555cec75d6 Mon Sep 17 00:00:00 2001
+From: x <x@x>
+Date: Sun, 13 Dec 2026 17:12:56 -0800
+Subject: [PATCH] Revert 80b9e531f (PHOENIX attribution: NVFP4 verify experts
+ back to the q8_1 dot when the all-resident graph is off)
+
+---
+ src/models/qwen4exp/decode/verify/expert_resources.cpp | 5 +----
+ src/models/qwen4exp/decode/verify/record_layer.cpp     | 2 +-
+ 2 files changed, 2 insertions(+), 5 deletions(-)
+
+diff --git a/src/models/qwen4exp/decode/verify/expert_resources.cpp b/src/models/qwen4exp/decode/verify/expert_resources.cpp
+index 89a92b1ed..7189fbb51 100644
+--- a/src/models/qwen4exp/decode/verify/expert_resources.cpp
++++ b/src/models/qwen4exp/decode/verify/expert_resources.cpp
+@@ -30,11 +30,8 @@
+ namespace basalt::core {
+ 
+ int Verifier::tile_type(int64_t l) const {
+-    // NVFP4: CUDA0's groups run on the tiles whichever tier the window's other experts sit in (the CPU share runs the q8_1
+-    // dot on its own rows). Beside a peer card or a layer split's stage, CUDA0 keeps the tiles for the all-resident graph.
+     const int t = tile_format(l);
+-    const bool alone = peer_ == nullptr && xpeers_.empty() && lb_ == 0 && (le_ < 0 || le_ == g_->n_layers);
+-    return t == 40 && !(ar_on() || alone) ? 0 : t;
++    return t == 40 && !ar_on() ? 0 : t;
+ }
+ 
+ int Verifier::tile_format(int64_t l) const {
+diff --git a/src/models/qwen4exp/decode/verify/record_layer.cpp b/src/models/qwen4exp/decode/verify/record_layer.cpp
+index a00702e96..ce3ce3387 100644
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -302,7 +302,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+     glue_on = false;
+     if (pk_ring && v_.dm_->ptab0 != nullptr && dec_hc && router_hc && hc_fused_q8_rows_ok() && n <= kVerifySegMaxT) {   // (the read's published counts are one tile's)
+         const auto& f = basalt::kernels::cpu::expert_layout().fmt[(size_t) l];
+-        glue_on = v_.dm_->vram < 0 && v_.tile_type(l) == 0 && dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type));
++        glue_on = v_.dm_->vram < 0 && dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type));
+         if (!glue_on && f.gu_act != basalt::kernels::cpu::kNativeActF32)   // float-row layers have no glue by design
+             note_fallback("glue off for the layer's experts", f.gu_type, f.d_type);
+     }
+-- 
+2.56.1
+
