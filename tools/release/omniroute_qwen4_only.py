@@ -20,6 +20,8 @@ Changes
 """
 import json, os, sys, urllib.error, urllib.parse, urllib.request
 
+if "-h" in sys.argv or "--help" in sys.argv:
+    print(__doc__); raise SystemExit(0)
 B = os.environ.get("B", "http://localhost:20128").rstrip("/")
 H = os.environ.get("H", "")
 APPLY = "--apply" in sys.argv
