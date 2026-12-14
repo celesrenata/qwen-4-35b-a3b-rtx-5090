@@ -16,31 +16,47 @@ index 57c2246c4..a4fb36d66 100644
  
  // `ushort` comes from the POSIX sys/types.h where there is one; redeclaring the same type is harmless.
 diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
-index 0cb71bbec..dab90c499 100644
+index 0cb71bbec..80e1a9739 100644
 --- a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
 +++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
-@@ -36,6 +36,97 @@ int max_draft_chunks(int64_t cap) {
+@@ -36,6 +36,160 @@ int max_draft_chunks(int64_t cap) {
  
  namespace Q4_NS {
  
-+// PHOENIX III attention capture (BASALT_PHX_ATTN_DUMP=DIR): NVFP4 solo calls, also inside CUDA graph captures. Each call
-+// site gets a slot in a device arena (allocated from a helper thread, so a capturing thread makes no unsafe call); every
-+// execution of the call copies the first rows' q, ids and steps there, gathers their selected K/V rows, and runs both
-+// implementations (tensor-core verify_attn, scalar attn_chunk_v2<6> + attn_merge_v2) into the slot's outputs, ungated,
-+// with the call's rotate_out. The real call runs afterwards unchanged. When DIR/trigger appears, a helper thread copies
-+// the arena out (the engine is idle then) and writes DIR/slotN/*, then DIR/done.
++// PHOENIX III attention capture (BASALT_PHX_ATTN_DUMP=DIR): every NVFP4 decode attention call (solo and segmented, also
++// inside CUDA graphs) records into a device ring of kSlots slots: a device counter picks the slot at run time, the call's
++// first kRows rows' q, ids and steps and their gathered K/V rows are copied there, and both implementations (tensor-core
++// verify_attn and scalar attn_chunk_v2<6> + attn_merge_v2, ungated, the call's rotate_out) run into fixed staging buffers
++// that are then copied into the slot. The real call runs afterwards unchanged. When DIR/trigger appears (the engine idle),
++// a helper thread copies the ring out to DIR/slotN/arena.bin and writes DIR/done. Arena memory comes from a helper thread
++// so a capturing thread makes no unsafe call.
 +namespace phx_cap {
-+constexpr int kRows = 4, kSlots = 48, kMaxQ = 64;
-+struct Meta { int n_q, rows, cap, nh, nkv, page_size; bool rot; };
++constexpr int kRows = 4, kSlots = 64, kMaxQ = 256, kHdrInts = 16;
 +struct Arena {
-+    unsigned char* base = nullptr;
-+    size_t slot_bytes = 0;
-+    std::atomic<int> used{0};
-+    Meta meta[kSlots];
++    unsigned char* base = nullptr;   // [ctrl 256 B][staging tc][staging sc][slots]
++    size_t slot_bytes = 0, stage_bytes = 0;
 +    int dev = 0;
++    int* ctrl() const { return reinterpret_cast<int*>(base); }
++    float* st_tc() const { return reinterpret_cast<float*>(base + 256); }
++    float* st_sc() const { return reinterpret_cast<float*>(base + 256 + stage_bytes); }
++    unsigned char* slots() const { return base + 256 + 2 * stage_bytes; }
 +};
-+inline size_t off_q() { return 0; }
-+inline size_t sz_q(int nh) { return (size_t) kRows * nh * HD * 4; }
++struct Lay { size_t hdr, q, ids, steps, k, v, valid, o_tc, o_sc, total; };
++__host__ __device__ inline Lay lay(int nh, int cap, int nkv) {
++    Lay l{};
++    size_t at = 0;
++    l.hdr = at; at += kHdrInts * 4;
++    l.q = at; at += (size_t) kRows * nh * HD * 4;
++    l.ids = at; at += (size_t) kRows * cap * 4;
++    l.steps = at; at += (size_t) kRows * kStepCount * 4;
++    l.k = at; at += (size_t) kRows * nkv * cap * 144;
++    l.v = at; at += (size_t) kRows * nkv * cap * 144;
++    l.valid = at; at += (size_t) kRows * nkv * cap;
++    l.o_tc = at; at += (size_t) kRows * nh * HD * 4;
++    l.o_sc = at; at += (size_t) kRows * nh * HD * 4;
++    l.total = (at + 4095) & ~(size_t) 4095;
++    return l;
++}
 +inline Arena* arena(int nh, int cap, int nkv) {
 +    static Arena* a = nullptr;
 +    static std::once_flag once;
@@ -49,55 +65,91 @@ index 0cb71bbec..dab90c499 100644
 +    std::call_once(once, [&] {
 +        a = new Arena();
 +        cudaGetDevice(&a->dev);
-+        const size_t rows = (size_t) kRows * nkv * cap * 144;
-+        a->slot_bytes = ((sz_q(nh) + (size_t) kRows * cap * 4 + (size_t) kRows * kStepCount * 4 + 2 * rows + (size_t) kRows * nkv * cap +
-+                          2 * (size_t) kMaxQ * nh * HD * 4) + 4095) & ~(size_t) 4095;
++        a->slot_bytes = lay(nh, cap, nkv).total;
++        a->stage_bytes = (size_t) kMaxQ * nh * HD * 4;
 +        const int dev = a->dev;
-+        std::thread([&] {
++        Arena* ap = a;
++        std::thread([ap, dev] {
 +            cudaSetDevice(dev);
-+            if (cudaMalloc(&a->base, a->slot_bytes * kSlots) != cudaSuccess) a->base = nullptr;
++            const size_t bytes = 256 + 2 * ap->stage_bytes + ap->slot_bytes * kSlots;
++            if (cudaMalloc(&ap->base, bytes) != cudaSuccess) { ap->base = nullptr; return; }
++            cudaMemset(ap->base, 0, bytes);
++            cudaDeviceSynchronize();
 +        }).join();
 +        const std::string d = dir;
-+        Arena* ap = a;
 +        std::thread([ap, d, nh, cap, nkv] {
 +            cudaSetDevice(ap->dev);
 +            for (;;) {
 +                std::this_thread::sleep_for(std::chrono::seconds(1));
++                if (ap->base == nullptr) return;
 +                FILE* t = std::fopen((d + "/trigger").c_str(), "r");
 +                if (!t) continue;
 +                std::fclose(t);
 +                std::remove((d + "/trigger").c_str());
 +                cudaDeviceSynchronize();
++                int ctr = 0;
++                cudaMemcpy(&ctr, ap->ctrl(), 4, cudaMemcpyDeviceToHost);
 +                std::vector<unsigned char> h(ap->slot_bytes);
-+                const int n = std::min(ap->used.load(), kSlots);
++                const int n = std::min(ctr, kSlots);
 +                for (int i = 0; i < n; ++i) {
-+                    cudaMemcpy(h.data(), ap->base + (size_t) i * ap->slot_bytes, ap->slot_bytes, cudaMemcpyDeviceToHost);
++                    cudaMemcpy(h.data(), ap->slots() + (size_t) i * ap->slot_bytes, ap->slot_bytes, cudaMemcpyDeviceToHost);
 +                    const std::string sd = d + "/slot" + std::to_string(i);
 +                    (void) !std::system(("mkdir -p '" + sd + "'").c_str());
 +                    FILE* f = std::fopen((sd + "/arena.bin").c_str(), "wb");
 +                    if (f) { std::fwrite(h.data(), 1, h.size(), f); std::fclose(f); }
-+                    const Meta& m = ap->meta[i];
-+                    const std::string js = "{\"n_q\":" + std::to_string(m.n_q) + ",\"rows\":" + std::to_string(m.rows) +
-+                        ",\"cap\":" + std::to_string(m.cap) + ",\"n_head\":" + std::to_string(m.nh) + ",\"n_kv\":" +
-+                        std::to_string(m.nkv) + ",\"page_size\":" + std::to_string(m.page_size) + ",\"step_count\":" +
-+                        std::to_string((int) kStepCount) + ",\"step_width\":" + std::to_string((int) kStepWidth) +
-+                        ",\"k_rows\":" + std::to_string(kRows) + ",\"max_q\":" + std::to_string(kMaxQ) + ",\"rot\":" + (m.rot ? "true" : "false") + "}";
++                    const std::string js = "{\"n_head\":" + std::to_string(nh) + ",\"cap\":" + std::to_string(cap) + ",\"n_kv\":" +
++                        std::to_string(nkv) + ",\"step_count\":" + std::to_string((int) kStepCount) + ",\"step_width\":" +
++                        std::to_string((int) kStepWidth) + ",\"k_rows\":" + std::to_string(kRows) + ",\"hdr_ints\":" +
++                        std::to_string(kHdrInts) + "}";
 +                    FILE* g = std::fopen((sd + "/meta.json").c_str(), "wb");
 +                    if (g) { std::fwrite(js.data(), 1, js.size(), g); std::fclose(g); }
 +                }
 +                FILE* dn = std::fopen((d + "/done").c_str(), "w");
-+                if (dn) { std::fprintf(dn, "%d slots\n", n); std::fclose(dn); }
++                if (dn) { std::fprintf(dn, "%d executions, %d slots\n", ctr, n); std::fclose(dn); }
 +            }
 +        }).detach();
 +    });
 +    return a != nullptr && a->base != nullptr ? a : nullptr;
 +}
-+// the selected K/V rows of the first rows, gathered: [row][kvh][e][144] and a valid byte per (row, kvh, e)
-+__global__ void gather_rows(const QsaAttnPools p, const int32_t* ids, const int32_t* steps, int cap, int nkv, int ps, int rows,
-+                            unsigned char* kd, unsigned char* vd, unsigned char* valid) {
++// claims the next ring slot (header: n_q, rows, cap, n_head, n_kv, page_size, rot, seg, execution) and copies the rows' q,
++// ids and steps into it
++__global__ void claim_copy(int* ctrl, unsigned char* slots, size_t slot_bytes, const float* q, const int32_t* ids,
++                           const int32_t* steps, int n_q, int rows, int cap, int nh, int nkv, int ps, int rot, int seg) {
++    __shared__ int slot;
++    if (threadIdx.x == 0) {
++        const int e = atomicAdd(ctrl, 1);
++        slot = e % kSlots;
++        ctrl[1] = slot;
++        int* h = reinterpret_cast<int*>(slots + (size_t) slot * slot_bytes);
++        h[0] = n_q; h[1] = rows; h[2] = cap; h[3] = nh; h[4] = nkv; h[5] = ps; h[6] = rot; h[7] = seg; h[8] = e;
++    }
++    __syncthreads();
++    const Lay l = lay(nh, cap, nkv);
++    unsigned char* b = slots + (size_t) slot * slot_bytes;
++    float* dq = reinterpret_cast<float*>(b + l.q);
++    int32_t* di = reinterpret_cast<int32_t*>(b + l.ids);
++    int32_t* ds = reinterpret_cast<int32_t*>(b + l.steps);
++    for (int i = threadIdx.x; i < rows * nh * HD; i += blockDim.x) dq[i] = q[i];
++    for (int i = threadIdx.x; i < rows * cap; i += blockDim.x) di[i] = ids[i];
++    for (int i = threadIdx.x; i < rows * kStepCount; i += blockDim.x) ds[i] = steps[i];
++}
++// the selected K/V rows of the first rows: [row][kvh][e][144] and a valid byte per (row, kvh, e)
++template <bool SEG>
++__global__ void gather_rows(const int* ctrl, unsigned char* slots, size_t slot_bytes, const QsaAttnPools pp, const QsaSegTable tab,
++                            const int32_t* ids, const int32_t* steps, int cap, int nh, int nkv, int ps, int rows) {
 +    const int r = blockIdx.x, h = blockIdx.y;
 +    if (r >= rows) return;
-+    const int w = steps[(size_t) r * kStepCount + kStepWidth];
++    const Lay l = lay(nh, cap, nkv);
++    unsigned char* b = slots + (size_t) ctrl[1] * slot_bytes;
++    unsigned char *kd = b + l.k, *vd = b + l.v, *valid = b + l.valid;
++    bool live = true;
++    QsaAttnPools p = pp;
++    if constexpr (SEG) {
++        const QsaSeg rw = tab.rows[r];
++        live = rw.slot >= 0;
++        if (live) p = tab.slots[rw.slot].pools();
++    }
++    const int w = live ? steps[(size_t) r * kStepCount + kStepWidth] : 0;
 +    for (int e = threadIdx.x; e < cap; e += blockDim.x) {
 +        const size_t o = (((size_t) r * nkv + h) * cap + e);
 +        long long row = -1;
@@ -107,62 +159,88 @@ index 0cb71bbec..dab90c499 100644
 +            if (page >= 0) row = ((long long) page * nkv + h) * ps + cell % ps;
 +        }
 +        valid[o] = row >= 0 ? 1 : 0;
-+        for (int b = 0; b < 144; ++b) {
-+            kd[o * 144 + b] = row >= 0 ? p.k_q4[row * 144 + b] : 0;
-+            vd[o * 144 + b] = row >= 0 ? p.v_q4[row * 144 + b] : 0;
++        for (int k = 0; k < 144; ++k) {
++            kd[o * 144 + k] = row >= 0 ? p.k_q4[row * 144 + k] : 0;
++            vd[o * 144 + k] = row >= 0 ? p.v_q4[row * 144 + k] : 0;
 +        }
++    }
++}
++__global__ void stash_out(const int* ctrl, unsigned char* slots, size_t slot_bytes, const float* tc, const float* sc, int rows,
++                          int nh, int cap, int nkv) {
++    const Lay l = lay(nh, cap, nkv);
++    unsigned char* b = slots + (size_t) ctrl[1] * slot_bytes;
++    float* ot = reinterpret_cast<float*>(b + l.o_tc);
++    float* os = reinterpret_cast<float*>(b + l.o_sc);
++    for (int i = blockIdx.x * blockDim.x + threadIdx.x; i < rows * nh * HD; i += gridDim.x * blockDim.x) {
++        ot[i] = tc[i];
++        os[i] = sc[i];
 +    }
 +}
 +}  // namespace phx_cap
  bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s) {
      return s.head_dim == HD && s.n_head == (int64_t) G * s.n_head_kv && kv_mode_of(pools) >= 0 &&
             pools.page_table != nullptr;
-@@ -63,6 +154,48 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
+@@ -63,6 +217,31 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
      a.xq = a.attn_gated != nullptr ? xq : nullptr;
      a.rot = rotate_out;
      const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
 +    if (mode == 6 && G == 8 && n_q <= phx_cap::kMaxQ) {
 +        if (phx_cap::Arena* ar = phx_cap::arena((int) s.n_head, (int) cap, a.n_kv_heads)) {
-+            const int slot = ar->used.fetch_add(1);
-+            if (slot < phx_cap::kSlots) {
-+                const int NH = (int) s.n_head, R = (int) std::min<int64_t>(n_q, phx_cap::kRows);
-+                ar->meta[slot] = {(int) n_q, R, (int) cap, NH, a.n_kv_heads, a.page_size, rotate_out};
-+                unsigned char* b0 = ar->base + (size_t) slot * ar->slot_bytes;
-+                size_t at = 0;
-+                auto take = [&](size_t bytes) { unsigned char* p = b0 + at; at += bytes; return p; };
-+                unsigned char* dq = take(phx_cap::sz_q(NH));
-+                unsigned char* di = take((size_t) phx_cap::kRows * cap * 4);
-+                unsigned char* ds = take((size_t) phx_cap::kRows * kStepCount * 4);
-+                const size_t rows_b = (size_t) phx_cap::kRows * a.n_kv_heads * cap * 144;
-+                unsigned char* dk = take(rows_b);
-+                unsigned char* dv = take(rows_b);
-+                unsigned char* dm = take((size_t) phx_cap::kRows * a.n_kv_heads * cap);
-+                float* o_tc = reinterpret_cast<float*>(take((size_t) phx_cap::kMaxQ * NH * HD * 4));
-+                float* o_sc = reinterpret_cast<float*>(take((size_t) phx_cap::kMaxQ * NH * HD * 4));
-+                cudaMemcpyAsync(dq, q, (size_t) R * NH * HD * 4, cudaMemcpyDeviceToDevice, st);
-+                cudaMemcpyAsync(di, ids, (size_t) R * cap * 4, cudaMemcpyDeviceToDevice, st);
-+                cudaMemcpyAsync(ds, steps, (size_t) R * kStepCount * 4, cudaMemcpyDeviceToDevice, st);
-+                phx_cap::gather_rows<<<dim3((unsigned) R, (unsigned) a.n_kv_heads), 128, 0, st>>>(pools, ids, steps, (int) cap,
-+                                                                                               a.n_kv_heads, a.page_size, R, dk, dv, dm);
-+                AttnArgs b = a;
-+                b.q_full = nullptr; b.attn_gated = nullptr; b.xq = nullptr;
-+                b.n_rows = (int) n_q;
-+                b.attn = o_tc;
-+                verify_attn_launch<false, true>(b, (int) n_q, st, nullptr);
-+                b.attn = o_sc;
-+                {
-+                    constexpr size_t bytes = sizeof(ChunkSmem<6>);
-+                    opt_in<6>(attn_chunk_v2<6, false>, bytes);
-+                    launch_pdl(attn_chunk_v2<6, false>, grid, dim3(THREADS), bytes, st, b);
-+                    const size_t mbytes = (size_t) (2 * b.n_chunks + WARPS + HD) * sizeof(float);
-+                    opt_in_merge<1>(attn_merge_v2, mbytes);
-+                    launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, b);
-+                }
-+                basalt::log::info("basalt", "phx attn capture slot %d: n_q %lld cap %lld rot %d", slot, (long long) n_q,
-+                                  (long long) cap, (int) rotate_out);
++            const int NH = (int) s.n_head, R = (int) std::min<int64_t>(n_q, phx_cap::kRows);
++            phx_cap::claim_copy<<<1, 256, 0, st>>>(ar->ctrl(), ar->slots(), ar->slot_bytes, q, ids, steps, (int) n_q, R, (int) cap, NH,
++                                                   a.n_kv_heads, a.page_size, (int) rotate_out, 0);
++            phx_cap::gather_rows<false><<<dim3((unsigned) R, (unsigned) a.n_kv_heads), 128, 0, st>>>(
++                ar->ctrl(), ar->slots(), ar->slot_bytes, pools, QsaSegTable{}, ids, steps, (int) cap, NH, a.n_kv_heads, a.page_size, R);
++            AttnArgs b = a;
++            b.q_full = nullptr; b.attn_gated = nullptr; b.xq = nullptr;
++            b.n_rows = (int) n_q;
++            b.attn = ar->st_tc();
++            verify_attn_launch<false, true>(b, (int) n_q, st, nullptr);
++            b.attn = ar->st_sc();
++            {
++                constexpr size_t bytes = sizeof(ChunkSmem<6>);
++                opt_in<6>(attn_chunk_v2<6, false>, bytes);
++                launch_pdl(attn_chunk_v2<6, false>, grid, dim3(THREADS), bytes, st, b);
++                const size_t mbytes = (size_t) (2 * b.n_chunks + WARPS + HD) * sizeof(float);
++                opt_in_merge<1>(attn_merge_v2, mbytes);
++                launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, b);
 +            }
++            phx_cap::stash_out<<<64, 256, 0, st>>>(ar->ctrl(), ar->slots(), ar->slot_bytes, ar->st_tc(), ar->st_sc(), R, NH, (int) cap,
++                                                  a.n_kv_heads);
 +        }
 +    }
      if (mode == 6 && G == 8) {   // NVFP4 stores rotated keys, q arrives rotated; the merge un-turns when asked (rotate_out)
          a.n_rows = (int) n_q;
          verify_attn_launch<false, true>(a, (int) n_q, st, merge_after);
+@@ -158,6 +337,31 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
+     a.xq = a.attn_gated != nullptr ? xq : nullptr;
+     a.rot = rotate_out;
+     const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
++    if (mode == 6 && G == 8 && n_q <= phx_cap::kMaxQ) {
++        if (phx_cap::Arena* ar = phx_cap::arena((int) s.n_head, (int) cap, a.n_kv_heads)) {
++            const int NH = (int) s.n_head, R = (int) std::min<int64_t>(n_q, phx_cap::kRows);
++            phx_cap::claim_copy<<<1, 256, 0, st>>>(ar->ctrl(), ar->slots(), ar->slot_bytes, q, ids, steps, (int) n_q, R, (int) cap, NH,
++                                                   a.n_kv_heads, a.page_size, (int) rotate_out, 1);
++            phx_cap::gather_rows<true><<<dim3((unsigned) R, (unsigned) a.n_kv_heads), 128, 0, st>>>(
++                ar->ctrl(), ar->slots(), ar->slot_bytes, QsaAttnPools{}, t, ids, steps, (int) cap, NH, a.n_kv_heads, a.page_size, R);
++            AttnArgs b = a;
++            b.q_full = nullptr; b.attn_gated = nullptr; b.xq = nullptr;
++            b.n_rows = (int) n_q;
++            b.attn = ar->st_tc();
++            verify_attn_launch<true, true>(b, (int) n_q, st, nullptr);
++            b.attn = ar->st_sc();
++            {
++                constexpr size_t bytes = sizeof(ChunkSmem<6>);
++                opt_in<8>(attn_chunk_v2<6, true>, bytes);
++                launch_pdl(attn_chunk_v2<6, true>, grid, dim3(THREADS), bytes, st, b);
++                const size_t mbytes = (size_t) (2 * b.n_chunks + WARPS + HD) * sizeof(float);
++                opt_in_merge<1>(attn_merge_v2, mbytes);
++                launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, b);
++            }
++            phx_cap::stash_out<<<64, 256, 0, st>>>(ar->ctrl(), ar->slots(), ar->slot_bytes, ar->st_tc(), ar->st_sc(), R, NH, (int) cap,
++                                                  a.n_kv_heads);
++        }
++    }
+     if ((mode == 1 || mode == 6) && G == 8) {
+         if (mode == 6) verify_attn_launch<true, true>(a, (int) n_q, st, nullptr);
+         else verify_attn_launch<true>(a, (int) n_q, st, nullptr);
