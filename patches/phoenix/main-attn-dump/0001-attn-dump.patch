@@ -16,10 +16,10 @@ index 57c2246c4..a4fb36d66 100644
  
  // `ushort` comes from the POSIX sys/types.h where there is one; redeclaring the same type is harmless.
 diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
-index 0cb71bbec..80e1a9739 100644
+index 0cb71bbec..bc2d948f1 100644
 --- a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
 +++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
-@@ -36,6 +36,160 @@ int max_draft_chunks(int64_t cap) {
+@@ -36,6 +36,164 @@ int max_draft_chunks(int64_t cap) {
  
  namespace Q4_NS {
  
@@ -73,8 +73,12 @@ index 0cb71bbec..80e1a9739 100644
 +            cudaSetDevice(dev);
 +            const size_t bytes = 256 + 2 * ap->stage_bytes + ap->slot_bytes * kSlots;
 +            if (cudaMalloc(&ap->base, bytes) != cudaSuccess) { ap->base = nullptr; return; }
-+            cudaMemset(ap->base, 0, bytes);
-+            cudaDeviceSynchronize();
++            // zero the counter on a private non-blocking stream: no device-wide sync while another thread captures
++            cudaStream_t z = nullptr;
++            cudaStreamCreateWithFlags(&z, cudaStreamNonBlocking);
++            cudaMemsetAsync(ap->base, 0, 256, z);
++            cudaStreamSynchronize(z);
++            cudaStreamDestroy(z);
 +        }).join();
 +        const std::string d = dir;
 +        std::thread([ap, d, nh, cap, nkv] {
@@ -180,7 +184,7 @@ index 0cb71bbec..80e1a9739 100644
  bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s) {
      return s.head_dim == HD && s.n_head == (int64_t) G * s.n_head_kv && kv_mode_of(pools) >= 0 &&
             pools.page_table != nullptr;
-@@ -63,6 +217,31 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
+@@ -63,6 +221,31 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
      a.xq = a.attn_gated != nullptr ? xq : nullptr;
      a.rot = rotate_out;
      const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
@@ -212,7 +216,7 @@ index 0cb71bbec..80e1a9739 100644
      if (mode == 6 && G == 8) {   // NVFP4 stores rotated keys, q arrives rotated; the merge un-turns when asked (rotate_out)
          a.n_rows = (int) n_q;
          verify_attn_launch<false, true>(a, (int) n_q, st, merge_after);
-@@ -158,6 +337,31 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
+@@ -158,6 +341,31 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
      a.xq = a.attn_gated != nullptr ? xq : nullptr;
      a.rot = rotate_out;
      const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
