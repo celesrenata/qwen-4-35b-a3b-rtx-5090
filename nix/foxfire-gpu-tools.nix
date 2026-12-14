@@ -65,7 +65,7 @@ stdenvNoCC.mkDerivation {
     find $d \( -name '*.sh' -o -name '*.py' -o -name gpuq \) -type f -exec chmod +x {} +
     patchShebangs $d
     ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: rel: ''
-      makeWrapper ${if lib.hasSuffix ".py" rel then "${python3}/bin/python3 --add-flags $d/${rel}" else "$d/${rel}"} $out/bin/${name} \
+      makeWrapper $d/${rel} $out/bin/${name} \
         --prefix PATH : ${runtimePath} --suffix PATH : /run/current-system/sw/bin:/run/wrappers/bin
     '') commands)}
     runHook postInstall
