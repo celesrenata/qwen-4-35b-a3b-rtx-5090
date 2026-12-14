@@ -301,6 +301,7 @@ engineUp07R0dCpuTests = mk {
       enginePhxBis155 = phxBis "155" "2ffd71e113958eb7b2029224818fbb74ff1f3353" "sha256-NkWHqYsBUoUoQkhw4Zv8+S5u/H8OSG4j4zKDL6atrCg=" false;
       enginePhxBis310 = phxBis "310" "57f98a4ce5a9953c5a5b5cee45c6ccff66664b7c" "sha256-ZnM2PxK4NyMbhHiAskPQmOV6lLQlAXp5LnZdBD9GmXw=" false;
       enginePhxBis465 = phxBis "465" "18851d5471ce20e6d94aa5ea978cdafc4e227caf" "sha256-pSTJhbCFvoSI7kwtTpt4EaIiTDcn1Mp6ZWJYtiLQC6g=" true;
+      enginePhxHInv = ocEngine "basalt-qwen4-phx-hinv" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/h-inventory ]));
       enginePhxQsaR = ocEngine "basalt-qwen4-phx-qsar" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-restore ]));
       enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs phxNoUv;
       # PHOENIX A3 step 1: main + the production one-part prompt read (c072w port); main itself unchanged
@@ -864,6 +865,7 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-main-wa = enginePhxMainWA;
         basalt-phx-qsadbg = enginePhxQsaDbg;
         basalt-phx-qsar = enginePhxQsaR;
+        basalt-phx-hinv = enginePhxHInv;
         basalt-phx-bis155 = enginePhxBis155;
         basalt-phx-bisr3a = enginePhxBisR3A;
         basalt-phx-bisr3b = enginePhxBisR3B;
