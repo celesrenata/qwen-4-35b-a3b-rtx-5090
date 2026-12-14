@@ -1,6 +1,6 @@
 diff -ruN a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill/layout.cpp
 --- a/src/models/qwen4exp/prefill/layout.cpp	2026-12-13 20:15:57
-+++ b/src/models/qwen4exp/prefill/layout.cpp	2026-12-13 20:40:21
++++ b/src/models/qwen4exp/prefill/layout.cpp	2026-12-13 21:23:00
 @@ -1,3 +1,7 @@
 +#include <cstdlib>
 +#include <string>
@@ -72,7 +72,7 @@ diff -ruN a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill
  
 diff -ruN a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/qfn_read.cpp
 --- a/src/models/qwen4exp/serve/qfn_read.cpp	2026-12-13 20:15:57
-+++ b/src/models/qwen4exp/serve/qfn_read.cpp	2026-12-13 20:40:21
++++ b/src/models/qwen4exp/serve/qfn_read.cpp	2026-12-13 21:23:00
 @@ -1,3 +1,4 @@
 +#include <cstdlib>
  // src/models/qwen4exp/serve/qfn_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
@@ -86,7 +86,14 @@ diff -ruN a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/q
  bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head) {
      // whether the slots decode while this part is read: it decides the layout, and read_part() reads the part alone
      // when it is false.  On a layer split the read is always exclusive so the windows wait and the loan sizes as on
-@@ -368,13 +370,22 @@
+@@ -362,19 +364,54 @@
+     // never asks for a bigger one
+     bool loaned = false;
+     for (const PfPart& p : rt_.pf_parts) loaned = loaned || p.first >= 0;
+-    const int64_t want = loaned && rt_.o.prefill_chunk > 0 ? std::min<int64_t>(want_full, rt_.o.prefill_chunk) : want_full;
++    int64_t want = loaned && rt_.o.prefill_chunk > 0 ? std::min<int64_t>(want_full, rt_.o.prefill_chunk) : want_full;
+     if (want <= 0) {
+         e = "prefill: cannot lend buffers for an empty request segment";
          return false;
      }
      bool any = false;
@@ -98,7 +105,33 @@ diff -ruN a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/q
 +    static const bool own_min_ring = [] { const char* e = std::getenv("BASALT_QWEN4_OWN_MIN_RING"); return e && *e == '1'; }();
 +    const bool all_cached = rt_.stages.empty() && rt_.pf_parts.size() == 1 &&
 +                            rt_.xcache.slots() >= rt_.g.n_layers * rt_.g.n_expert;
-+    const bool min_ring = own_min_ring && !beside_ && !keep_loan_flag() && all_cached;
++    bool min_ring = own_min_ring && !beside_ && !keep_loan_flag() && all_cached;
++    // PHOENIX III (BASALT_QWEN4_OWN_CHUNK=N, with OWN_MIN_RING): a read reads in chunks of at most N tokens in memory of
++    // its own when that fits now (the free memory above the floor, at the minimal ring), and otherwise exactly as before
++    // (the configured chunk, the full ring, a loan): never a loan at the smaller chunk
++    static const int64_t own_chunk = [] { const char* e = std::getenv("BASALT_QWEN4_OWN_CHUNK"); return e ? std::atoll(e) : 0; }();
++    if (min_ring && own_chunk > 0 && fixed_chunk <= 0 && rt_.pf_parts.size() == 1 && rt_.pf_parts[0].first >= 0) {
++        const int64_t w2 = std::min<int64_t>(want, own_chunk);
++        basalt::prefill::Prefill::set_ring_depth(33);
++        const uint64_t need2 = basalt::prefill::Prefill::bytes_needed(rt_.g, *rt_.pf_parts[0].ses, w2);
++        size_t fb = 0, tb = 0;
++        const bool rd_ok = basalt::core::gpu_mem_info(&fb, &tb) == cudaSuccess;
++        if (!rd_ok) (void) cudaGetLastError();
++        static const int64_t hmib = [] { const char* e = std::getenv("BASALT_QWEN4_OWN_HEADROOM_MIB"); return e ? std::atoll(e) : -1; }();
++        const uint64_t floor2 = ((uint64_t) std::max<int64_t>(0, rt_.o.vram_reserve_mib) << 20) +
++                                (hmib >= 0 ? ((uint64_t) hmib << 20) : rt_.kOwnHeadroom);
++        const PfPart& p0 = rt_.pf_parts[0];
++        const uint64_t held = (p0.own != nullptr) ? p0.own_bytes : 0;   // a held region goes back before the new one
++        if (rd_ok && own_buffers_fit((uint64_t) fb + held, floor2, need2)) {
++            want = w2;
++        } else {
++            min_ring = false;
++            basalt::prefill::Prefill::set_ring_depth(kFullRing);
++            basalt::log::info("basalt batch", "phx own chunk: %lld-token buffers need %.2f GiB, %.2f GiB free above a %.2f GiB "
++                              "floor does not hold them: the read keeps chunk %lld", (long long) w2, (double) need2 / 1073741824.0,
++                              (double) (fb + held) / 1073741824.0, (double) floor2 / 1073741824.0, (long long) want);
++        }
++    }
 +    if (min_ring) basalt::prefill::Prefill::set_ring_depth(33);
 +    int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
      // `--exp beside_loan=1`: a read beside the decoding slots lends cache slots even when the card has room for its
@@ -111,7 +144,7 @@ diff -ruN a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/q
          // A read lends nothing when the card has room for its buffers of its own: its layout then sits outside the
          // cache, so no expert leaves its slot, nothing is refilled after the prompt and every window computes it
          // where it lies.  (The loan's guard, `move_routed_below`, needs the adaptive tier's usage table, which does not exist
-@@ -388,7 +399,10 @@
+@@ -388,7 +425,10 @@
              bool mem_read = false;
              const uint64_t reserve = (uint64_t) std::max<int64_t>(0, rt_.o.vram_reserve_mib) << 20;
              // the headroom the slots' cells and any other allocation need while the read runs
@@ -123,7 +156,7 @@ diff -ruN a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/q
              // a bigger region than the part holds: the held one goes back first, so its bytes count as free below
              // (the prompt path is idle inside `lend`, and `relayout` needs nothing of an earlier layout)
              if (p.own != nullptr && p.own_bytes < need) free_own(p);
-@@ -439,6 +453,11 @@
+@@ -439,6 +479,11 @@
                  }
              }
              // the card has no room for the buffers, or their layout did not bind: the read lends cache slots below
@@ -135,7 +168,7 @@ diff -ruN a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/q
              // the line below carries the sizes: a refused read of the free memory shows 0.00 and must leave no error
              if (!mem_read && basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) (void) cudaGetLastError();
              basalt::log::info("basalt batch", "a read lends cache slots for a part of "
-@@ -446,6 +465,21 @@
+@@ -446,6 +491,21 @@
                                   "of it stays free",
                                (long long) tokens, (long long) want, (double) need / 1073741824.0,
                                (double) free_b / 1073741824.0, (double) own_floor / 1073741824.0);
