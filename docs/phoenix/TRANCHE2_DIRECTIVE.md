@@ -203,3 +203,9 @@ Produce a concise tranche II report explaining which hypotheses succeeded, which
 No new campaign is required.
 
 **Recover accuracy from the cheapest possible numerical changes. Use modern upstream to gain headroom. Preserve the monster.**
+
+## Addendum 2026-12-13: targeted upstream intelligence (owner, summary of the verbatim text in the conversation)
+P0: QSA projection batch invariance — upstream PR #1108 (pinned cuBLASLt algorithms, split-K=1, `prefill_width_test.cpp`); check whether dense_i8 and QSA projection paths bypass the pinned algorithms, select kernels by row count, or fall back at unsupported widths; do not apply the pinned algorithm indiscriminately (narrow-width cost).
+P0: economical Q8_0 QSA restoration — use upstream's Q8_0 INT8 tensor-core prefill (0.7.2) and wide-window `dense_tc` / `dense_tc_pair` MMA (0.7.3); audit the mixed native-dense/INT8-indexer activation-plane initialization defect; validate buffer initialization, ownership, activation rounding and dispatch before attributing numerical changes to restored weights.
+P0: upstream numerical regression attribution — commits 50e06P0: upstream numerical regression attribution — commits 50e06P0: upstream numerintory; which differences exist between RC2 and U+W; QSA/GDN preparation, intermediate rounding and verification arithmetic first; identical captured inputs.
+P1: independent reference — libosmos (batch-invariant QSA scoring, selection, attention); transferable techniques only, no port. FP8 indexer research stays closed. No GPU budget expansion, no new research track.
