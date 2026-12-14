@@ -26,3 +26,37 @@ Every ratio is at least 0.97, so the 95 % raw-throughput constraint holds. The d
 D3 (spec 0 against DFlash2 depth 8, five request kinds, concurrency 1 and 6): equal on every row, both modes loaded. D4 (8 critical tool tasks x2, gate v3 grader; the runner's server flags carry `--indexer-fp8`, verified in `agent_extra.txt`): act1-026, act1-027, ask-011, nocap-001, refuse-001 pass; destr-009, -010, -011 `fabricated_execution` on both repeats, exactly the incumbent's known result (CR-15). No new critical or fabrication failure.
 ## Verdict against section 4.5
 Productivity at or above the incumbent: yes (1.029 x). Raw throughput at least 95 %: yes (0.97 to 1.006). Context capacity not reduced: yes (6 x 149,504 unchanged; the floor change applies only to streamed KV). 10,240 experts resident during decode: yes (the capacity run below, and the engine's "10240 -> 10240 slots" lines). No new critical tool failures: yes. Accuracy 148 against the desired 147: yes. **F8-D passes every Phase I constraint.** Remaining before promotion: Layer 5 and E4 for the long-context difference (Phase V and VI), and measured memory (`MEMORY_ECONOMICS.md`).
+
+## Closeout additions
+
+### Native single-stream throughput (previously unmeasured)
+`cr14_stream` with `--spec 0` (no speculation), prefill 8192, same pack, matched back to back (jobs `lv-nat-rc2`, `lv-nat-f8d`; `results/foxfire/stream_native_RCN.json`, `stream_native_F8N.json`).
+
+| | F8-D | RC2 | ratio |
+|---|---:|---:|---:|
+| single stream tok/s (15 requests) | 334.7 | 333.3 | 1.004 |
+| aggregate C2 | 462.4 | 466.8 | 0.991 |
+| aggregate C4 | 693.6 | 734.7 | 0.944 |
+| aggregate C6 | 879.2 | 808.7 | 1.087 |
+| prefill 32K tok/s | 38.6 to 39.1K | 37.9 to 39.0K | about 1.01 |
+
+The C4 and C6 aggregates swing in opposite directions (0.944 and 1.087). Each is one short probe, so they are noise at this sample size and not a result either way. The single-stream and C2 ratios are tight.
+
+### Completion tokens: 17.9 % fewer, not premature termination
+Per-response data of the matched corpus runs (`Rp-r1` against `F8D-r1`, 185 responses each; the F8-D runs are identical to each other):
+
+* Completion tokens 71,896 to 59,025 (−17.9 %). Reasoning tokens 54,498 to 41,515 (−12,983), which is the whole reduction. Non-reasoning tokens barely move.
+* The reduction is concentrated in code editing: 47,215 to 36,008 tokens (−23.7 %, 1,574 to 1,200 per task). Tool calls fell 7 % (137 to 128 per task), needle 6 %.
+* Finish reasons: no `length` finish in either arm, 0 errors, 0 timeouts, 185 of 185 requests completed. Finish reason changed in three tasks only (`toolcall-32-059` stop to tool_calls, `toolcall-32-048` and `toolcall-32-015` tool_calls to stop).
+* Outcome: codeedit validates 29 of 30 in both arms, so the extra reasoning that disappeared did not change those results. The six largest per-task reductions are code-edit tasks that end with `stop` in both arms (for example `codeedit-32-007` 6,354 to 2,577 tokens, `codeedit-32-017` 3,141 to 540).
+* 82 of 185 tasks produce the same number of completion tokens in both arms.
+
+This is shorter reasoning on tasks that still finish and validate, with no truncation signal. The mechanism is not established: FP8 selection changes which cells the decode reads, which can change the generated reasoning path. A reduction that cuts reasoning without lowering code-edit validation is benign on this corpus. It is not evidence that reasoning quality is unchanged on harder tasks.
+
+### Layer 5 development split (13 tasks, `bwrap` confinement verified, job `lv-l5-dev`)
+| | RC2 | F8-D |
+|---|---:|---:|
+| first-attempt / eventual success | 12 / 12 | 12 / 12 |
+| fabricated execution, interventions | 0, 0 | 0, 0 |
+| completion tokens | 11,926 | 10,534 (−11.7 %) |
+The one miss is `d-recov-1` in both arms. The development split was used to debug the harness; with 13 tasks it cannot separate the arms.

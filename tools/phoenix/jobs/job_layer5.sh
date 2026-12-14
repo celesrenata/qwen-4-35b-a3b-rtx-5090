@@ -14,13 +14,13 @@ O=/var/lib/foxfire/phoenix/l5/${SPLIT:?}-$(basename $GPUQ_JOB_DIR); mkdir -p $O;
 bash /var/lib/foxfire/phoenix/tools/telemetry.sh start $O
 BAD=0
 for arm in $ARMS; do
-  IFS='|' read -r L E ES P PS <<< "$arm"
+  IFS='|' read -r L E ES P PS XF <<< "$arm"; XF=${XF//,/ }   # XF: optional extra server flags, commas for spaces (LEVIATHAN: --indexer-fp8)
   A=$O/$L; mkdir -p $A/home
   ge=$(sha256sum $E/bin/basalt | cut -d" " -f1); gp=$(sha256sum $P | cut -d" " -f1)
   echo "$L engine $E $ge pack $P $gp" | tee -a $O/hash.txt
   [ "$ge" = "$ES" ] && [ "$gp" = "$PS" ] || { echo "$L hash mismatch" | tee -a $O/hash.txt; BAD=1; continue; }
   HOME=$A/home $E/bin/basalt serve $P --python $SP/bin/python3 --port 18597 --max-context 149504 --max-running 6 --spec 8 --kv nvfp4 --greedy --gpu 0 \
-    --vram-reserve-mib 1024 --drafter dflash2 --prefill 8192 > $A/server.out 2>&1 & PID=$!
+    --vram-reserve-mib 1024 --drafter dflash2 --prefill 8192 $XF > $A/server.out 2>&1 & PID=$!
   ok=0; for i in $(seq 1 300); do curl -s -m 2 http://127.0.0.1:18597/v1/models | grep -q '"loaded"' && { ok=1; break; }; kill -0 $PID 2>/dev/null || break; sleep 1; done
   if [ $ok = 1 ]; then
     R=$EV/runs/$(basename $O)-$L; rm -rf $R
@@ -30,6 +30,7 @@ for arm in $ARMS; do
     tail -5 $A/run.out
   else BAD=1; fi
   kill -INT $PID 2>/dev/null; for i in $(seq 1 30); do kill -0 $PID 2>/dev/null || break; sleep 1; done; kill -9 $PID 2>/dev/null
+  [[ "$XF" != *indexer-fp8* ]] || grep -q "indexer-fp8" $A/server.out || { echo "$L: no indexer-fp8 banner" >&2; BAD=1; }
   grep -q "drafter=dflash2" $A/server.out || { echo "$L: no drafter banner" >&2; BAD=1; }
 done
 bash /var/lib/foxfire/phoenix/tools/telemetry.sh stop $O 2>/dev/null
