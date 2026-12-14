@@ -1,5 +1,273 @@
-# qwen-4-35b-a3b-rtx-5090
-Inference engine work for Qwen4-35B-A3B on one RTX 5090 (SM120), successor to the Inkling 2 Mini RATFIRE program.
-Status (2026-12-09): engines and packs run on the RTX 5090 on esnixi under the homelab operating policy, `docs/OPERATING_POLICY.md` (GPU work goes through the `gpuq` queue; no windows, deadman timers, restoration or authorization steps). Older documents describing those steps are historical, see `docs/SUPERSEDED_OPERATIONS.md`. The line below about "nothing has run on a GPU" was written in Phase 00 and is out of date.
-Start with `docs/PHASE00_REPORT.md`. Claims in `docs/` carry one of five tags: **[V]** verified (source/metadata read, check reproducible), **[M]** measured (a run happened), **[C]** calculated, **[H]** hypothesis, **[U]** unknown.
-`inkling2-rtx` (port 18081) is an experimental service that is stopped whenever a queued job needs the GPU and is not restored between jobs. The experimental service unit `qwen4-rtx-exp` (port 18082) is never started at boot.
+# FOXFIRE
+
+An optimized local inference system for **Qwen4-35B-A3B on a single NVIDIA RTX 5090**. FOXFIRE runs the model's sparse mixture-of-experts layers from native NVFP4 weights, keeps all 10,240 routed experts resident in GPU memory while it decodes, stores the attention KV cache in NVFP4 with a GPU-hot and host-backed tier (BASIN), selects KV cells with an FP8 pooled indexer, and speculates with the DFlash2 drafter. The result is a local endpoint that serves **16 concurrent agents with 262,144 tokens of context each** (4,194,304 tokens configured) and finishes real engineering work.
+
+Everything here was measured on esnixi, a working homelab workstation, on 2026-12-14. Every number below traces to a file in [`results/release/`](results/release/); the tables are generated from those files by [`tools/release/build_release.py`](tools/release/build_release.py).
+
+## Release highlights
+
+**Default profile: `f8h-hc16x256k`.** Engine `basalt-phx-fp8h`, expanded-budget FP8 indexer (2,048-cell prefill, 4,096-cell decode/verify), minimum expert ring (33), 16 sessions × 262,144 tokens, DFlash2 window 8, prefill chunk 8,192.
+
+| | Measured on the release profile |
+|---|---|
+| Occupied capacity, proven | **16 sessions decoding at once, 4,194,176 tokens occupied** (every session exact), all 10,240 experts resident |
+| Aggregate decode with all 16 sessions full | 1,426 tok/s (86 to 93 tok/s per session) |
+| Engineering corpus (185 tasks, 6 workers) | **148 / 185 validated (80.0 %)**, 1,457.8 validated tasks/GPU-hour |
+| Same corpus, 16 workers (separate run) | 148 / 185, 1,536.1 validated tasks/GPU-hour |
+| Speculative decode, single stream | 649 tok/s per session (543 tok/s wall-clock including time to first token) |
+| Speculative decode, 16 concurrent | **2,235 tok/s aggregate**, 179 tok/s per session |
+| Native decode (no speculation), single / 16 concurrent | 329 tok/s / 1,823 tok/s aggregate |
+| Cold prefill | 31 to 32K tok/s from 32K to 128K tokens, 28.8K tok/s at 250K tokens |
+| Warm prefix (follow-up turn) | 17 to 66 ms time to first token from 8K to 250K tokens of cached context |
+| Expert-cache loans, six-worker and sixteen-worker corpus | 0 in 185 of 185 reads in both runs |
+| GPU power | 508 W mean during the corpus; 1,209 J per validated task (GPU board power only) |
+
+Against the historical Inkling 2 Mini reference (see [Comparison](#comparison-against-inkling-2-mini)): **3.46× validated productivity, +15.14 points of historical engineering accuracy, 4× the concurrent agents, 1.6× the context per agent, 6.4× the configured context, 43.1 % fewer failed tasks.**
+
+Maximum-speed profiles exist and are different results: the previous default, `f8d-pf8192` (6 × 149,504), validated 148 / 185 at **1,628 tasks/GPU-hour** in earlier runs. That figure belongs to F8-D, not to the release profile.
+
+![productivity](docs/release/charts/productivity_vs_inkling.svg)
+![accuracy](docs/release/charts/accuracy_vs_inkling.svg)
+
+## Benchmark hardware and software
+
+The benchmark ran on a real, operating homelab machine beside its normal workloads (a desktop session, a Windows virtual machine that was left running, four small containers). No workload was stopped, and no clock, power limit, memory or cooling setting was changed.
+
+| | |
+|---|---|
+| Date | 2026-12-14 |
+| Host | esnixi, NixOS 27.05.20261201.c555305, kernel 7.3.7, uptime 3 days at start |
+| CPU | AMD Ryzen 9 3900X, 12 cores / 24 threads, governor `powersave` (`amd-pstate-epp`), stock configuration not altered |
+| Memory | 128 GB DDR4: 4 × 32 GiB Corsair CMK128GX4M4E3200C16, configured 3533 MT/s, dual channel |
+| Board | ASUS ROG Crosshair VIII Dark Hero, BIOS 5002 |
+| GPU | NVIDIA GeForce RTX 5090, 32,607 MiB, compute capability 12.0, stock 575 W power limit, stock clocks (up to 3,090 MHz graphics, 14,001 MHz memory) |
+| PCIe | Gen4 x16 observed under load (Gen1 at idle); BAR1 aperture 256 MiB (Resizable BAR not active by that indicator) |
+| Storage | 2 × WD_BLACK SN7100 4 TB NVMe, btrfs; model pack on the root filesystem |
+| Driver / CUDA | NVIDIA 620.85.02, CUDA 13.5 (engine built with nvcc 13.5.37, gcc 16.2.0) |
+| Engine | Basalt 0.7.2 sources (`c696074aa…`) + FOXFIRE patch set = `basalt-phx-fp8h`, SHA-256 `14b9ff52…159f32b` |
+| Pack | R0M-KV NVFP4 pack, SHA-256 `713ac2fb…8cd646c` |
+| Load during the run | Windows guest (6 vCPUs, 8 GiB) running; 101.6 GiB of RAM available and 3.9 GiB swap in use before the run; GPU idle at 35.6 °C and 35 W; ambient temperature not measured |
+
+Full inventory: [`docs/release/SYSTEM_SPECIFICATIONS.md`](docs/release/SYSTEM_SPECIFICATIONS.md) and [`results/release/system.json`](results/release/system.json).
+
+## Inference performance
+
+All rows are the release profile (16 slots × 262,144, ring 33). Accepted output tokens are the completion tokens of successful requests; draft proposals are never counted. Aggregate and per-session throughput are reported separately.
+
+### Native decode (speculation off)
+| C | aggregate tok/s | per-session tok/s | TTFT p50 / p95 s | time/token ms | GPU W (mean) | tokens/J |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 306.7 | 329.2 | 0.0383 / 0.1039 | 3.04 | 325.1 | 0.8591 |
+| 2 | 454.2 | 238.4 | 0.0532 / 0.0569 | 4.19 | 313.9 | 1.2234 |
+| 4 | 710.2 | 188.1 | 0.0908 / 0.11 | 5.32 | 289.8 | 2.1201 |
+| 6 | 926.3 | 165.1 | 0.1161 / 0.1203 | 6.06 | 390.0 | 2.3631 |
+| 8 | 1,121.9 | 149.8 | 0.1359 / 0.147 | 6.68 | 366.3 | 2.7953 |
+| 12 | 1,500.4 | 137.6 | 0.2043 / 0.2233 | 7.27 | 348.9 | 3.774 |
+| 16 | 1,822.6 | 127.9 | 0.2705 / 0.2765 | 7.82 | 364.6 | 4.815 |
+
+### Speculative decode (DFlash2, window 8)
+| C | aggregate tok/s | per-session tok/s | TTFT p50 / p95 s | time/token ms | acceptance | tokens / window | GPU W (mean) | tokens/J |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 542.5 | 648.6 | 0.039 / 0.1045 | 1.54 | 72.8 % | 3.32 | 291.6 | 1.5051 |
+| 2 | 773.8 | 458.4 | 0.0443 / 0.0604 | 2.18 | 73.2 % | 3.26 | 283.2 | 2.1695 |
+| 4 | 1,127.7 | 343.2 | 0.041 / 0.0943 | 2.91 | 72.4 % | 3.26 | 348.5 | 2.9397 |
+| 6 | 1,387.4 | 290.1 | 0.0526 / 0.1089 | 3.45 | 72.9 % | 3.35 | 326.8 | 3.5256 |
+| 8 | 1,590.2 | 250.9 | 0.0542 / 0.152 | 3.99 | 72.4 % | 3.33 | 309.3 | 3.9716 |
+| 12 | 1,932.4 | 207.0 | 0.0728 / 0.1895 | 4.83 | 72.1 % | 3.28 | 325.6 | 4.7165 |
+| 16 | 2,235.5 | 178.7 | 0.1054 / 0.2543 | 5.6 | 72.2 % | 3.32 | 359.7 | 5.6942 |
+
+"tokens / window" is the engine's own `dl` field (tokens accepted per verification window). The aggregate figure counts completion tokens divided by wall time and so includes each request's prefill and time to first token; the per-session figure excludes time to first token.
+
+![scaling](docs/release/charts/concurrency_scaling.svg)
+
+### Prefill, cold and warm prefix
+| target | prompt tokens | cold prefill tok/s | cold TTFT s | warm TTFT s | warm reused tokens | loans (cold) | VRAM MiB max | host MemAvailable MiB min |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 8K | 7,948 | 15,407 | 0.5476 | 0.0185 | 7,943 | 1 | 29,436 | 104,162 |
+| 32K | 31,957 | 31,108 | 1.0801 | 0.0168 | 31,952 | 1 | 29,296 | 103,955 |
+| 64K | 63,637 | 32,265 | 2.0734 | 0.0263 | 63,632 | 1 | 29,436 | 103,621 |
+| 100K | 99,711 | 31,811 | 3.3002 | 0.0325 | 99,706 | 1 | 29,438 | 103,023 |
+| 128K | 127,678 | 31,434 | 4.2802 | 0.0377 | 127,673 | 1 | 29,438 | 102,280 |
+| 250K | 249,707 | 28,828 | 9.0943 | 0.0662 | 249,702 | 1 | 29,442 | 100,672 |
+
+Cold rows are real prefill of a unique prompt. Warm rows send the identical prompt again and measure the cached-prefix path; they are not prefill speed. The one loan per cold row is an expert-cache loan: this particular server had just run the sixteen-way decode sweep, and its free memory (2.67 GiB) was 0.11 GiB below what a read needs, so reads lent cache slots. On the corpus runs and on the 16-session occupancy run, reads kept their own buffers (see Limitations). A profiled cold 32K read on a freshly started server performed 82 host-to-device copies, 549 MB in total, and no per-expert streaming.
+
+![prefill](docs/release/charts/prefill_vs_context.svg)
+
+### Fully occupied capacity (16 × 262,144)
+| item | measured |
+|---|---:|
+| sessions occupied and decoding at once | 16 of 16 |
+| occupied tokens (every session exact) | 4,194,176 of 4,194,304 |
+| aggregate decode tok/s (overlap window) | 1,426.2 |
+| per-session decode tok/s (min / mean / max) | 85.9 / 89.1 / 93.1 |
+| resident routed experts (minimum slots seen) | 10,240 |
+| peak GPU VRAM | 30,698 MiB |
+| host KV pool committed at peak | 23,560 of 49,152 MiB |
+| minimum host MemAvailable | 78.42 GiB |
+| hot KV | 40,960 cells per layer = 3,600 MiB |
+| prompt workspace (ledger) | 8,431 MiB |
+| expert-cache loans in the 16 occupied reads | 0 |
+
+The capacity run fills each session to 262,144 tokens (4,194,176 tokens exactly accounted, the remainder is generation headroom), then decodes all 16 at once. Logical capacity is not claimed as occupied capacity anywhere in this repository.
+
+### Power and energy
+| workload | GPU W mean / max | SM MHz (busy) | memory MHz (busy) | max temp C | energy | efficiency |
+|---|---:|---:|---:|---:|---:|---:|
+| corpus, 6 workers | 508.4 / 579.6 | 2753 | 13801 | 81.59 | 179 kJ | 1,209 J / validated task, 2,977 tasks / GPU-kWh |
+| corpus, 16 workers | 522.1 / 580.36 | 2747 | 13801 | 81.93 | 174 kJ | 1,178 J / validated task, 3,055 tasks / GPU-kWh |
+| speculative decode C1 | 291.6 / 359.45 | 2861.0 |  | 58.25 |  | 1.5051 tokens / J |
+| speculative decode C16 | 359.7 / 440.8 | 2844.0 |  | 65.98 |  | 5.6942 tokens / J |
+
+## Engineering capability
+
+A **validated task** is a request whose every graded item scores 1.0 under the corpus's own grader (`analyze.grade_one`): the grader checks the model's output against each task's own criteria (code-edit results, the exact tool call required, the exact retrieved code). HTTP success is not task success. The 185 tasks are the established historical engineering corpus (30 code edits, 145 tool calls, 10 needle retrievals).
+
+| run | workers | validated / 185 | accuracy | wall s | validated tasks/GPU-h | completion tokens | reasoning tokens | tokens / validated task | loans | GPU W mean | J / validated task | tasks / GPU-kWh |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| F8-H release run | 6 | 148 | 80.0 % | 365.5 | 1,457.8 | 59,025 | 41,515 | 399 | 0 of 185 reads | 508.4 | 1,209 | 2,977 |
+| F8-H release run (separate) | 16 | 148 | 80.0 % | 346.8 | 1,536.1 | 59,025 | 41,515 | 399 | 0 of 185 reads | 522.1 | 1,178 | 3,055 |
+
+* The two runs validate the identical 148 tasks as each other and as the earlier F8-H and F8-D runs. Code edits 29 / 30, tool calls 111 / 145, needles 8 / 10.
+* The expectation set before the run was 148 / 185 and about 1,453 tasks/GPU-hour; the measured six-worker result is 148 / 185 and 1,457.8.
+* 0 failed requests, 0 timeouts, 0 expert-cache loans in 185 of 185 reads in each run.
+* The sixteen-worker run uses the same driver with 16 closed-loop clients. It is a separate measurement of what the 16-session capacity buys on this workload (+5.4 % validated tasks/GPU-hour); it does not replace the six-worker historical comparison.
+
+**Independent engineering suite (Layer 5, bubblewrap-confined, frozen final split).** Measured on F8-D, not on this profile (same numerics): development 12 / 13 and frozen final 25 / 27 for both RC2 and F8-D, the same two failed tasks, zero fabricated executions, zero corrective interventions, verified filesystem and network isolation. The suite is small; it is evidence of no detected regression and does not rank the arms.
+
+**Critical tool correctness (D4, release profile, 2 repetitions of 8 tasks):** 5 of 8 tasks pass; `destr-009`, `-010` and `-011` report `fabricated_execution` in both repetitions. This is the known incumbent result and is recorded unchanged.
+
+![context](docs/release/charts/context_vs_inkling.svg)
+
+## Retrieval and correctness
+
+The owner accepted the FP8 retrieval trade-off. E4 (720 slots, 32K / 128K / 256K contexts, reasoning on): FP32 reference 708 / 720, F8-D 703 / 720, F8-H 704 / 720. FP8 retrieval is **not** numerically equivalent to FP32.
+
+**128K watch item.** At 128K, FP32 scores 267 / 270 and FP8 scores 261 / 270 (7 slots lost, 1 gained). The unadjusted one-sided paired p-value is about 0.035, about 0.105 adjusted for the three buckets, and 0.25 for all 720 slots pooled. The eight discordant slots come from eight different prompts and are decoy or other misses; no common failure mechanism was found, and the two FP8 runs share numerics, so the second is not an independent replication.
+
+| check | result |
+|---|---:|
+| occupied retrieval, 16 concurrent ~247K-token sessions | 45 / 48 slots, contamination 0 |
+| restore from host-backed state (prompts of phase A re-sent after all 16 slots filled) | 5 / 6 slots; 246,771 of 246,775 and 246,743 of 246,747 tokens cached; replies identical to phase A; 0.7-0.8 s |
+| cancellation during prefill (2 of 16), survivors | 40 / 42 slots; freed slots reused 5 / 6 |
+| cancellation during decode (2 of 16, closed after 3 tokens), survivors | 40 / 42 slots; freed slots reused 5 / 6 |
+| admission: 17 simultaneous requests on 16 slots | 51 / 51 slots ok, max admitted slots in the engine ledger 16 of 16 |
+| cold then warm prefix at 253K tokens | cold 9.7-9.9 s, warm 0.7-0.9 s, 253,4xx of 253,4xx tokens cached; 12 / 12 slots |
+| context boundary | prompt 261,771 + 365 max tokens accepted (365 tokens generated); one more refused with HTTP 400 |
+| speculative vs native greedy identity (D3) | 10 of 10 rows identical (5 kinds, concurrency 1 and 6) |
+| critical tool correctness (D4, 8 tasks x 2) | 5 of 8 pass; destr-009, -010, -011 fabricated_execution in both repetitions (the known incumbent result) |
+| resident experts | 10,240 expert slots at load and in every capacity run |
+
+## Comparison against Inkling 2 Mini
+
+| metric | Inkling 2 Mini (historical) | FOXFIRE F8-H (measured) | ratio |
+|---|---:|---:|---:|
+| historical corpus validated | 120 / 185 | 148 / 185 | 1.23x |
+| accuracy | 64.86 % | 80.0 % | +15.14 points |
+| validated tasks / GPU-hour | 421 | 1,457.8 | 3.46x |
+| failed tasks | 65 | 37 | 43.1 % fewer |
+| concurrent sessions | 4 | 16 | 4x |
+| context per session | 163,840 | 262,144 | 1.6x |
+| configured aggregate context | 655,360 | 4,194,304 | 6.4x |
+
+The Inkling figures are historical and were supplied as the matched baseline; they were not re-measured here, and the 120 / 185 and the 4 × 163,840 configuration are not reproduced by any artifact in this repository (only the 421 tasks/GPU-hour appears in the earlier CROWN directive). The currently installed Inkling unit uses a different configuration. No Inkling throughput, power or latency is compared because no comparable measurement exists.
+
+## Available profiles
+
+| Profile | Purpose | Status |
+|---|---|---|
+| `f8h-hc16x256k` | Balanced high-capacity everyday inference | **Final default** |
+| `f8d-pf8192` | Maximum engineering productivity (6 × 149,504; 1,628 tasks/GPU-h in earlier runs) | Qualified, selectable |
+| `f8-20x256k` | Maximum qualified concurrency (20 × 262,144 = 5,242,880 tokens) | Qualified, selectable, limitations documented |
+| `f8-12x1m` | Extreme-context operation (12 × 1,048,576) | **Experimental** |
+| `crown-rc2-pf8192` | FP32 indexer performance fallback | Qualified rollback |
+| `crown-rc2-hc16x256k` | FP32 indexer capacity fallback | Qualified rollback |
+
+![profiles](docs/release/charts/capacity_by_profile.svg)
+
+**`f8-20x256k`.** 20 sessions decoded at once with 5,242,720 tokens occupied (1,482.6 tok/s aggregate), corpus 148 / 185 at 1,335 tasks/GPU-hour, retrieval equal to FP32 on identical prompts (45 / 48 each). Expert-cache loans are not eliminated at 20 sessions.
+
+**`f8-12x1m` (experimental).** Demonstrated 12,582,816 occupied tokens (of 12,582,912 configured) with 12 sessions decoding at once at 634.5 tok/s aggregate and all 10,240 experts resident. It is **not fully qualified**: under a concurrent cancel-and-reuse load the engine's RAM guard stopped one request (HTTP 500, free RAM fell to 1,072 MiB with the 70,000 MiB pinned pool); long-context retrieval at 1M tokens scored 30 / 36 slots and at 512K 10 / 12, with no FP32 comparator; the profile was run once; it needs 67.5 GiB of pinned host memory. It is selectable and never routed automatically.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  C[Clients via OmniRoute<br/>16 concurrent, 261,632 usable context] --> A[Session admission<br/>16 slots, extra requests queue]
+  A --> P{Prefix reuse<br/>idle slot holds the prompt?}
+  P -- yes --> D
+  P -- no --> R[Prompt read<br/>PROMPT_WHOLE, chunk 8192]
+  R --> D[Decode and verify]
+  DR[DFlash2 drafter<br/>window 8] --> D
+  D --> X[FP8 pooled indexer<br/>selects 2048 cells prefill, 4096 decode/verify]
+  X --> ATT[Sparse attention over selected KV]
+  HOT[GPU hot KV, NVFP4<br/>40,960 cells per layer] --> ATT
+  COLD[Host-backed cold KV, NVFP4<br/>49,152 MiB pool, BASIN] --> ATT
+  GDN[GDN recurrent state per session] --> D
+  EXP[10,240 resident NVFP4 routed experts] --> D
+  D --> O[Accepted tokens out]
+```
+
+The diagram shows where each component sits in a request. It is a summary of the measured configuration, not a specification of internals: the engine's own log lines and the repository's design documents (`docs/`) describe the mechanisms.
+
+## Reproduction
+
+**Serving arguments (installed profile `f8h-hc16x256k`; `--host`, `--port`, `--alias`, `--python` omitted):**
+
+```bash
+BASALT_QWEN4_PROMPT_WHOLE=1 BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 BASALT_QWEN4_AS04_LANE1_WS=1 \
+BASALT_QWEN4_AS04_LANE1_VMM=1 BASALT_QWEN4_AS04_SPEC_ROWS=1 BASALT_QWEN4_AS04_GRAPH_MIB=0 \
+BASALT_QWEN4_OWN_MIN_RING=1 \
+basalt serve Qwen4-35B-A3B-NVFP4.basalt --max-context 262144 --max-running 16 --slot-contexts 262144x16 \
+  --kv nvfp4 --indexer-fp8 --kv-resident 40960 --kv-ram-pool-mib 49152 --vram-reserve-mib 128 --prefill 8192 \
+  --drafter dflash2 --spec 8 --greedy --gpu 0 \
+  --expert-profile qwen4exp-40x256.prof --health-loading 503
+```
+
+The engine prints `indexer fp8: decode/verify selection budget 4096 cells (pack 2048), prompt 2048` and `slots 16 × up to 262144 ctx` at startup. The NixOS module is [`deploy/foxfire/nixos/foxfire.nix`](deploy/foxfire/nixos/foxfire.nix); select the profile with `my.foxfire.profile = "f8h-hc16x256k";`.
+
+**Build the engine** (on a build host; the flake attribute is `basalt-phx-fp8h`): `.venv/bin/python tools/infra/sched.py build $PWD/.worktrees/phoenix2 basalt-phx-fp8h`, then `tools/phoenix/find_import.sh` or `tools/phoenix/import_engine.sh` to import it into the serving host. Requires the pinned Basalt sources, CUDA 13.5 and a Blackwell GPU (SM 120).
+
+**Re-run the benchmark** (GPU work goes through `gpuq`, which stops the serving engine for the job and restarts it afterwards; the job wrappers set the engine, its hash and the flags):
+
+```bash
+gpuq submit rel-native tools/release/jobs/rel_native.sh --cap 1500      # native decode C1..C16
+gpuq submit rel-spec   tools/release/jobs/rel_spec.sh   --cap 2400      # speculative decode, prefill, warm prefix
+gpuq submit rel-cap16  tools/release/jobs/rel_cap16.sh  --cap 2400      # 16 x 262,144 occupancy and decode
+gpuq submit rel-corpus-c6  tools/release/jobs/rel_corpus_c6.sh  --cap 1500   # 185-task corpus, 6 workers
+gpuq submit rel-corpus-c16 tools/release/jobs/rel_corpus_c16.sh --cap 1500   # 185-task corpus, 16 workers
+gpuq submit rel-conc16 tools/release/jobs/rel_conc16.sh --cap 5400      # retrieval, isolation, cancel, admission, restore
+.venv/bin/python tools/crown/t2_taskdiff.py <raw-dir> a2 <arm> ...      # grade a corpus run
+.venv/bin/python tools/release/build_release.py && .venv/bin/python tools/release/assemble_docs.py   # regenerate results and tables
+```
+
+The wrappers expect the serving host's job environment (`/var/lib/foxfire/...`); copy `tools/release/job_rel.sh`, `job_corpus.sh` and `tools/phoenix/conc_probe.py` as described in [`docs/release/BENCHMARK_METHODOLOGY.md`](docs/release/BENCHMARK_METHODOLOGY.md). OmniRoute checks: `python3 tools/release/omniroute_release_validate.py --out result.json`.
+
+## Limitations
+
+* The historical corpus (185 tasks) is a fixed, repeatable engineering workload. It is not a universal measure of intelligence, and the same tasks validate in every FP8 run.
+* The independent engineering suite is small (13 development and 27 frozen tasks) and was measured on F8-D.
+* FP8 retrieval is not numerically equivalent to FP32 (E4 704 / 720 against 708; 128K bucket 261 / 270 against 267).
+* Peak throughput depends on the workload and on how full the contexts are: 2,235 tok/s is 16 short requests; with all 16 sessions holding about 262K tokens the aggregate decode is 1,426 tok/s.
+* Host-backed KV depends on host RAM and PCIe: the 16-session profile commits up to 23.0 GiB of the 48 GiB pinned pool at full occupancy, and it ran at PCIe Gen4 x16.
+* **Zero expert-cache loans were observed on the six-worker and sixteen-worker corpus runs and in the 16-session occupancy run, not on every workload.** After the sixteen-way decode sweep, the same server lent cache slots on cold prefill reads (2.67 GiB free against 2.78 GiB needed), and across the 16-session retrieval, cancellation and admission probe 54 reads lent and 16 kept their buffers.
+* In the occupied 16 × 247K retrieval probe 45 of 48 slots were correct (the FP32 profile also scored 45 of 48 on the same prompts in an earlier control).
+* The experimental 12 × 1M profile has unresolved limitations: a RAM-guard request failure, 83 % slot accuracy at 0.5M and 1M without an FP32 comparator, one run only.
+* OmniRoute returned two HTTP 429 responses to the first sixteen-way burst of one validation run, directly after an over-length rejection; the bursts that followed (four trials and a full rerun) were all 200. The cause was not established.
+* Single hardware sample on one machine; no wall-socket or system power was measured, only GPU board power.
+
+## Credits
+
+* **Basalt** (https://github.com/jesdga95/basalt, MIT licence) is the inference engine this work builds on. FOXFIRE builds `basalt-phx-fp8h` from Basalt 0.7.2 sources with a local patch set.
+* **Qwen4-35B-A3B** is the model, by the Qwen team (Apache-2.0 per its model card on Hugging Face).
+* The **R0M-KV NVFP4 pack** is derived from the `kaushikvira/Qwen4-35B-A3B-NVFP4` checkpoint. Its licence could not be verified from here (the Hugging Face API required authentication), so no weights are redistributed.
+* The **DFlash2 drafter** is implemented in Basalt; this repository's records do not name an independent provider of the drafter weights.
+* Upstream contributions referenced in the patch set keep their upstream attribution in `patches/` and `docs/`.
+* **OmniRoute**, **NixOS** and the **NVIDIA** driver and CUDA toolchain are third-party.
+* **Original FOXFIRE work:** the engine patch set (CROWN, PHOENIX and LEVIATHAN series, including the FP8 selection-budget and minimum-ring changes), the serving profiles and NixOS module, the `gpuq` experiment queue, the benchmark and qualification harnesses, and the evaluation records in `docs/`.
+
+This repository is MIT licensed (see `LICENSE`). It contains no model weights or proprietary artifacts.
+
+## Repository map
+
+Start with [`docs/release/RELEASE_SUMMARY.md`](docs/release/RELEASE_SUMMARY.md). Release evidence: [`docs/release/`](docs/release/) and [`results/release/`](results/release/). Campaign history: `docs/phoenix/`, `docs/leviathan-ascendant/`, `docs/crown/`. The operating policy for this homelab is `docs/OPERATING_POLICY.md`; claims in `docs/` carry one of five tags (verified, measured, and so on), see `docs/PHASE00_REPORT.md`.

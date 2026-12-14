@@ -1,0 +1,2 @@
+export BASALT_QWEN4_OWN_MIN_RING=1 BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 BASALT_QWEN4_AS04_LANE1_WS=1 BASALT_QWEN4_AS04_LANE1_VMM=1 BASALT_QWEN4_AS04_SPEC_ROWS=1 BASALT_QWEN4_AS04_GRAPH_MIB=0 ENG=/nix/store/rz4xlqhchivq1b85z0kmv9icxlb9l794-basalt-qwen4-phx-fp8h-0.7.2 ESHA=14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b NAME=rsmoke CTX=32768 SESS=3 PHASES=A,R,B,E,Q,X,C CANCEL=1 WARM=1 ARGS="--max-running 3 --prefill 8192 --spec 8 --drafter dflash2 --indexer-fp8 --expert-profile @PROF@"
+. /var/lib/foxfire/phoenix/jobs/job_conc.sh

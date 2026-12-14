@@ -58,7 +58,8 @@ def main() -> int:
         only_base = sorted(i for i in ids if grades[base][i][0] and not d[i][0])
         p = an.mcnemar_exact(len(only_arm), len(only_base)) if arm != base else None
         out["arms"][arm] = {"validated": sum(v[0] for v in d.values()), "n": len(d), "by_test": {t: f"{v[0]}/{v[1]}" for t, v in sorted(by.items())},
-                            "validated_only_here": only_arm, "validated_only_in_comparison": only_base, "mcnemar_p": p}
+                            "validated_only_here": only_arm, "validated_only_in_comparison": only_base, "mcnemar_p": p,
+                            "validated_ids": sorted(i for i, (ok, _) in d.items() if ok)}
         print(f"{arm}: {out['arms'][arm]['validated']}/{len(d)} {out['arms'][arm]['by_test']}")
         if arm != base:
             print(f"  only {arm}: {len(only_arm)} {only_arm}\n  only {base}: {len(only_base)} {only_base}\n  McNemar exact p = {p}")
