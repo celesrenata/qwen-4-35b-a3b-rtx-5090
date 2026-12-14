@@ -307,6 +307,7 @@ engineUp07R0dCpuTests = mk {
       enginePhxMainW = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ]; pname = "basalt-qwen4-phx-main-w"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       # PHOENIX II attribution: U+W with upstream 80b9e531f reverted
       enginePhxMainWA = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-nvfp4-chunk-attn ]; pname = "basalt-qwen4-phx-main-wa"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
+      enginePhxMainWD = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-attn-dump ]; pname = "basalt-qwen4-phx-main-wd"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMainWR = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-revert-80b9e531f ]; pname = "basalt-qwen4-phx-main-wr"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMain = (mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
@@ -859,6 +860,7 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-main = enginePhxMain;
         basalt-phx-main-w = enginePhxMainW;
         basalt-phx-main-wr = enginePhxMainWR;
+        basalt-phx-main-wd = enginePhxMainWD;
         basalt-phx-main-wa = enginePhxMainWA;
         basalt-phx-qsadbg = enginePhxQsaDbg;
         basalt-phx-qsar = enginePhxQsaR;
