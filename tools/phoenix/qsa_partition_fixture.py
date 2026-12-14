@@ -33,7 +33,7 @@ class Server:
         if self.dump.exists(): self.dump.unlink()
         cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", "149504",
                "--max-running", "1", "--kv", a.kv, "--greedy", "--gpu", "0", "--vram-reserve-mib", "1024", "--eos-ids", EOS, "--prefill", str(chunk),
-               "--prompt-cache", "2" if cache else "0"] + (["--spec", "8", "--drafter", "dflash2"] if spec == "dflash" else ["--spec", "0"])
+               "--prompt-cache", "2" if cache else "0"] + (["--spec", "8", "--drafter", "dflash2"] if spec == "dflash" else ["--spec", "0"]) + (a.extra.split() if a.extra else [])
         (self.d / "cmd.txt").write_text(" ".join(shlex.quote(x) for x in cmd) + "\n")
         e = dict(os.environ, HOME=str(self.d / "home"))
         if dump and not a.no_dump: e["BASALT_QSA_DUMP"] = str(self.dump)
@@ -95,6 +95,7 @@ def main():
     ap.add_argument("--out", required=True); ap.add_argument("--tree"); ap.add_argument("--fixture"); ap.add_argument("--port", type=int, default=18541)
     ap.add_argument("--kv", default="nvfp4"); ap.add_argument("--chunks", default="16384,8192,8193,4096,4097,2048,2050,9753")
     ap.add_argument("--spec", choices=["native", "dflash"], default="native")
+    ap.add_argument("--extra", default="", help="extra server flags for every arm")
     ap.add_argument("--no-dump", action="store_true", help="no BASALT_QSA_DUMP (its files are large)")
     ap.add_argument("--digest", action="store_true", help="set BASALT_QSA_SCORE_DIGEST per arm (engine basalt-phx-qsadbg)")
     a = ap.parse_args()
