@@ -27,7 +27,7 @@ Read live on the benchmark host while the previous default (F8-D) was running, b
 | Kernel | Linux 7.3.7 PREEMPT_DYNAMIC |
 | NVIDIA driver / CUDA | 620.85.02 / CUDA 13.5 |
 | Engine build toolchain | nvcc 13.5.37, cuda 13.5 cudart/nvrtc, cublas 13.10, gcc 16.2.0 |
-| Engine | `basalt-phx-fp8h` = Basalt 0.7.2 sources at upstream revision `c696074aa19b348df8efcdf2ce5da31f3a61293e` + the FOXFIRE patch set (crownRc2 list, `patches/phoenix/fp8-budget`, `patches/phoenix/h-own`), flake commit `a6eb1f8` on branch `phoenix2` |
+| Engine | `basalt-phx-fp8h` = Basalt 0.7.2 sources at upstream revision `c696074aa19b348df8efcdf2ce5da31f3a61293e` + the FOXFIRE patch set (crownRc2 list, `patches/phoenix/fp8-budget`, `patches/phoenix/h-own`), flake commit `a6eb1f8` (merged into `main`) |
 | Engine SHA-256 | `14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b` |
 | Pack SHA-256 | `713ac2fbcf8e6a97d252fa55feba7a2c21fd347e4c315ddcbc547cddcd8f646c` (R0M-KV) |
 | Drafter | DFlash2, window 8; draft head over 40,282 listed tokens and 1,024 context rows (engine line) |

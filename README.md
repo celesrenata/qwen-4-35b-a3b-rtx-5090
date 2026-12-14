@@ -203,7 +203,7 @@ The Inkling figures are historical and were supplied as the matched baseline; th
 
 ## System-RAM KV: 4.19M tokens of context on a 32 GB card
 
-A 16 × 262,144 context does not fit in the RTX 5090's 32 GB next to 10,240 resident experts. FOXFIRE keeps it anyway by storing most of every session's attention KV in pinned system RAM and only a hot window on the GPU. This is FOXFIRE's own engine work, carried as patch series on top of Basalt in the engine flake (branch `phoenix2`, the tree the release engine `basalt-phx-fp8h` is built from):
+A 16 × 262,144 context does not fit in the RTX 5090's 32 GB next to 10,240 resident experts. FOXFIRE keeps it anyway by storing most of every session's attention KV in pinned system RAM and only a hot window on the GPU. This is FOXFIRE's own engine work, carried as patch series on top of Basalt in this repository's flake (`patches/`, the tree the release engine `basalt-phx-fp8h` is built from):
 
 * **BASIN tiered KV** (`patches/overclock/lv01`, 11 patches): NVFP4 K/V is streamed between a GPU-resident hot window and host memory in every attention layer, with a fully resident bypass when a context fits. `--kv-resident 40960` keeps 40,960 cells per layer (3,600 MiB) on the GPU.
 * **Shared host K/V pool and elastic memory** (`patches/crown/mem`, `patches/crown/rc`, CROWN CR-07/CR-08): one host-VMM pool (`--kv-ram-pool-mib 49152`) that all slots share and commit on demand; idle conversations are parked from VRAM to RAM in under a second and brought back for prefix reuse; a ledger line in the engine log accounts for every admitted slot, committed token and MiB.
@@ -261,7 +261,7 @@ basalt serve Qwen4-35B-A3B-NVFP4.basalt --max-context 262144 --max-running 16 --
 
 The engine prints `indexer fp8: decode/verify selection budget 4096 cells (pack 2048), prompt 2048` and `slots 16 × up to 262144 ctx` at startup. The NixOS module is [`deploy/foxfire/nixos/foxfire.nix`](deploy/foxfire/nixos/foxfire.nix); select the profile with `my.foxfire.profile = "f8h-hc16x256k";`.
 
-**Build the engine** (on a build host; the flake attribute is `basalt-phx-fp8h`): `.venv/bin/python tools/infra/sched.py build $PWD/.worktrees/phoenix2 basalt-phx-fp8h`, then `tools/phoenix/find_import.sh` or `tools/phoenix/import_engine.sh` to import it into the serving host. Requires the pinned Basalt sources, CUDA 13.5 and a Blackwell GPU (SM 120).
+**Build the engine** (on a build host; the flake attribute is `basalt-phx-fp8h`): `.venv/bin/python tools/infra/sched.py build $PWD basalt-phx-fp8h` (or `nix build .#basalt-phx-fp8h` on an x86_64 Linux host with CUDA), then `tools/phoenix/find_import.sh` or `tools/phoenix/import_engine.sh` to import it into the serving host. Requires the pinned Basalt sources, CUDA 13.5 and a Blackwell GPU (SM 120).
 
 **Re-run the benchmark** (GPU work goes through `gpuq`, which stops the serving engine for the job and restarts it afterwards; the job wrappers set the engine, its hash and the flags):
 
