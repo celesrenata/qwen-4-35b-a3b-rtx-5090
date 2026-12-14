@@ -16,7 +16,7 @@ node with an expiry (default 3 h), so a crashed run frees its claim by itself. O
 Staging sends the tree from the Mac at most once (the Mac to gremlin link is 16.5 MB/s); other nodes copy gremlin to gremlin (258 MB/s)."""
 import argparse, concurrent.futures as cf, json, os, pathlib, subprocess, sys, time, uuid
 HERE = pathlib.Path(__file__).resolve().parent
-REPO = HERE.parent.parent
+REPO = pathlib.Path(os.environ.get("FOXFIRE_REPO") or HERE.parent.parent)   # FOXFIRE_REPO: the git checkout when run from the packaged copy
 HOSTS = os.environ.get("FOXFIRE_HOSTS", "gremlin-2 gremlin-3 gremlin-4").split()
 LOAD_FRAC = float(os.environ.get("FOXFIRE_LOAD_FRAC", "0.5"))
 HEADROOM_GB = float(os.environ.get("FOXFIRE_HEADROOM_GB", "10"))
