@@ -8,7 +8,7 @@ SP=/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env
 P=/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt; PS=713ac2fbcf8e6a97d252fa55feba7a2c21fd347e4c315ddcbc547cddcd8f646c
 O=/var/lib/foxfire/phoenix/attn/cap-$(basename $GPUQ_JOB_DIR); mkdir -p $O/home $O/dump; echo fail > $GPUQ_JOB_DIR/verdict
 [ "$(sha256sum $ENG/bin/basalt | cut -d" " -f1)" = "$ESHA" ] && [ "$(sha256sum $P | cut -d" " -f1)" = $PS ] || { echo hash; exit 2; }
-export BASALT_PHX_ATTN_DUMP=$O/dump BASALT_PHX_ATTN_DUMP_N=${N:-40} BASALT_PHX_ATTN_DUMP_MINW=${MINW:-8000}
+export BASALT_PHX_ATTN_FIX=${FIX:-0} BASALT_PHX_ATTN_DUMP=$O/dump BASALT_PHX_ATTN_DUMP_N=${N:-40} BASALT_PHX_ATTN_DUMP_MINW=${MINW:-8000}
 HOME=$O/home $ENG/bin/basalt serve $P --python $SP/bin/python3 --port 18594 --max-context 149504 --max-running 6 --spec 8 --kv nvfp4 --greedy --gpu 0 \
   --vram-reserve-mib ${RESERVE:-1024} --drafter dflash2 --prefill 8192 > $O/server.out 2>&1 & PID=$!
 ok=0; for i in $(seq 1 300); do curl -s -m 2 http://127.0.0.1:18594/v1/models | grep -q '"loaded"' && { ok=1; break; }; kill -0 $PID 2>/dev/null || break; sleep 1; done
