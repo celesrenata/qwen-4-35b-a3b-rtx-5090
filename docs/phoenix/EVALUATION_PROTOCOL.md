@@ -29,3 +29,4 @@ first-attempt success; eventual success within a fixed retry budget (layer 5: 2 
 - Splits: development (used to debug the harness only), final (never inspected for failures; scored once per finalist). Target 60 development / 120 final tasks.
 - Nothing from private repositories; nothing sent to external services.
 - Budget to build: CPU-side, parallel with tranche 1. Until it exists, PHOENIX makes no claim about layer 5.
+- Implementation: `tools/phoenix/layer5/` (runner, tool harness, grader, frozen final split); see `docs/phoenix/LAYER5_SUITE.md`. Current size is 13 development / 27 final tasks, below the target above.
