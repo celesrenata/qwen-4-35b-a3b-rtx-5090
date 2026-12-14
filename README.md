@@ -18,7 +18,7 @@ Everything here was measured on esnixi, a working homelab workstation, on 2026-1
 | Speculative decode, 16 concurrent | **2,235 tok/s aggregate**, 179 tok/s per session |
 | Native decode (no speculation), single / 16 concurrent | 329 tok/s / 1,823 tok/s aggregate |
 | Cold prefill | 31 to 32K tok/s from 32K to 128K tokens, 28.8K tok/s at 250K tokens |
-| Warm prefix (follow-up turn) | 17 to 66 ms time to first token from 8K to 250K tokens of cached context |
+| Warm prefix (identical prompt re-sent) | 17 to 66 ms time to first token from 8K to 250K tokens of cached context; a follow-up turn through OmniRoute reused 100,079 of 100,111 tokens in 0.22 s |
 | Expert-cache loans, six-worker and sixteen-worker corpus | 0 in 185 of 185 reads in both runs |
 | GPU power | 508 W mean during the corpus; 1,209 J per validated task (GPU board power only) |
 
@@ -37,7 +37,7 @@ The benchmark ran on a real, operating homelab machine beside its normal workloa
 |---|---|
 | Date | 2026-12-14 |
 | Host | esnixi, NixOS 27.05.20261201.c555305, kernel 7.3.7, uptime 3 days at start |
-| CPU | AMD Ryzen 9 3900X, 12 cores / 24 threads, governor `powersave` (`amd-pstate-epp`), stock configuration not altered |
+| CPU | AMD Ryzen 9 3900X, 12 cores / 24 threads, governor `powersave` (`amd-pstate-epp`); no CPU setting was changed by this work, and whether the CPU is overclocked was not determined |
 | Memory | 128 GB DDR4: 4 × 32 GiB Corsair CMK128GX4M4E3200C16, configured 3533 MT/s, dual channel |
 | Board | ASUS ROG Crosshair VIII Dark Hero, BIOS 5002 |
 | GPU | NVIDIA GeForce RTX 5090, 32,607 MiB, compute capability 12.0, stock 575 W power limit, stock clocks (up to 3,090 MHz graphics, 14,001 MHz memory) |
