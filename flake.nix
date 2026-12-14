@@ -767,6 +767,8 @@ engineUp07R0dCpuTests = mk {
       packages.${system} = {
         # GPU development tools (gpuq, boundary switch, telemetry, Gremlin build scheduler, benchmark and OmniRoute probes): nix/foxfire-gpu-tools.nix
         foxfire-gpu-tools = pkgs.callPackage ./nix/foxfire-gpu-tools.nix { };
+        # the Python environment `basalt serve --python` needs (serve.server); pass it as my.foxfire.serveEnv outside esnixi
+        foxfire-serve-env = serveEnv;
         default = qwen4;
         inherit qwen4 wrappers;
         # the interpreter FL-01 freezes and runs with (executor, fl_step.py); staged by `nix copy` like the engine

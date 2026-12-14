@@ -11,7 +11,7 @@
 let
   cfg = config.my.foxfire;
   p = cfg.profiles.${cfg.profile};
-  serveEnv = "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env";   # the measured serve interpreter (rooted)
+  serveEnv = cfg.serveEnv;
   py = "${pkgs.python3}/bin/python3";
   launcher = pkgs.writeShellScript "foxfire-qwen4-run" ''
     set -eu
@@ -25,7 +25,7 @@ let
     options = {
       engine = lib.mkOption { type = lib.types.str; description = "Engine store path (a string: built elsewhere, rooted under /var/lib/foxfire/gcroots)."; };
       engineSha256 = lib.mkOption { type = lib.types.str; description = "sha256 of bin/basalt; the launcher refuses another binary."; };
-      pack = lib.mkOption { type = lib.types.str; default = "/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt"; };
+      pack = lib.mkOption { type = lib.types.str; default = cfg.pack; };
       flags = lib.mkOption { type = lib.types.listOf lib.types.str; };
       env = lib.mkOption { type = lib.types.attrsOf lib.types.str; default = { }; };
       note = lib.mkOption { type = lib.types.str; default = ""; };
@@ -43,6 +43,12 @@ in
     modelId = lib.mkOption { type = lib.types.str; default = "qwen4-35b-a3b"; description = "The model id the engine reports."; };
     legacyAliases = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; description = "Request aliases the front maps to modelId; responses always name modelId. None since 2026-12-14 (qwen4-35b-a3b only)."; };
     enginePort = lib.mkOption { type = lib.types.port; default = 18083; };
+    pack = lib.mkOption { type = lib.types.str; default = "/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt";
+      description = "The model pack every profile uses unless it sets its own (Hugging Face kaushikvira/Qwen4-35B-A3B-nvfp4-basalt @ 3d7ac372, sha256 713ac2fb...)."; };
+    serveEnv = lib.mkOption { type = lib.types.str; default = "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env";
+      description = "Python environment for `basalt serve --python` (runs serve.server: numpy jinja2 markupsafe regex pyyaml tqdm pillow pypdf psutil). The default is the measured interpreter on esnixi (rooted there); elsewhere use the flake package foxfire-serve-env."; };
+    expertProfile = lib.mkOption { type = lib.types.str; default = "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2/data/profiles/qwen4exp-40x256.prof";
+      description = "--expert-profile file (serve refuses qwen4exp-40x256 without one). The default is the measured file on esnixi; every Basalt engine build ships the same bytes at <engine>/data/profiles/qwen4exp-40x256.prof (sha256 ac2ea854...)."; };
     frontPort = lib.mkOption { type = lib.types.port; default = 18081; description = "Loopback port of the front (the OmniRoute socat forwards 192.168.133.3:18081 here)."; };
     profiles = lib.mkOption {
       type = lib.types.attrsOf profileType;
@@ -71,7 +77,7 @@ in
           engineSha256 = "549178402b3502e8d4b14c89157b93f59b97e69d930aad5a5883dc3ce88504ec";
           flags = [ "--max-context" "262144" "--max-running" "16" "--slot-contexts" "262144x16" "--kv-resident" "20480" "--kv-ram-pool-mib" "49152"
                     "--kv" "nvfp4" "--spec" "8" "--drafter" "dflash2" "--greedy" "--gpu" "0" "--vram-reserve-mib" "128" "--prefill" "8192"
-                    "--expert-profile" "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2/data/profiles/qwen4exp-40x256.prof"
+                    "--expert-profile" cfg.expertProfile
                     "--health-loading" "503" ];
           env = afEnv // { BASALT_QWEN4_PROMPT_WHOLE = "1"; BASALT_QSA_FP8_BUDGET_MULT = "1"; };
           note = "PHOENIX profile H: rc2 16x262144 tiered FP32 (4.19M logical tokens), qualified high-capacity profile; not the default";
@@ -91,7 +97,7 @@ in
           engineSha256 = "14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b";
           flags = [ "--max-context" "262144" "--max-running" "16" "--slot-contexts" "262144x16" "--kv-resident" "40960" "--kv-ram-pool-mib" "49152"
                     "--kv" "nvfp4" "--spec" "8" "--drafter" "dflash2" "--greedy" "--gpu" "0" "--vram-reserve-mib" "128" "--prefill" "8192" "--indexer-fp8" "--vision" "dynamic"
-                    "--expert-profile" "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2/data/profiles/qwen4exp-40x256.prof"
+                    "--expert-profile" cfg.expertProfile
                     "--health-loading" "503" ];
           env = afEnv // { BASALT_QWEN4_PROMPT_WHOLE = "1"; BASALT_QWEN4_OWN_MIN_RING = "1"; };
           note = "FOXFIRE release default F8-H: 16 x 262,144 (4.19M logical tokens), FP8 indexer (2048/4096-cell budgets), ring 33; 148/185 corpus, zero expert-cache loans on the six-worker corpus; image input on (--vision dynamic)";
@@ -101,7 +107,7 @@ in
           engineSha256 = "14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b";
           flags = [ "--max-context" "262144" "--max-running" "20" "--slot-contexts" "262144x20" "--kv-resident" "40960" "--kv-ram-pool-mib" "49152"
                     "--kv" "nvfp4" "--spec" "8" "--drafter" "dflash2" "--greedy" "--gpu" "0" "--vram-reserve-mib" "128" "--prefill" "8192" "--indexer-fp8"
-                    "--expert-profile" "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2/data/profiles/qwen4exp-40x256.prof"
+                    "--expert-profile" cfg.expertProfile
                     "--health-loading" "503" ];
           env = afEnv // { BASALT_QWEN4_PROMPT_WHOLE = "1"; BASALT_QWEN4_OWN_MIN_RING = "1"; };
           note = "FOXFIRE F8-20: 20 x 262,144 (5.24M logical tokens) FP8, 10,240 experts resident; qualified selectable (maximum qualified concurrency), loans persist at 20 sessions; not routed automatically";
@@ -111,7 +117,7 @@ in
           engineSha256 = "14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b";
           flags = [ "--max-context" "1048576" "--max-running" "12" "--slot-contexts" "1048576x12" "--kv-resident" "40960" "--kv-ram-pool-mib" "70000"
                     "--kv" "nvfp4" "--spec" "8" "--drafter" "dflash2" "--greedy" "--gpu" "0" "--vram-reserve-mib" "128" "--prefill" "8192" "--indexer-fp8"
-                    "--expert-profile" "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2/data/profiles/qwen4exp-40x256.prof"
+                    "--expert-profile" cfg.expertProfile
                     "--health-loading" "503" ];
           env = afEnv // { BASALT_QWEN4_PROMPT_WHOLE = "1"; BASALT_QWEN4_OWN_MIN_RING = "1"; };
           note = "FOXFIRE F8-12M EXPERIMENTAL: 12 x 1,048,576 (12.58M logical tokens), 70,000 MiB pinned KV pool; RAM-guard request failure observed, retrieval not fully qualified; selectable only";

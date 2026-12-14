@@ -242,6 +242,33 @@ flowchart LR
 
 The diagram shows where each component sits in a request. It is a summary of the measured configuration, not a specification of internals: the engine's own log lines and the repository's design documents (`docs/`) describe the mechanisms.
 
+## What you need
+
+Nothing in the model data is custom. FOXFIRE runs the community pack exactly as published; no converter or re-quantization was run.
+
+| Input | Where it comes from | Identity |
+|---|---|---|
+| Model pack `Qwen4-35B-A3B-NVFP4.basalt` (NVFP4 experts, INT8/FP8 dense and hyper-connection sections, DFlash2 draft| Model pack `Qwen4-35B-A3B-NVFP4.basalt` (NVFP4 experts, INT8/FP8 dense and hyperco/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt), revision `3d7ac37200e3fd38219cca163f1fd4c3261b807d`, Apache-2.0 | SHA-256 `713ac2fbcf8e6a97d252fa55feba7a2c21fd347e4c315ddcbc547cddcd8f646c` (34.4 GB, matches the repository's `SHA256SUMS`) |
+| Expert profile `qwen4exp-40x256.prof` (`--expert-profile`; `basalt serve` refuses this model without one) | Shipped with every Basalt engine build at `<engine>/data/profiles/qwen4exp-40x256.prof` | SHA-256 `ac2ea85465dc54f66cd829cc1d9bbfb322978048c5c14a6d506136bb38c5a40b`. The pack repository ships a different profile (`8fdf6b5f…`); the measurements used the engine's copy |
+| Engine `basalt-phx-fp8h` | `nix build .#basalt-phx-fp8h` from this flake (Basalt v0.7.2 plus `patches/`) | `bin/basalt` SHA-256 `14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b` on the measured build |
+| Python environment for `basalt serve --python` (runs `serve.server`) | `nix build .#foxfire-serve-env` (numpy, jinja2, markupsafe, regex, pyyaml, tqdm, pillow, pypdf, psutil) | The measured interpreter was Python 3.14.10 |
+| Hardware | NVIDIA Blackwell GPU (SM 120) with 32 GB, CUDA 13.5 driver stack; the 16 × 262,144 profile also needs 48 GiB of pinned host RAM for the KV pool | |
+
+Only one engine patch is needed for the pack to work at all: `patches/overclock/c072d` lets the DFlash2 drafter accept the model name that RadixArk-derived packs carry (`qwen4-35b-a3b-nvfp4`). The other patches make the engine faster, fit more context or fix defects ([What we changed in the engine](#what-we-changed-in-the-engine)); stock Basalt 0.7.2 runs the pack without them at 144 validated tasks and 1,333 tasks/GPU-hour.
+
+The NixOS module defaults `my.foxfire.serveEnv`, `my.foxfire.expertProfile` and `my.foxfire.pack` to the paths on the measurement host. On another machine, set them:
+
+```nix
+my.foxfire = {
+  enable = true;
+  serveEnv = "${foxfire.packages.x86_64-linux.foxfire-serve-env}";
+  expertProfile = "${foxfire.packages.x86_64-linux.basalt-phx-fp8h}/data/profiles/qwen4exp-40x256.prof";
+  pack = "/path/to/Qwen4-35B-A3B-NVFP4.basalt";
+};
+```
+
+Each profile also pins `engine` (a store path) and `engineSha256`, and the launcher refuses a binary whose hash differs. Building `basalt-phx-fp8h` from this flake's pinned inputs gives the same store path; check the binary's SHA-256 against the value above. Overriding a single profile through `profiles` replaces the whole default set, so copy every profile you want to keep.
+
 ## Reproduction
 
 **Serving arguments (installed profile `f8h-hc16x256k`; `--host`, `--port`, `--alias`, `--python` omitted):**
@@ -293,8 +320,8 @@ The wrappers expect the serving host's job environment (`/var/lib/foxfire/...`);
 
 * **Basalt** (https://github.com/jesdga95/basalt, MIT licence) is the inference engine this work builds on. FOXFIRE builds `basalt-phx-fp8h` from Basalt 0.7.2 sources with a local patch set.
 * **Qwen4-35B-A3B** is the model, by the Qwen team (Apache-2.0 per its model card on Hugging Face).
-* The **R0M-KV NVFP4 pack** is derived from the `kaushikvira/Qwen4-35B-A3B-NVFP4` checkpoint, which is licensed Apache-2.0. Its model card states that it redistributes the Apache-2.0 base model (Qwen/Qwen4-35B-A3B) quantized under the same licence, and that it is quantization and packaging only, with no re-training. This repository still contains no weights; build the pack from that checkpoint.
-* The **DFlash2 drafter** code is part of Basalt. The drafter weights, like the RadixArk checkpoint the pack is built on, come with `kaushikvira/Qwen4-35B-A3B-NVFP4` and are redistributed there under RadixArk's own Apache-2.0 terms.
+* The **R0M-KV NVFP4 pack** is the Hugging Face repository [`kaushikvira/Qwen4-35B-A3B-nvfp4-basalt`](https://huggingface.co/kaushikvira/Qwen4-35B-A3B-nvfp4-basalt) (file `Qwen4-35B-A3B-NVFP4.basalt`), which is licensed Apache-2.0. Its model card states that it redistributes the Apache-2.0 base model (Qwen/Qwen4-35B-A3B) quantized under the same licence, and that it is quantization and packaging only, with no re-training. This repository still contains no weights; build the pack from that checkpoint.
+* The **DFlash2 drafter** code is part of Basalt. The drafter weights, like the RadixArk checkpoint the pack is built on, come with that repository and are redistributed there under RadixArk's own Apache-2.0 terms.
 * Upstream contributions referenced in the patch set keep their upstream attribution in `patches/` and `docs/`.
 * **OmniRoute**, **NixOS** and the **NVIDIA** driver and CUDA toolchain are third-party.
 * **Original FOXFIRE work:** the engine patch set (CROWN, PHOENIX and LEVIATHAN series, including the FP8 selection-budget and minimum-ring changes), the serving profiles and NixOS module, the `gpuq` experiment queue, the benchmark and qualification harnesses, and the evaluation records in `docs/`.
