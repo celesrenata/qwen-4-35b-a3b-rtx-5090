@@ -1,0 +1,93 @@
+diff -ruN a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp	2026-12-13 22:21:45
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp	2026-12-13 22:21:45
+@@ -398,6 +398,9 @@
+ /// bit for bit what ran before.
+ void qsa_set_indexer_fp8(bool enabled);
+ bool qsa_indexer_fp8();
++/// The decode/verify selection budget: the pack's `attention.indexer.top_k`, doubled under `--indexer-fp8`
++/// (upstream #1739 db25a5935 + d57692331, decode/verify only; the prompt path keeps the pack's own budget).
++int64_t qsa_idx_top_k_budget(int64_t pack_top_k);
+ /// The state's KV format for the block-moving functions of kv_stream.hpp (kKvF16 / kKvInt8 / kKvQ4 / kKvK8V5).
+ inline int qsa_kv_format(const QsaState& st) {
+     // A hybrid K8V4 state is mode 0 only and never reaches the block movers; refuse rather than let it
+diff -ruN a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+--- a/src/models/qwen4exp/decode/layer.cpp	2026-12-13 22:21:45
++++ b/src/models/qwen4exp/decode/layer.cpp	2026-12-13 22:21:45
+@@ -148,6 +148,9 @@
+ namespace { bool g_idx_fp8 = false; }   // the indexer's pooled keys as plain E4M3 codes (--indexer-fp8)
+ void qsa_set_indexer_fp8(bool enabled) { g_idx_fp8 = enabled; }
+ bool qsa_indexer_fp8() { return g_idx_fp8; }
++// upstream #1739 (db25a5935, d57692331): under --indexer-fp8 the decode/verify selection budget doubles; the prompt path
++// keeps the pack's own budget (its partitioned select takes exactly 2,048 cells) and the fp32 path is unchanged
++int64_t qsa_idx_top_k_budget(int64_t pack_top_k) { return qsa_indexer_fp8() ? 2 * pack_top_k : pack_top_k; }
+ uint64_t gdn_buffers_bytes(const ModelGeometry& g) {    const int64_t C = g.ssm_conv_channels;    const int64_t V = g.ssm_value_dim;    const uint64_t parts[] = {        q8k_bytes(g.n_embd),
+ // x_q8k
+ (uint64_t) (g.n_embd / 32) * 34,
+@@ -440,7 +443,7 @@
+ namespace {using basalt::kernels::QsaIndexerBuffers;using basalt::kernels::QsaShapes;
+ /// The geometry the QSA kernels want, from the one place that defines it.  `ModelGeometry` carries the widths
+ /// the LAYOUT needs; `QsaShapes` adds `n_rot`, `idx_block` and `idx_top_k`, which are kernel contracts.
+-QsaShapes qsa_shapes(const ModelGeometry& g) {    QsaShapes s = basalt::kernels::qsa_real_shapes();    s.n_head = g.n_head;    s.n_head_kv = g.n_head_kv;    s.head_dim = g.head_dim;    s.idx_n_head = g.idx_q_heads;    s.idx_dim = g.idx_key_dim; s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;    return s;}
++QsaShapes qsa_shapes(const ModelGeometry& g) {    QsaShapes s = basalt::kernels::qsa_real_shapes();    s.n_head = g.n_head;    s.n_head_kv = g.n_head_kv;    s.head_dim = g.head_dim;    s.idx_n_head = g.idx_q_heads;    s.idx_dim = g.idx_key_dim; s.idx_top_k = qsa_idx_top_k_budget(g.idx_top_k); s.idx_block = g.idx_block; s.n_rot = g.n_rot;    return s;}
+ uint64_t align_up16(uint64_t n) { return (n + 15) & ~15ull; }
+ /// One cursor over an arena, so every region is 16-byte aligned without a list of hand-added offsets.
+ struct Cursor {    uint8_t* p;    uint64_t used = 0;    template <typename T>    T* take(uint64_t count) {        T* r = (T*) (p + used);        used = align_up16(used + count * sizeof(T));        return r;    }    uint8_t* take_bytes(uint64_t n) {        uint8_t* r = p + used;        used = align_up16(used + n);        return r;    }};
+@@ -566,7 +569,7 @@
+ }  // namespace
+ 
+ void qsa_set_kv_resident(int64_t cells) { g_kv_resident = cells > 0 ? cells : 0; }
+-int64_t qsa_kv_resident_min() { return 20480; }
++int64_t qsa_kv_resident_min() { return qsa_indexer_fp8() ? 40960 : 20480; }   // the width follows the budget
+ uint64_t qsa_kv_host_bytes() { return g_kv_host_bytes; }
+ namespace {
+ HostKvPool* g_host_pool = nullptr;   // lives for the process (no driver calls at exit)
+diff -ruN a/src/models/qwen4exp/decode/mtp/helpers.cpp b/src/models/qwen4exp/decode/mtp/helpers.cpp
+--- a/src/models/qwen4exp/decode/mtp/helpers.cpp	2026-12-13 22:21:45
++++ b/src/models/qwen4exp/decode/mtp/helpers.cpp	2026-12-13 22:21:45
+@@ -11,7 +11,7 @@
+     s.head_dim = g.head_dim;
+     s.idx_n_head = g.idx_q_heads;
+     s.idx_dim = g.idx_key_dim;
+-    s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
++    s.idx_top_k = qsa_idx_top_k_budget(g.idx_top_k); s.idx_block = g.idx_block; s.n_rot = g.n_rot;
+     return s;
+ }
+ 
+diff -ruN a/src/models/qwen4exp/decode/session.cpp b/src/models/qwen4exp/decode/session.cpp
+--- a/src/models/qwen4exp/decode/session.cpp	2026-12-13 22:21:45
++++ b/src/models/qwen4exp/decode/session.cpp	2026-12-13 22:21:45
+@@ -411,7 +411,7 @@
+     sh.head_dim = g.head_dim;
+     sh.idx_n_head = g.idx_q_heads;
+     sh.idx_dim = g.idx_key_dim;
+-    sh.idx_top_k = g.idx_top_k; sh.idx_block = g.idx_block; sh.n_rot = g.n_rot;
++    sh.idx_top_k = qsa_idx_top_k_budget(g.idx_top_k); sh.idx_block = g.idx_block; sh.n_rot = g.n_rot;
+     for (int64_t j = 0; j < s.qsa_alloc; ++j) {
+         QsaState& q = s.qsa_states[s.qsa_ord0 + j];
+         qsa_step_fill(q.host_step, pos, sh);
+diff -ruN a/src/models/qwen4exp/decode/verify/common.hpp b/src/models/qwen4exp/decode/verify/common.hpp
+--- a/src/models/qwen4exp/decode/verify/common.hpp	2026-12-13 22:21:45
++++ b/src/models/qwen4exp/decode/verify/common.hpp	2026-12-13 22:21:45
+@@ -37,7 +37,7 @@
+     s.head_dim = g.head_dim;
+     s.idx_n_head = g.idx_q_heads;
+     s.idx_dim = g.idx_key_dim;
+-    s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
++    s.idx_top_k = qsa_idx_top_k_budget(g.idx_top_k); s.idx_block = g.idx_block; s.n_rot = g.n_rot;
+     return s;
+ }
+ 
+diff -ruN a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+--- a/src/models/qwen4exp/load/qfn_run.cpp	2026-12-13 22:21:45
++++ b/src/models/qwen4exp/load/qfn_run.cpp	2026-12-13 22:21:45
+@@ -279,6 +279,9 @@
+     // rows' bytes.  The raw tail and spare key stay FP32, as the official engines' own (bf16) ring does.
+     // With the KV formats above: before any session or drafter state is sized or created.
+     basalt::core::qsa_set_indexer_fp8(o.indexer_fp8);
++    if (o.indexer_fp8)
++        basalt::log::info("basalt generate", "indexer fp8: decode/verify selection budget %lld cells (pack %lld), prompt %lld",
++                          (long long) basalt::core::qsa_idx_top_k_budget(2048), 2048LL, 2048LL);
+     if (o.kv_resident_auto) {   // CROWN CR-07 --kv-resident auto: picked here, once, before any state is sized (serve/kv_auto.hpp)
+         const basalt::kernels::QsaShapes qs = basalt::kernels::qsa_real_shapes();
+         const int sessions = std::max(o.batch, 1);
