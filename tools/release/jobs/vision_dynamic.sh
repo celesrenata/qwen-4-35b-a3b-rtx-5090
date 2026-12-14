@@ -1,0 +1,2 @@
+export ENG=/nix/store/rz4xlqhchivq1b85z0kmv9icxlb9l794-basalt-qwen4-phx-fp8h-0.7.2 ESHA=14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b NAME=vision-dynamic SARGS="--max-context 262144 --max-running 16 --slot-contexts 262144x16 --kv-resident 40960 --kv-ram-pool-mib 49152 --kv nvfp4 --greedy --gpu 0 --vram-reserve-mib 128 --prefill 8192 --indexer-fp8 --expert-profile @PROF@ --health-loading 503 --spec 8 --drafter dflash2 --vision dynamic"
+. /var/lib/foxfire/release/jobs/job_vision.sh

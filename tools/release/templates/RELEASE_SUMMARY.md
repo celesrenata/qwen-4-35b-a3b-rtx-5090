@@ -13,6 +13,8 @@
 | Power | 508 W mean, 1,209 J per validated task (GPU board power) |
 | vs Inkling (historical) | 3.46× productivity, +15.14 points accuracy, 4× agents, 1.6× context per agent, 6.4× configured context, 43.1 % fewer failed tasks |
 
+**Image input (added after the benchmark):** on for the default profile (`--vision dynamic`, generation 495); 10 of 10 test images correct through OmniRoute; corpus rerun 148 / 185, 0 loans. See `results/release/vision.json`.
+
 ## Documents
 
 | File | Content |

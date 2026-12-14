@@ -19,6 +19,7 @@ Everything here was measured on esnixi, a working homelab workstation, on 2026-1
 | Native decode (no speculation), single / 16 concurrent | 329 tok/s / 1,823 tok/s aggregate |
 | Cold prefill | 31 to 32K tok/s from 32K to 128K tokens, 28.8K tok/s at 250K tokens |
 | Warm prefix (identical prompt re-sent) | 17 to 66 ms time to first token from 8K to 250K tokens of cached context; a follow-up turn through OmniRoute reused 100,079 of 100,111 tokens in 0.22 s |
+| Image input | **on** (`--vision dynamic`, added after the benchmark): 10 of 10 test images answered correctly through OmniRoute; the corpus rerun with vision on validates the same 148 tasks (362.6 s, 0 loans) |
 | Expert-cache loans, six-worker and sixteen-worker corpus | 0 in 185 of 185 reads in both runs |
 | GPU power | 508 W mean during the corpus; 1,209 J per validated task (GPU board power only) |
 
@@ -96,6 +97,17 @@ A **validated task** is a request whose every graded item scores 1.0 under the c
 
 ![context](docs/release/charts/context_vs_inkling.svg)
 
+## Image input
+
+The default profile accepts images (`--vision dynamic`): the vision encoder runs inside the engine and borrows expert-cache slots only while it reads an image, so no VRAM is held between images (free VRAM after load 3,560 MiB against 3,590 MiB without vision). Verified on 2026-12-14 with generated test images (`tools/release/vision_probe.py`, `tools/release/omniroute_image_check.py`, results in [`results/release/vision.json`](results/release/vision.json)):
+
+* 256 × 256 and 1,024 × 1,024 four-quadrant images (64 and 1,024 image tokens, 87 and 159 ms of media time): quadrant colours correct; four different images in flight at once: 4 of 4 correct; a follow-up turn on an image conversation reused 135 cached tokens.
+* Text replies before and after the image requests are identical, and a 103K-token text prompt afterwards prefills normally.
+* Through OmniRoute both aliases answer image requests (10 of 10 correct, 8 concurrent). OmniRoute rejects images for self-hosted models unless they are marked vision capable, so both aliases now carry `supportsVision` as custom model entries and report `input_modalities` `[text, image]`.
+* The 185-task corpus with vision on validates the same 148 tasks (362.6 s, 1,469.6 validated tasks/GPU-hour, 0 loans in 185 reads, 0 failed requests).
+
+Not measured: real photographs, screenshots or documents; image accuracy on any benchmark; image reads while all 16 sessions are full; video. Image input is enabled on the default profile only. The headline benchmark tables above were taken before vision was enabled.
+
 ## Retrieval and correctness
 
 The owner accepted the FP8 retrieval trade-off. E4 (720 slots, 32K / 128K / 256K contexts, reasoning on): FP32 reference 708 / 720, F8-D 703 / 720, F8-H 704 / 720. FP8 retrieval is **not** numerically equivalent to FP32.
@@ -114,7 +126,7 @@ The Inkling figures are historical and were supplied as the matched baseline; th
 
 | Profile | Purpose | Status |
 |---|---|---|
-| `f8h-hc16x256k` | Balanced high-capacity everyday inference | **Final default** |
+| `f8h-hc16x256k` | Balanced high-capacity everyday inference, with image input | **Final default** |
 | `f8d-pf8192` | Maximum engineering productivity (6 × 149,504; 1,628 tasks/GPU-h in earlier runs) | Qualified, selectable |
 | `f8-20x256k` | Maximum qualified concurrency (20 × 262,144 = 5,242,880 tokens) | Qualified, selectable, limitations documented |
 | `f8-12x1m` | Extreme-context operation (12 × 1,048,576) | **Experimental** |
@@ -159,7 +171,7 @@ BASALT_QWEN4_OWN_MIN_RING=1 \
 basalt serve Qwen4-35B-A3B-NVFP4.basalt --max-context 262144 --max-running 16 --slot-contexts 262144x16 \
   --kv nvfp4 --indexer-fp8 --kv-resident 40960 --kv-ram-pool-mib 49152 --vram-reserve-mib 128 --prefill 8192 \
   --drafter dflash2 --spec 8 --greedy --gpu 0 \
-  --expert-profile qwen4exp-40x256.prof --health-loading 503
+  --expert-profile qwen4exp-40x256.prof --vision dynamic --health-loading 503
 ```
 
 The engine prints `indexer fp8: decode/verify selection budget 4096 cells (pack 2048), prompt 2048` and `slots 16 × up to 262144 ctx` at startup. The NixOS module is [`deploy/foxfire/nixos/foxfire.nix`](deploy/foxfire/nixos/foxfire.nix); select the profile with `my.foxfire.profile = "f8h-hc16x256k";`.
@@ -192,6 +204,7 @@ The wrappers expect the serving host's job environment (`/var/lib/foxfire/...`);
 * In the occupied 16 × 247K retrieval probe 45 of 48 slots were correct (the FP32 profile also scored 45 of 48 on the same prompts in an earlier control).
 * The experimental 12 × 1M profile has unresolved limitations: a RAM-guard request failure, 83 % slot accuracy at 0.5M and 1M without an FP32 comparator, one run only.
 * OmniRoute returned two HTTP 429 responses to the first sixteen-way burst of one validation run, directly after an over-length rejection; the bursts that followed (four trials and a full rerun) were all 200. The cause was not established.
+* Image input was verified on generated test images and a corpus rerun only (see Image input).
 * Single hardware sample on one machine; no wall-socket or system power was measured, only GPU board power.
 
 ## Credits

@@ -52,6 +52,13 @@ The first complete run (`omniroute_release_run1.json`) differed in one respect: 
 
 Menagerie reads model metadata through OmniRoute's `/v1/models`, which now reports 261,632; the Menagerie source tree contains no hard-coded copy of the old context or concurrency values (searched), and no Menagerie file was modified.
 
+## Image input (added after the release verification)
+
+* `esnixi/foxfire.nix` commit `ccbe496`: `--vision dynamic` added to `f8h-hc16x256k` only. NixOS generation 495 built and switched at a `gpuq` boundary; the engine log shows `weights loaded, ctx=262144 images=on`; the closure differs only in the `foxfire-qwen4` unit.
+* OmniRoute: two custom model entries (`POST /api/provider-models` for `vllm/qwen4-35b-a3b` and `vllm/inkling-2-mini`, `supportsVision` true) were required; without them OmniRoute answers image requests with HTTP 400 "Provider 'vllm' does not support vision". Metadata after: `capabilities.vision` true, `input_modalities` text and image, `context_length` 261,632 unchanged, `tool_calling` and `reasoning` unchanged.
+* Image requests through OmniRoute: 10 of 10 correct (both aliases, 8 concurrent). Corpus rerun with vision on: 148 / 185, 362.6 s, 0 loans, 0 failed requests. Details: `results/release/vision.json`.
+* To revert: remove `"--vision" "dynamic"` from the profile, rebuild and switch; delete the two custom model entries in OmniRoute (or set `supportsVision` false).
+
 ## Rollback
 
 Set `my.foxfire.profile = "crown-rc2-pf8192"` (FP32 default) or `"f8d-pf8192"` in `esnixi/foxfire.nix`, rebuild, and switch with `/var/lib/foxfire/gpuq/switch_at_boundary.sh <generation>`; or `nixos-rebuild switch --rollback` to generation 493 (F8-D default). Restore OmniRoute with `maxConcurrent` 6 and `context_length` 148,992 for the F8-D or rc2 default profiles (`results/release/local/omniroute_*_before.json` records the previous values).

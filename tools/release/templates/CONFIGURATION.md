@@ -22,6 +22,7 @@ Verified against the installed NixOS profile, the live service process and the e
 | Host KV pool | 49,152 MiB | `--kv-ram-pool-mib 49152` |
 | GPU reserve | 128 MiB | `--vram-reserve-mib 128` |
 | Other | `--greedy --gpu 0` | present |
+| Image input | not in the specification | added later at the owner's request: `--vision dynamic`; banner `images=on`; verified in `results/release/vision.json` |
 
 ## Environment (exactly the specified seven, in the service and engine processes)
 
@@ -33,6 +34,8 @@ BASALT_QWEN4_OWN_MIN_RING=1
 ```
 
 ## Reconciliation with the qualification record
+
+* `--vision dynamic` was added after the release benchmark (NixOS generation 495, flake commit `ccbe496`). The benchmark servers ran without it; the corpus rerun with it (148 / 185, 0 loans) and the vision probe are in `results/release/vision.json`.
 
 * The installed profile adds `--health-loading 503` (readiness for the compatibility front, as in every earlier FOXFIRE profile), `--host`, `--port`, `--alias qwen4-35b-a3b` and `--python`. The qualified benchmark servers did not carry `--health-loading`; it changes only how the server answers while loading.
 * The F8-D and rc2 profiles also set `BASALT_QSA_FP8_BUDGET_MULT=1`. The three high-capacity FP8 profiles initially inherited it; it was removed from them, because the qualified F8-H runs never set it. It is a no-op at the value 1: the engine reports the same 4,096 / 2,048 budgets with and without it.
