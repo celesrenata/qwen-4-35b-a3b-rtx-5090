@@ -1,0 +1,11 @@
+## Pagination
+
+List endpoints return at most 100 items per response. To read more, pass the `cursor` value from the previous response's `next_cursor` field. When `next_cursor` is `null`, you have reached the end of the collection.
+
+Cursors are opaque. Do not parse them, store them for longer than an hour, or reuse them with different filter parameters; a cursor created for one query returns a `400 invalid_cursor` error if it is combined with another.
+
+Items are ordered by creation time, newest first. New items created while you are paging appear on earlier pages only, so a full traversal never returns the same item twice, but it also does not include items created after the first request.
+
+The `limit` parameter accepts values from 1 to 100 and defaults to 25. Requests above the maximum are clamped rather than rejected, and the response includes a `X-Limit-Applied` header with the value actually used.
+
+Rate limits apply per token. A client that walks a large collection should read the `Retry-After` header on any `429` response and wait that many seconds before continuing.

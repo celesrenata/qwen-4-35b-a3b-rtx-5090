@@ -37,3 +37,11 @@ baseline row; it goes in **Observed upstream state** and enters a profile only b
 | basalt PR #1257 head | `8e6e9af396a3efe89d7f062203096bfa565d6542` | head moved: `378b60aa` (baseline), then `4e83ad12`, now `8e6e9af`; 3 files changed |
 | Qwen/Qwen4-35B-A3B | `849378c8db0d4537b7c6731738147378729d8920` | content-identical to baseline except README.md (docs/CHECKPOINT_COMPARISON.md) |
 | NVIDIA/Model-Optimizer `main` | `8667e5dff0629dc0e7546e4ef73d416c2ffe4d46` | newer than every ModelOpt pin above |
+## Observed upstream state, PHOENIX (recorded 2026-12-06; not adopted into the control or UP profiles)
+| Input | Observed identifier | Relation to baseline |
+|---|---|---|
+| jesdga95/basalt `main` | `a8c99e072946458da9744423202cb2d3795cefa9` | PHOENIX UP07-R0D candidate source (`pins/upstream.lock`, `phoenix_*` rows); 478 commits after UP `bd262913`, 122 after tag `v0.7.0` |
+| jesdga95/basalt `v0.7.0` | `bf55f01d0fcaa512f683524e24eaae744f4209d8` | not selected: lacks `97c10413a41a014a9163adab86623cc8c01d2a07` (hc-read scratch overlap, #1540) |
+| basalt PR #1494 / #1445 / #1554 heads | `5d2eff8b936f4ceb9051a7509d0b22416dcccdc9` / `bb0270b3072124695c035294e596919919582046` / `12188917f1fd661dd59e5cf9653580fc773e1998` | all open; GRIDLOCK candidates, analysed in FEAT-002 |
+| basalt PR #1257 head | `f7d1c1af14a4394c23c0685234e369fb80d76144` | head moved again; equivalent behavior already on main via `de4fbc0df1f1a2e36be9c14385870226bad103d3` |
+| HF jesdga/Qwen4-35B-A3B-Basalt | `8d5b27684bcfd9c4950f443ac727a8802716aa4d` | moved from `5ce31031...`; a different (calibrated-expert) pack, not R0 |

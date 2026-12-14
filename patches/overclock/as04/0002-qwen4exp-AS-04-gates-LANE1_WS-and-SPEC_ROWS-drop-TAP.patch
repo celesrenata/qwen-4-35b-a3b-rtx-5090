@@ -1,0 +1,300 @@
+From dfa5eb595c77e81584de5a7d084ef3e4516122c2 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 18:46:46 -0800
+Subject: [PATCH 2/3] qwen4exp: AS-04 gates LANE1_WS and SPEC_ROWS; drop
+ TAPROWS (the drafter window is 2048 rows, so lane 1 cannot shrink) (FOXFIRE
+ AS-04)
+
+Measured with the first patch (engine 6b00b2a8..., gpuq 20261209-181817-as04-cap, unsuccessful):
+TAPROWS=1088 left lane 1 at 2048 rows (pack meta dflash2.window = 2048), no saving;
+GRAPH_MIB=0 raised min_expert_slots 9725 -> 9886 (dflash8), 9719 -> 9890 (dflash4).
+---
+ include/basalt/models/qwen4exp/as04.hpp       | 43 +++++++++---------
+ .../basalt/models/qwen4exp/as04_memlog.hpp    | 16 +++++++
+ .../qwen4exp/kernels/verify_kernels.hpp       |  7 ++-
+ src/models/qwen4exp/decode/dflash2.cpp        | 44 ++++++++++++++++---
+ src/models/qwen4exp/load/sessions.cpp         |  2 +-
+ src/models/qwen4exp/serve/qfn_read.cpp        |  2 +-
+ src/models/qwen4exp/serve/qfn_serve.cpp       |  2 +-
+ src/models/qwen4exp/serve/verify.cpp          |  2 +-
+ tests/models/qwen4exp/as04_sizing_test.cpp    | 17 ++++---
+ 9 files changed, 98 insertions(+), 37 deletions(-)
+ create mode 100644 include/basalt/models/qwen4exp/as04_memlog.hpp
+
+diff --git a/include/basalt/models/qwen4exp/as04.hpp b/include/basalt/models/qwen4exp/as04.hpp
+index 8a09d5a0..a084bf6c 100644
+--- a/include/basalt/models/qwen4exp/as04.hpp
++++ b/include/basalt/models/qwen4exp/as04.hpp
+@@ -1,13 +1,13 @@
+ // include/basalt/models/qwen4exp/as04.hpp - FOXFIRE AS-04: opt-in memory changes for the block drafter's max-context
+ // capacity.  Every gate is an environment variable, off when unset; the sizing rules are pure functions (host-testable).
+-//   BASALT_QWEN4_AS04_TAPROWS=N      lane 1 (a prompt read's drafter taps) holds N rows instead of kTapRows, never fewer
+-//                                    than the drafter's ring (window + 64 cells): older rows of a chunk are outside it
++//   BASALT_QWEN4_AS04_LANE1_WS=1     the block drafter's lane 1 (a prompt read's commit) sizes its window-gemm workspace for
++//                                    the calls that reach the window gemm: a Q8 product that q8_mma takes uses no workspace
++//   BASALT_QWEN4_AS04_SPEC_ROWS=1    a speculative verifier with slots is sized for slots x spec rows (a slot's window holds
++//                                    at most spec rows, QfnSession::max_window) when that is below the default rows
+ //   BASALT_QWEN4_AS04_GRAPH_MIB=N    the start captures batch window graphs for at most N MiB; the other row counts capture
+ //                                    on first use (the existing path, with the OOM eviction of `evict_batch_graph`)
+-//   BASALT_QWEN4_AS04_MEMLOG=1       a log line with the free VRAM at the marked points of the start (attribution only)
++//   BASALT_QWEN4_AS04_MEMLOG=1       a log line with the free VRAM at marked points (as04_memlog.hpp; attribution only)
+ #pragma once
+-#include "basalt/core/gpu_mem_info.hpp"
+-#include "basalt/log.hpp"
+ #include <algorithm>
+ #include <cstdint>
+ #include <cstdlib>
+@@ -20,19 +20,30 @@ inline int64_t env_value(const char* name) {
+     const long long x = std::strtoll(v, &end, 10);
+     return end != v && *end == '\0' && x >= 0 ? (int64_t) x : -1;
+ }
+-// Lane 1's rows: `def` (kTapRows) when the gate is off; else the requested rows, at least the ring's cells
+-// (`window` + 64: a row older than that is never read) and at most `def`.
+-inline int64_t lane1_rows(int64_t requested, int64_t window, int64_t def) {
+-    if (requested <= 0) return def;
+-    return std::min(def, std::max(requested, window + 64));
++// The most rows (1..rows) of a call that reach the window gemm: `taken(T)` says a call of T rows goes to another kernel
++// (q8_mma) instead.  0: no call of 1..rows rows reaches it, so it needs no workspace.
++template <class Taken>
++inline int window_gemm_rows(int rows, Taken&& taken) {
++    for (int T = rows; T >= 1; --T)
++        if (!taken(T)) return T;
++    return 0;
++}
++// The verifier's rows for `slots` slots of `spec` rows a window (spec > 1): slots x spec when below `def`, never below 2.
++inline int spec_window_rows(int slots, int spec, int def) {
++    if (slots <= 0 || spec <= 1) return def;
++    return std::max(2, std::min(def, slots * spec));
+ }
+ // The start's graph budget: `budget` bytes when the gate is off (cap_mib < 0), else at most cap_mib MiB of it.
+ inline int64_t graph_budget(int64_t budget, int64_t cap_mib) {
+     if (cap_mib < 0) return budget;
+     return std::min(budget, cap_mib << 20);
+ }
+-inline int64_t tap_rows_gate() {
+-    static const int64_t v = env_value("BASALT_QWEN4_AS04_TAPROWS");
++inline bool lane1_ws_on() {
++    static const bool v = env_value("BASALT_QWEN4_AS04_LANE1_WS") == 1;
++    return v;
++}
++inline bool spec_rows_on() {
++    static const bool v = env_value("BASALT_QWEN4_AS04_SPEC_ROWS") == 1;
+     return v;
+ }
+ inline int64_t graph_mib_gate() {
+@@ -43,12 +54,4 @@ inline bool memlog_on() {
+     static const bool v = env_value("BASALT_QWEN4_AS04_MEMLOG") == 1;
+     return v;
+ }
+-// the free VRAM at a marked point of the start (BASALT_QWEN4_AS04_MEMLOG=1): the difference of two lines is what the
+-// code between them allocated
+-inline void memlog(const char* stage) {
+-    if (!memlog_on()) return;
+-    size_t f = 0, t = 0;
+-    if (basalt::core::gpu_mem_info(&f, &t) != cudaSuccess) { (void) cudaGetLastError(); return; }
+-    basalt::log::info("basalt as04", "mem %s: %.1f MiB free", stage, (double) f / 1048576.0);
+-}
+ }  // namespace basalt::models::qwen4exp::as04
+diff --git a/include/basalt/models/qwen4exp/as04_memlog.hpp b/include/basalt/models/qwen4exp/as04_memlog.hpp
+new file mode 100644
+index 00000000..5e6e1202
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/as04_memlog.hpp
+@@ -0,0 +1,16 @@
++// include/basalt/models/qwen4exp/as04_memlog.hpp - FOXFIRE AS-04: BASALT_QWEN4_AS04_MEMLOG=1 logs the free VRAM at marked
++// points (attribution of the start's and a read's allocations; no allocation, no synchronization).
++#pragma once
++#include "basalt/core/gpu_mem_info.hpp"
++#include "basalt/log.hpp"
++#include "basalt/models/qwen4exp/as04.hpp"
++namespace basalt::models::qwen4exp::as04 {
++// the free VRAM at a marked point of the start (BASALT_QWEN4_AS04_MEMLOG=1): the difference of two lines is what the
++// code between them allocated
++inline void memlog(const char* stage) {
++    if (!memlog_on()) return;
++    size_t f = 0, t = 0;
++    if (basalt::core::gpu_mem_info(&f, &t) != cudaSuccess) { (void) cudaGetLastError(); return; }
++    basalt::log::info("basalt as04", "mem %s: %.1f MiB free", stage, (double) f / 1048576.0);
++}
++}  // namespace basalt::models::qwen4exp::as04
+diff --git a/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp b/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
+index 24256b2f..ecb3ce09 100644
+--- a/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
++++ b/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
+@@ -13,6 +13,7 @@
+ //
+ // Everything that varies per window (token ids, `n_keep`) is read from DEVICE memory so the kernels can be captured.
+ #pragma once
++#include "basalt/models/qwen4exp/as04.hpp"
+ #include <cstdlib>
+ 
+ #include <cstdint>
+@@ -53,7 +54,11 @@ inline int verify_window_rows(int slots, int spec) {
+     static const bool native_rows = [] { const char* v = std::getenv("BASALT_QWEN4_NATIVE_WINDOW_ROWS"); return v != nullptr && v[0] == '1'; }();
+     if (native_rows && spec <= 1 && slots > 0) return slots > 2 ? slots : 2;
+     const int r = slots > 0 ? basalt::model::batch_window_rows(slots, kVerifySegMaxT, kVerifyMaxT) : 0;
+-    return r > spec ? (r > 2 ? r : 2) : (spec > 2 ? spec : 2);
++    const int def = r > spec ? (r > 2 ? r : 2) : (spec > 2 ? spec : 2);
++    // FOXFIRE AS-04: BASALT_QWEN4_AS04_SPEC_ROWS=1 sizes a speculative verifier with slots for slots x spec rows (a slot's
++    // window holds at most spec rows: QfnSession::max_window); host only
++    if (basalt::models::qwen4exp::as04::spec_rows_on()) return basalt::models::qwen4exp::as04::spec_window_rows(slots, spec, def);
++    return def;
+ }
+ static_assert(kVerifyMaxT <= kDecBatchRows, "a batch window fits the batched GDN calls");
+ 
+diff --git a/src/models/qwen4exp/decode/dflash2.cpp b/src/models/qwen4exp/decode/dflash2.cpp
+index a5b5b76b..44cd1ff7 100644
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -50,11 +50,6 @@ uint64_t lane_bytes(const Dflash2Config& c, int64_t n_embd, const LaneSize& z) {
+     return (uint64_t) (z.rows * NT * n_embd * 4 + z.act * 2 + z.rows * n_embd * 4 + 2 * z.kv * KV * 4 + z.rows * 3 * 4);
+ }
+ 
+-// Lane 1's rows (FOXFIRE AS-04): kTapRows, or the BASALT_QWEN4_AS04_TAPROWS rows when set (never below the ring's cells)
+-int64_t lane1_rows(const Dflash2Config& c) {
+-    return basalt::models::qwen4exp::as04::lane1_rows(basalt::models::qwen4exp::as04::tap_rows_gate(), c.window,
+-                                                      Dflash2Drafter::kTapRows);
+-}
+ // An integer setting in int's range (a value outside it is refused, not truncated).
+ int num(const Json& m, const char* k, bool& ok) {
+     const Json* v = m.get(k);
+@@ -159,7 +154,7 @@ uint64_t Dflash2Drafter::plan_bytes(const Dflash2Config& c, const ModelGeometry&
+     // the draft scratch for a block per batch slot
+     const int64_t rows = (int64_t) c.block * std::min(std::max(sessions, 1), kBatchSlots);
+     const uint64_t taps = lane_bytes(c, g.n_embd, lane_size(c, g.n_embd, std::max(window_rows, 1), rows)) +
+-                          lane_bytes(c, g.n_embd, lane_size(c, g.n_embd, lane1_rows(c), 0));
++                          lane_bytes(c, g.n_embd, lane_size(c, g.n_embd, kTapRows, 0));
+     const int64_t N = g.n_embd, AQ = (int64_t) c.n_head * c.head_dim, groups = N / c.conv_group;
+     const uint64_t per_row = (uint64_t) (4 * N + 4 * groups + 3 * AQ + 3 * (int64_t) c.ff + c.rank + kernels::kLogprobStride) * 4 + 2 * N;
+     // the solo draft's mask-token rows and candidate_path's pair scores
+@@ -417,7 +412,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
+     const int RB = B * std::min(std::max(sessions, 1), kBatchSlots);
+     rows_max_ = RB;
+     // lane 0: a window's rows and the drafts' (it holds the draft's activations and K/V rows); lane 1: a prompt chunk's
+-    const LaneSize zs[2] = {lane_size(c_, N, std::max(window_rows, 1), RB), lane_size(c_, N, lane1_rows(c_), 0)};
++    const LaneSize zs[2] = {lane_size(c_, N, std::max(window_rows, 1), RB), lane_size(c_, N, kTapRows, 0)};
+     for (int k = 0; k < 2; ++k) {
+         Lane& ln = lane_[k];
+         const LaneSize& z = zs[k];
+@@ -492,9 +487,44 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
+     for (int k = 0; k < 2; ++k) {
+         Lane& ln = lane_[k];
+         need_p = need_t = 0;
++        if (k == 1 && basalt::models::qwen4exp::as04::lane1_ws_on()) {
++            // FOXFIRE AS-04: lane 1 runs only commit(1, ...): the fc product (Table::Fc, K = N * NT) and kv_project
++            // (Table::Split, K = N), each of T <= ln.rows rows.  gemm() sends a Q8 call that q8_mma takes to q8_mma, which
++            // reads no workspace, so the workspace holds only the calls that reach the window gemm, in their own format.
++            auto need_fmt = [&](wg::Format f, int64_t K, std::initializer_list<int64_t> rows, int T) {
++                if (T <= 0) return;
++                wg::Call cl;
++                cl.fmt = f;
++                cl.K = K;
++                cl.n = 0;
++                for (int64_t r : rows) cl.m[cl.n++].rows = r;
++                size_t p = 0, t = 0;
++                wg::workspace_need(cl, p, t);
++                const size_t gr = (size_t) (T + wg::kRows - 1) / wg::kRows;
++                need_p = std::max(need_p, p * gr);
++                need_t = std::max(need_t, t * gr);
++            };
++            auto reach = [&](wg::Format f, kernels::q8mma::Table t, int64_t K) {
++                return basalt::models::qwen4exp::as04::window_gemm_rows(ln.rows, [&](int T) {
++                    return f == wg::Format::Q8 && kernels::q8mma::takes(t, K, T);
++                });
++            };
++            const int t_fc = reach(fc_.fmt, kernels::q8mma::Table::Fc, N * NT);
++            need_fmt(fc_.fmt, N * NT, {N}, t_fc);
++            for (const Layer& D : L_) {
++                for (wg::Format f : {D.k.fmt, D.v.fmt}) {
++                    const int t_kv = reach(f, kernels::q8mma::Table::Split, N);
++                    need_fmt(f, N, {KV, KV}, t_kv);
++                    if (c_.layers > 1) need_fmt(f, N, {KV, KV, KV}, t_kv);
++                }
++            }
++            basalt::log::info("basalt dflash2", "as04: lane 1's window-gemm workspace for calls of up to %d (fc) rows and the "
++                              "kv products' rows that reach it: %.1f MiB", t_fc, (double) (need_p + need_t) * 4 / 1048576.0);
++        } else {
+         need(N * NT, {N}, ln.rows);
+         need(N, {KV, KV}, ln.rows);
+         if (c_.layers > 1) need(N, {KV, KV, KV}, ln.rows);
++        }
+         if (k == 0) {
+             need(N, {4LL * groups}, RB);
+             need(N, {AQ, KV, KV}, RB);
+diff --git a/src/models/qwen4exp/load/sessions.cpp b/src/models/qwen4exp/load/sessions.cpp
+index 9a133242..9189847e 100644
+--- a/src/models/qwen4exp/load/sessions.cpp
++++ b/src/models/qwen4exp/load/sessions.cpp
+@@ -1,4 +1,4 @@
+-#include "basalt/models/qwen4exp/as04.hpp"
++#include "basalt/models/qwen4exp/as04_memlog.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+diff --git a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/qfn_read.cpp
+index 15a5b9d9..1faf72e9 100644
+--- a/src/models/qwen4exp/serve/qfn_read.cpp
++++ b/src/models/qwen4exp/serve/qfn_read.cpp
+@@ -1,6 +1,6 @@
+ // src/models/qwen4exp/serve/qfn_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
+ // memory of its own, and gives them back.
+-#include "basalt/models/qwen4exp/as04.hpp"
++#include "basalt/models/qwen4exp/as04_memlog.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "qfn_read.hpp"
+diff --git a/src/models/qwen4exp/serve/qfn_serve.cpp b/src/models/qwen4exp/serve/qfn_serve.cpp
+index 2b71329b..1f9a77b1 100644
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -2,7 +2,7 @@
+ // belong to, and the checks that run in place of serving.
+ #include "basalt/core/elastic_kv.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+-#include "basalt/models/qwen4exp/as04.hpp"
++#include "basalt/models/qwen4exp/as04_memlog.hpp"
+ #include "basalt/core/load_progress.hpp"
+ #include "basalt/model/batch_check.hpp"
+ #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+diff --git a/src/models/qwen4exp/serve/verify.cpp b/src/models/qwen4exp/serve/verify.cpp
+index 3988aea9..dd39c806 100644
+--- a/src/models/qwen4exp/serve/verify.cpp
++++ b/src/models/qwen4exp/serve/verify.cpp
+@@ -1,5 +1,5 @@
+ // src/models/qwen4exp/serve/verify.cpp - verify operations for the persistent engine.
+-#include "basalt/models/qwen4exp/as04.hpp"
++#include "basalt/models/qwen4exp/as04_memlog.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "qfn_engine.hpp"
+diff --git a/tests/models/qwen4exp/as04_sizing_test.cpp b/tests/models/qwen4exp/as04_sizing_test.cpp
+index 64db1eff..8394a0d5 100644
+--- a/tests/models/qwen4exp/as04_sizing_test.cpp
++++ b/tests/models/qwen4exp/as04_sizing_test.cpp
+@@ -14,11 +14,18 @@ void check(bool ok, const char* what) {
+ }  // namespace
+ int main() {
+     namespace as04 = basalt::models::qwen4exp::as04;
+-    check(as04::lane1_rows(-1, 1024, 2048) == 2048, "the gate off keeps kTapRows");
+-    check(as04::lane1_rows(0, 1024, 2048) == 2048, "a zero request keeps kTapRows");
+-    check(as04::lane1_rows(1536, 1024, 2048) == 1536, "a request above the ring's cells is taken");
+-    check(as04::lane1_rows(256, 1024, 2048) == 1088, "a request below window + 64 is raised to the ring's cells");
+-    check(as04::lane1_rows(4096, 1024, 2048) == 2048, "a request above kTapRows is capped");
++    // q8_mma's Table::Split at K = 2048 takes T <= 32 and T > 96 (q8_mma.cu `takes`): the window gemm gets 33..96 rows
++    auto split = [](int T) { return T <= 32 || T > 96; };
++    check(as04::window_gemm_rows(2048, split) == 96, "Split at K 2048: the window gemm's calls hold at most 96 rows");
++    check(as04::window_gemm_rows(48, split) == 48, "a 48-row lane: every call above 32 rows reaches the window gemm");
++    check(as04::window_gemm_rows(32, split) == 0, "a 32-row lane: no call reaches the window gemm");
++    check(as04::window_gemm_rows(2048, [](int) { return true; }) == 0, "Table::Fc at a sliced K: no workspace");
++    check(as04::window_gemm_rows(2048, [](int) { return false; }) == 2048, "a format q8_mma never takes keeps every row");
++    check(as04::spec_window_rows(6, 4, 48) == 24, "six slots of four rows: 24 rows");
++    check(as04::spec_window_rows(6, 8, 48) == 48, "six slots of eight rows: the default 48");
++    check(as04::spec_window_rows(1, 1, 48) == 48, "speculation off keeps the default");
++    check(as04::spec_window_rows(0, 4, 4) == 4, "no slots keeps the default");
++    check(as04::spec_window_rows(1, 2, 8) == 2, "one slot of two rows: 2");
+     check(as04::graph_budget(244ll << 20, -1) == (244ll << 20), "the gate off keeps the start budget");
+     check(as04::graph_budget(244ll << 20, 100) == (100ll << 20), "a smaller gate lowers the budget");
+     check(as04::graph_budget(50ll << 20, 100) == (50ll << 20), "the gate never raises the budget");
+-- 
+2.56.1
+

@@ -1,0 +1,9 @@
+We have two options for storing user uploads. Option A keeps files on the application servers' local disks and replicates them nightly. Option B uses an object store with versioning.
+
+Cost: A needs no new service but needs larger disks on every server, and replication traffic grows with every upload. B charges per gigabyte and per request; at our volume of about 2 TB and few million requests a month, the bill is small compared with the disk upgrade.
+
+Reliability: with A, losing a server between replications loses up to a day of uploads. With B, writes are acknowledged only after being stored redundantly, and versioning protects against accidental overwrites.
+
+Effort: A is already built. B needs a client library, signed upload URLs and a migration of existing files, perhaps two weeks of work.
+
+Recommendation: choose B. The risk of losing a day of customer data outweighs two weeks of work, and the migration can run in the background while A stays the source of truth until the last file is verified.

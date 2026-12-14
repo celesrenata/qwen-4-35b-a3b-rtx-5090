@@ -1,0 +1,16 @@
+diff --git a/tests/models/qwen4exp/kernels/qsa_verify_attn_parity.cpp b/tests/models/qwen4exp/kernels/qsa_verify_attn_parity.cpp
+index 0e8c8994b..786755202 100644
+--- a/tests/models/qwen4exp/kernels/qsa_verify_attn_parity.cpp
++++ b/tests/models/qwen4exp/kernels/qsa_verify_attn_parity.cpp
+@@ -218,7 +218,10 @@ int main(int argc, char** argv) {
+             emax = std::max(emax, std::fabs(d));
+         }
+         const double rel = std::sqrt(e2 / std::max(r2, 1e-30));
+-        const bool ok = bad == 0 && finite && rel < 2e-3;
++        // NVFP4's q and probabilities go through fp16 high/low pairs (qsa_dec_attn_body_verify.inc), so its rows sit at FP32-kernel
++        // level (about 1e-6 here); a single fp16 rounding of either lands near 4e-4 and must fail
++        const double tol = fp4 ? 2e-5 : 2e-3;
++        const bool ok = bad == 0 && finite && rel < tol;
+         if (!ok) ++g_fail;
+         std::printf("%-24s %2d seg %2d rows ctx %4d: %s, vs FP32 rel %.2e max %.2e  %s\n", w.label, nseg, R, w.ctx,
+                     bad ? "MISMATCH vs one-row calls" : "rows bitwise", rel, emax, ok ? "ok" : "FAIL");

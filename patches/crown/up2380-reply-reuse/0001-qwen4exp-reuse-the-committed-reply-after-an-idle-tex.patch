@@ -1,0 +1,238 @@
+From 44a5927c94dca59e47691bb153bba84e066b80f4 Mon Sep 17 00:00:00 2001
+From: Michael Wand <michael@baybridgeaquarium.com>
+Date: Fri, 11 Dec 2026 20:41:19 -0800
+Subject: [PATCH 1/2] qwen4exp: reuse the committed reply after an idle text
+ slot checkpoint
+
+Extend only the selected checkpoint, with a matching next pick and intact draft window. Preserve normal admission ranking, root and turn checkpoints, and keep long reads on the original prompt path.
+
+(cherry picked from commit ef6252fe7c860baf60508acae10dad281c5ac295)
+(cherry picked from commit 6838cdf56b531476e298509e761fa6dd6128be34)
+---
+ include/basalt/model/adapter.hpp          |  3 +++
+ src/models/qwen4exp/serve/qfn_session.cpp | 31 +++++++++++++++++++++++
+ src/models/qwen4exp/serve/qfn_session.hpp |  2 ++
+ src/program/serve/prompt_parts.hpp        | 12 +++++++++
+ src/program/serve/request_restore.cpp     | 12 +++++++--
+ src/program/serve/session_engine.cpp      | 13 ++++++++--
+ src/program/serve/state.hpp               |  1 +
+ tests/program/prompt_parts_test.cpp       | 27 ++++++++++++++++++++
+ 8 files changed, 97 insertions(+), 4 deletions(-)
+
+diff --git a/include/basalt/model/adapter.hpp b/include/basalt/model/adapter.hpp
+index 981c209bd..706e180fb 100644
+--- a/include/basalt/model/adapter.hpp
++++ b/include/basalt/model/adapter.hpp
+@@ -403,6 +403,9 @@ public:
+     /// Check source eligibility without changing either session or issuing device work.
+     virtual bool can_copy_cells_from(const ModelSession&, int64_t) const { return copies_cells(); }
+     virtual Result copy_cells_from(ModelSession& from, int64_t positions) { (void) from; (void) positions; return {Status::NotImplemented, "this model copies no cells"}; }
++    /// Copy an idle conversation's committed end, including its running state. Never used for a decoding source.
++    virtual int64_t idle_copy_limit() const { return 0; }   ///< largest suffix the normal read takes through decode windows
++    virtual Result copy_idle_end(ModelSession&, int64_t) { return {Status::NotImplemented, "this model copies only checkpoints"}; }
+     /// Whether the session gives its cells where they are (cells_source) and takes them from a disk read that left them
+     /// in its files (restore_cells_read): a conversation RAM does not admit whole then goes to and from the disk tier a
+     /// buffer at a time.
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index afb560dce..ca7b13136 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -549,6 +549,37 @@ Result QfnSession::copy_cells_from(basalt::model::ModelSession& from, int64_t po
+     return {};
+ }
+ 
++int64_t QfnSession::idle_copy_limit() const {
++    if (!basalt::models::qwen4exp::up2::reply_reuse_on() || !copies_cells() || e_.multi_gpu || !e_.stages.empty() || e_.df_on || e_.dm_on || e_.peer.valid() ||
++        !e_.xpeers.empty() || !e_.batch_spec || !e_.mtp_on || e_.o.kv != "int8") return 0;
++    return e_.o.short_read;
++}
++
++Result QfnSession::copy_idle_end(basalt::model::ModelSession& from, int64_t positions) {
++    if (idle_copy_limit() <= 0 || !can_copy_cells_from(from, positions))
++        return {Status::Error, "cannot copy this idle slot"};
++    if (auto r = copy_cells_from(from, positions); !r.ok()) return r;
++    // Reuse the checkpoint layout on both sides. Only the small state header passes through host memory.
++    basalt::core::RunningState src, dst;
++    if (auto r = from.running_state(positions, true, src); !r.ok()) return r;
++    if (auto r = running_state(positions, false, dst); !r.ok()) return r;
++    if (src.head.size() != dst.head.size() || src.regions.size() != dst.regions.size())
++        return {Status::Error, "idle slot state layout mismatch"};
++    for (size_t i = 0; i < src.regions.size(); ++i) {
++        const auto& a = src.regions[i];
++        const auto& b = dst.regions[i];
++        if (a.bytes != b.bytes || (a.bytes && (!a.dev || !b.dev))) return {Status::Error, "idle slot region mismatch"};
++    }
++    for (size_t i = 0; i < src.regions.size(); ++i) {
++        const auto& a = src.regions[i];
++        if (a.bytes && cudaMemcpyAsync(dst.regions[i].dev, a.dev, a.bytes, cudaMemcpyDeviceToDevice, nullptr) != cudaSuccess) {
++            (void) cudaStreamSynchronize(nullptr);
++            return {Status::Error, "copying idle slot state failed"};
++        }
++    }
++    return running_restored(positions, src.head.data());
++}
++
+ // a layer split's later stages hold cells these do not reach
+ bool QfnSession::streams_cells() const { return e_.n_stages <= 1; }
+ 
+diff --git a/src/models/qwen4exp/serve/qfn_session.hpp b/src/models/qwen4exp/serve/qfn_session.hpp
+index a0c7996ce..4e5332b6f 100644
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -84,6 +84,8 @@ public:
+                                               basalt::core::ConversationKvReuse& reuse, size_t* reused_bytes) override;
+     basalt::model::Result restore_cells(const std::vector<basalt::core::ConversationKv>& kv, int64_t positions) override;
+     bool copies_cells() const override;
++    int64_t idle_copy_limit() const override;
++    basalt::model::Result copy_idle_end(basalt::model::ModelSession& from, int64_t positions) override;
+     bool can_copy_cells_from(const basalt::model::ModelSession& from, int64_t positions) const override;
+     basalt::model::Result copy_cells_from(basalt::model::ModelSession& from, int64_t positions) override;
+     bool streams_cells() const override;
+diff --git a/src/program/serve/prompt_parts.hpp b/src/program/serve/prompt_parts.hpp
+index 1c4ec193b..cac49e51d 100644
+--- a/src/program/serve/prompt_parts.hpp
++++ b/src/program/serve/prompt_parts.hpp
+@@ -161,6 +161,18 @@ auto slot_start(const std::vector<Slot>& slots, int own, bool cvec, int64_t floo
+     return best;
+ }
+ 
++/// Extend a selected checkpoint only through a finished text reply. Keep the normal path when the original suffix
++/// might use a batched prompt kernel instead of decode windows: the two computations round differently.
++/// The draft layer pairs the last committed position with the following pick, which must match too.
++template <class Slot, class Eligible>
++bool idle_tail(const Slot& sl, int b, int64_t checkpoint, const std::vector<int32_t>& ids, int64_t limit, Eligible eligible) {
++    const int64_t end = (int64_t) sl.ids.size();
++    return checkpoint > 0 && limit > 0 && (int64_t) ids.size() - 1 - checkpoint <= limit &&
++           sl.cached && !sl.active && !sl.partial && !sl.swapped && !sl.stop && sl.imgs.empty() && sl.pend.empty() &&
++           sl.p == end && end > checkpoint && sl.ids.size() < ids.size() && ids[sl.ids.size()] == sl.x &&
++           eligible(b, sl.ids, sl.imgs);
++}
++
+ /// The longest checkpoint of a chain past `floor` tokens that begins the prompt (`starts(ids, imgs)`), the first of
+ /// equals; null when none.
+ template <class Checkpoint, class Starts>
+diff --git a/src/program/serve/request_restore.cpp b/src/program/serve/request_restore.cpp
+index 692faafb7..578027531 100644
+--- a/src/program/serve/request_restore.cpp
++++ b/src/program/serve/request_restore.cpp
+@@ -174,6 +174,7 @@ Flow Request::restore() {
+         if (in_slot && runtime_.slot0_solo() && solo_book.cvec == want_cvec)
+             from = chain_or_slot(from, 0, solo_book.checks, resume, eligible);
+     }
++    // Do not replace a better local or tiered match. Retain the original checkpoint and root on the new branch.
+     slot_source = from.slot;
+     slot_tokens = from.tokens;
+     slot_ck = from.at;
+@@ -347,7 +348,10 @@ Flow Request::restore() {
+     }
+     if (slot_source >= 0) {
+         const auto t0 = Clock::now();
+-        if (!runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {
++        const BSlot& source = runtime_.bs[(size_t) slot_source];
++        const bool copied_tail = slot_ck && slot_chain == &source.checks && !geni && ppl == nullptr && runtime_.req_imgs.empty() &&
++                      idle_tail(source, slot_source, slot_tokens, ids32, runtime_.idle_copy_limit(), eligible);
++        if (!runtime_.copy_from_slot(slot_source, copied_tail ? nullptr : slot_ck, runtime_.err)) {
+             // the main session may be half written: read this prompt from the start
+             basalt::log::warn("basalt batch", "restoring slot %d failed (%s); reading the prompt",
+                          slot_source, runtime_.err.c_str());
+@@ -393,12 +397,16 @@ Flow Request::restore() {
+             } else {
+                 runtime_.live = runtime_.bs[(size_t) slot_source].ids;
+             }
++            if (copied_tail) {
++                runtime_.live = source.ids;
++                slot_tokens = (int64_t) source.ids.size();
++            }
+             runtime_.live_imgs = slot_ck != nullptr ? slot_ck->imgs : runtime_.bs[(size_t) slot_source].imgs;
+             resume = slot_tokens;
+             from_live = true;
+             basalt::log::info("basalt batch", "slot %d gave back %lld tokens of this conversation (%s) in "
+                          "%.1f ms", slot_source, (long long) slot_tokens,
+-                         slot_ck != nullptr ? "its turn checkpoint" : "all it holds",
++                         slot_ck != nullptr && !copied_tail ? "its turn checkpoint" : "all it holds",
+                          std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+         }
+     }
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index 16f515e32..a5b81c788 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -871,10 +871,18 @@ public:
+         report_conversations();
+         return true;
+     }
+-    // a checkpoint of slot `b`: its cells into this session, then its running state; a slot's own end is not copied
++    // A checkpoint of slot `b`, or its committed live end if the source is idle.
+     bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) override {
+-        if (at == nullptr) { e = "this model's slots copy only a checkpoint"; return false; }
+         ckd_finish();
++        if (at == nullptr) {
++            const BSlot& src = bs[(size_t) b];
++            const int64_t pos = (int64_t) src.ids.size();
++            if (!src.cached || src.active || src.partial || src.swapped || !src.imgs.empty() || pos == 0 ||
++                !slot_copy_possible(b, pos)) { e = "the idle prefix is no longer available"; return false; }
++            auto r = session().copy_idle_end(*sessions_[(size_t) b], pos);
++            if (!r.ok()) { e = r.message; return false; }
++            return true;
++        }
+         const int64_t pos = (int64_t) at->ids.size();
+         basalt::model::Result r = session().copy_cells_from(*sessions_[(size_t) b], pos);
+         if (r.ok()) r = restore_running_from(at->state_a, pos);
+@@ -888,6 +896,7 @@ public:
+         return false;
+     }
+     bool slots_share_cells() const override { return false; }
++    int64_t idle_copy_limit() const override { return sessions_[0]->idle_copy_limit(); }
+     bool slots_copy_checkpoints() const override { return sessions_[0]->copies_cells(); }
+     bool slot_copy_possible(int b, int64_t positions) override {
+         return !bs[(size_t) b].swapped && session().can_copy_cells_from(*sessions_[(size_t) b], positions);
+diff --git a/src/program/serve/state.hpp b/src/program/serve/state.hpp
+index caefdce33..3b8d293df 100644
+--- a/src/program/serve/state.hpp
++++ b/src/program/serve/state.hpp
+@@ -178,6 +178,7 @@ public:
+     virtual bool slots_share_cells() const { return true; }   // one slot's positional state can be copied to another
+     /// Another slot's checkpoint (a decoding slot's too) can be copied into the request's slot: copy_from_slot with `at`.
+     virtual bool slots_copy_checkpoints() const { return slots_share_cells(); }
++    virtual int64_t idle_copy_limit() const { return 0; }
+     virtual bool slot_copy_possible(int, int64_t) { return true; }
+     virtual bool slot0_solo() const = 0;   // slot 0 of the batch windows is the solo session
+     virtual void enc_command(const std::string& cmd) = 0;
+diff --git a/tests/program/prompt_parts_test.cpp b/tests/program/prompt_parts_test.cpp
+index 15fc19b0d..ae0ecebfd 100644
+--- a/tests/program/prompt_parts_test.cpp
++++ b/tests/program/prompt_parts_test.cpp
+@@ -355,6 +355,33 @@ int run_prompt_parts_test() {
+         check(turn_boundary(ink, in, 0, kTurn, -1, false) == 32, "the same without a last-token read: before the last turn token");
+         check(turn_boundary(ink, in, in - 1, kTurn, -1, true) == -1, "nothing past the resume: no checkpoint");
+     }
++    {
++        using basalt::program::serve::idle_tail;
++        struct Slot {
++            bool cached = true, active = false, partial = false, swapped = false, stop = false;
++            int64_t p = 5;
++            int32_t x = 6;
++            std::vector<int32_t> ids{1, 2, 3, 4, 5}, imgs, pend;
++        } sl;
++        std::vector<int32_t> ids{1, 2, 3, 4, 5, 6, 7};
++        bool held = true;
++        auto eligible = [&](int, const auto& prefix, const auto&) { return held && std::equal(prefix.begin(), prefix.end(), ids.begin()); };
++        const auto good = [&] { return idle_tail(sl, 0, 2, ids, 4, eligible); };
++        check(good(), "an idle reply can extend its checkpoint through the short-read limit");
++        check(!idle_tail(sl, 0, 2, ids, 3, eligible), "one row past the short-read limit keeps the original checkpoint");
++        for (bool* blocked : {&sl.active, &sl.partial, &sl.swapped, &sl.stop}) {
++            *blocked = true;
++            check(!good(), "a busy, partial, swapped or stopped slot never lends its end");
++            *blocked = false;
++        }
++        sl.x = 7; check(!good(), "a different next pick cannot borrow the shifted draft state"); sl.x = 6;
++        held = false; check(!good(), "a lost draft window cannot be borrowed"); held = true;
++        sl.ids.back() = 8; check(!good(), "an earlier divergence keeps the checkpoint"); sl.ids.back() = 5;
++        sl.imgs.push_back(1); check(!good(), "media stays on checkpoint restore"); sl.imgs.clear();
++        sl.pend.push_back(1); check(!good(), "deferred reads stay on checkpoint restore"); sl.pend.clear();
++        check(!idle_tail(sl, 0, 5, ids, 4, eligible), "a tie keeps the selected checkpoint");
++        ids.resize(5); check(!good(), "the prompt needs a token beyond the committed prefix");
++    }
+     {
+         // another slot's start of a prompt: a decoding slot's turn checkpoint, the cells below it unchanged
+         struct FakeSlot {

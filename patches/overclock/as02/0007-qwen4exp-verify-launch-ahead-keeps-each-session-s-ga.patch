@@ -1,0 +1,91 @@
+From 3f2e2e7d83f2ef5ad11bbdeba46d1954b0c540e5 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 21:19:48 -0800
+Subject: [PATCH 7/7] qwen4exp verify: launch-ahead keeps each session's gated
+ graphs while another is bound, as the solo graphs are (no per-request
+ recapture) (FOXFIRE AS-02)
+
+---
+ .../basalt/models/qwen4exp/decode/verify.hpp  |  4 +++-
+ .../qwen4exp/decode/verify/batch_sessions.cpp |  2 +-
+ src/models/qwen4exp/decode/verify/la.cpp      | 22 ++++++++++++++++---
+ 3 files changed, 23 insertions(+), 5 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/decode/verify.hpp b/include/basalt/models/qwen4exp/decode/verify.hpp
+index 0b1a040f..1ce352b9 100644
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -560,6 +560,8 @@ private:
+     uint32_t la_e_ = 0;                     ///< the epoch of the last gate enqueued
+     uint64_t la_gate_ns_ = 3000000;
+     cudaGraphExec_t la_exec_[2] = {};
++    struct LaSet { cudaGraphExec_t e[2] = {}; };
++    std::map<SessionState*, LaSet> la_sets_;   // the launch-ahead graphs of the sessions not bound now (as solo_sets_)
+     cudaEvent_t ev_la_[2] = {};
+     uint32_t* h_la_ = nullptr;   uint32_t* m_la_ = nullptr;     // the gate's words
+     int32_t* h_step1_ = nullptr; int32_t* m_step1_ = nullptr;   // the second buffer set (one row)
+@@ -576,7 +578,7 @@ private:
+     bool la_enqueue(int s, int64_t pos_next, std::string& err);
+     int la_adopt(int T, const int32_t* tokens, int64_t pos0, std::string& err);   ///< 1 adopted, 0 not, -1 error
+     bool la_settle(std::string& err);           ///< a pending gate is told to skip and waited for
+-    void la_drop();                             ///< the launch-ahead graphs (another session's state is bound)
++    void la_park(SessionState* next);           ///< the bound session's launch-ahead graphs kept for it, `next`'s taken back
+     bool la_rerun(int32_t* out, std::string& err);
+     // the pair's snapshot and optimistic commit
+     void* pair_snap_ = nullptr;
+diff --git a/src/models/qwen4exp/decode/verify/batch_sessions.cpp b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+index ae106e38..34b164e4 100644
+--- a/src/models/qwen4exp/decode/verify/batch_sessions.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+@@ -179,7 +179,7 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
+     if (s == nullptr || ss_ == nullptr) { err = "verify: bind_session without a session"; return false; }
+     if (s == ss_) return true;
+     if (!wait_commit(err)) return false;   // the last commit still works on the old session's state
+-    la_drop();   // AS-02: the gated windows point at the old session's state
++    la_park(s);   // AS-02: the gated windows point at the old session's state: kept for it, `s`'s taken back
+     SoloGraphs cur;
+     std::copy(std::begin(exec_), std::end(exec_), std::begin(cur.exec));
+     std::copy(std::begin(exec_nr_), std::end(exec_nr_), std::begin(cur.exec_nr));
+diff --git a/src/models/qwen4exp/decode/verify/la.cpp b/src/models/qwen4exp/decode/verify/la.cpp
+index 8e8c7de6..94cd4266 100644
+--- a/src/models/qwen4exp/decode/verify/la.cpp
++++ b/src/models/qwen4exp/decode/verify/la.cpp
+@@ -43,6 +43,10 @@ bool Verifier::la_alloc(std::string& err) {
+ void Verifier::la_free() {
+     for (cudaGraphExec_t& e : la_exec_)
+         if (e) { cudaGraphExecDestroy(e); e = nullptr; }
++    for (auto& kv : la_sets_)
++        for (cudaGraphExec_t& e : kv.second.e)
++            if (e) cudaGraphExecDestroy(e);
++    la_sets_.clear();
+     for (cudaEvent_t& e : ev_la_)
+         if (e) { cudaEventDestroy(e); e = nullptr; }
+     for (void* h : {(void*) h_step1_, (void*) h_pos1_, (void*) h_out1_, (void*) h_la_})
+@@ -50,9 +54,21 @@ void Verifier::la_free() {
+     h_step1_ = h_pos1_ = h_out1_ = nullptr;
+     h_la_ = nullptr;
+ }
+-void Verifier::la_drop() {
+-    for (cudaGraphExec_t& e : la_exec_)
+-        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
++// a session's gated graphs point at its state: they are kept for it while another is bound (as its solo graphs are, in
++// solo_sets_) and taken back when it is bound again; a session without a set captures its own at its first one-row window
++void Verifier::la_park(SessionState* next) {
++    if (la_exec_[0] != nullptr || la_exec_[1] != nullptr) {
++        LaSet& old = la_sets_[ss_];
++        for (int i = 0; i < 2; ++i) {
++            if (old.e[i] != nullptr) cudaGraphExecDestroy(old.e[i]);
++            old.e[i] = la_exec_[i];
++            la_exec_[i] = nullptr;
++        }
++    }
++    const auto it = la_sets_.find(next);
++    if (it == la_sets_.end()) return;
++    for (int i = 0; i < 2; ++i) la_exec_[i] = it->second.e[i];
++    la_sets_.erase(it);
+ }
+ // the gate-and-body graph for buffer set `s`; a failure turns launch-ahead off and is not an error of the window
+ bool Verifier::la_capture(int s, std::string& err) {
+-- 
+2.56.1
+

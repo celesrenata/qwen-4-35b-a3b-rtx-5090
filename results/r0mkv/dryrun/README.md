@@ -1,0 +1,5 @@
+# Dry runs of the FEAT-002 drivers on existing AFTERBURNER evidence (no GPU)
+- `afterburner_R0_vs_KV.{json,md}`: `compare_r0mkv.py` on the AFTERBURNER teacher-forced rows (esnixi `/var/lib/foxfire/afterburner-s3/out/{R0,KV}`, 6 streams, 12,276 positions, 2,000 resamples). Mean KLD 0.03151 and top-1 disagreement 0.0796 reproduce AFTERBURNER section 6 (0.0315; 7.96%).
+- `afterburner_R0_vs_R0b.json`: determinism floor, R0 against its own rerun: KLD 0, dNLL 0, zero flips.
+- `attribution_dryrun.json`: `attribution_r0mkv.py` with synthetic variant mapping (V1 = the R0 rerun, V2 = R0M-KV): the residual is 0, as it must be. Not a result.
+- Not dry-run-able without a GPU: `run_tf.py`, `run_retrieval.py`, `isolation_rollback.py`, `s1_20_client.py run`, the full-vocabulary rows. `prep_r0mkv.py` was run on esnixi (CPU): all 185 corpus prompts re-rendered with token counts equal to the manifest, 27 retrieval prompts built (64K 62,5xx, 128K 128,1xx, 259,14x tokens). `s1_20_verdict.py grade` ran on the Mac against empty answers (hashes match, verdict NOT_EVIDENCE as expected). `build_variants.py --selftest` passed on esnixi.

@@ -1,0 +1,169 @@
+From e6d1d6e8558407fdb32ae6bbdb4ed66fbc745ad6 Mon Sep 17 00:00:00 2001
+From: Devon Krisman <git@krisman.dev>
+Date: Fri, 11 Dec 2026 11:23:12 -0500
+Subject: [PATCH] qwen4exp serve: a lone prompt read can give way between
+ 65536-row parts
+
+(cherry picked from commit fe7225b8f688d62247f2f8f10fb6b3b034e049cf)
+(cherry picked from commit a45ab1bd55ae29f2b7cbaebf5defc8368b17cd7a)
+---
+ docs/architecture/continuous.md           |  9 +++++++--
+ include/basalt/model/adapter.hpp          |  3 +++
+ src/models/qwen4exp/serve/qfn_session.hpp | 11 ++++++++++-
+ src/program/serve/prompt_window.hpp       |  8 +++++++-
+ src/program/serve/session_engine.cpp      |  6 +++++-
+ tests/program/batch_plan_test.cpp         | 15 +++++++++++++++
+ 6 files changed, 47 insertions(+), 5 deletions(-)
+
+diff --git a/docs/architecture/continuous.md b/docs/architecture/continuous.md
+index 81bce9452..e22081974 100644
+--- a/docs/architecture/continuous.md
++++ b/docs/architecture/continuous.md
+@@ -119,7 +119,7 @@ These are the limits a model states today, and why:
+ | Hy4-flash | windows of 8 rows a slot up to 64 (`batch_rows`); reads alone (`reads_beside` false, `prefill_window_rows` 0) | a window of more rows than a session's own (8) runs on the card's wide buffers, its products in tiles of 8 columns (each row bitwise what it is alone) and its experts asked of the tier once for all its rows (`start_cpu_rows`, `fetch_rows`); the prompt path lends the expert tier and the CPU pool that the windows use |
+ | Hy4-flash | a batch window's graphs keyed by a row bucket (multiples of 8) | its layers' graphs are the card's, shared by every slot; the rows past a window's own run the graphs' row-wise kernels and are never read |
+ | Qwen3.8-Flash-Next | windows of 8 rows a slot up to 64 (`batch_rows`); a window of more than 12 rows plans its experts on the host | the device-planned MoE tail (`dec_moe`) holds 12 rows (`kDmCap` entries, one thread an entry); the kernels of 8 columns (`hc_fused`, `dense_tc`, the heads) run a wider window in tiles of 8, each row bitwise what it is alone |
+-| Qwen3.8-Flash-Next, Qwen4-35B-A3B | while other slots decode, prompt chunks of 8192 rows between windows (`prefill_beside_rows` past its grid); a read of two chunks or less stays one part (`prefill_between_min_rows`); with a layer split, a peer card or slots taking turns, reads alone | the prompt path lends the expert cache's tail and the CPU pool, which the windows use, so a chunk gives the borrowed slots back at its end; a read of 16K stalls the slots about as long as a split read's longest stall; a peer's prompt split reads a whole part as a pipeline over both cards, which a grid cut for windows between its chunks would restart a chunk at a time |
++| Qwen3.8-Flash-Next, Qwen4-35B-A3B | while other slots decode, prompt chunks of 8192 rows between windows (`prefill_beside_rows` past its grid); a read of two chunks or less stays one part (`prefill_between_min_rows`); alone, a read goes in parts of 65536 rows (`prefill_alone_rows`), none under 16384 (`prefill_alone_min_rows`); with a layer split, a peer card or slots taking turns, reads alone | the prompt path lends the expert cache's tail and the CPU pool, which the windows use, so a chunk gives the borrowed slots back at its end; a read of 16K stalls the slots about as long as a split read's longest stall; a peer's prompt split reads a whole part as a pipeline over both cards, which a grid cut for windows between its chunks would restart a chunk at a time |
+ | Qwen4-35B-A3B | windows of 8 rows a slot up to 64, as Flash-Next | its hyper-connection reads (`hc8`, at the 2048 widths) run a wider window in tiles of 8 rows, each row bitwise what it is alone |
+ | Qwen3.8-Flash-Next, `--kv` q4_0, k8v4 or streamed nvfp4 | every slot runs the verifier's solo windows, the slots taking turns (`batch_rows` 0, no `init_slots`) | the segment attention of batch windows reads unrotated INT8, K8V5 (resident or streamed), resident FP16 or resident NVFP4 K/V; q4_0 and k8v4 have no such kernel and streamed NVFP4 no segment stream resolve, so their rounds are one window a slot, not one window for the round |
+ | Qwen3.8-Flash-Next, `--kv-resident`, `--vram-elastic` or a context the elastic base covers | no pool: `--max-running N` slots, each holding its whole context (or its resident K/V budget) | the elastic KV maps cells from a shared pool; a resident budget is a fixed per-slot K/V window |
+@@ -161,6 +161,11 @@ rounds, as is every chunk of a model that returns more rows than its grid (`Pref
+ between its chunks). Those windows too go on whatever waits behind the read. A model keeps a read beside running slots
+ whole when it is shorter than `prefill_between_min_rows` (0 by default), decided once a read.
+ 
++With no slot running, an admission reads in parts of `prefill_alone_rows`, and can give way to a shorter request between two.
++A first or last part shorter than `prefill_alone_min_rows` (0 by default) is read with its neighbor: Qwen3.8-Flash-Next and
++Qwen4-35B-A3B compute a chunk of fewer than 2048 rows on another expert path, with other rounding, so a short part would
++change the read's bits.
++
+ A model whose cost a row is not smooth in a window's rows has its rounds shaped by what they measured (`measured_rounds`,
+ `batch_plan.hpp`); every other model keeps one group up to its row limit and drafts every round. Such a round's windows are cut
+ into groups (`GroupPolicy`): for each row-count class
+@@ -191,7 +196,7 @@ slot waits for another's turn.
+ | `save_cells(kv, positions)`, `restore_cells(kv, positions)` | swap preemption, the conversation cache |
+ | `copies_cells()`, `can_copy_cells_from(from, positions)`, `copy_cells_from(from, positions)` | with two or more slots, a request can start from another slot's checkpoint, even while that slot decodes. A source missing the checkpoint's draft window is skipped before comparing it with the request's own prefix and the RAM/disk tiers. The chosen source's cells are copied device to device, then its running state. |
+ | `running_state(pos, save, rs)`, `running_restored(pos, head)` | the recurrent state's checkpoints |
+-| `prefill_window_rows()`, `prefill_beside_rows()`, `prefill_between_min_rows()`, `prefill_chunk(r)` with `r.beside` | the canonical grid, the shortest chunk read beside windows, the shortest read split between windows, and reads beside windows |
++| `prefill_window_rows()`, `prefill_beside_rows()`, `prefill_between_min_rows()`, `prefill_alone_rows()`, `prefill_alone_min_rows()`, `prefill_chunk(r)` with `r.beside` | the canonical grid, the shortest chunk read beside windows, the shortest read split between windows, the grid with no slot running and its shortest part, and reads beside windows |
+ | `batch_rows()`, `round_rows(slots)`, `ModelAdapter::max_slots()` | the rows a batch window holds, the draft rows a round of that many slots fills, the most slots |
+ | `measured_rounds()` | true when the engine cuts a round into groups by measured cost (`GroupPolicy`) and lets it run one row a slot (`SpecPolicy`) where that measured more tokens a ms |
+ | `BatchSession` hooks (`batch_stage`, `batch_forward`, ...) | the decode rows, as in [batched decoding](batching.md) |
+diff --git a/include/basalt/model/adapter.hpp b/include/basalt/model/adapter.hpp
+index adb56b9b1..981c209bd 100644
+--- a/include/basalt/model/adapter.hpp
++++ b/include/basalt/model/adapter.hpp
+@@ -197,6 +197,9 @@ public:
+     /// prefill_window_rows(); streaming-MoE models can return a wider chunk here so solo reads on slots >= 1 do not
+     /// stream their RAM expert tier twice as often.
+     virtual int prefill_alone_rows() const { return prefill_window_rows(); }
++    /// The fewest rows a chunk of that grid holds; a shorter first or last one is read with its neighbor (a model whose
++    /// prompt path computes a short chunk in another precision). 0: the first and last chunks are what the grid leaves.
++    virtual int prefill_alone_min_rows() const { return 0; }
+     /// The fewest rows of such a chunk that read beside the windows; a shorter chunk is read on the serving thread between
+     /// rounds (a model that reads it as decode windows on the windows' scratch).
+     virtual int prefill_beside_rows() const { return 1; }
+diff --git a/src/models/qwen4exp/serve/qfn_session.hpp b/src/models/qwen4exp/serve/qfn_session.hpp
+index a93d4104e..a0c7996ce 100644
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -2,6 +2,7 @@
+ // verifier over the slot's own state, its cells and running state, its prompt reads and its drafts.
+ #pragma once
+ 
++#include "basalt/models/qwen4exp/up2.hpp"
+ #include "qfn_engine.hpp"
+ #include <limits>
+ 
+@@ -10,6 +11,8 @@ namespace basalt::models::qwen4exp::serve {
+ class QfnSession final : public basalt::model::BatchSession {
+ public:
+     static constexpr int kBetweenRows = 8192;   ///< a read's chunk while other slots decode (prefill_window_rows)
++    static constexpr int kAloneRows = 65536;    ///< a read's part while none does (prefill_alone_rows)
++    static constexpr int kAloneMinRows = 16384; ///< the fewest rows of such a part (prefill_alone_min_rows)
+     QfnSession(QfnEngine& e, int b) : e_(e), b_(b) {}
+     int slot() const { return b_; }
+ 
+@@ -18,7 +21,13 @@ public:
+     void end_prompt() override;
+     void admissions_follow(bool more) override { e_.keep_own_ = more; }
+     int prefill_window_rows() const override;
+-    int prefill_alone_rows() const override { return 0; }   // alone, a read stays one part (its own chunks)
++    // BASALT_QWEN4_PREFILL_YIELD=1: alone, a read goes in parts of whole chunks, so that it can give way to a shorter request (BYIELD) between two
++    // (off: a read stays one part, its own chunks)
++    int prefill_alone_rows() const override {
++        return basalt::models::qwen4exp::up2::prefill_yield_on() && prefill_window_rows() > 0 ? kAloneRows : 0;
++    }
++    // a short part's chunks run the experts below the streamed chunk's size, on another path with other bits
++    int prefill_alone_min_rows() const override { return basalt::models::qwen4exp::up2::prefill_yield_on() ? kAloneMinRows : 0; }
+     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }   // between rounds, never beside
+     int64_t prefill_between_min_rows() const override { return 2 * kBetweenRows; }
+     bool prefill_mixed_images() const override { return !e_.mrope_host.empty(); }
+diff --git a/src/program/serve/prompt_window.hpp b/src/program/serve/prompt_window.hpp
+index 545e0155f..b10e2f9e2 100644
+--- a/src/program/serve/prompt_window.hpp
++++ b/src/program/serve/prompt_window.hpp
+@@ -102,11 +102,17 @@ inline bool admission_can_yield(int admit_slot, size_t n_slots, bool has_ppl, in
+ }
+ 
+ /// `one_part`: a read beside running slots shorter than the model's prefill_between_min_rows, read whole.
++/// `alone_min_rows`: the fewest rows a chunk holds with no slot running (prefill_alone_min_rows).
+ inline PromptGridSlice plan_prompt_grid(int64_t at, int64_t text_end, bool gridded, bool batch_running,
+-                                        int window_rows, int alone_rows, int beside_rows, bool one_part = false) {
++                                        int window_rows, int alone_rows, int beside_rows, bool one_part = false,
++                                        int alone_min_rows = 0) {
+     PromptGridSlice s;
+     s.grid = gridded ? (batch_running ? (one_part ? 0 : window_rows) : alone_rows) : 0;
+     s.end = s.grid > 0 ? std::min(text_end, (at / s.grid + 1) * s.grid) : text_end;
++    if (s.grid > 0 && !batch_running) {
++        if (s.end - at < alone_min_rows) s.end = std::min(text_end, s.end + s.grid);
++        if (text_end - s.end < alone_min_rows) s.end = text_end;
++    }
+     s.beside = s.grid > 0 && batch_running && s.end - at >= beside_rows;
+     s.between = s.grid > 0 && batch_running && !s.beside;
+     if (s.grid > 0 && s.end < text_end && !s.between && !s.beside) {
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index 47f162c70..16f515e32 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -2142,9 +2142,13 @@ Flow SessionRequest::read_to(int64_t to) {
+                 at, text_end,
+                 admission_gridded(rt_.batch_on(), runtime_.admit_slot, rt_.bs.size(), slot_idle, runtime_.o.prompt_cache),
+                 rt_.batch_running(), rt_.session().prefill_window_rows(), rt_.session().prefill_alone_rows(),
+-                rt_.session().prefill_beside_rows(), one_part);
++                rt_.session().prefill_beside_rows(), one_part, rt_.session().prefill_alone_min_rows());
+             const int grid = gs.grid;
+             const int64_t end = gs.end;
++            // a model with a least part (prefill_alone_min_rows) reading alone in parts: one line a part that stops short of the text's end
++            if (grid > 0 && !rt_.batch_running() && end < text_end && rt_.session().prefill_alone_min_rows() > 0)
++                basalt::log::info("basalt batch", "alone: the prompt read goes in parts; part %lld..%lld of %lld tokens", (long long) at,
++                                  (long long) end, (long long) text_end);
+             basalt::model::PrefillRequest pr;
+             pr.tokens = ids32.data() + at;
+             pr.n_tokens = (int) (end - at);
+diff --git a/tests/program/batch_plan_test.cpp b/tests/program/batch_plan_test.cpp
+index 7279ad158..306275934 100644
+--- a/tests/program/batch_plan_test.cpp
++++ b/tests/program/batch_plan_test.cpp
+@@ -112,6 +112,21 @@ void prompt_windows() {
+         const PromptGridSlice a = plan_prompt_grid(7148, 25000, true, false, 4096, 8192, kInf, true);
+         check(a.grid == 8192 && a.end == 8192, "the between minimum leaves a read with no slot running on its alone grid");
+     }
++    {
++        // A model with a least chunk: a shorter first or last one joins its neighbor, alone only.
++        const PromptGridSlice j = plan_prompt_grid(65536, 131072 + 16383, true, false, 8192, 65536, kInf, false, 16384);
++        check(j.grid == 65536 && j.end == 131072 + 16383 && j.next_n == 0, "a rest under the least chunk joins the one before it");
++        const PromptGridSlice k = plan_prompt_grid(65536, 131072 + 16384, true, false, 8192, 65536, kInf, false, 16384);
++        check(k.end == 131072 && k.next_n == 16384, "a rest of the least chunk is read on its own");
++        const PromptGridSlice f = plan_prompt_grid(0, 131072 + 100, true, false, 8192, 65536, kInf, false, 16384);
++        check(f.end == 65536 && f.next_n == 65536, "a read's earlier chunks stay on the grid");
++        const PromptGridSlice h = plan_prompt_grid(65000, 200000, true, false, 8192, 65536, kInf, false, 16384);
++        check(h.end == 131072, "a read that starts just before a grid line reads past it");
++        const PromptGridSlice o = plan_prompt_grid(65000, 132000, true, false, 8192, 65536, kInf, false, 16384);
++        check(o.end == 132000, "a short first and a short last chunk join the same one");
++        const PromptGridSlice b = plan_prompt_grid(8192, 16384 + 100, true, true, 8192, 65536, kInf, false, 16384);
++        check(b.end == 16384 && b.between, "the least chunk leaves a read beside running slots on its grid");
++    }
+     {
+         // Models that read beside windows keep beside=true and window_rows without lookahead.
+         const PromptGridSlice bs = plan_prompt_grid(0, 25000, true, true, 4096, 4096, 64);

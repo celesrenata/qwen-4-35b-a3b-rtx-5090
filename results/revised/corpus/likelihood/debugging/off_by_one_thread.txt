@@ -1,0 +1,9 @@
+**Subject: nightly export drops the last row of every file**
+
+Since the 3.4 upgrade, each CSV produced by the nightly export is missing its final record. Row counts in the manifest are correct (e.g. 18,204) but the files contain 18,203 data rows. It happens for every table, which made me suspect the writer rather than the query.
+
+I added logging around the loop. The batch loop reads in pages of 500. For the last page of 204 rows it logs "page 37: 204 rows" and then "flushed 203". So the loss is after the read.
+
+Reply from Marta: Look at how the loop decides it is done. I bet it checks `if len(page) < page_size: break` *before* writing the page, so the short final page is skipped. That would also explain why tables whose size is an exact multiple of 500 look fine: the last page is full, so the break never fires early.
+
+I tried that table: 17,500 rows, all present. That matches. Moving the write above the check fixes it in my test; opening a patch now with a regression test that exports 501 rows and asserts all 501 appear.

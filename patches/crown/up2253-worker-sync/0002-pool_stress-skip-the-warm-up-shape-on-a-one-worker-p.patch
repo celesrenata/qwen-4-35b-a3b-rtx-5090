@@ -1,0 +1,49 @@
+From f1a9bc3915743a9e0fd3cd59dc84732bd40ba3b3 Mon Sep 17 00:00:00 2001
+From: Lance Woodson <65194841+woodsonl@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 21:48:28 -0600
+Subject: [PATCH 2/2] pool_stress: skip the warm-up shape on a one-worker pool
+
+idle_start returns at once when the pool has one worker, so the
+warm-up section waited the full 200 ms on each of its 2000
+batches: 400 s, past the 300 s test timeout. The section now runs
+only with two or more workers.
+---
+ tests/kernels/cpu/pool_stress.cpp | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/tests/kernels/cpu/pool_stress.cpp b/tests/kernels/cpu/pool_stress.cpp
+index d8b467bcc..fbd0d02f3 100644
+--- a/tests/kernels/cpu/pool_stress.cpp
++++ b/tests/kernels/cpu/pool_stress.cpp
+@@ -174,7 +174,8 @@ int main(int argc, char** argv) {
+     if (idle.active.load() != 0) ++overlaps;
+ 
+     // the warm-up's shape: W jobs that never wait, the last of them sets `ready`, then W jobs that wait for it.  However
+-    // many workers take part, `ready` must come before any stop.
++    // many workers take part, `ready` must come before any stop.  A one-worker pool runs no idle work (idle_start
++    // returns at once), so there the shape is not run.
+     struct Warm {
+         std::atomic<int> arrive{0}, ready{0};
+     } warm;
+@@ -187,7 +188,8 @@ int main(int argc, char** argv) {
+         while (d.ready.load() == 0 && !stop.load()) {}
+     };
+     long long warm_missed = 0;
+-    for (int it = 0; it < 2000; ++it) {
++    const int warm_runs = pool.workers() > 1 ? 2000 : 0;
++    for (int it = 0; it < warm_runs; ++it) {
+         if (it % 50 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(21));   // the workers asleep
+         pool.set_active_workers(1 + (int) (rng() % (uint32_t) pool.workers()));
+         warm.arrive.store(0);
+@@ -200,7 +202,7 @@ int main(int argc, char** argv) {
+         beat.fetch_add(1);
+     }
+     pool.set_active_workers(pool.workers());
+-    std::printf("pool_stress: %lld of 2000 warm-up batches never reached their ready point\n", warm_missed);
++    std::printf("pool_stress: %lld of %d warm-up batches never reached their ready point\n", warm_missed, warm_runs);
+     overlaps += warm_missed;
+     finished.store(true);
+     dog.join();
+-- 
+2.56.1
+

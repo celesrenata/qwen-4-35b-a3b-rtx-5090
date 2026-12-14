@@ -1,0 +1,24 @@
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
+index 0cb71bbec..7acda8cfc 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
+@@ -63,7 +63,8 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
+     a.xq = a.attn_gated != nullptr ? xq : nullptr;
+     a.rot = rotate_out;
+     const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+-    if (mode == 6 && G == 8) {   // NVFP4 stores rotated keys, q arrives rotated; the merge un-turns when asked (rotate_out)
++    // PHOENIX II attribution: NVFP4 solo windows on the scalar FP32 chunk kernel (attn_chunk_v2<6>), as before 631600e40
++    if (false && mode == 6 && G == 8) {   // NVFP4 stores rotated keys, q arrives rotated; the merge un-turns when asked (rotate_out)
+         a.n_rows = (int) n_q;
+         verify_attn_launch<false, true>(a, (int) n_q, st, merge_after);
+         const cudaError_t e = cudaGetLastError();
+@@ -158,7 +159,8 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int3
+     a.xq = a.attn_gated != nullptr ? xq : nullptr;
+     a.rot = rotate_out;
+     const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+-    if ((mode == 1 || mode == 6) && G == 8) {
++    // PHOENIX II attribution: NVFP4 segment windows on the scalar FP32 chunk kernel, as before 631600e40
++    if (mode == 1 && G == 8) {
+         if (mode == 6) verify_attn_launch<true, true>(a, (int) n_q, st, nullptr);
+         else verify_attn_launch<true>(a, (int) n_q, st, nullptr);
+         const cudaError_t e = cudaGetLastError();

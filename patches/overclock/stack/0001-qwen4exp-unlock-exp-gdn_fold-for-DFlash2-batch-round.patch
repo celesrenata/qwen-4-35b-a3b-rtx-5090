@@ -1,0 +1,28 @@
+From 4dd98307cb98ab038a15cdd5cee3d652072374a2 Mon Sep 17 00:00:00 2001
+From: Albin <albin45am@gmail.com>
+Date: Wed, 9 Dec 2026 14:59:49 +0100
+Subject: [PATCH] qwen4exp: unlock --exp gdn_fold for DFlash2 batch rounds
+
+(cherry picked from commit c1caa2a669aad5f660157e7d2b9067e1713fdb8a)
+
+diff --git a/src/models/qwen4exp/serve/verify.cpp b/src/models/qwen4exp/serve/verify.cpp
+index 940ad7ee..3bdb47b3 100644
+--- a/src/models/qwen4exp/serve/verify.cpp
++++ b/src/models/qwen4exp/serve/verify.cpp
+@@ -209,11 +209,11 @@ int Engine::init_verify() {
+             }
+         }
+     }
+-    // --exp gdn_fold (1 on, 2 checked against a shadow): batch rounds drafted by the MTP, on one card
++    // --exp gdn_fold (1 on, 2 checked against a shadow): batch rounds drafted by MTP or DFlash2, on one card
+     if (const int fold = (int) basalt::core::exp_flag("gdn_fold", 0); fold > 0) {
+         const char* need = o.batch < 1 || turns ? "batch rounds"
+                          : n_stages > 1 || pipe_on ? "one card (no layer split, no pipelined windows)"
+-                         : !mtp_on || df_on || dm_on ? "MTP drafting"
++                         : (!mtp_on && !df_on) || dm_on ? "MTP or DFlash2 drafting"
+                          : !mrope_host.empty() ? "text prompts (no --vision)" : nullptr;
+         if (need != nullptr) {
+             basalt::log::error("basalt serve", "--exp gdn_fold needs %s", need);
+-- 
+2.56.1
+

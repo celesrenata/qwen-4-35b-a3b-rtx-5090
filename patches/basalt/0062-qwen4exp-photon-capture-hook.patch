@@ -1,0 +1,59 @@
+--- a/src/models/qwen4exp/prefill/qsa.cpp	2026-12-08 06:35:06
++++ b/src/models/qwen4exp/prefill/qsa.cpp	2026-12-08 08:23:01
+@@ -249,6 +249,56 @@
+     basalt::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table)
+                                                  : core::qsa_attn_pools(st);
+     pools.kv_fp4 = st.kv_fp4;
++    // PHOTON capture (PHOTON; env-gated, no effect when BASALT_PHOTON_DUMP is unset): one chunk of one NVFP4 QSA layer,
++    // for tests/models/qwen4exp/kernels/photon_attn_bench.cpp --capture. File: int64 head[8] = {magic 0x50484f544f4e3031,
++    // qsa_index, p0, T, cap, n_head, n_pages, row_bytes}, then q (float [T][n_head][256], as the kernel receives it:
++    // rotated), ids (int32 [T][cap]), page_table (int32 [n_pages]), K bytes then V bytes of virtual pages 0..n_pages-1
++    // (row_bytes * n_kv_head * page_size each). BASALT_PHOTON_DUMP_LAYER / _P0 (comma lists) pick the layers and the chunk starts.
++    if (const char* pd = std::getenv("BASALT_PHOTON_DUMP")) {
++        auto in_list = [](const char* list, long long v) {   // unset: any; else a comma list such as "3,9"
++            if (!list) return true;
++            const std::string l = std::string(",") + list + ",", k = "," + std::to_string(v) + ",";
++            return l.find(k) != std::string::npos;
++        };
++        const char* wl = std::getenv("BASALT_PHOTON_DUMP_LAYER");
++        const char* wp = std::getenv("BASALT_PHOTON_DUMP_P0");
++        static int said = 0;
++        if (said++ < 6)
++            basalt::log::warn("basalt prefill", "PHOTON hook: layer=%lld p0=%lld T=%lld fp4=%d k=%d v=%d table=%d bf16=%d",
++                              (long long) qsa_index, (long long) p0, (long long) T, (int) pools.kv_fp4, pools.k_q4 != nullptr,
++                              pools.v_q4 != nullptr, pools.page_table != nullptr, (int) m.qsa_bf16);
++        if (pools.kv_fp4 && pools.k_q4 && pools.v_q4 && pools.page_table && !m.qsa_bf16 &&
++            in_list(wl, (long long) qsa_index) && in_list(wp, (long long) p0)) {
++            cudaStreamSynchronize((cudaStream_t) m.cs);
++            const int64_t nh = s.n_head, nkv = s.n_head_kv, ps = s.page_size, rb = 144;
++            const int64_t n_pages = (p0 + (int64_t) T + ps - 1) / ps, pbytes = rb * nkv * ps;
++            std::vector<float> hq((size_t) ((int64_t) T * nh * 256));
++            std::vector<int32_t> hid((size_t) ((int64_t) T * m.cap)), tab((size_t) n_pages);
++            std::vector<unsigned char> kb((size_t) (n_pages * pbytes)), vb(kb.size());
++            bool ok = cudaMemcpy(hq.data(), m.q, hq.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
++                      cudaMemcpy(hid.data(), m.sel_ids, hid.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
++                      cudaMemcpy(tab.data(), pools.page_table, tab.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
++            for (int64_t pg = 0; ok && pg < n_pages; ++pg) {
++                const int64_t ph = tab[(size_t) pg];
++                ok = cudaMemcpy(kb.data() + pg * pbytes, pools.k_q4 + ph * pbytes, (size_t) pbytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
++                     cudaMemcpy(vb.data() + pg * pbytes, pools.v_q4 + ph * pbytes, (size_t) pbytes, cudaMemcpyDeviceToHost) == cudaSuccess;
++            }
++            if (ok) {
++                std::string path = std::string(pd) + ".L" + std::to_string(qsa_index) + ".P" + std::to_string(p0);
++                if (FILE* f = std::fopen(path.c_str(), "wb")) {
++                    const int64_t head[8] = {0x50484f544f4e3031ll, (int64_t) qsa_index, p0, (int64_t) T, (int64_t) m.cap, nh, n_pages, rb};
++                    std::fwrite(head, sizeof head, 1, f);
++                    std::fwrite(hq.data(), 4, hq.size(), f);
++                    std::fwrite(hid.data(), 4, hid.size(), f);
++                    std::fwrite(tab.data(), 4, tab.size(), f);
++                    std::fwrite(kb.data(), 1, kb.size(), f);
++                    std::fwrite(vb.data(), 1, vb.size(), f);
++                    std::fclose(f);
++                    basalt::log::warn("basalt prefill", "PHOTON capture: %s", path.c_str());
++                }
++            } else basalt::log::warn("basalt prefill", "PHOTON capture failed (device copy)");
++        }
++    }
+     // the whole chunk on tensor cores, one block per (query, KV head), FP32-level
+     // accuracy but not bitwise (qsa_prompt_attn.hpp). Q4_0 KV (or a shape it does not take): the
+     // decode kernel, 32 queries at a time (K8V4 runs the tensor kernel's mode 3: INT8 K,

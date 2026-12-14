@@ -1,0 +1,941 @@
+From 972deb7e014651308117b4e5fde4e07544293494 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 04:53:12 -0800
+Subject: [PATCH 1/7] qwen4exp: CR-03 pooled-key row formats (QsaKeyFmt) and
+ readers templated on them
+
+qsa_key_format.hpp: enum (fp32, e4m3, e4m3r/g2/g4/g8, i8r/i8g4, f16, bf16), row_bytes = codes + FP32 scales in one
+span, snapshot ids (+64 for plain e4m3 unchanged), name parse, process-wide format. qsa_key_format.cuh: the one decode
+(float(code)*scale, one FP32 multiply) and the one encoder (qsa_key_store), QSA_KEYFMT_DISPATCH. qsa_pooled_row4 /
+qsa_pooled_val take the format; every score/top-k reader (rg, generic, seg, tc, bf16 [fp32+e4m3 only], two-pass family)
+dispatches on it; the 256-wide head keeps fp32+e4m3 only. FP32 instantiation is the old FP8=false code.
+Ran: nvcc 13.5 -c -arch=sm_120a on qsa_select.cu and qsa_select_wide.cu (gremlin-3): clean. GPU tests pending.
+---
+ .../basalt/models/qwen4exp/kernels/qsa.hpp    |   8 +-
+ .../models/qwen4exp/kernels/qsa_fp8.cuh       |  37 ----
+ .../qwen4exp/kernels/qsa_key_format.cuh       | 152 ++++++++++++++
+ .../qwen4exp/kernels/qsa_key_format.hpp       |  98 +++++++++
+ src/models/qwen4exp/kernels/qsa_select.cu     | 191 +++++++++---------
+ .../qwen4exp/kernels/qsa_select_wide.cu       |  37 ++--
+ 6 files changed, 368 insertions(+), 155 deletions(-)
+ delete mode 100644 include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh
+ create mode 100644 include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh
+ create mode 100644 include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp
+
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa.hpp b/include/basalt/models/qwen4exp/kernels/qsa.hpp
+index 097ed1d1a..458adcc99 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa.hpp
+@@ -213,10 +213,12 @@ struct QsaIndexerBuffers {
+     float* tail = nullptr;
+     float* dead = nullptr;
+     float* pooled = nullptr;
+-    int64_t pooled_stride = 0;   ///< floats from a pooled row to the next (idx_dim: contiguous)
++    int64_t pooled_stride = 0;   ///< floats (FP32 rows; idx_dim: contiguous) or BYTES (coded rows: qsa_key_row_bytes() contiguous) from a pooled row to the next
+     int32_t* block_pos = nullptr;
+-    /// The pooled keys as plain E4M3 codes, one byte per value and no scale (`--indexer-fp8`, the official
+-    /// engines' indexer cache).  Non-null selects this over `pooled` - exactly one of the two is set.  The
++    /// The pooled keys as coded rows (qsa_key_format.hpp): plain E4M3 codes, one byte per value and no scale
++    /// (`--indexer-fp8`, the official engines' indexer cache), or a scaled / 16-bit format (`--indexer-repr`) whose
++    /// rows are [codes][FP32 scales]; the format is the process's, qsa_key_format().  Non-null selects this over
++    /// `pooled` - exactly one of the two is set.  The
+     /// raw tail and the spare `dead` key stay FP32 either way (the official ring is bf16 and tiny; the
+     /// codes of `dead` are what the pooled spare row holds, and coding needs its FP32 value at hand).
+     uint8_t* pooled_fp8 = nullptr;
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh b/include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh
+deleted file mode 100644
+index 503999179..000000000
+--- a/include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh
++++ /dev/null
+@@ -1,37 +0,0 @@
+-// include/basalt/models/qwen4exp/kernels/qsa_fp8.cuh - the QSA indexer's pooled keys as plain E4M3 codes
+-// (`--indexer-fp8`, the official engines' indexer cache: vLLM's `--attention-config.indexer_kv_dtype fp8`,
+-// SGLang's `--qsa-indexer-dtype fp8_e4m3`).  One byte per value and NO scale - the pooled key is a
+-// post-RMSNorm, post-RoPE value whose magnitude the format's dynamic range covers as it is.  Device inlines
+-// only; the codec is kv_fp4.cuh's own E4M3, so the stored bits are the official plain-fp8 semantics.
+-#pragma once
+-
+-#include "basalt/kernels/kv_fp4.cuh"
+-
+-#include <cstdint>
+-#include <vector_types.h>
+-
+-namespace basalt::kernels {
+-
+-// Four values of one pooled-key row - dims 4*q4 .. 4*q4 + 3 of row `row` (`dim` wide).  FP8=false is the FP32
+-// row's own 16-byte load, bit for bit the kernel it was; FP8=true reads the 4-byte code word and decodes it
+-// first, so everything downstream (the FP32 dot products, their order) is untouched - the cache is smaller,
+-// the arithmetic is the same shape as before.  The raw tail and the spare `dead` key stay FP32 whatever this
+-// holds, exactly as the official engines keep their raw ring in bf16.
+-template <bool FP8>
+-__device__ __forceinline__ float4 qsa_pooled_row4(const void* pooled, std::size_t row, int q4, int dim) {
+-    if (FP8) {
+-        const uint32_t c = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(pooled) + row * (std::size_t) dim)[q4];
+-        return make_float4(kv4_e4m3_value(c & 255u), kv4_e4m3_value((c >> 8) & 255u), kv4_e4m3_value((c >> 16) & 255u),
+-                           kv4_e4m3_value(c >> 24));
+-    }
+-    return reinterpret_cast<const float4*>(static_cast<const float*>(pooled) + row * (std::size_t) dim)[q4];
+-}
+-
+-// One value of one pooled-key row, for the readers that walk a row element by element.
+-template <bool FP8>
+-__device__ __forceinline__ float qsa_pooled_val(const void* pooled, std::size_t row, int d, int dim) {
+-    if (FP8) return kv4_e4m3_value(static_cast<const uint8_t*>(pooled)[row * (std::size_t) dim + d]);
+-    return static_cast<const float*>(pooled)[row * (std::size_t) dim + d];
+-}
+-
+-}  // namespace basalt::kernels
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh b/include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh
+new file mode 100644
+index 000000000..14203827b
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh
+@@ -0,0 +1,152 @@
++// include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh - the QSA indexer's pooled keys, device side (CROWN CR-03):
++// the one decode every reader shares (qsa_pooled_row4 / qsa_pooled_val, `KeyFmt` a template argument) and the one
++// encoder every writer shares (qsa_key_store).  Formats and the quantizer's rules: qsa_key_format.hpp.
++//
++// Readers: `pooled` points at the state's first row, `stride` is the distance between rows in storage units - floats
++// for F32, BYTES for every coded format (a coded row is [codes][FP32 scales], qsa_key_row_bytes() long, so a grouped
++// elastic layout's stride is a multiple of it).  A value is decoded to FP32 first (`float(code) * scale`, one multiply,
++// kv4_e4m3_value for E4M3) and everything downstream - the FP32 dot products, their order - is untouched: a coded
++// reader's score is the FP32 kernel's score over the dequantized key.  The raw tail and the spare `dead` key stay FP32.
++// Writers: qsa_key_store codes one row from the FP32 key y, thread d holding value d, all D threads of the row calling
++// together (the scale groups are warp maxima, then a shared-memory maximum across warps for groups wider than a warp).
++#pragma once
++#include "basalt/kernels/kv_fp4.cuh"
++#include "basalt/models/qwen4exp/kernels/qsa_key_format.hpp"
++#include <cfloat>
++#include <cuda_bf16.h>
++#include <cuda_fp16.h>
++#include <cstdint>
++#include <vector_types.h>
++namespace basalt::kernels {
++// ---- decode ----------------------------------------------------------------------------------------------------
++__device__ __forceinline__ float qsa_key_dq(float code, float scale) { return __fmul_rn(code, scale); }
++// the four codes of one 32-bit word as FP32 (before the scale)
++template <QsaKeyFmt KF>
++__device__ __forceinline__ float4 qsa_key_codes4(uint32_t c) {
++    if constexpr (qsa_key_is_int8(KF)) {
++        return make_float4((float) (int) (int8_t) (c & 255u), (float) (int) (int8_t) ((c >> 8) & 255u),
++                           (float) (int) (int8_t) ((c >> 16) & 255u), (float) (int) (int8_t) (c >> 24));
++    } else {
++        return make_float4(kv4_e4m3_value(c & 255u), kv4_e4m3_value((c >> 8) & 255u), kv4_e4m3_value((c >> 16) & 255u),
++                           kv4_e4m3_value(c >> 24));
++    }
++}
++// Four values of one pooled-key row - dims 4*q4 .. 4*q4 + 3 of row `row`.  F32 is the FP32 row's own 16-byte load, bit
++// for bit the kernel it was.
++template <QsaKeyFmt KF>
++__device__ __forceinline__ float4 qsa_pooled_row4(const void* pooled, std::size_t row, int q4, int stride) {
++    if constexpr (KF == QsaKeyFmt::F32) {
++        return reinterpret_cast<const float4*>(static_cast<const float*>(pooled) + row * (std::size_t) stride)[q4];
++    } else if constexpr (KF == QsaKeyFmt::E4M3) {   // plain codes, no scale: the layout --indexer-fp8 always had
++        const uint32_t c = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(pooled) + row * (std::size_t) stride)[q4];
++        return make_float4(kv4_e4m3_value(c & 255u), kv4_e4m3_value((c >> 8) & 255u), kv4_e4m3_value((c >> 16) & 255u),
++                           kv4_e4m3_value(c >> 24));
++    } else if constexpr (KF == QsaKeyFmt::F16) {
++        const uint2 w = reinterpret_cast<const uint2*>(static_cast<const uint8_t*>(pooled) + row * (std::size_t) stride)[q4];
++        return make_float4(__half2float(__ushort_as_half((unsigned short) (w.x & 0xffffu))),
++                           __half2float(__ushort_as_half((unsigned short) (w.x >> 16))),
++                           __half2float(__ushort_as_half((unsigned short) (w.y & 0xffffu))),
++                           __half2float(__ushort_as_half((unsigned short) (w.y >> 16))));
++    } else if constexpr (KF == QsaKeyFmt::BF16) {
++        const uint2 w = reinterpret_cast<const uint2*>(static_cast<const uint8_t*>(pooled) + row * (std::size_t) stride)[q4];
++        return make_float4(__uint_as_float(w.x << 16), __uint_as_float(w.x & 0xffff0000u), __uint_as_float(w.y << 16),
++                           __uint_as_float(w.y & 0xffff0000u));
++    } else {   // scaled codes: the row's scales sit after its kQsaKeyDim code bytes
++        const uint8_t* r = static_cast<const uint8_t*>(pooled) + row * (std::size_t) stride;
++        constexpr int GL = kQsaKeyDim / qsa_key_groups(KF);
++        const float s = reinterpret_cast<const float*>(r + kQsaKeyDim)[(4 * q4) / GL];
++        const float4 v = qsa_key_codes4<KF>(reinterpret_cast<const uint32_t*>(r)[q4]);
++        return make_float4(qsa_key_dq(v.x, s), qsa_key_dq(v.y, s), qsa_key_dq(v.z, s), qsa_key_dq(v.w, s));
++    }
++}
++// One value of one pooled-key row, for the readers that walk a row element by element.
++template <QsaKeyFmt KF>
++__device__ __forceinline__ float qsa_pooled_val(const void* pooled, std::size_t row, int d, int stride) {
++    if constexpr (KF == QsaKeyFmt::F32) {
++        return static_cast<const float*>(pooled)[row * (std::size_t) stride + d];
++    } else if constexpr (KF == QsaKeyFmt::E4M3) {
++        return kv4_e4m3_value(static_cast<const uint8_t*>(pooled)[row * (std::size_t) stride + d]);
++    } else if constexpr (KF == QsaKeyFmt::F16) {
++        return __half2float(__ushort_as_half(reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(pooled) + row * (std::size_t) stride)[d]));
++    } else if constexpr (KF == QsaKeyFmt::BF16) {
++        return __uint_as_float((uint32_t) reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(pooled) + row * (std::size_t) stride)[d] << 16);
++    } else {
++        const uint8_t* r = static_cast<const uint8_t*>(pooled) + row * (std::size_t) stride;
++        constexpr int GL = kQsaKeyDim / qsa_key_groups(KF);
++        const float s = reinterpret_cast<const float*>(r + kQsaKeyDim)[d / GL];
++        if constexpr (qsa_key_is_int8(KF)) return qsa_key_dq((float) (int) (int8_t) r[d], s);
++        else return qsa_key_dq(kv4_e4m3_value(r[d]), s);
++    }
++}
++// ---- encode ----------------------------------------------------------------------------------------------------
++// the larger magnitude, NaN if either is NaN (fmaxf would drop a NaN)
++__device__ __forceinline__ float qsa_key_max(float a, float b) {
++    return (a != a || b != b) ? __uint_as_float(0x7fc00000u) : fmaxf(a, b);
++}
++/// Code the key `y` (thread d of the D threads that hold one pooled row) into `row`, the row's first byte
++/// (4-byte aligned): codes at [0, D * code bytes), FP32 scales after them.  `red` is shared memory of D / 32 floats
++/// that this call owns until the next barrier of its block; every one of the row's D threads must call.  Groups
++/// wider than a warp meet at named barrier 1 (D threads), so the caller may run the other threads of its block
++/// (d >= D) elsewhere.  F32 is never written through here.
++template <QsaKeyFmt KF, int D>
++__device__ __forceinline__ void qsa_key_store(uint8_t* __restrict__ row, float y, int d, float* red) {
++    static_assert(KF != QsaKeyFmt::F32 && D % 32 == 0, "a coded row of whole warps");
++    if constexpr (KF == QsaKeyFmt::E4M3) {
++        row[d] = (uint8_t) kv4_e4m3_code(y);
++    } else if constexpr (KF == QsaKeyFmt::F16) {
++        const float c = (fabsf(y) <= FLT_MAX) ? fminf(fmaxf(y, -65504.0f), 65504.0f) : y;   // finite inputs clamp, +-inf and NaN stay
++        reinterpret_cast<uint16_t*>(row)[d] = __half_as_ushort(__float2half_rn(c));
++    } else if constexpr (KF == QsaKeyFmt::BF16) {
++        const float c = (fabsf(y) <= FLT_MAX) ? fminf(fmaxf(y, -3.3895313892515355e38f), 3.3895313892515355e38f) : y;
++        reinterpret_cast<uint16_t*>(row)[d] = __bfloat16_as_ushort(__float2bfloat16_rn(c));
++    } else {
++        constexpr int G = qsa_key_groups(KF), GL = D / G;
++        constexpr bool I8 = qsa_key_is_int8(KF);
++        constexpr float QMAX = I8 ? 127.0f : 448.0f;
++        float a = fabsf(y);
++        constexpr int W = GL < 32 ? GL : 32;
++#pragma unroll
++        for (int o = W / 2; o > 0; o >>= 1) a = qsa_key_max(a, __shfl_xor_sync(0xffffffffu, a, o));
++        if constexpr (GL > 32) {
++            if ((d & 31) == 0) red[d >> 5] = a;
++            asm volatile("bar.sync 1, %0;" ::"n"(D) : "memory");
++            const int w0 = (d / GL) * (GL / 32);
++            a = red[w0];
++#pragma unroll
++            for (int i = 1; i < GL / 32; ++i) a = qsa_key_max(a, red[w0 + i]);
++        }
++        const bool finite = a <= FLT_MAX;                    // false for +-inf and NaN
++        const bool live = finite && a >= FLT_MIN * QMAX;     // else: a zero group, or one whose scale would be denormal
++        const float scale = live ? __fdiv_rn(a, QMAX) : (finite ? 0.0f : a);
++        uint32_t code = 0;
++        if (live) {
++            const float q = __fdiv_rn(y, scale);
++            if constexpr (I8) {
++                int v = __float2int_rn(q);
++                v = v < -127 ? -127 : (v > 127 ? 127 : v);
++                code = (uint32_t) (v & 255);
++            } else {
++                code = kv4_e4m3_code(q);
++            }
++        }
++        row[d] = (uint8_t) code;
++        if (d % GL == 0) reinterpret_cast<float*>(row + D)[d / GL] = scale;
++    }
++}
++}  // namespace basalt::kernels
++
++// Runs `body` (a statement list using the constexpr `KF`) with KF the compile-time value of the runtime format `fmt`.
++// Every reader and writer launch site dispatches through this, so a format is one more case here and nowhere else.
++#define QSA_KEYFMT_DISPATCH(fmt, KF, ...)                                                                          \
++    switch (fmt) {                                                                                                 \
++        case ::basalt::kernels::QsaKeyFmt::E4M3: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::E4M3; __VA_ARGS__ } break;   \
++        case ::basalt::kernels::QsaKeyFmt::E4M3R: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::E4M3R; __VA_ARGS__ } break; \
++        case ::basalt::kernels::QsaKeyFmt::E4M3G2: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::E4M3G2; __VA_ARGS__ } break; \
++        case ::basalt::kernels::QsaKeyFmt::E4M3G4: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::E4M3G4; __VA_ARGS__ } break; \
++        case ::basalt::kernels::QsaKeyFmt::E4M3G8: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::E4M3G8; __VA_ARGS__ } break; \
++        case ::basalt::kernels::QsaKeyFmt::I8R: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::I8R; __VA_ARGS__ } break;     \
++        case ::basalt::kernels::QsaKeyFmt::I8G4: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::I8G4; __VA_ARGS__ } break;   \
++        case ::basalt::kernels::QsaKeyFmt::F16: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::F16; __VA_ARGS__ } break;     \
++        case ::basalt::kernels::QsaKeyFmt::BF16: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::BF16; __VA_ARGS__ } break;   \
++        default: { constexpr auto KF = ::basalt::kernels::QsaKeyFmt::F32; __VA_ARGS__ } break;                                    \
++    }
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp b/include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp
+new file mode 100644
+index 000000000..6348627a2
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp
+@@ -0,0 +1,98 @@
++// include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp - the storage formats of the QSA indexer's pooled key rows
++// (CROWN CR-03).  One pooled key row (idx_dim = 128 values) per four cells; a state holds it as
++//   F32     the FP32 row, 4 B per value (the default; the readers' own float4 loads)
++//   E4M3    plain E4M3 codes, 1 B per value, NO scale (`--indexer-fp8`, the official engines' indexer cache)
++//   E4M3R / E4M3G2 / E4M3G4 / E4M3G8   E4M3 codes with one FP32 scale per row / per group of 64 / 32 / 16 dims
++//   I8R / I8G4                         INT8 codes with one FP32 scale per row / per group of 32 dims
++//   F16 / BF16                         IEEE half / bfloat16 values, 2 B per value, no scale
++// A coded row is SELF-CONTAINED: [codes][FP32 scales] in one byte span of qsa_key_row_bytes().  Every consumer that
++// moves, zeroes or snapshots a row (snapshot page spans, partial re-zero, grouped/elastic interleave, speculative pair
++// snapshot, spare-key recode, slot reset) moves that span as one opaque unit, so none of them can pair a row with a
++// scale from a different write, and an all-zero row decodes to 0 in every format (as the FP32 zero row does).
++// Quantizer (identical in every writer, qsa_key_format.cuh; the host reference in tests/.../qsa_key_ref.hpp):
++//   scale = amax / 448 (E4M3) or amax / 127 (INT8) of the FP32 key computed by the append kernel, code = y / scale
++//   (round to nearest, E4M3 saturating at +-448, INT8 clamped to +-127); dequantization is `float(code) * scale`, one
++//   FP32 multiply.  A zero group, or one whose scale would be denormal (amax < FLT_MIN * 448 resp. * 127), stores scale 0
++//   and codes 0.  A non-finite amax is stored as the scale (codes 0): the whole group then decodes non-finite, which the
++//   dot products report rather than hide.  F16 / BF16 clamp finite inputs to the format's largest finite value.
++// The pooled-key storage is ONE process-wide choice (qsa_key_format()), set at start before any state is built: a state
++// either holds FP32 rows (`pooled`) or rows of that format (`pooled_fp8`, kept as the "coded keys" pointer's name), and
++// `--indexer-fp32-layers` keeps listed layers FP32 whatever the format.
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#ifdef __CUDACC__
++#define QSA_KF_HD __host__ __device__
++#else
++#define QSA_KF_HD
++#endif
++namespace basalt::kernels {
++enum class QsaKeyFmt : int { F32 = 0, E4M3, E4M3R, E4M3G2, E4M3G4, E4M3G8, I8R, I8G4, F16, BF16 };
++inline constexpr int kQsaKeyFmtCount = 10;
++inline constexpr int kQsaKeyDim = 128;   // the one indexer width the scaled formats are built for (idx_dim of qwen4exp's A3B and Flash shapes)
++QSA_KF_HD constexpr bool qsa_key_coded(QsaKeyFmt f) { return f != QsaKeyFmt::F32; }
++/// the number of FP32 scales a row carries
++QSA_KF_HD constexpr int qsa_key_groups(QsaKeyFmt f) {
++    switch (f) {
++        case QsaKeyFmt::E4M3R: case QsaKeyFmt::I8R: return 1;
++        case QsaKeyFmt::E4M3G2: return 2;
++        case QsaKeyFmt::E4M3G4: case QsaKeyFmt::I8G4: return 4;
++        case QsaKeyFmt::E4M3G8: return 8;
++        default: return 0;
++    }
++}
++/// bytes of one code
++QSA_KF_HD constexpr int qsa_key_code_bytes(QsaKeyFmt f) {
++    switch (f) {
++        case QsaKeyFmt::F32: return 4;
++        case QsaKeyFmt::F16: case QsaKeyFmt::BF16: return 2;
++        default: return 1;
++    }
++}
++QSA_KF_HD constexpr bool qsa_key_is_int8(QsaKeyFmt f) { return f == QsaKeyFmt::I8R || f == QsaKeyFmt::I8G4; }
++/// dims per scale group (idx_dim for the unscaled formats, whose group is never read)
++QSA_KF_HD constexpr int qsa_key_group_len(QsaKeyFmt f, int idx_dim) { return qsa_key_groups(f) > 0 ? idx_dim / qsa_key_groups(f) : idx_dim; }
++/// bytes of one row: the codes, then the FP32 scales.  A multiple of 4 for every format at a multiple-of-4 width.
++QSA_KF_HD constexpr std::size_t qsa_key_row_bytes(QsaKeyFmt f, int idx_dim) {
++    return (std::size_t) idx_dim * (std::size_t) qsa_key_code_bytes(f) + 4u * (std::size_t) qsa_key_groups(f);
++}
++/// the snapshot format id's pooled-key part: 0 for FP32, 64 for the legacy plain E4M3 (unchanged since --indexer-fp8),
++/// 64 + 128 * (ordinal - 1) for the others - a snapshot of one format never restores into a state of another
++QSA_KF_HD constexpr int qsa_key_snapshot_id(QsaKeyFmt f) { return f == QsaKeyFmt::F32 ? 0 : 64 + 128 * ((int) f - 1); }
++/// B per cell the formula of the CR-03 report gives for `layers` QSA layers: row bytes / 4 cells per layer, plus 10 B
++/// of per-cell indexer overhead (data_gpu_model.json: fp32 1290, plain E4M3 330 at 10 layers)
++QSA_KF_HD constexpr std::size_t qsa_key_bytes_per_cell(QsaKeyFmt f, int idx_dim, int layers) {
++    return (std::size_t) layers * qsa_key_row_bytes(f, idx_dim) / 4u + 10u;
++}
++inline const char* qsa_key_name(QsaKeyFmt f) {
++    static const char* const names[kQsaKeyFmtCount] = {"fp32", "e4m3", "e4m3r", "e4m3g2", "e4m3g4", "e4m3g8", "i8r", "i8g4", "f16", "bf16"};
++    const int i = (int) f;
++    return i >= 0 && i < kQsaKeyFmtCount ? names[i] : "?";
++}
++/// the format named `name`; false (f untouched) for an unknown name
++inline bool qsa_key_parse(const char* name, QsaKeyFmt& f) {
++    if (name == nullptr) return false;
++    for (int i = 0; i < kQsaKeyFmtCount; ++i)
++        if (std::strcmp(name, qsa_key_name((QsaKeyFmt) i)) == 0) { f = (QsaKeyFmt) i; return true; }
++    return false;
++}
++/// The process-wide format the coded pooled keys use (F32 until a start sets it).  Not thread-safe against a change
++/// while kernels run; the engine sets it once, the parity tests between cases.
++inline QsaKeyFmt& qsa_key_format_ref() {
++    static QsaKeyFmt f = QsaKeyFmt::F32;
++    return f;
++}
++inline QsaKeyFmt qsa_key_format() { return qsa_key_format_ref(); }
++inline void qsa_set_key_format(QsaKeyFmt f) { qsa_key_format_ref() = f; }
++/// the format a pooled-keys pointer of a layer is read in: FP32 when the layer has no coded rows
++inline QsaKeyFmt qsa_key_format_of(const void* coded_keys) { return coded_keys != nullptr ? qsa_key_format() : QsaKeyFmt::F32; }
++static_assert(qsa_key_row_bytes(QsaKeyFmt::F32, 128) == 512 && qsa_key_row_bytes(QsaKeyFmt::E4M3, 128) == 128 &&
++                  qsa_key_row_bytes(QsaKeyFmt::E4M3R, 128) == 132 && qsa_key_row_bytes(QsaKeyFmt::E4M3G2, 128) == 136 &&
++                  qsa_key_row_bytes(QsaKeyFmt::E4M3G4, 128) == 144 && qsa_key_row_bytes(QsaKeyFmt::E4M3G8, 128) == 160 &&
++                  qsa_key_row_bytes(QsaKeyFmt::I8R, 128) == 132 && qsa_key_row_bytes(QsaKeyFmt::I8G4, 128) == 144 &&
++                  qsa_key_row_bytes(QsaKeyFmt::F16, 128) == 256 && qsa_key_row_bytes(QsaKeyFmt::BF16, 128) == 256,
++              "the row sizes the design table states");
++static_assert(qsa_key_bytes_per_cell(QsaKeyFmt::F32, 128, 10) == 1290 && qsa_key_bytes_per_cell(QsaKeyFmt::E4M3, 128, 10) == 330,
++              "tools/leviathan/data_gpu_model.json's B per cell");
++}  // namespace basalt::kernels
+diff --git a/src/models/qwen4exp/kernels/qsa_select.cu b/src/models/qwen4exp/kernels/qsa_select.cu
+index cb3e1b7f7..c31148cf6 100644
+--- a/src/models/qwen4exp/kernels/qsa_select.cu
++++ b/src/models/qwen4exp/kernels/qsa_select.cu
+@@ -4,7 +4,7 @@
+ #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_two_pass.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
+-#include "basalt/models/qwen4exp/kernels/qsa_fp8.cuh"
++#include "basalt/models/qwen4exp/kernels/qsa_key_format.cuh"
+ #include "basalt/kernels/pdl.hpp"
+ #include "smem_opt_in.cuh"
+ 
+@@ -31,7 +31,7 @@ __device__ __forceinline__ uint32_t order_key(float s) {
+     return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
+ }
+ 
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                                         const float* __restrict__ dead,
+                                                                         const float* __restrict__ q_idx,
+@@ -44,7 +44,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const vo
+     if (b > n_bid || b >= max_blocks) return;
+     const int lane = threadIdx.x & 31;
+     const float4 k4 = b == n_bid ? *reinterpret_cast<const float4*>(dead + lane * 4)
+-                                 : qsa_pooled_row4<FP8>(pooled, (std::size_t) b, lane, (int) ps);
++                                 : qsa_pooled_row4<KF>(pooled, (std::size_t) b, lane, (int) ps);
+     const float* q = q_idx + qi * IDX_HEADS * IDX_DIM + lane * 4;
+     float score = 0.0f;
+ #pragma unroll
+@@ -183,7 +183,7 @@ __device__ __forceinline__ void mma_tf32(float* c, const uint32_t* a, const uint
+                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
+ }
+ 
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(128) block_scores_tc_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                               const float* __restrict__ q_idx,
+                                                               const int32_t* __restrict__ steps, int64_t nq,
+@@ -216,7 +216,7 @@ __global__ void __launch_bounds__(128) block_scores_tc_kernel(const void* __rest
+         for (int i = t; i < TC_NB * IDX_DIM / 4; i += 128) {
+             const int r = i / (IDX_DIM / 4), c = i % (IDX_DIM / 4);
+             float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+-            if (b0 + r < hi_nbid) v = qsa_pooled_row4<FP8>(pooled, (std::size_t) (b0 + r), c, (int) ps);
++            if (b0 + r < hi_nbid) v = qsa_pooled_row4<KF>(pooled, (std::size_t) (b0 + r), c, (int) ps);
+             *reinterpret_cast<float4*>(sK + r * TC_KS + c * 4) = v;
+         }
+         __syncthreads();
+@@ -322,7 +322,7 @@ __device__ __forceinline__ void mma_bf16(float* c, const uint32_t* a, uint32_t b
+                  : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
+ }
+ 
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(256, 2) block_scores_bf16_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                                 const float* __restrict__ q_idx,
+                                                                 const int32_t* __restrict__ steps, int64_t nq,
+@@ -368,7 +368,7 @@ __global__ void __launch_bounds__(256, 2) block_scores_bf16_kernel(const void* _
+ #pragma unroll
+         for (int i = 0; i < PF; ++i) {
+             const int e = i * 256 + t, row = e / (IDX_DIM / 4), c = (e % (IDX_DIM / 4)) * 4;
+-            pf[i] = b0 + row < hi ? qsa_pooled_row4<FP8>(pooled, (std::size_t) (b0 + row), c / 4, (int) ps)
++            pf[i] = b0 + row < hi ? qsa_pooled_row4<KF>(pooled, (std::size_t) (b0 + row), c / 4, (int) ps)
+                                   : make_float4(0.f, 0.f, 0.f, 0.f);
+         }
+     };
+@@ -690,7 +690,7 @@ constexpr int MQ = 8;
+ // Block scores over rows of different sequences: row qi reads its slot's pooled / dead. The queries and the per-row
+ // counts are staged once; per (block, row) the arithmetic and its order are block_scores_kernel's.
+ constexpr int MQS = 16;   // queries of one CTA row
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_seg_kernel(QsaSegTable tab,
+                                                                             const float* __restrict__ q_idx,
+                                                                             const int32_t* __restrict__ steps, int nq,
+@@ -738,7 +738,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_seg_kernel(QsaS
+             const int64_t n_bid = s_nbid[qi];
+             if (b > n_bid) continue;
+             const float4 k4 = b == n_bid ? *reinterpret_cast<const float4*>(s_dead[qi] + lane * 4)
+-                                         : qsa_pooled_row4<FP8>(s_pooled[qi], (std::size_t) b, lane, s_ps[qi]);
++                                         : qsa_pooled_row4<KF>(s_pooled[qi], (std::size_t) b, lane, s_ps[qi]);
+             const float* q = qs + qi * IDX_HEADS * IDX_DIM + lane * 4;
+             float score = 0.0f;
+ #pragma unroll
+@@ -780,7 +780,7 @@ __device__ __forceinline__ float heads_score(float a0, float a1, float a2, float
+ // nothing and needs no barrier, and the next block's key row is loaded before the current one is scored. Per (block,
+ // query) the sums are block_scores_kernel's bit for bit. NQ is the register capacity: CTA row y takes the call's queries
+ // [y NQ, y NQ + NQ), so a launch of gridDim.y rows scores up to gridDim.y NQ queries.
+-template <int NQ, bool FP8 = false>
++template <int NQ, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_rg_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                                            const float* __restrict__ dead,
+                                                                            const float* __restrict__ q_idx,
+@@ -812,7 +812,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_rg_kernel(const
+     int64_t b = (int64_t) blockIdx.x * SCORE_WARPS + (threadIdx.x >> 5);
+     const int64_t lim = top < max_blocks - 1 ? top : max_blocks - 1;
+     if (b > lim) return;
+-    float4 kp = qsa_pooled_row4<FP8>(pooled, (std::size_t) b, lane, (int) ps);
++    float4 kp = qsa_pooled_row4<KF>(pooled, (std::size_t) b, lane, (int) ps);
+     int64_t nbid[NQ], nkv[NQ];
+     float4 qr[NQ][IDX_HEADS];
+ #pragma unroll
+@@ -827,7 +827,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_rg_kernel(const
+     const float4 kd = *reinterpret_cast<const float4*>(dead + lane * 4);
+     for (; b <= lim; b += wstride) {
+         const float4 cur = kp;
+-        if (b + wstride <= lim) kp = qsa_pooled_row4<FP8>(pooled, (std::size_t) (b + wstride), lane, (int) ps);
++        if (b + wstride <= lim) kp = qsa_pooled_row4<KF>(pooled, (std::size_t) (b + wstride), lane, (int) ps);
+ #pragma unroll
+         for (int qi = 0; qi < NQ; ++qi) {
+             if (b > nbid[qi]) continue;
+@@ -1173,30 +1173,25 @@ void qsa_block_scores(const float* pooled, int64_t pooled_stride, const float* d
+         }
+         const dim3 g((unsigned) gx);
+         const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
++        const QsaKeyFmt kf = qsa_key_format_of(pooled_fp8);   // the layer's key format: the process's coded one, or FP32
+         if (nq <= 2) {
+-            if (pooled_fp8 != nullptr)
+-                launch_pdl(block_scores_rg_kernel<2, true>, g, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk,
++            QSA_KEYFMT_DISPATCH(kf, KF, {
++                launch_pdl(block_scores_rg_kernel<2, KF>, g, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk,
+                            pooled_stride, dead, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+-            else
+-                launch_pdl(block_scores_rg_kernel<2>, g, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk, pooled_stride,
+-                           dead, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
++            })
+         } else if (nq <= 4) {
+-            if (pooled_fp8 != nullptr)
+-                launch_pdl(block_scores_rg_kernel<4, true>, g, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk,
++            QSA_KEYFMT_DISPATCH(kf, KF, {
++                launch_pdl(block_scores_rg_kernel<4, KF>, g, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk,
+                            pooled_stride, dead, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+-            else
+-                launch_pdl(block_scores_rg_kernel<4>, g, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk, pooled_stride,
+-                           dead, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
++            })
+         } else {   // rows of four queries side by side, the grid's CTAs split between them; a later row's key reads
+                  // mostly hit L2
+             const unsigned rows = (unsigned) ((nq + 3) / 4);
+             const dim3 grid(g.x / rows > 0 ? g.x / rows : 1u, rows);
+-            if (pooled_fp8 != nullptr)
+-                launch_pdl(block_scores_rg_kernel<4, true>, grid, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk,
+-                           pooled_stride, dead, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+-            else
+-                launch_pdl(block_scores_rg_kernel<4>, grid, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk,
++            QSA_KEYFMT_DISPATCH(kf, KF, {
++                launch_pdl(block_scores_rg_kernel<4, KF>, grid, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, pk,
+                            pooled_stride, dead, q_idx, steps, (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
++            })
+         }
+         const cudaError_t e = cudaGetLastError();
+         if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores rg: %s", cudaGetErrorString(e)); std::exit(1); }
+@@ -1205,12 +1200,10 @@ void qsa_block_scores(const float* pooled, int64_t pooled_stride, const float* d
+     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
+     const dim3 grid((unsigned) ((reach + SCORE_WARPS - 1) / SCORE_WARPS), (unsigned) nq);
+     const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+-    if (pooled_fp8 != nullptr)
+-        block_scores_kernel<true><<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx,
+-                                                                                        steps, max_blocks, scores);
+-    else
+-        block_scores_kernel<<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx, steps,
+-                                                                                  max_blocks, scores);
++    QSA_KEYFMT_DISPATCH(qsa_key_format_of(pooled_fp8), KF, {
++        block_scores_kernel<KF><<<grid, SCORE_WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx,
++                                                                                      steps, max_blocks, scores);
++    })
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores: %s", cudaGetErrorString(e)); std::exit(1); }
+ }
+@@ -1227,12 +1220,10 @@ void qsa_block_scores_seg(const QsaSegTable& t, const float* q_idx, const int32_
+         std::exit(1);
+     }
+     const dim3 grid(256, (unsigned) ((nq + MQS - 1) / MQS));
+-    if (pooled_fp8 != nullptr)
+-        launch_pdl(block_scores_seg_kernel<true>, grid, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, t, q_idx, steps,
+-                   (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
+-    else
+-        launch_pdl(block_scores_seg_kernel<false>, grid, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, t, q_idx, steps,
++    QSA_KEYFMT_DISPATCH(qsa_key_format_of(pooled_fp8), KF, {
++        launch_pdl(block_scores_seg_kernel<KF>, grid, dim3(SCORE_WARPS * 32), 0, (cudaStream_t) stream, t, q_idx, steps,
+                    (int) nq, max_blocks, scores, skip_identity ? 1 : 0);
++    })
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores_seg: %s", cudaGetErrorString(e)); std::exit(1); }
+ }
+@@ -1257,12 +1248,15 @@ bool tc_device_ok() {
+     if (!attr[dev].load(std::memory_order_acquire)) {
+         std::lock_guard<std::mutex> lk(opt_in_mutex());
+         if (!attr[dev].load(std::memory_order_relaxed)) {
+-            // both instantiations opt in: the FP32 one and the E4M3-pooled one (--indexer-fp8), whichever launches
++            // every instantiation opts in: the FP32 one and each coded key format's, whichever launches
+             const int bytes = (TC_QT * TC_QS + TC_NB * TC_KS) * (int) sizeof(float);
+-            if (cudaFuncSetAttribute(block_scores_tc_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
+-                    cudaSuccess ||
+-                cudaFuncSetAttribute(block_scores_tc_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
+-                    cudaSuccess) {
++            bool ok = true;
++            for (int f = 0; f < kQsaKeyFmtCount; ++f)
++                QSA_KEYFMT_DISPATCH((QsaKeyFmt) f, KF, {
++                    ok = ok && cudaFuncSetAttribute(block_scores_tc_kernel<KF>, cudaFuncAttributeMaxDynamicSharedMemorySize,
++                                                    bytes) == cudaSuccess;
++                })
++            if (!ok) {
+                 cudaGetLastError();
+                 return false;
+             }
+@@ -1284,29 +1278,33 @@ bool qsa_block_scores_tc(const float* pooled, int64_t pooled_stride, const float
+     const int64_t per = (int64_t) TC_NB * TC_ITER;
+     const dim3 grid((unsigned) ((reach + per - 1) / per), (unsigned) ((nq + TC_QT - 1) / TC_QT));
+     const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+-    if (pooled_fp8 != nullptr)
+-        block_scores_tc_kernel<true><<<grid, 128, bytes, (cudaStream_t) stream>>>(pk, pooled_stride, q_idx, steps, nq,
+-                                                                                  max_blocks, reach, scores);
+-    else
+-        block_scores_tc_kernel<<<grid, 128, bytes, (cudaStream_t) stream>>>(pk, pooled_stride, q_idx, steps, nq,
+-                                                                            max_blocks, reach, scores);
++    QSA_KEYFMT_DISPATCH(qsa_key_format_of(pooled_fp8), KF, {
++        block_scores_tc_kernel<KF><<<grid, 128, bytes, (cudaStream_t) stream>>>(pk, pooled_stride, q_idx, steps, nq,
++                                                                                max_blocks, reach, scores);
++    })
+     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_scores_tc: %s", cudaGetErrorString(e)); std::exit(1); }
+     return true;
+ }
+ 
++// The BF16 scorer (opt-in, off) runs the FP32 and the plain E4M3 (`--indexer-fp8`) rows only; under any other key format
++// it declines and the caller's warp scorer runs.
++static bool bf16_scorer_formats() {
++    const QsaKeyFmt f = qsa_key_format();
++    return f == QsaKeyFmt::F32 || f == QsaKeyFmt::E4M3;
++}
+ bool qsa_block_scores_bf16_ready(const QsaShapes& s) {
+-    if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || !tc_device_ok()) return false;
++    if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || !tc_device_ok() || !bf16_scorer_formats()) return false;
+     static std::atomic<bool> attr[64];   // the shared-memory opt-in is per device
+     int dev = 0;
+     cudaGetDevice(&dev);
+     if (dev < 0 || dev >= 64) return false;
+     if (!attr[dev].load(std::memory_order_acquire)) {
+         // both instantiations opt in: the FP32 one and the E4M3-pooled one (--indexer-fp8), whichever launches
+-        if (cudaFuncSetAttribute(block_scores_bf16_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
++        if (cudaFuncSetAttribute(block_scores_bf16_kernel<QsaKeyFmt::F32>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
+                 cudaSuccess ||
+-            cudaFuncSetAttribute(block_scores_bf16_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
++            cudaFuncSetAttribute(block_scores_bf16_kernel<QsaKeyFmt::E4M3>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
+                 cudaSuccess) {
+             cudaGetLastError();
+             return false;
+@@ -1321,16 +1319,16 @@ bool qsa_block_scores_bf16(const float* pooled, int64_t pooled_stride, const flo
+                            const uint8_t* pooled_fp8) {
+     if (nq <= 0) return true;
+     if (s.idx_dim != IDX_DIM || s.idx_n_head != IDX_HEADS || s.idx_block != R || nq > 65535 * BF_QT) return false;
+-    if (!tc_device_ok()) return false;
++    if (!tc_device_ok() || !bf16_scorer_formats()) return false;
+     static std::atomic<bool> attr[64];   // the shared-memory opt-in is per device
+     int dev = 0;
+     cudaGetDevice(&dev);
+     if (dev < 0 || dev >= 64) return false;
+     if (!attr[dev].load(std::memory_order_acquire)) {
+         // both instantiations opt in: the FP32 one and the E4M3-pooled one (--indexer-fp8), whichever launches
+-        if (cudaFuncSetAttribute(block_scores_bf16_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
++        if (cudaFuncSetAttribute(block_scores_bf16_kernel<QsaKeyFmt::F32>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
+                 cudaSuccess ||
+-            cudaFuncSetAttribute(block_scores_bf16_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
++            cudaFuncSetAttribute(block_scores_bf16_kernel<QsaKeyFmt::E4M3>, cudaFuncAttributeMaxDynamicSharedMemorySize, BF_SMEM) !=
+                 cudaSuccess) {
+             cudaGetLastError();
+             return false;
+@@ -1347,10 +1345,10 @@ bool qsa_block_scores_bf16(const float* pooled, int64_t pooled_stride, const flo
+     if (stripes < 1) stripes = 1;
+     const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+     if (pooled_fp8 != nullptr)
+-        block_scores_bf16_kernel<true><<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, (cudaStream_t) stream>>>(
++        block_scores_bf16_kernel<QsaKeyFmt::E4M3><<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, (cudaStream_t) stream>>>(
+             pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, scores);
+     else
+-        block_scores_bf16_kernel<<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, (cudaStream_t) stream>>>(
++        block_scores_bf16_kernel<QsaKeyFmt::F32><<<dim3((unsigned) stripes, (unsigned) tiles), 256, BF_SMEM, (cudaStream_t) stream>>>(
+             pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, scores);
+     block_scores_tail_kernel<<<(unsigned) nq, 32, 0, (cudaStream_t) stream>>>(dead, q_idx, steps, max_blocks, scores);
+     const cudaError_t e = cudaGetLastError();
+@@ -1488,13 +1486,13 @@ __device__ __forceinline__ bool tp_interval(float s, float2 kn, float P, float Q
+ // The key norms (upper bounds): per pooled block |tf32(k)| and |tf32(k - tf32(k))|, the split block_scores_tc_kernel
+ // makes, in double with every operation rounded up; a non-finite norm becomes +inf (its blocks are never bounded).
+ // One warp per block, eight blocks per CTA `cta`.
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __device__ __forceinline__ void tp_keys_stage(const void* __restrict__ pooled, int64_t ps, int64_t cta, int64_t n_blocks,
+                                               float2* __restrict__ kn) {
+     const int64_t b = cta * 8 + (threadIdx.x >> 5);
+     if (b >= n_blocks) return;
+     const int lane = threadIdx.x & 31;
+-    const float4 v = qsa_pooled_row4<FP8>(pooled, (std::size_t) b, lane, (int) ps);
++    const float4 v = qsa_pooled_row4<KF>(pooled, (std::size_t) b, lane, (int) ps);
+     const float x[4] = {v.x, v.y, v.z, v.w};
+     double sh = 0.0, sl = 0.0;
+ #pragma unroll
+@@ -1516,17 +1514,17 @@ __device__ __forceinline__ void tp_keys_stage(const void* __restrict__ pooled, i
+         kn[b] = make_float2(kh, kl);
+     }
+ }
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(256) tp_keys_kernel(const void* __restrict__ pooled, int64_t ps, int64_t n_blocks,
+                                                       float2* __restrict__ kn) {
+-    tp_keys_stage<FP8>(pooled, ps, blockIdx.x, n_blocks, kn);
++    tp_keys_stage<KF>(pooled, ps, blockIdx.x, n_blocks, kn);
+ }
+ 
+ // Pass 1: S1 = sum over the heads of relu(tf32(q) . tf32(k)), one MMA per step (block_scores_tc_kernel makes three).
+ // Warp h is head h and keeps its 16 steps of A fragments in registers; a CTA is one 16-query tile `qt` (the CTAs that
+ // run together read the same keys) and TP1_ITER tiles of 32 blocks from range `br`.  Blocks < n_bid only; the tail
+ // block is block_scores_tail_kernel's.  Also clears the tile flags the band kernel sets.
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __device__ __forceinline__ void tp_score1_stage(int64_t qt, int64_t br, const void* __restrict__ pooled, int64_t ps,
+                                                 const float* __restrict__ q_idx, const int32_t* __restrict__ steps,
+                                                 int64_t nq, int64_t max_blocks, int64_t reach, float* __restrict__ out,
+@@ -1561,7 +1559,7 @@ __device__ __forceinline__ void tp_score1_stage(int64_t qt, int64_t br, const vo
+         for (int i = t; i < TC_NB * IDX_DIM / 4; i += 128) {
+             const int r = i / (IDX_DIM / 4), c = i % (IDX_DIM / 4);
+             float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+-            if (b0 + r < hi_nbid) v = qsa_pooled_row4<FP8>(pooled, (std::size_t) (b0 + r), c, (int) ps);
++            if (b0 + r < hi_nbid) v = qsa_pooled_row4<KF>(pooled, (std::size_t) (b0 + r), c, (int) ps);
+             *reinterpret_cast<uint4*>(sK + r * TC_KS + c * 4) =
+                 make_uint4(tf32_hi(v.x), tf32_hi(v.y), tf32_hi(v.z), tf32_hi(v.w));
+         }
+@@ -1598,13 +1596,13 @@ __device__ __forceinline__ void tp_score1_stage(int64_t qt, int64_t br, const vo
+         }
+     }
+ }
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(128) tp_score1_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                         const float* __restrict__ q_idx,
+                                                         const int32_t* __restrict__ steps, int64_t nq,
+                                                         int64_t max_blocks, int64_t reach, float* __restrict__ out,
+                                                         int* __restrict__ tiles) {
+-    tp_score1_stage<FP8>(blockIdx.x, blockIdx.y, pooled, ps, q_idx, steps, nq, max_blocks, reach, out, tiles);
++    tp_score1_stage<KF>(blockIdx.x, blockIdx.y, pooled, ps, q_idx, steps, nq, max_blocks, reach, out, tiles);
+ }
+ 
+ // block_topk_kernel's threshold over a list in shared memory: the largest key k such that the weighted entries with
+@@ -1845,7 +1843,7 @@ __global__ void __launch_bounds__(TPB_T) tp_band_kernel(const float* __restrict_
+ // where block_scores_tc_kernel holds other queries and blocks; an MMA output element depends only on its own row of
+ // A, column of B and accumulator, so the element is the 3xTF32 score bit for bit.  Warp w takes tiles w, w + 4, ...:
+ // tile j holds the j-th listed block of every residue.
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __device__ __forceinline__ void tp_rescore_stage(int64_t qi, const void* __restrict__ pooled, int64_t ps,
+                                                  const float* __restrict__ q_idx, int64_t max_blocks,
+                                                  const int* __restrict__ mode, const int* __restrict__ cnt,
+@@ -1870,8 +1868,8 @@ __device__ __forceinline__ void tp_rescore_stage(int64_t qi, const void* __restr
+         for (int h = 0; h < IDX_HEADS; ++h) acc[h][0] = acc[h][1] = acc[h][2] = acc[h][3] = 0.f;
+ #pragma unroll 4
+         for (int k0 = 0; k0 < IDX_DIM; k0 += 8) {
+-            const float kx0 = bcol >= 0 ? qsa_pooled_val<FP8>(pooled, (std::size_t) bcol, k0 + tig, (int) ps) : 0.f,
+-                        kx1 = bcol >= 0 ? qsa_pooled_val<FP8>(pooled, (std::size_t) bcol, k0 + tig + 4, (int) ps) : 0.f;
++            const float kx0 = bcol >= 0 ? qsa_pooled_val<KF>(pooled, (std::size_t) bcol, k0 + tig, (int) ps) : 0.f,
++                        kx1 = bcol >= 0 ? qsa_pooled_val<KF>(pooled, (std::size_t) bcol, k0 + tig + 4, (int) ps) : 0.f;
+             uint32_t bh[2], bl[2];
+             bh[0] = tf32_hi(kx0);
+             bh[1] = tf32_hi(kx1);
+@@ -1910,20 +1908,20 @@ __device__ __forceinline__ void tp_rescore_stage(int64_t qi, const void* __restr
+         }
+     }
+ }
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(128) tp_rescore_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                          const float* __restrict__ q_idx, int64_t max_blocks,
+                                                          const int* __restrict__ mode, const int* __restrict__ cnt,
+                                                          const int* __restrict__ ids, const int* __restrict__ tiles,
+                                                          float* __restrict__ out) {
+-    tp_rescore_stage<FP8>(blockIdx.x, pooled, ps, q_idx, max_blocks, mode, cnt, ids, tiles, out);
++    tp_rescore_stage<KF>(blockIdx.x, pooled, ps, q_idx, max_blocks, mode, cnt, ids, tiles, out);
+ }
+ 
+ // A flagged 16-query tile `qt` scored again in full: block_scores_tc_kernel's body, the CTA taking the tile only when
+ // the band kernel flagged it and striding over its 128-block ranges from `x0` by `xs`.  Each 32-block tile is computed
+ // as block_scores_tc_kernel computes it (the same shared-memory tiles, warps, MMAs and sums), so every score of the
+ // tile is its 3xTF32 score.
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __device__ __forceinline__ void tp_full_stage(int64_t x0, int64_t xs, int64_t qt, const void* __restrict__ pooled, int64_t ps,
+                                               const float* __restrict__ q_idx, const int32_t* __restrict__ steps,
+                                               int64_t nq, int64_t max_blocks, int64_t reach,
+@@ -1956,7 +1954,7 @@ __device__ __forceinline__ void tp_full_stage(int64_t x0, int64_t xs, int64_t qt
+             for (int i = t; i < TC_NB * IDX_DIM / 4; i += 128) {
+                 const int r = i / (IDX_DIM / 4), c = i % (IDX_DIM / 4);
+                 float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+-                if (b0 + r < hi_nbid) v = qsa_pooled_row4<FP8>(pooled, (std::size_t) (b0 + r), c, (int) ps);
++                if (b0 + r < hi_nbid) v = qsa_pooled_row4<KF>(pooled, (std::size_t) (b0 + r), c, (int) ps);
+                 *reinterpret_cast<float4*>(sK + r * TC_KS + c * 4) = v;
+             }
+             __syncthreads();
+@@ -2011,13 +2009,13 @@ __device__ __forceinline__ void tp_full_stage(int64_t x0, int64_t xs, int64_t qt
+         }
+     }
+ }
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(128) tp_full_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                       const float* __restrict__ q_idx,
+                                                       const int32_t* __restrict__ steps, int64_t nq,
+                                                       int64_t max_blocks, int64_t reach,
+                                                       const int* __restrict__ tiles, float* __restrict__ out) {
+-    tp_full_stage<FP8>(blockIdx.x, gridDim.x, blockIdx.y, pooled, ps, q_idx, steps, nq, max_blocks, reach, tiles, out);
++    tp_full_stage<KF>(blockIdx.x, gridDim.x, blockIdx.y, pooled, ps, q_idx, steps, nq, max_blocks, reach, tiles, out);
+ }
+ 
+ // The check of query `qi` against the 3xTF32 row and ids.  Ids: every entry qsa_block_topk wrote.  Scored-again
+@@ -2115,10 +2113,13 @@ bool tp_device_ok() {
+         std::lock_guard<std::mutex> lk(opt_in_mutex());
+         if (!attr[dev].load(std::memory_order_relaxed)) {
+             const int bytes = (TC_QT * TC_QS + TC_NB * TC_KS) * (int) sizeof(float);
+-            if (cudaFuncSetAttribute(tp_full_kernel<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
+-                    cudaSuccess ||
+-                cudaFuncSetAttribute(tp_full_kernel<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) !=
+-                    cudaSuccess) {
++            bool ok = true;
++            for (int f = 0; f < kQsaKeyFmtCount; ++f)
++                QSA_KEYFMT_DISPATCH((QsaKeyFmt) f, KF, {
++                    ok = ok && cudaFuncSetAttribute(tp_full_kernel<KF>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes) ==
++                                   cudaSuccess;
++                })
++            if (!ok) {
+                 cudaGetLastError();
+                 return false;
+             }
+@@ -2139,12 +2140,10 @@ bool qsa_two_pass_keys(const float* pooled, int64_t pooled_stride, int64_t n_blo
+     if (n_blocks <= 0) return true;
+     float2* kn = reinterpret_cast<float2*>(static_cast<uint8_t*>(scratch) + L.kn);
+     const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+-    if (pooled_fp8 != nullptr)
+-        tp_keys_kernel<true><<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(pk, pooled_stride,
+-                                                                                                 n_blocks, kn);
+-    else
+-        tp_keys_kernel<<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(pk, pooled_stride, n_blocks,
+-                                                                                           kn);
++    QSA_KEYFMT_DISPATCH(qsa_key_format_of(pooled_fp8), KF, {
++        tp_keys_kernel<KF><<<(unsigned) ((n_blocks + 7) / 8), 256, 0, (cudaStream_t) stream>>>(pk, pooled_stride, n_blocks,
++                                                                                               kn);
++    })
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_two_pass_keys: %s", cudaGetErrorString(e)); std::exit(1); }
+     return true;
+@@ -2173,27 +2172,17 @@ bool qsa_block_scores_two_pass(const float* pooled, int64_t pooled_stride, const
+     const int64_t per = (int64_t) TC_NB * TP1_ITER;
+     const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
+     const dim3 g1(qtiles, (unsigned) ((reach + per - 1) / per));
+-    if (pooled_fp8 != nullptr) {
+-        tp_score1_kernel<true><<<g1, 128, 0, st>>>(pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, scores, tiles);
+-        block_scores_tail_kernel<<<(unsigned) nq, 32, 0, st>>>(dead, q_idx, steps, max_blocks, scores);
+-        tp_band_kernel<<<(unsigned) nq, TPB_T, (size_t) tp::kCandCap * 8, st>>>(scores, q_idx, steps, max_blocks, kn, qc,
+-                                                                               mode, cnt, ids, tiles);
+-        tp_rescore_kernel<true><<<(unsigned) nq, 128, 0, st>>>(pk, pooled_stride, q_idx, max_blocks, mode, cnt, ids, tiles, scores);
+-        const int64_t ranges = (reach + (int64_t) TC_NB * TC_ITER - 1) / ((int64_t) TC_NB * TC_ITER);
+-        const int bytes = (TC_QT * TC_QS + TC_NB * TC_KS) * (int) sizeof(float);
+-        tp_full_kernel<true><<<dim3((unsigned) (ranges < 32 ? ranges : 32), qtiles), 128, bytes, st>>>(
+-            pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, tiles, scores);
+-    } else {
+-        tp_score1_kernel<<<g1, 128, 0, st>>>(pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, scores, tiles);
++    const int64_t ranges = (reach + (int64_t) TC_NB * TC_ITER - 1) / ((int64_t) TC_NB * TC_ITER);
++    const int bytes = (TC_QT * TC_QS + TC_NB * TC_KS) * (int) sizeof(float);
++    QSA_KEYFMT_DISPATCH(qsa_key_format_of(pooled_fp8), KF, {
++        tp_score1_kernel<KF><<<g1, 128, 0, st>>>(pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, scores, tiles);
+         block_scores_tail_kernel<<<(unsigned) nq, 32, 0, st>>>(dead, q_idx, steps, max_blocks, scores);
+         tp_band_kernel<<<(unsigned) nq, TPB_T, (size_t) tp::kCandCap * 8, st>>>(scores, q_idx, steps, max_blocks, kn, qc,
+                                                                                mode, cnt, ids, tiles);
+-        tp_rescore_kernel<<<(unsigned) nq, 128, 0, st>>>(pk, pooled_stride, q_idx, max_blocks, mode, cnt, ids, tiles, scores);
+-        const int64_t ranges = (reach + (int64_t) TC_NB * TC_ITER - 1) / ((int64_t) TC_NB * TC_ITER);
+-        const int bytes = (TC_QT * TC_QS + TC_NB * TC_KS) * (int) sizeof(float);
+-        tp_full_kernel<<<dim3((unsigned) (ranges < 32 ? ranges : 32), qtiles), 128, bytes, st>>>(
++        tp_rescore_kernel<KF><<<(unsigned) nq, 128, 0, st>>>(pk, pooled_stride, q_idx, max_blocks, mode, cnt, ids, tiles, scores);
++        tp_full_kernel<KF><<<dim3((unsigned) (ranges < 32 ? ranges : 32), qtiles), 128, bytes, st>>>(
+             pk, pooled_stride, q_idx, steps, nq, max_blocks, reach, tiles, scores);
+-    }
++    })
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) {
+         basalt::log::error("basalt", "qsa_block_scores_two_pass: %s", cudaGetErrorString(e));
+diff --git a/src/models/qwen4exp/kernels/qsa_select_wide.cu b/src/models/qwen4exp/kernels/qsa_select_wide.cu
+index 2f1ab5003..148ec9091 100644
+--- a/src/models/qwen4exp/kernels/qsa_select_wide.cu
++++ b/src/models/qwen4exp/kernels/qsa_select_wide.cu
+@@ -6,7 +6,7 @@
+ // geometry; this is the one that runs it.
+ #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
+-#include "basalt/models/qwen4exp/kernels/qsa_fp8.cuh"
++#include "basalt/models/qwen4exp/kernels/qsa_key_format.cuh"
+ #include "basalt/log.hpp"
+ 
+ #include <cuda_runtime.h>
+@@ -19,13 +19,15 @@ namespace {
+ constexpr int W = 256, HEADS = 4, R = 4, WARPS = 8;
+ 
+ // the four heads' relu-summed dot products of a lane's eight dimensions of pooled row `row` with the query rows `q`
+-// (head stride W).  FP8 decodes the row's plain E4M3 codes first (qsa_fp8.cuh); FP8=false is the FP32 row's own
+-// loads.  `stride`: storage elements from a pooled row to the next (floats, or bytes under FP8) - the FP32 `dead`
++// (head stride W).  A coded format decodes the row first (qsa_key_format.cuh); F32 is the FP32 row's own loads.  The
++// 256-wide head runs the FP32 and the plain E4M3 (`--indexer-fp8`) rows only: the scaled formats are built for the 128-wide
++// head (the start refuses the combination).  `stride`: storage elements from a pooled row to the next (floats, or bytes
++// when coded) - the FP32 `dead`
+ // row is its own contiguous W floats.
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __device__ __forceinline__ float score_block(const void* key, std::size_t row, int stride, const float* q, int lane) {
+-    const float4 k0 = qsa_pooled_row4<FP8>(key, row, lane, stride);
+-    const float4 k1 = qsa_pooled_row4<FP8>(key, row, 32 + lane, stride);
++    const float4 k0 = qsa_pooled_row4<KF>(key, row, lane, stride);
++    const float4 k1 = qsa_pooled_row4<KF>(key, row, 32 + lane, stride);
+     float score = 0.0f;
+ #pragma unroll
+     for (int h = 0; h < HEADS; ++h) {
+@@ -40,7 +42,7 @@ __device__ __forceinline__ float score_block(const void* key, std::size_t row, i
+     return score;
+ }
+ 
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(WARPS * 32) block_scores_wide_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                                        const float* __restrict__ dead,
+                                                                        const float* __restrict__ q_idx,
+@@ -53,8 +55,8 @@ __global__ void __launch_bounds__(WARPS * 32) block_scores_wide_kernel(const voi
+     if (b > n_bid || b >= max_blocks) return;
+     const int lane = threadIdx.x & 31;
+     // the incomplete tail's key is `dead`, which stays FP32 whatever the pooled rows' storage is
+-    float score = b == n_bid ? score_block<false>(dead, 0, W, q_idx + qi * HEADS * W, lane)
+-                             : score_block<FP8>(pooled, (std::size_t) b, (int) ps, q_idx + qi * HEADS * W, lane);
++    float score = b == n_bid ? score_block<QsaKeyFmt::F32>(dead, 0, W, q_idx + qi * HEADS * W, lane)
++                             : score_block<KF>(pooled, (std::size_t) b, (int) ps, q_idx + qi * HEADS * W, lane);
+     if (lane == 0) {
+         if (b == n_bid && n_kv % R != 0) score += 1e9f;
+         out[qi * max_blocks + b] = score;
+@@ -62,7 +64,7 @@ __global__ void __launch_bounds__(WARPS * 32) block_scores_wide_kernel(const voi
+ }
+ 
+ // rows of different sequences: row qi reads its slot's pooled and dead keys
+-template <bool FP8 = false>
++template <QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(WARPS * 32) block_scores_seg_wide_kernel(QsaSegTable tab,
+                                                                            const float* __restrict__ q_idx,
+                                                                            const int32_t* __restrict__ steps, int nq,
+@@ -76,8 +78,8 @@ __global__ void __launch_bounds__(WARPS * 32) block_scores_seg_wide_kernel(QsaSe
+     const int64_t stride = (int64_t) gridDim.x * WARPS;
+     for (int64_t b = (int64_t) blockIdx.x * WARPS + (threadIdx.x >> 5); b <= n_bid && b < max_blocks; b += stride) {
+         // the incomplete tail's key is the FP32 `dead`, whatever the pooled rows' storage is
+-        float score = b == n_bid ? score_block<false>(sl.dead, 0, W, q_idx + (size_t) qi * HEADS * W, lane)
+-                                 : score_block<FP8>(FP8 ? (const void*) sl.pooled_fp8 : (const void*) sl.pooled,
++        float score = b == n_bid ? score_block<QsaKeyFmt::F32>(sl.dead, 0, W, q_idx + (size_t) qi * HEADS * W, lane)
++                                 : score_block<KF>(KF != QsaKeyFmt::F32 ? (const void*) sl.pooled_fp8 : (const void*) sl.pooled,
+                                                     (std::size_t) b, sl.pooled_stride, q_idx + (size_t) qi * HEADS * W,
+                                                     lane);
+         if (lane == 0) {
+@@ -87,6 +89,11 @@ __global__ void __launch_bounds__(WARPS * 32) block_scores_seg_wide_kernel(QsaSe
+     }
+ }
+ 
++[[noreturn]] void wide_refuse() {
++    basalt::log::error("basalt", "the 256-wide indexer head runs the fp32 and e4m3 key formats only (--indexer-repr %s)",
++                       qsa_key_name(qsa_key_format()));
++    std::exit(1);
++}
+ }  // namespace
+ 
+ void qsa_block_scores_wide(const float* pooled, int64_t pooled_stride, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
+@@ -100,8 +107,9 @@ void qsa_block_scores_wide(const float* pooled, int64_t pooled_stride, const flo
+     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
+     const dim3 grid((unsigned) ((reach + WARPS - 1) / WARPS), (unsigned) nq);
+     const void* pk = pooled_fp8 != nullptr ? (const void*) pooled_fp8 : (const void*) pooled;
++    if (pooled_fp8 != nullptr && qsa_key_format() != QsaKeyFmt::E4M3) wide_refuse();
+     if (pooled_fp8 != nullptr)
+-        block_scores_wide_kernel<true><<<grid, WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx,
++        block_scores_wide_kernel<QsaKeyFmt::E4M3><<<grid, WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx,
+                                                                                        steps, max_blocks, scores);
+     else
+         block_scores_wide_kernel<<<grid, WARPS * 32, 0, (cudaStream_t) stream>>>(pk, pooled_stride, dead, q_idx, steps,
+@@ -120,8 +128,9 @@ void qsa_block_scores_seg_wide(const QsaSegTable& t, const float* q_idx, const i
+     }
+     // 256 CTAs wide like the 128-wide kernel: each strides over the query's blocks
+     const dim3 grid(256, (unsigned) nq);
++    if (pooled_fp8 != nullptr && qsa_key_format() != QsaKeyFmt::E4M3) wide_refuse();
+     if (pooled_fp8 != nullptr)
+-        block_scores_seg_wide_kernel<true><<<grid, WARPS * 32, 0, (cudaStream_t) stream>>>(t, q_idx, steps, (int) nq,
++        block_scores_seg_wide_kernel<QsaKeyFmt::E4M3><<<grid, WARPS * 32, 0, (cudaStream_t) stream>>>(t, q_idx, steps, (int) nq,
+                                                                                            max_blocks, scores);
+     else
+         block_scores_seg_wide_kernel<<<grid, WARPS * 32, 0, (cudaStream_t) stream>>>(t, q_idx, steps, (int) nq,

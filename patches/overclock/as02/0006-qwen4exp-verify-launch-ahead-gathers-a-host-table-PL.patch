@@ -1,0 +1,98 @@
+From 10a666dd930db161d02f4515aea44a52f76790e9 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 20:12:37 -0800
+Subject: [PATCH 6/7] qwen4exp verify: launch-ahead gathers a host-table PLE
+ window's rows at its release, after the token is known (FOXFIRE AS-02)
+
+---
+ .../qwen4exp/decode/verify/execution.cpp      |  6 +++-
+ src/models/qwen4exp/decode/verify/la.cpp      | 29 +++++++++++++++----
+ 2 files changed, 28 insertions(+), 7 deletions(-)
+
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 41bd6e9a..d3f8a783 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -241,7 +241,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+         }
+         ar_handoff();
+         // AS-02: the successor goes out behind this window now; this window's end is then its own event
+-        if (la_on_ && la_can(T, pos0 + T) && !sampled && !biased && !early_sample && !do_ple) {
++        if (la_on_ && la_can(T, pos0 + T) && !sampled && !biased && !early_sample) {   // (its PLE rows: gathered at its release)
+             if (cudaEventRecord(ev_la_[0], cs_) != cudaSuccess) { err = "verify: launch-ahead event failed"; return false; }
+             fl_.la_ev = ev_la_[0];
+             fl_.la_s = 0;
+@@ -249,6 +249,10 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+             if (!la_enqueue(1, pos0 + 1, err)) return false;
+         }
+     } else {
++        if (la_on_ && T == 1) {   // AS-02: the doorbell graph has no launch-ahead (logged once)
++            static bool seen = false;
++            if (!seen) { seen = true; basalt::log::info("basalt verify", "launch-ahead: refused (the doorbell graph runs this window)"); }
++        }
+     // the side branch of layer 1's PLE projections (and a stage starting at layer 1) waits for the rows alone
+     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0] || lb_ == 1) && do_ple;
+     if (ple_early) {
+diff --git a/src/models/qwen4exp/decode/verify/la.cpp b/src/models/qwen4exp/decode/verify/la.cpp
+index 2da9510a..8e8c7de6 100644
+--- a/src/models/qwen4exp/decode/verify/la.cpp
++++ b/src/models/qwen4exp/decode/verify/la.cpp
+@@ -5,6 +5,7 @@
+ #include "basalt/log.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+ #include "basalt/platform/compiler.hpp"
++#include "basalt/models/qwen4exp/kernels/ngram.hpp"
+ #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+ #include "record.hpp"
+ #include <algorithm>
+@@ -151,15 +152,18 @@ bool Verifier::la_can(int T, int64_t pos_next) const {
+         if (!(why_seen & (1u << bit))) { why_seen |= 1u << bit; basalt::log::info("basalt verify", "launch-ahead: refused (%s)", why); }
+         return false;
+     };
+-    if (!la_on_ || la_off_ || la_block_ || g_ == nullptr || ss_ == nullptr) return false;
++    if (!la_on_) return false;
++    if (la_off_) return no(12, "turned off");
++    if (la_block_) return no(13, "rerun on the control path");
++    if (g_ == nullptr || ss_ == nullptr) return no(14, "no session");
+     if (T != 1) return no(0, "window is not one row");
+     if (la_exec_[0] == nullptr || la_exec_[1] == nullptr) return no(1, "no gated graph");
+     if (lb_ != 0 || le_ != g_->n_layers) return no(2, "layer split");
+     if (next_ != nullptr) return no(3, "next_ set");
+     if (!ar_on()) return no(4, "not the zero-doorbell graph");
+     if (tail_on() || gs_split_ || prof_on_ || lazy_on() || hs_two_ || hs_rows_ > 0 || last_batch_) return no(5, "tail/gs_split/prof/lazy/two-stage head/head split/batch");
+-    static const bool ple_check = basalt::core::exp_flag("ple_dev", 0) == 2;
+-    if (ss_->ple.ready() && ple_stage() && (ple_dev_ == nullptr || ple_check)) return no(6, "PLE host gather");
++    static const bool ple_check = basalt::core::exp_flag("ple_dev", 0) == 2;   // (both gathers, compared at the window's end)
++    if (ss_->ple.ready() && ple_stage() && ple_check) return no(6, "--exp ple_dev=2");
+     // greedy only: a sampled, biased or penalized request draws on the host after the window
+     if ((!sampling_.greedy && sampling_.temperature > 0.0f) || sampling_.logit_bias != nullptr || hist_d_ != nullptr) return no(7, "sampling, bias or penalties");
+     if (commit_deferred_ != 0) return no(8, "deferred commit");
+@@ -249,9 +253,22 @@ int Verifier::la_adopt(int T, const int32_t* tokens, int64_t pos0, std::string&
+     fl_.la_s = la_s_;
+     fl_.la_e = la_e_;
+     top_valid_ = false;
+-    if (ss_->ple.ready() && ple_stage()) {   // the device gather's previous two tokens (the predecessor has finished reading them)
+-        h_pprev_[0] = ss_->ple_prev[0];
+-        h_pprev_[1] = ss_->ple_prev[1];
++    // the window's PLE rows, now that the token is known (the predecessor has finished reading the staging; the body
++    // waits behind the gate): the device gather's previous two tokens, or the host's gather as the control path does it
++    if (ss_->ple.ready() && ple_stage()) {
++        if (ple_dev_ != nullptr) {
++            h_pprev_[0] = ss_->ple_prev[0];
++            h_pprev_[1] = ss_->ple_prev[1];
++        } else {
++            uint32_t rows[basalt::kernels::PLE_N_HEADS];
++            const int32_t prev[2] = {ss_->ple_prev[0], ss_->ple_prev[1]};
++            basalt::kernels::ngram_rows(&tokens[0], prev, 1, ss_->ple.consts, rows);
++            if (!ss_->ple.table->gather_batch(rows, 1, h_ple_, err)) {
++                std::string e2;
++                (void) la_settle(e2);
++                return -1;
++            }
++        }
+     }
+     const int s = la_s_;
+     la_pending_ = false;
+-- 
+2.56.1
+

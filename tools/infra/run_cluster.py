@@ -28,12 +28,21 @@ for k, h in enumerate(hosts):
     remote = (f"cd {a.stage} && ~/ff-pyenv/bin/python tools/infra/measure.py ~/ff-meas/{a.name}-{h}.meas.json -- env PY=~/ff-pyenv/bin/python ~/ff-pyenv/bin/python tools/infra/run_shards.py {a.name}-{h} {a.workers} "
               f"--durations ~/ff-meas/{pathlib.Path(a.durations).name} --ids-file ~/ff-meas/{pathlib.Path(str(plan)).name}.{k} --skip-res" + ("" if k == 0 else " --no-mutators"))
     jobs.append((h, time.time(), subprocess.Popen(["ssh", h, remote], stdout=subprocess.PIPE, text=True)))
+# the 10 resource tests read the 44 GB packs and safetensors that only the main checkout holds: in a git worktree, link the missing ignored dirs for the local run and remove the links afterwards
+linked = []
+common = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], capture_output=True, text=True).stdout.strip()
+main = pathlib.Path(common).parent if common else repo
+if main.resolve() != repo.resolve():
+    for rel in ("work/packs", "work/models", "third_party/basalt"):
+        if not (repo / rel).exists() and (main / rel).exists():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True); (repo / rel).symlink_to(main / rel); linked.append(repo / rel)
 loc = subprocess.Popen([a.local_py, "-m", "pytest", "-q", "-p", "no:cacheprovider", *res], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
 results = {}
 for h, ts, p in jobs:
     o = p.communicate()[0]; ls = o.strip().splitlines()
     results[h] = {"wall_s": round(time.time() - ts, 1), "rc": p.returncode, "summary": json.loads(ls[-2]) if len(ls) > 1 else None, "host_usage": json.loads(ls[-1]) if ls else None}
 lo = loc.communicate()[0]
+for l in linked: l.unlink()
 total = round(time.time() - t0, 1)
 print(json.dumps({"name": a.name, "hosts": hosts, "workers_per_host": a.workers, "total_s": total, "local_res_tests": lo.strip().splitlines()[-1], "nodes": results}))
 sys.exit(1 if any(r["rc"] for r in results.values()) or loc.returncode not in (0, 5) else 0)   # a failed shard, node or local test fails the run

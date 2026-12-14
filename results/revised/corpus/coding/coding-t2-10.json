@@ -1,0 +1,19 @@
+{
+ "category": "tests",
+ "family": "t2",
+ "files": {
+  "limiter.py": "import time\n\nclass RateLimiter:\n    def __init__(self, max_calls=2, per_seconds=17):\n        self.max_calls, self.per = max_calls, per_seconds\n        self.calls = []\n\n    def allow(self):\n        now = time.monotonic()\n        self.calls = [t for t in self.calls if now - t < self.per]\n        if len(self.calls) < self.max_calls:\n            self.calls.append(now)\n            return True\n        return False\n",
+  "tests/__init__.py": "",
+  "tests/test_visible.py": "import unittest\nfrom limiter import RateLimiter\n\nclass Visible(unittest.TestCase):\n    def test_constructs(self):\n        RateLimiter()\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_t2.py": "import unittest\nfrom limiter import RateLimiter\n\nclass Hidden(unittest.TestCase):\n    def test_fake_clock(self):\n        t = [0.0]\n        r = RateLimiter(2, 17, clock=lambda: t[0])\n        self.assertEqual([r.allow() for _ in range(3)], [True] * 2 + [False])\n        t[0] = 17 - 0.5\n        self.assertFalse(r.allow())\n        t[0] = 17\n        self.assertTrue(r.allow())\n"
+ },
+ "id": "coding-t2-10",
+ "prompt": "RateLimiter (default 2 calls per 17 seconds) reads time.monotonic() directly, so it cannot be tested. Add a `clock` constructor argument (a zero-argument callable, default time.monotonic) and use it for all time reads.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "limiter.py": "import time\n\nclass RateLimiter:\n    def __init__(self, max_calls=2, per_seconds=17, clock=time.monotonic):\n        self.max_calls, self.per = max_calls, per_seconds\n        self.calls = []\n        self.clock = clock\n\n    def allow(self):\n        now = self.clock()\n        self.calls = [t for t in self.calls if now - t < self.per]\n        if len(self.calls) < self.max_calls:\n            self.calls.append(now)\n            return True\n        return False\n"
+ }
+}

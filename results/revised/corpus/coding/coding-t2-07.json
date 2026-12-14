@@ -1,0 +1,19 @@
+{
+ "category": "tests",
+ "family": "t2",
+ "files": {
+  "tests/__init__.py": "",
+  "tests/test_visible.py": "import unittest\nfrom ttlcache import TTLCache\n\nclass Visible(unittest.TestCase):\n    def test_constructs(self):\n        TTLCache()\n",
+  "ttlcache.py": "import time\n\nclass TTLCache:\n    def __init__(self, ttl=21):\n        self.ttl = ttl\n        self.store = {}\n\n    def set(self, k, v):\n        self.store[k] = (v, time.time() + self.ttl)\n\n    def get(self, k, default=None):\n        if k not in self.store:\n            return default\n        v, exp = self.store[k]\n        if time.time() >= exp:\n            del self.store[k]\n            return default\n        return v\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_t2.py": "import unittest\nfrom ttlcache import TTLCache\n\nclass Hidden(unittest.TestCase):\n    def test_fake_clock(self):\n        t = [100.0]\n        c = TTLCache(21, clock=lambda: t[0])\n        c.set('a', 1)\n        t[0] = 100.0 + 21 - 0.1\n        self.assertEqual(c.get('a'), 1)\n        t[0] = 100.0 + 21\n        self.assertEqual(c.get('a', 'gone'), 'gone')\n"
+ },
+ "id": "coding-t2-07",
+ "prompt": "TTLCache (default ttl 21 seconds) reads time.time() directly, so it cannot be tested. Add a `clock` constructor argument (a zero-argument callable, default time.time) and use it for all time reads.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "ttlcache.py": "import time\n\nclass TTLCache:\n    def __init__(self, ttl=21, clock=time.time):\n        self.ttl = ttl\n        self.store = {}\n        self.clock = clock\n\n    def set(self, k, v):\n        self.store[k] = (v, self.clock() + self.ttl)\n\n    def get(self, k, default=None):\n        if k not in self.store:\n            return default\n        v, exp = self.store[k]\n        if self.clock() >= exp:\n            del self.store[k]\n            return default\n        return v\n"
+ }
+}

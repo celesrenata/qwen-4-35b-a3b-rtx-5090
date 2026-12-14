@@ -1,0 +1,17 @@
+{
+ "category": "debugging",
+ "family": "d2",
+ "files": {
+  "store.py": "class Sink:\n    def __init__(self, data={}):\n        self.data = data\n\n    def add(self, x):\n        self.data[x] = len(self.data)\n\n    def snapshot(self):\n        return dict(self.data)\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_d2.py": "import unittest\nfrom store import Sink\n\nclass Hidden(unittest.TestCase):\n    def test_isolated(self):\n        a, b = Sink(), Sink()\n        a.add('a')\n        b.add('b')\n        self.assertEqual(a.snapshot(), {'a': 0})\n        self.assertEqual(b.snapshot(), {'b': 0})\n    def test_given(self):\n        d = {}\n        c = Sink(d)\n        c.add('a')\n        self.assertEqual(d, c.snapshot())\n"
+ },
+ "id": "coding-d2-16",
+ "prompt": "Two separate Sink objects show each other's data. Fix the bug in store.py without changing the public API (passing an existing container to the constructor must still make the object use that container).",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "store.py": "class Sink:\n    def __init__(self, data=None):\n        self.data = {} if data is None else data\n\n    def add(self, x):\n        self.data[x] = len(self.data)\n\n    def snapshot(self):\n        return dict(self.data)\n"
+ }
+}

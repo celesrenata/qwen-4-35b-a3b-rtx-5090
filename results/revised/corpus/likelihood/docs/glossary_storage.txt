@@ -1,0 +1,9 @@
+Write-ahead log: an append-only file in which every change is recorded before it is applied to the main data files. After a crash the database replays the log to bring the data files back to a consistent state.
+
+Checkpoint: the moment at which all changes up to a given log position have been flushed to the main data files, so that older log segments can be recycled. Frequent checkpoints shorten recovery but increase write traffic.
+
+Compaction: the background process that merges several sorted files into fewer, larger ones and drops entries that have been overwritten or deleted. It trades extra disk and CPU use for faster reads and less wasted space.
+
+Tombstone: a marker written in place of a deleted key. It must be kept until every older copy of the key has been compacted away, otherwise the deleted value could reappear.
+
+Read amplification: the number of files or pages a lookup must consult to find one value. Bloom filters reduce it by letting the engine skip files that cannot contain the key.

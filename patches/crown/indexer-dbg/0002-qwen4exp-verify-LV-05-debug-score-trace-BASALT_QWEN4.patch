@@ -1,0 +1,171 @@
+From b912833c76bb771722a065ef74c2fb364243de3b Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 04:55:51 -0800
+Subject: [PATCH 2/2] qwen4exp verify: LV-05 debug score trace
+ BASALT_QWEN4_QSA_SCORE_TRACE=FILE (block scores per layer/row, env-gated,
+ no-op unset)
+
+Selection trace also on the qs_[2] branch. Ported from lv05dbg f0a6b001 for CROWN CR-03 Stage 0; the qsa_idx_round hook
+(E4M3 rounding of FP32 rows) is NOT carried over: the trace copies the scorers' own output (dequantized scores of whatever
+key format is running), never rows. Compile check follows in the next commit message.
+---
+ .../qwen4exp/decode/verify/qsa_trace.cpp      | 84 +++++++++++++++++++
+ .../qwen4exp/decode/verify/qsa_trace.hpp      |  3 +
+ .../qwen4exp/decode/verify/record_qsa.cpp     |  4 +
+ 3 files changed, 91 insertions(+)
+
+diff --git a/src/models/qwen4exp/decode/verify/qsa_trace.cpp b/src/models/qwen4exp/decode/verify/qsa_trace.cpp
+index 5cb931dac..5c99a10e5 100644
+--- a/src/models/qwen4exp/decode/verify/qsa_trace.cpp
++++ b/src/models/qwen4exp/decode/verify/qsa_trace.cpp
+@@ -8,6 +8,7 @@
+ // int32 n_layers, then per layer: int32 layer, int32 cap, int32 step[rows], int32 sel[rows * cap].
+ // BASALT_QWEN4_QSA_TRACE_MAX (default 4000) bounds the windows written.
+ #include "qsa_trace.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa.hpp"
+ 
+ #include <cuda_runtime.h>
+ 
+@@ -29,9 +30,91 @@ struct Trace {
+     std::mutex mu;
+ };
+ Trace& tr() { static Trace t; return t; }
++
++// LV-05 debug: BASALT_QWEN4_QSA_SCORE_TRACE=FILE.  Each captured layer copies its block scores (rows x max_blocks floats) and
++// its rows' step words (rows x kStepCount int32) into mapped pinned memory; the window's end writes, per layer and row, the
++// scores of the blocks the row can see (n_bid + 2).  Record "QSC1": int32 tag, int32 rows, int64 pos0, int32 n_layers, then
++// per layer: int32 layer, int32 max_blocks, int32 step[rows][kStepCount], then per row: int32 nb, float scores[nb].
++// BASALT_QWEN4_QSA_SCORE_TRACE_MAX (default 64) bounds the windows written; windows over kSRows rows are skipped.
++constexpr int kSRows = 16;
++struct ScoreTrace {
++    bool checked = false, on = false;
++    FILE* f = nullptr;
++    float* sc = nullptr;       // [kLayers][kSRows][max_blocks], mapped pinned
++    int32_t* step = nullptr;   // [kLayers][kSRows][kStepCount]
++    int64_t max_blocks = 0;
++    int mb[kLayers] = {};
++    long windows = 0, max_windows = 64;
++    std::mutex mu;
++};
++ScoreTrace& st() { static ScoreTrace t; return t; }
+ }  // namespace
+ 
++// one-time setup, from qsa_trace_on() (the verifier's init, before any graph capture: no allocation inside a capture)
++static void score_init() {
++    ScoreTrace& t = st();
++    std::lock_guard<std::mutex> g(t.mu);
++    if (t.checked) return;
++    t.checked = true;
++    const char* path = std::getenv("BASALT_QWEN4_QSA_SCORE_TRACE");
++    if (path == nullptr || *path == 0) return;
++    if (const char* m = std::getenv("BASALT_QWEN4_QSA_SCORE_TRACE_MAX")) t.max_windows = std::atol(m);
++    t.max_blocks = 40000;   // host row stride (blocks); a layer whose max_blocks exceeds it is not recorded
++    if (const char* m = std::getenv("BASALT_QWEN4_QSA_SCORE_TRACE_BLOCKS")) t.max_blocks = std::atol(m);
++    t.f = std::fopen(path, "wb");
++    if (t.f == nullptr) { std::fprintf(stderr, "qsa_score_trace: cannot open %s\n", path); return; }
++    if (cudaHostAlloc((void**) &t.sc, (size_t) kLayers * kSRows * t.max_blocks * 4, cudaHostAllocMapped) != cudaSuccess ||
++        cudaHostAlloc((void**) &t.step, (size_t) kLayers * kSRows * basalt::kernels::kStepCount * 4, cudaHostAllocMapped) != cudaSuccess) {
++        (void) cudaGetLastError();
++        std::fprintf(stderr, "qsa_score_trace: pinned allocation failed\n");
++        return;
++    }
++    t.on = true;
++    std::fprintf(stderr, "qsa_score_trace: on, writing %s (at most %ld windows, row stride %lld blocks)\n", path, t.max_windows, (long long) t.max_blocks);
++}
++
++void qsa_score_trace_rec(int64_t layer, const float* scores, const int32_t* step, int rows, int64_t max_blocks, cudaStream_t s) {
++    ScoreTrace& t = st();
++    if (!t.on || layer < 0 || layer >= kLayers || rows < 1 || rows > kSRows || max_blocks < 1 || max_blocks > t.max_blocks) return;
++    t.mb[layer] = (int) max_blocks;
++    for (int r = 0; r < rows; ++r)
++        (void) cudaMemcpyAsync(t.sc + ((size_t) layer * kSRows + r) * t.max_blocks, scores + (size_t) r * max_blocks, (size_t) max_blocks * 4, cudaMemcpyDeviceToHost, s);
++    (void) cudaMemcpyAsync(t.step + (size_t) layer * kSRows * basalt::kernels::kStepCount, step,
++                           (size_t) rows * basalt::kernels::kStepCount * 4, cudaMemcpyDeviceToHost, s);
++}
++
++static void score_flush(int tag, int rows, int64_t pos0) {
++    ScoreTrace& t = st();
++    if (!t.on || rows < 1 || rows > kSRows) return;
++    std::lock_guard<std::mutex> g(t.mu);
++    if (t.windows >= t.max_windows) return;
++    ++t.windows;
++    int32_t n = 0;
++    for (int l = 0; l < kLayers; ++l) n += t.mb[l] > 0;
++    const int32_t hdr[2] = {tag, rows};
++    std::fwrite("QSC1", 1, 4, t.f);
++    std::fwrite(hdr, 4, 2, t.f);
++    std::fwrite(&pos0, 8, 1, t.f);
++    std::fwrite(&n, 4, 1, t.f);
++    for (int l = 0; l < kLayers; ++l) {
++        if (t.mb[l] == 0) continue;
++        const int32_t lh[2] = {l, t.mb[l]};
++        std::fwrite(lh, 4, 2, t.f);
++        const int32_t* stp = t.step + (size_t) l * kSRows * basalt::kernels::kStepCount;
++        std::fwrite(stp, 4, (size_t) rows * basalt::kernels::kStepCount, t.f);
++        for (int r = 0; r < rows; ++r) {
++            int32_t nb = stp[r * basalt::kernels::kStepCount + basalt::kernels::kStepNBid] + 2;
++            if (nb > t.mb[l]) nb = t.mb[l];
++            if (nb < 0) nb = 0;
++            std::fwrite(&nb, 4, 1, t.f);
++            std::fwrite(t.sc + ((size_t) l * kSRows + r) * t.max_blocks, 4, (size_t) nb, t.f);
++        }
++    }
++    std::fflush(t.f);
++}
++
+ bool qsa_trace_on() {
++    score_init();   // LV-05 debug (no-op unless BASALT_QWEN4_QSA_SCORE_TRACE)
+     Trace& t = tr();
+     std::lock_guard<std::mutex> g(t.mu);
+     if (t.checked) return t.on;
+@@ -62,6 +145,7 @@ void qsa_trace_rec(int64_t layer, const int32_t* sel, const int32_t* step, int r
+ }
+ 
+ void qsa_trace_flush(int tag, int rows, int64_t pos0) {
++    score_flush(tag, rows, pos0);   // LV-05 debug (no-op unless BASALT_QWEN4_QSA_SCORE_TRACE)
+     Trace& t = tr();
+     if (!t.on || rows < 1 || rows > kRows) return;
+     std::lock_guard<std::mutex> g(t.mu);
+diff --git a/src/models/qwen4exp/decode/verify/qsa_trace.hpp b/src/models/qwen4exp/decode/verify/qsa_trace.hpp
+index 90311960c..40facd27d 100644
+--- a/src/models/qwen4exp/decode/verify/qsa_trace.hpp
++++ b/src/models/qwen4exp/decode/verify/qsa_trace.hpp
+@@ -10,6 +10,9 @@ namespace basalt::core {
+ bool qsa_trace_on();
+ /// One layer's selection rows [rows][cap] and their steps [rows], copied on `s` (capturable). No-op when off.
+ void qsa_trace_rec(int64_t layer, const int32_t* sel, const int32_t* step, int rows, int64_t cap, cudaStream_t s);
++/// LV-05 debug: BASALT_QWEN4_QSA_SCORE_TRACE=FILE also records each layer's block scores [rows][max_blocks] and steps [rows][4]
++/// (no-op unless set; recorded beside qsa_trace_rec, flushed by qsa_trace_flush).
++void qsa_score_trace_rec(int64_t layer, const float* scores, const int32_t* step, int rows, int64_t max_blocks, cudaStream_t s);
+ /// After the window's stream sync: append the recorded layers' rows. tag 0 solo, 1 batch. No-op when off.
+ void qsa_trace_flush(int tag, int rows, int64_t pos0);
+ }  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/verify/record_qsa.cpp b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+index 0043abb36..f9b192f3d 100644
+--- a/src/models/qwen4exp/decode/verify/record_qsa.cpp
++++ b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+@@ -165,6 +165,8 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+             PdlScope pt(pdl);   // after the scores kernel
+             qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s, v_.sel_, v_.qs_[2]);
+         }
++        qsa_trace_rec(l, v_.sel_, v_.step_, (int) n, v_.cap_, v_.qs_[2]);   // BASALT_QWEN4_QSA_TRACE (no-op unless set)
++        qsa_score_trace_rec(l, v_.scores_, v_.step_, (int) n, v_.max_blocks_, v_.qs_[2]);   // LV-05 debug (no-op unless set)
+         cudaEventRecord(v_.qev_[2], v_.qs_[2]);
+         if (kv_after_q) cudaStreamWaitEvent(v_.qs_[0], v_.qev_[0], 0);
+         {
+@@ -309,6 +311,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+         }
+         stamp(l, 11);
+         qsa_trace_rec(l, v_.sel_, v_.step_, (int) n, v_.cap_, cs);   // BASALT_QWEN4_QSA_TRACE (no-op unless set)
++        qsa_score_trace_rec(l, v_.scores_, v_.step_, (int) n, v_.max_blocks_, cs);   // LV-05 debug (no-op unless set)
+         // KV streaming: each streamed slot's selections resident in its own pool (device-side, in the graph)
+         if (v_.batch_stream_) kv_stream_resolve_seg(seg_tab, v_.sel_, v_.step_, v_.cap_, s, cs);
+         stamp(l, 12);
+@@ -336,6 +339,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+     }
+     stamp(l, 11);
+     qsa_trace_rec(l, v_.sel_, v_.step_, (int) n, v_.cap_, cs);   // BASALT_QWEN4_QSA_TRACE (no-op unless set)
++    qsa_score_trace_rec(l, v_.scores_, v_.step_, (int) n, v_.max_blocks_, cs);   // LV-05 debug (no-op unless set)
+     // KV streaming: the n selections' blocks resident (device-side, inside the graph)
+     qsa_kv_resolve(st, *v_.g_, v_.sel_, v_.step_, n, v_.cap_, cs);
+     stamp(l, 12);

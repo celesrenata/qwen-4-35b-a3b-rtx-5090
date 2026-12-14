@@ -1,0 +1,72 @@
+From 61b6ab1e93dd6cb427aa3a7b6f999b8128bf766d Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 12 Dec 2026 01:43:54 -0800
+Subject: [PATCH] qwen4exp: up2.hpp, the env gates of the CROWN up2 upstream
+ items whose numerics or policy differ (all default off)
+
+(cherry picked from commit e0b7649b6253d8c0c208d1e44f992bfcb4f4e477)
+---
+ include/basalt/models/qwen4exp/up2.hpp  | 26 +++++++++++++++++++++++++
+ src/models/qwen4exp/serve/qfn_serve.cpp |  6 ++++++
+ 2 files changed, 32 insertions(+)
+ create mode 100644 include/basalt/models/qwen4exp/up2.hpp
+
+diff --git a/include/basalt/models/qwen4exp/up2.hpp b/include/basalt/models/qwen4exp/up2.hpp
+new file mode 100644
+index 000000000..f81ea05e1
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/up2.hpp
+@@ -0,0 +1,26 @@
++// include/basalt/models/qwen4exp/up2.hpp - FOXFIRE CROWN up2: gates of the upstream items whose numerics or policy differ
++// from crown-up.  Every gate is an environment variable, off when unset (the off path equals crown-up).
++//   BASALT_QWEN4_COST_DEPTH=1      #2323: the cost-aware DraftRule picks the window of solo DFlash2 drafting
++//   BASALT_QWEN4_PREFILL_YIELD=1   #2331: a lone prompt read gives way between 65536-row parts to a waiting request
++//   BASALT_QWEN4_REPLY_REUSE=1     #2380: a text slot's idle checkpoint reuses the committed reply
++#pragma once
++#include <cstdint>
++#include <cstdlib>
++namespace basalt::models::qwen4exp::up2 {
++inline bool gate(const char* name) {
++    const char* v = std::getenv(name);
++    return v != nullptr && v[0] == '1' && v[1] == '\0';
++}
++inline bool cost_depth_on() {
++    static const bool v = gate("BASALT_QWEN4_COST_DEPTH");
++    return v;
++}
++inline bool prefill_yield_on() {
++    static const bool v = gate("BASALT_QWEN4_PREFILL_YIELD");
++    return v;
++}
++inline bool reply_reuse_on() {
++    static const bool v = gate("BASALT_QWEN4_REPLY_REUSE");
++    return v;
++}
++}  // namespace basalt::models::qwen4exp::up2
+diff --git a/src/models/qwen4exp/serve/qfn_serve.cpp b/src/models/qwen4exp/serve/qfn_serve.cpp
+index 618713310..8695702cf 100644
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -8,6 +8,7 @@
+ #include "basalt/model/batch_check.hpp"
+ #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
++#include "basalt/models/qwen4exp/up2.hpp"
+ #include "../../../program/serve/session_engine.hpp"
+ #include "qfn_session.hpp"
+ 
+@@ -76,6 +77,11 @@ int QfnEngine::init_slots() {
+     // (the idle link; the windows measure what the copies reach beside the pool)
+     drive.d.bus_gbps = main_link_gbps;   // the probe seeds it; the batch windows' own copies then set it (QfnEngine::measure_link)
+     kv_ledger_say(true);   // CROWN CR-07: what the start holds, in separate quantities
++    // CROWN up2 gates that are on, one line each (the evidence a probe reads)
++    namespace up2 = basalt::models::qwen4exp::up2;
++    if (up2::cost_depth_on()) basalt::log::info("basalt serve", "up2: BASALT_QWEN4_COST_DEPTH=1, cost-aware draft depth %s", solo_rule_on_ && df_on ? "active for solo DFlash2" : "set but not used by this drafter");
++    if (up2::prefill_yield_on()) basalt::log::info("basalt serve", "up2: BASALT_QWEN4_PREFILL_YIELD=1, a lone prompt read goes in parts that can give way to a shorter request");
++    if (up2::reply_reuse_on()) basalt::log::info("basalt serve", "up2: BASALT_QWEN4_REPLY_REUSE=1, an idle slot's committed reply is reused when its checkpoint is taken");
+     return 0;
+ }
+ 
+-- 
+2.56.1
+

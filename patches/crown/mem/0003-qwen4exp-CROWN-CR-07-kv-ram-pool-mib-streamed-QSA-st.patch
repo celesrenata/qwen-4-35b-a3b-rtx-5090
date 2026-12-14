@@ -1,0 +1,275 @@
+From 7a7c68dbc41cbe971577f4ce532076ff2346df83 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 04:34:07 -0800
+Subject: [PATCH 03/11] qwen4exp: CROWN CR-07 --kv-ram-pool-mib: streamed QSA
+ states take a HostKvPool range (same arrays, identity layout, first chunk
+ backed) instead of pinning the whole host copy
+
+With the option 0 (default) the LV-01 cudaHostAlloc block runs unchanged. Needs --serve and --kv-resident N (a bypassed
+resident start leaves it unused); refuses a budget above RAM minus --ram-reserve-mib. BASALT_QWEN4_KV_HOST_BACKEND=vmm|pinned
+picks the backend (default host VMM when the device has it). The MTP ring (kv_mode 2) keeps the legacy pinning.
+kv_stream.cu (D3): the resolve names only selected ids, bounded by the committed position plus the window's rows (ordering
+contract rule 3); ring restore/stage copy committed blocks only: no clamp needed. Gremlin build pending.
+---
+ .../basalt/models/qwen4exp/decode/layer.hpp   | 20 +++++
+ include/basalt/models/qwen4exp/options.hpp    |  7 ++
+ src/models/qwen4exp/cli/options.cpp           | 23 +++++
+ src/models/qwen4exp/decode/layer.cpp          | 88 ++++++++++++++++++-
+ src/models/qwen4exp/flags.cpp                 |  2 +
+ src/models/qwen4exp/load/qfn_run.cpp          |  7 ++
+ 6 files changed, 146 insertions(+), 1 deletion(-)
+
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index 0e6aaaf50..1eb6622ed 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -30,6 +30,7 @@
+ // all five would be a percent-level error on the three that matter (`s_gemv_q8k_parity`, `bf16_gemv_parity`).
+ #pragma once
+ 
++#include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
+ #include "basalt/models/qwen4exp/decode/layout.hpp"
+ #include "basalt/core/weights.hpp"
+ 
+@@ -284,6 +285,9 @@ struct QsaState {
+     int32_t* host_pos = nullptr;     ///< (n_head,) pinned
+     uint64_t kv_block_b = 0;         ///< bytes of one streamed block (K+V, one layer): the basin summary's H2D unit
+     void* host_pinned = nullptr;     ///< pinned backing for `host` pools (kv_mode != 0)
++    /// CROWN CR-07 (--kv-ram-pool-mib): a streamed state's host copy is a range of the host K/V pool instead (host_pinned
++    /// null), backed on demand by qsa_kv_host_commit; invalid without the pool.
++    HostKvRange host_range;
+ };
+ 
+ /// The state's K/V format as the `kv_mode` codes of the attention kernels (`kernels/qsa_dec_attn_body.inc`'s
+@@ -311,6 +315,22 @@ int64_t qsa_kv_resident_min();
+ uint64_t qsa_kv_resident_extra_bytes(const ModelGeometry& g, int64_t max_cells);
+ /// Pinned host bytes the streamed states hold (their host copies).
+ uint64_t qsa_kv_host_bytes();
++/// CROWN CR-07: the shared host K/V pool (--kv-ram-pool-mib).  Opened before any session state; streamed states (kv_mode 1)
++/// initialized while it is open take a range of it instead of pinning their whole host copy, with only the first chunk
++/// backed.  `backend` "vmm" (host VMM), "pinned" (whole cudaHostAlloc, accounted) or "" (host VMM when the device has it,
++/// else pinned; BASALT_QWEN4_KV_HOST_BACKEND overrides).  False: refused, `err` says why.  Without it the legacy path is
++/// unchanged.
++bool qsa_kv_host_pool_open(uint64_t budget_bytes, const std::string& backend, std::string& err);
++HostKvPool* qsa_kv_host_pool();
++/// The slot's states' host copies backed for their first `cells` cells (capped at each ceiling), all or none: short_ram
++/// when the pool's budget or the host is short (the serve layer refuses or waits as for VRAM), error otherwise.  States
++/// without a pool range are skipped.
++HostCommit qsa_kv_host_commit(QsaState* const* states, size_t n, int64_t cells, std::string& err);
++/// Gives back the host chunks of `st` above its first `cells` cells (never below its first chunk).  The caller has drained
++/// the device and passes the committed length plus any pending speculative rows.
++void qsa_kv_host_trim(QsaState& st, int64_t cells);
++/// The cells of `st`'s host copy that are backed (its ceiling without a pool range).
++int64_t qsa_kv_host_cells(const QsaState& st);
+ /// Store K/V as INT8 with FP16 scales per 64 values (half the VRAM of FP16). Set before sizing and initializing the
+ /// session; default off.
+ void qsa_set_kv_int8(bool enabled);
+diff --git a/include/basalt/models/qwen4exp/options.hpp b/include/basalt/models/qwen4exp/options.hpp
+index da54fa79c..002f9aca9 100644
+--- a/include/basalt/models/qwen4exp/options.hpp
++++ b/include/basalt/models/qwen4exp/options.hpp
+@@ -38,6 +38,13 @@ struct Options : CommonOptions {
+     /// the official engines' indexer cache (vLLM's indexer_kv_dtype fp8, SGLang's fp8_e4m3).  The raw tail
+     /// and spare key stay FP32; the scores decode and run the FP32 arithmetic unchanged.
+     bool indexer_fp8 = false;
++    /// CROWN CR-07 --kv-ram-pool-mib M: the streamed layers' host K/V (--kv-resident) comes from one shared budget of M MiB
++    /// backed on demand as conversations grow (decode/host_kv_pool.hpp) instead of being pinned whole per state at start;
++    /// 0 (the default) keeps the LV-01 pinning byte for byte.
++    int64_t kv_ram_pool_mib = 0;
++    /// CROWN CR-07 --slot-contexts CxN[,CxN...]: independent per-slot context ceilings (N slots of C tokens each, in order,
++    /// summing to --batch); empty: every slot gets --max-context.
++    std::string slot_contexts;
+     /// Per-stage CUDA-event timings inside the layer halves.  `--no-capture` only: an event recorded inside a
+     /// stream capture is silently dropped, so the captured path cannot carry this.
+     bool stage_timing = false;
+diff --git a/src/models/qwen4exp/cli/options.cpp b/src/models/qwen4exp/cli/options.cpp
+index 2deec90df..6f7bcaae7 100644
+--- a/src/models/qwen4exp/cli/options.cpp
++++ b/src/models/qwen4exp/cli/options.cpp
+@@ -6,9 +6,11 @@
+ #include "basalt/model/rope_flags.hpp"
+ #include "basalt/kernels/sampler.hpp"
+ #include "basalt/log.hpp"
++#include "basalt/platform/memory.hpp"
+ #include "basalt/models/qwen4exp/options.hpp"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <cmath>
+ 
+ namespace basalt::models::qwen4exp::cli {
+@@ -141,6 +143,27 @@ std::optional<int> validate_kv_streaming(const Options& o) {
+         basalt::log::error("basalt generate", "--kv %s does not support --kv-resident streaming (yet)", o.kv.c_str());
+         return 2;
+     }
++    if (o.kv_ram_pool_mib < 0) {
++        basalt::log::error("basalt generate", "--kv-ram-pool-mib must be >= 0");
++        return 2;
++    }
++    if (o.kv_ram_pool_mib > 0) {
++        // the pool backs only what the serve layer commits ahead of each write: no other path commits
++        // a fully resident bypass (basin_bypass.hpp) re-executes with --kv-resident 0: nothing is streamed, the pool is unused
++        const bool bypassed = o.kv_resident == 0 && std::getenv("BASALT_QWEN4_BASIN_BYPASSED") != nullptr;
++        if ((o.kv_resident <= 0 && !bypassed) || !o.serve) {
++            basalt::log::error("basalt generate", "--kv-ram-pool-mib backs the streamed K/V of --serve slots: it needs --serve and --kv-resident N");
++            return 2;
++        }
++        const uint64_t total = basalt::platform::total_physical_memory();
++        const uint64_t reserve = o.ram_reserve_mib > 0 ? (uint64_t) o.ram_reserve_mib << 20 : 0;
++        const uint64_t want = (uint64_t) o.kv_ram_pool_mib << 20;
++        if (total > 0 && want + reserve > total) {
++            basalt::log::error("basalt generate", "--kv-ram-pool-mib %lld: %.1f GiB cannot be pinned above the %.1f GiB RAM reserve of "
++                               "%.1f GiB of RAM", (long long) o.kv_ram_pool_mib, want / 1073741824.0, reserve / 1073741824.0, total / 1073741824.0);
++            return 2;
++        }
++    }
+     return std::nullopt;
+ }
+ 
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index a1f4863e2..a3c5ce87f 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -568,6 +568,46 @@ uint64_t kv_pool_bytes(const QsaShapes& s, int64_t pages, bool k8v5, bool hybrid
+ void qsa_set_kv_resident(int64_t cells) { g_kv_resident = cells > 0 ? cells : 0; }
+ int64_t qsa_kv_resident_min() { return 20480; }
+ uint64_t qsa_kv_host_bytes() { return g_kv_host_bytes; }
++namespace {
++HostKvPool* g_host_pool = nullptr;   // lives for the process (no driver calls at exit)
++}  // namespace
++bool qsa_kv_host_pool_open(uint64_t budget_bytes, const std::string& backend, std::string& err) {
++    if (g_host_pool != nullptr) { err = "the host K/V pool is open already"; return false; }
++    std::string want = backend;
++    if (const char* e = std::getenv("BASALT_QWEN4_KV_HOST_BACKEND"); e && *e) want = e;
++    std::unique_ptr<HostKvBackend> be;
++    if (want.empty() || want == "vmm") be = host_kv_vmm_backend();
++    if (!be && want == "vmm") { err = "host VMM is not supported on this device (BASALT_QWEN4_KV_HOST_BACKEND=vmm)"; return false; }
++    if (!be && !want.empty() && want != "pinned") { err = "unknown host K/V backend '" + want + "' (vmm or pinned)"; return false; }
++    if (!be) {
++        if (want.empty()) basalt::log::warn("basalt", "host K/V pool: no host VMM on this device; whole cudaHostAlloc ranges instead");
++        be = host_kv_pinned_backend();
++    }
++    g_host_pool = new HostKvPool(std::move(be), budget_bytes);
++    basalt::log::info("basalt", "host K/V pool: %.0f MiB budget, backend %s, chunk %llu B", budget_bytes / 1048576.0,
++                      g_host_pool->backend().name(), (unsigned long long) g_host_pool->chunk_bytes());
++    return true;
++}
++HostKvPool* qsa_kv_host_pool() { return g_host_pool; }
++HostCommit qsa_kv_host_commit(QsaState* const* states, size_t n, int64_t cells, std::string& err) {
++    if (g_host_pool == nullptr || cells <= 0) return HostCommit::ok;
++    std::vector<HostKvRange> rs;
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    for (size_t i = 0; i < n; ++i)
++        if (states[i] != nullptr && states[i]->host_range.valid()) rs.push_back(states[i]->host_range);
++    if (rs.empty()) return HostCommit::ok;
++    return g_host_pool->commit(rs, (cells + page - 1) / page, &err);
++}
++void qsa_kv_host_trim(QsaState& st, int64_t cells) {
++    if (g_host_pool == nullptr || !st.host_range.valid()) return;
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    g_host_pool->trim(st.host_range, (std::max<int64_t>(cells, 0) + page - 1) / page);
++}
++int64_t qsa_kv_host_cells(const QsaState& st) {
++    if (g_host_pool == nullptr || !st.host_range.valid()) return st.max_cells;
++    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
++    return std::min<int64_t>(g_host_pool->committed_blocks(st.host_range) * page, st.max_cells);
++}
+ 
+ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells) {
+     const QsaShapes s = qsa_shapes(g);
+@@ -876,7 +916,46 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+     }
+     // KV streaming: the authoritative K/V of every cell, pinned and device-mapped, in the identity layout
+     st.host = basalt::kernels::KvHostPools{};
+-    if (p.mode != 0) {
++    st.host_range = HostKvRange{};
++    if (p.mode == 1 && g_host_pool != nullptr) {
++        // CROWN CR-07: a range of the host K/V pool at this state's ceiling, the same arrays in the same identity layout
++        // (each at its own chunk-aligned offset), only the first chunk backed; the serve layer commits the rest ahead
++        // of every write (qsa_kv_host_commit)
++        st.kv_block_b = basalt::kernels::kv_block_bytes(s, qsa_kv_format(st));
++        const uint64_t pr = (uint64_t) s.n_head_kv * s.page_size;
++        const uint64_t scale = pr * (s.head_dim / basalt::kernels::KV_Q8_GROUP) * 2;
++        std::vector<uint64_t> bb;
++        if (st.kv_k8v5) bb = {pr * k80_row, pr * q51_row};
++        else if (st.kv_q4) bb = {pr * q4_row, pr * q4_row};
++        else if (st.kv_int8) bb = {pr * s.head_dim, pr * s.head_dim, scale, scale};
++        else bb = {pr * s.head_dim * 2, pr * s.head_dim * 2};
++        std::string err = "injected (BASALT_QWEN4_BASIN_FAIL_HOSTALLOC)";
++        const HostKvRange r = basin_fail_hostalloc() ? HostKvRange{} : g_host_pool->open(pages, (int) s.page_size, bb, 4 * 256, -1, 1, err);
++        if (!r.valid()) {
++            qsa_state_release(st);
++            basalt::log::error("basalt", "KV streaming: the host K/V pool cannot open a range of %lld cells: %s",
++                               (long long) max_cells, err.c_str());
++            return 0;
++        }
++        st.host_range = r;
++        uint8_t* d = g_host_pool->base(r);
++        const auto at = [&](size_t i) { return d + g_host_pool->offset(r, i); };
++        if (st.kv_k8v5) {
++            st.host.k_q80 = at(0);
++            st.host.v_q51 = at(1);
++        } else if (st.kv_q4) {
++            st.host.k_q4 = at(0);
++            st.host.v_q4 = at(1);
++        } else if (st.kv_int8) {
++            st.host.k_q = (int8_t*) at(0);
++            st.host.v_q = (int8_t*) at(1);
++            st.host.k_scale = (uint16_t*) at(2);
++            st.host.v_scale = (uint16_t*) at(3);
++        } else {
++            st.host.k_pool = (uint16_t*) at(0);
++            st.host.v_pool = (uint16_t*) at(1);
++        }
++    } else if (p.mode != 0) {
+         const uint64_t hrows = (uint64_t) pages * s.n_head_kv * s.page_size;
+         st.kv_block_b = basalt::kernels::kv_block_bytes(s, qsa_kv_format(st));
+         const uint64_t bytes = (uint64_t) pages * st.kv_block_b + 4 * 256;
+@@ -957,6 +1036,13 @@ void qsa_state_release(QsaState& st) {
+         st.host_pinned = nullptr;
+         st.host = basalt::kernels::KvHostPools{};
+     }
++    if (st.host_range.valid()) {   // CROWN CR-07: the pool's range, after the same drain
++        basin_report(st, "release");
++        cudaDeviceSynchronize();
++        if (g_host_pool != nullptr) g_host_pool->close(st.host_range);
++        st.host_range = HostKvRange{};
++        st.host = basalt::kernels::KvHostPools{};
++    }
+ }
+ 
+ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
+diff --git a/src/models/qwen4exp/flags.cpp b/src/models/qwen4exp/flags.cpp
+index 975fdbc40..ee06dee5f 100644
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -34,6 +34,8 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
+     else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(args.next("--ple-delay-us"));
+     else if (a == "--kv") o.kv = args.next("--kv");
+     else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
++    else if (a == "--kv-ram-pool-mib") o.kv_ram_pool_mib = std::atoll(args.next("--kv-ram-pool-mib"));
++    else if (a == "--slot-contexts") o.slot_contexts = args.next("--slot-contexts");
+     else if (a == "--no-capture") o.no_capture = true;
+     else if (a == "--no-pool") o.no_pool = true;
+     else if (a == "--indexer-fp8") o.indexer_fp8 = true;
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 04afc79c3..99d6a5bb6 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -266,6 +266,13 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+     basalt::core::qsa_set_indexer_fp8(o.indexer_fp8);
+     if (const auto code = cli::validate_kv_streaming(o)) return *code;
+     basalt::core::qsa_set_kv_resident(o.kv_resident);
++    if (o.kv_ram_pool_mib > 0 && o.kv_resident > 0) {   // CROWN CR-07: before any session state is created
++        std::string pe;
++        if (!basalt::core::qsa_kv_host_pool_open((uint64_t) o.kv_ram_pool_mib << 20, std::string(), pe)) {
++            basalt::log::error("basalt generate", "--kv-ram-pool-mib: %s", pe.c_str());
++            return 2;
++        }
++    }
+     if (const char* und = std::getenv("BASALT_QWEN4_BASIN_UNDONE"); o.kv_resident > 0 && und != nullptr)
+         basalt::log::info("basalt generate", "basin: bypass undone: the resident start found %s, so this start keeps the tier", und);
+     if (const char* byp = std::getenv("BASALT_QWEN4_BASIN_BYPASSED"); o.kv_resident == 0 && byp != nullptr)
+-- 
+2.56.1
+

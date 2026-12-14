@@ -1,0 +1,414 @@
+From 52aed0ef7833973e47792ed3c03c3117555f6687 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 04:34:07 -0800
+Subject: [PATCH 04/11] qwen4exp serve: CROWN CR-07 demand host commit in
+ slot_kv_back (positions + the window + pending speculative rows, all layers
+ and sides, short -> Refused/BWAIT), trim on slot_kv_trim after a drain;
+ --slot-contexts per-slot ceilings (slot_cap, slot_context(b), INFO
+ slot_contexts=, best-fit pick_slot)
+
+Also completes the CMake registration of qwen4exp_slot_contexts_test added in the pool commit.
+Host tests: slot_contexts_test (clang++ -std=c++20) PASS; serve/tests/test_parallel.py PickSlot 5 passed (new
+test_per_slot_contexts_best_fit). Gremlin build pending.
+---
+ include/basalt/model/adapter.hpp              |  2 +
+ .../models/qwen4exp/serve/slot_contexts.hpp   | 68 +++++++++++++++++++
+ serve/engine/process.py                       | 19 +++++-
+ serve/tests/test_parallel.py                  | 16 +++++
+ src/models/qwen4exp/load/sessions.cpp         | 14 ++++
+ src/models/qwen4exp/serve/qfn_engine.hpp      |  1 +
+ src/models/qwen4exp/serve/qfn_session.cpp     |  3 +
+ src/models/qwen4exp/serve/qfn_session.hpp     |  1 +
+ src/models/qwen4exp/serve/qfn_slots.cpp       | 38 +++++++++++
+ src/program/serve/session_engine.cpp          | 20 +++++-
+ .../qwen4exp/serve/slot_contexts_test.cpp     | 42 ++++++++++++
+ 11 files changed, 220 insertions(+), 4 deletions(-)
+ create mode 100644 include/basalt/models/qwen4exp/serve/slot_contexts.hpp
+ create mode 100644 tests/models/qwen4exp/serve/slot_contexts_test.cpp
+
+diff --git a/include/basalt/model/adapter.hpp b/include/basalt/model/adapter.hpp
+index adb56b9b1..d4d3d7b64 100644
+--- a/include/basalt/model/adapter.hpp
++++ b/include/basalt/model/adapter.hpp
+@@ -464,6 +464,8 @@ public:
+     /// An elastic KV's ceiling (core/elastic_kv.hpp): the positions the session can back before the expert cache would go below
+     /// the slots a prompt chunk needs; -1 without an elastic KV.
+     virtual int64_t kv_ceiling() { return -1; }
++    /// CROWN CR-07 (--slot-contexts): this slot session's own context ceiling in positions; 0: the run's --max-context.
++    virtual int64_t slot_ceiling() const { return 0; }
+     /// True when an elastic-KV session backs cells past its start base.
+     virtual bool kv_above_base() const { return false; }
+     /// Trim an elastic KV down to at least `keep` positions (0: down to its start base) and return freed VRAM to the expert
+diff --git a/include/basalt/models/qwen4exp/serve/slot_contexts.hpp b/include/basalt/models/qwen4exp/serve/slot_contexts.hpp
+new file mode 100644
+index 000000000..ddbb72485
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/serve/slot_contexts.hpp
+@@ -0,0 +1,68 @@
++// include/basalt/models/qwen4exp/serve/slot_contexts.hpp - CROWN CR-07: independent per-slot context ceilings.
++//
++// --slot-contexts CxN[,CxN...] gives N slots of C tokens each, in slot order (`262144x16,1048576x4`: slots 0-15 hold
++// 262,144 tokens, 16-19 hold 1,048,576).  Each slot's state (indexer rows, RoPE, scores, host K/V range) is sized from its
++// own ceiling, and the total is whatever the ceilings sum to: no constant total exists anywhere.  Host only.
++#pragma once
++#include <cstdint>
++#include <string>
++#include <vector>
++namespace basalt::models::qwen4exp::serve {
++/// Parses `spec` into one ceiling per slot.  False (and `err`) for a malformed spec, a ceiling below `min_ceiling`, more
++/// than `max_slots` slots in all, or a ceiling above `max_context` (0: unbounded).
++inline bool parse_slot_contexts(const std::string& spec, std::vector<int64_t>& out, std::string& err, int64_t min_ceiling = 1,
++                                int max_slots = 1 << 16, int64_t max_context = 0) {
++    out.clear();
++    size_t at = 0;
++    if (spec.empty()) { err = "--slot-contexts: empty"; return false; }
++    while (at <= spec.size()) {
++        const size_t end = std::min(spec.find(',', at), spec.size());
++        const std::string part = spec.substr(at, end - at);
++        const size_t x = part.find('x');
++        if (part.empty() || x == std::string::npos || x == 0 || x + 1 >= part.size()) {
++            err = "--slot-contexts: '" + part + "' is not CONTEXTxSLOTS";
++            return false;
++        }
++        long long c = 0, n = 0;
++        for (size_t i = 0; i < x; ++i) {
++            if (part[i] < '0' || part[i] > '9' || c > (1ll << 40)) { err = "--slot-contexts: bad context in '" + part + "'"; return false; }
++            c = c * 10 + (part[i] - '0');
++        }
++        for (size_t i = x + 1; i < part.size(); ++i) {
++            if (part[i] < '0' || part[i] > '9' || n > (1 << 20)) { err = "--slot-contexts: bad slot count in '" + part + "'"; return false; }
++            n = n * 10 + (part[i] - '0');
++        }
++        if (n < 1) { err = "--slot-contexts: '" + part + "' has no slots"; return false; }
++        if (c < min_ceiling) {
++            err = "--slot-contexts: " + std::to_string(c) + " tokens is below the smallest slot context " + std::to_string(min_ceiling);
++            return false;
++        }
++        if (max_context > 0 && c > max_context) {
++            err = "--slot-contexts: " + std::to_string(c) + " tokens is above --max-context " + std::to_string(max_context) +
++                  " (raise --max-context to the largest slot context)";
++            return false;
++        }
++        if ((long long) out.size() + n > max_slots) { err = "--slot-contexts: more than " + std::to_string(max_slots) + " slots"; return false; }
++        out.insert(out.end(), (size_t) n, (int64_t) c);
++        if (end == spec.size()) break;
++        at = end + 1;
++    }
++    return true;
++}
++/// The free slot whose ceiling holds `need` positions with the least to spare (the lowest index among equals); -1 when
++/// none does.  `free[b]` false: the slot is busy.
++inline int best_fit_slot(const std::vector<int64_t>& ceilings, const std::vector<bool>& free, int64_t need) {
++    int best = -1;
++    for (size_t b = 0; b < ceilings.size(); ++b) {
++        if (b >= free.size() || !free[b] || ceilings[b] < need) continue;
++        if (best < 0 || ceilings[b] < ceilings[(size_t) best]) best = (int) b;
++    }
++    return best;
++}
++/// The sum of the ceilings: the run's logical capacity in tokens.
++inline int64_t logical_capacity(const std::vector<int64_t>& ceilings) {
++    int64_t n = 0;
++    for (const int64_t c : ceilings) n += c;
++    return n;
++}
++}  // namespace basalt::models::qwen4exp::serve
+diff --git a/serve/engine/process.py b/serve/engine/process.py
+index cb551cf75..fcf551e65 100644
+--- a/serve/engine/process.py
++++ b/serve/engine/process.py
+@@ -1748,7 +1748,7 @@ class ProcessEngine:
+                             if slot_gen != born:                # engine restarted while waiting: re-pick on new gen
+                                 slot, slot_gen = None, None
+                                 continue
+-                        slot_ctx = int((self.info or {}).get("slot_context") or 0) or self.max_context
++                        slot_ctx = self.slot_ceiling(slot) or int((self.info or {}).get("slot_context") or 0) or self.max_context
+                         room = slot_ctx - size() - SLOT_MARGIN
+                         if left < 1 or room < 1:
+                             if out or left < 1:
+@@ -2034,6 +2034,17 @@ class ProcessEngine:
+         with self.slot_cv:
+             return self.waiting + len(self.admission)
+ 
++    def slot_ceiling(self, slot) -> int:
++        """CROWN CR-07: a slot's own context ceiling from the engine's INFO slot_contexts=C0,C1,... (0 when every slot has the
++        run's context)."""
++        words = str((getattr(self, "info", None) or {}).get("slot_contexts") or "")
++        if not words or slot is None:
++            return 0
++        try:
++            caps = [int(w) for w in words.split(",")]
++        except ValueError:
++            return 0
++        return caps[slot] if 0 <= slot < len(caps) else 0
+     def pick_slot(self, meet: list[int], size: int, session: str | None = None, pin_session: bool = False) -> int | None:
+         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
+         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
+@@ -2049,6 +2060,10 @@ class ProcessEngine:
+             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
+                 return None
+         free = [b for b in self.slot_order if not self.slot_busy[b]]
++        # CROWN CR-07 (--slot-contexts): only a slot whose own ceiling holds the prompt and an answer token, and among the
++        # empty ones the smallest ceiling first (best fit), so a short prompt does not take a long slot
++        if any(self.slot_ceiling(b) for b in free):
++            free = [b for b in free if (self.slot_ceiling(b) or self.max_context) >= size + SLOT_MARGIN + 1]
+         if not free:
+             return None
+ 
+@@ -2076,7 +2091,7 @@ class ProcessEngine:
+             head = max(pool, key=lambda b: (shared_head(b), is_cancelled(b), -self.slot_used[b]))
+             if shared_head(head) > 0:
+                 return head
+-            return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
++            return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_ceiling(b), self.slot_used[b]))
+ 
+         mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]
+         if mine:
+diff --git a/serve/tests/test_parallel.py b/serve/tests/test_parallel.py
+index 2e9e7d0da..7745347a3 100644
+--- a/serve/tests/test_parallel.py
++++ b/serve/tests/test_parallel.py
+@@ -350,6 +350,22 @@ class PickSlot(unittest.TestCase):
+         e.claim_slot(0, "s1")
+         self.assertEqual(e.pick_slot([6700, 0, 0], 6750, "s1"), 1)
+ 
++    def test_per_slot_contexts_best_fit(self):
++        # CROWN CR-07: INFO slot_contexts=...: a prompt goes to the smallest empty slot whose own ceiling holds it
++        e = self.engine(4)
++        e.max_context = 1048576
++        e.info = {"slot_contexts": "262144,262144,1048576,1048576"}
++        self.assertEqual(e.slot_ceiling(1), 262144)
++        self.assertEqual(e.slot_ceiling(3), 1048576)
++        e.slot_used = [0.0, 0.0, 0.0, 0.0]
++        self.assertEqual(e.pick_slot([0, 0, 0, 0], 1000), 0)          # a short prompt: a 256K slot
++        self.assertEqual(e.pick_slot([0, 0, 0, 0], 300000), 2)        # a long prompt: a 1M slot
++        e.slot_busy = [False, False, True, True]
++        self.assertIsNone(e.pick_slot([0, 0, 0, 0], 300000))          # no free slot holds it: it waits
++        e.slot_busy = [True, True, False, False]
++        self.assertEqual(e.pick_slot([0, 0, 0, 0], 1000), 2)          # a short prompt takes a 1M slot when no small one is free
++        e.info = {}
++        self.assertEqual(e.slot_ceiling(0), 0)                        # without the word every slot has the run's context
+     def test_a_cancelled_slot_reuses_its_checkpoint(self):
+         e = self.engine(3)
+         e.slot_held = [400, 0, 400]                 # below SHARED_HEAD_MIN: slot 0 ended cancelled, slot 2 ended normally
+diff --git a/src/models/qwen4exp/load/sessions.cpp b/src/models/qwen4exp/load/sessions.cpp
+index 9189847ea..7f76c581f 100644
+--- a/src/models/qwen4exp/load/sessions.cpp
++++ b/src/models/qwen4exp/load/sessions.cpp
+@@ -1,3 +1,4 @@
++#include "basalt/models/qwen4exp/serve/slot_contexts.hpp"
+ #include "basalt/models/qwen4exp/as04_memlog.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/core/device_copy.hpp"
+@@ -342,6 +343,19 @@ int sessions(Context& context) {
+     if (o.batch > 0) {
+         bslot_ss.resize(1 + stages.size());
+         slot_cap.assign((size_t) o.batch, o.max_context);
++        if (!o.slot_contexts.empty()) {   // CROWN CR-07: each slot's own ceiling; slot 0 (the solo session) keeps --max-context's state
++            std::vector<int64_t> caps;
++            std::string se;
++            if (!basalt::models::qwen4exp::serve::parse_slot_contexts(o.slot_contexts, caps, se, 1024, 1 << 16, o.max_context) ||
++                (int) caps.size() != o.batch) {
++                basalt::log::error("basalt generate", "%s", se.empty() ? ("--slot-contexts names " + std::to_string(caps.size()) +
++                                   " slots for --batch " + std::to_string(o.batch)).c_str() : se.c_str());
++                return 2;
++            }
++            slot_cap = caps;
++            basalt::log::info("basalt generate", "slots: per-slot contexts %s, %lld tokens in all", o.slot_contexts.c_str(),
++                              (long long) basalt::models::qwen4exp::serve::logical_capacity(caps));
++        }
+         slot0_is_solo = stages.empty();   // one GPU: the solo session's state is slot 0's
+         int fit = o.batch;   // the slots every stage could carve
+         for (size_t k = 0; k < bslot_ss.size(); ++k) {
+diff --git a/src/models/qwen4exp/serve/qfn_engine.hpp b/src/models/qwen4exp/serve/qfn_engine.hpp
+index f0fec400a..093fffe79 100644
+--- a/src/models/qwen4exp/serve/qfn_engine.hpp
++++ b/src/models/qwen4exp/serve/qfn_engine.hpp
+@@ -643,6 +643,7 @@ private:
+     bool cards_idle(const char* what, std::string& e);
+     bool zero_slot(int b, std::string& e);
+     basalt::model::Result slot_kv_back(int b, int64_t positions);
++    basalt::model::Result slot_host_back(int b, int64_t positions);
+     void slot_kv_trim(int b, int64_t positions);
+     void room_take();
+     uint64_t slot_room_wanted(int b, int64_t positions);
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index ad4a137be..ed6dc908d 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -69,6 +69,9 @@ int QfnSession::batch_rows() const {
+ }
+ int QfnSession::max_window() const { return e_.solo() ? (e_.mtp_on || e_.df_on ? e_.S : 1) : e_.batch_spec ? e_.S : 1; }
+ int64_t QfnSession::batch_context() const { return e_.slot_cap[(size_t) b_]; }
++int64_t QfnSession::slot_ceiling() const {
++    return e_.o.batch > 0 && !e_.o.slot_contexts.empty() && (size_t) b_ < e_.slot_cap.size() ? e_.slot_cap[(size_t) b_] : 0;
++}
+ basalt::model::BatchShared& QfnSession::batch_shared() { return e_.slot_shared; }
+ cudaStream_t QfnSession::batch_stream() const { return e_.ver.stream(); }
+ 
+diff --git a/src/models/qwen4exp/serve/qfn_session.hpp b/src/models/qwen4exp/serve/qfn_session.hpp
+index a2a873bbb..f7e158fd0 100644
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -108,6 +108,7 @@ public:
+ protected:
+     const char* batch_name() const override { return "qwen4exp"; }
+     int64_t batch_context() const override;
++    int64_t slot_ceiling() const override;
+     basalt::model::BatchShared& batch_shared() override;
+     cudaStream_t batch_stream() const override;
+     bool batch_reserve(const basalt::model::DecodeRequest& r, std::string& err) override;
+diff --git a/src/models/qwen4exp/serve/qfn_slots.cpp b/src/models/qwen4exp/serve/qfn_slots.cpp
+index 156a5c436..dc3b17142 100644
+--- a/src/models/qwen4exp/serve/qfn_slots.cpp
++++ b/src/models/qwen4exp/serve/qfn_slots.cpp
+@@ -86,9 +86,36 @@ int64_t QfnEngine::slot_cells(const basalt::core::SessionState& u, int64_t posit
+     return std::min<int64_t>(std::max<int64_t>(cells_needed(u, positions), grown), u.max_cells);
+ }
+ 
++// CROWN CR-07: the host K/V pool's ranges of slot b's streamed states on every side
++static void slot_host_states(basalt::core::SessionState& u, std::vector<basalt::core::QsaState*>& out) {
++    if (u.qsa_states == nullptr) return;
++    for (int64_t i = 0; i < u.qsa_alloc; ++i) {
++        basalt::core::QsaState& st = u.qsa_states[u.qsa_ord0 + i];
++        if (st.host_range.valid()) out.push_back(&st);
++    }
++}
++// Before any window, prompt chunk, copy or restore writes slot b's host K/V: every streamed layer of every side backs the
++// positions and the next window (cells_needed: the window's rows and the pending speculative rows), all or none.  A pool
++// short of host RAM refuses (the serve layer waits or parks idle conversations as for VRAM); a running slot is not hurt.
++Result QfnEngine::slot_host_back(int b, int64_t positions) {
++    if (basalt::core::qsa_kv_host_pool() == nullptr) return {};
++    std::vector<basalt::core::QsaState*> sts;
++    int64_t need = 0;
++    for (int k = 0; k <= (int) stages.size(); ++k) {
++        basalt::core::SessionState& u = stage_state((size_t) k, b);
++        slot_host_states(u, sts);
++        need = std::max(need, cells_needed(u, positions));
++    }
++    std::string e;
++    const basalt::core::HostCommit c = basalt::core::qsa_kv_host_commit(sts.data(), sts.size(), need, e);
++    if (c == basalt::core::HostCommit::ok) return {};
++    basalt::log::info("basalt serve", "host K/V: slot %d cannot back %lld positions: %s", b, (long long) need, e.c_str());
++    return {c == basalt::core::HostCommit::short_ram ? Status::Refused : Status::Error, e};
++}
+ Result QfnEngine::slot_kv_back(int b, int64_t positions) {
+     // a slot's first request brings its drafter ring set at admission: short of room it waits or is refused like its KV
+     if (std::string re; !df_rings(b, re)) return {kv_short ? Status::Refused : Status::Error, re};
++    if (Result h = slot_host_back(b, positions); !h.ok()) return h;
+     if (kv_floor <= 0) return {};
+     const int n_sides = (int) stages.size() + 1;   // side 0 is CUDA0, k >= 1 the stages
+     if (stages.empty()) {   // one card: no side to agree with, so no vectors unless a grow is due
+@@ -142,6 +169,17 @@ Result QfnEngine::slot_kv_back(int b, int64_t positions) {
+ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
+     std::string e;
+     if (positions <= 0 && !mrope_host.empty()) vis_set(b, {}, false, e);
++    if (basalt::core::qsa_kv_host_pool() != nullptr) {
++        // CROWN CR-07: the host chunks above what the slot keeps (its positions and the next window, or none) go back to the
++        // pool, once the device has drained (a graph or a copy kernel may still read them)
++        std::vector<basalt::core::QsaState*> sts;
++        for (int k = 0; k <= (int) stages.size(); ++k) slot_host_states(stage_state((size_t) k, b), sts);
++        if (!sts.empty()) {
++            cudaDeviceSynchronize();
++            for (basalt::core::QsaState* st : sts)
++                basalt::core::qsa_kv_host_trim(*st, positions <= 0 ? 0 : cells_needed(stage_state((size_t) 0, b), positions));
++        }
++    }
+     if (kv_floor <= 0) return;
+     for (int k = 0; k <= (int) stages.size(); ++k) {
+         e.clear();
+diff --git a/src/program/serve/session_engine.cpp b/src/program/serve/session_engine.cpp
+index 47f162c70..a853eebe3 100644
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -164,13 +164,25 @@ public:
+         std::fflush(stdout);
+         return 0;
+     }
++    /// CROWN CR-07: " slot_contexts=C0,C1,..." when any slot's ceiling differs from the run's context (else empty).
++    std::string slot_contexts_word() const {
++        std::string w;
++        bool differs = false;
++        for (int b = 0; b < o.batch; ++b) {
++            const int64_t c = slot_context(b);
++            differs = differs || c != o.max_context;
++            w += (b ? "," : "") + std::to_string(c);
++        }
++        return differs ? " slot_contexts=" + w : std::string();
++    }
+     void print_info() override {
+         // continuous: the slots are state slots over a KV pool; every request runs in a slot, a lone one too (its window is
+         // the solo window), so no request moves between the solo session and a slot
+         const bool continuous = o.batch > 0 && !sessions_[0]->kv_pool_line().empty();
+         const std::string slots = o.batch > 0 ? " batch_slots=" + std::to_string(o.batch) + " slot_cache=" +
+                                                     std::to_string(o.prompt_cache > 0 ? 1 : 0) + " slot0_solo=1 solo_any_slot=1" +
+-                                                    (continuous ? " continuous=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "")
++                                                    (continuous ? " continuous=1" : "") + (slot_logit_bias() ? " slot_bias=1" : "") +
++                                                    slot_contexts_word()
+                                               : std::string();
+         std::printf("INFO logit_bias=%lld context=%lld spec=%d mtp_max=0 lookup=0%s engine=" BASALT_VERSION "\n",
+                     (long long) n_vocab, (long long) o.max_context, o.spec, slots.c_str());
+@@ -892,7 +904,11 @@ public:
+     bool slot_copy_possible(int b, int64_t positions) override {
+         return !bs[(size_t) b].swapped && session().can_copy_cells_from(*sessions_[(size_t) b], positions);
+     }
+-    int64_t slot_context(int) const override { return o.max_context; }
++    int64_t slot_context(int b) const override {
++        // CROWN CR-07: a slot's own ceiling (--slot-contexts), else the run's context
++        const int64_t c = b >= 0 && (size_t) b < sessions_.size() ? sessions_[(size_t) b]->slot_ceiling() : 0;
++        return c > 0 ? std::min<int64_t>(c, o.max_context) : o.max_context;
++    }
+     bool slot0_solo() const override { return o.batch > 0; }
+ 
+     /// The running state at `to`, kept in the chain; the oldest goes first past --prompt-cache.
+diff --git a/tests/models/qwen4exp/serve/slot_contexts_test.cpp b/tests/models/qwen4exp/serve/slot_contexts_test.cpp
+new file mode 100644
+index 000000000..15a4b2776
+--- /dev/null
++++ b/tests/models/qwen4exp/serve/slot_contexts_test.cpp
+@@ -0,0 +1,42 @@
++// tests/models/qwen4exp/serve/slot_contexts_test.cpp - CROWN CR-07: --slot-contexts parsing and best-fit admission (host only).
++#include "basalt/models/qwen4exp/serve/slot_contexts.hpp"
++#include <cstdio>
++namespace {
++int failures = 0;
++void check(bool ok, const char* what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) ++failures;
++}
++}  // namespace
++int main() {
++    using namespace basalt::models::qwen4exp::serve;
++    std::vector<int64_t> c;
++    std::string err;
++    check(parse_slot_contexts("262144x16,1048576x4", c, err) && c.size() == 20, "16 + 4 slots");
++    check(c[0] == 262144 && c[15] == 262144 && c[16] == 1048576 && c[19] == 1048576, "in slot order");
++    int64_t want = 0;
++    for (int i = 0; i < 16; ++i) want += 262144;
++    for (int i = 0; i < 4; ++i) want += 1048576;
++    check(logical_capacity(c) == want, "the capacity is the sum of the ceilings");
++    check(parse_slot_contexts("65536x1", c, err) && c.size() == 1 && c[0] == 65536, "one slot");
++    check(!parse_slot_contexts("", c, err), "empty refused");
++    check(!parse_slot_contexts("262144", c, err) && !err.empty(), "no slot count refused");
++    check(!parse_slot_contexts("x4", c, err), "no context refused");
++    check(!parse_slot_contexts("262144x0", c, err), "zero slots refused");
++    check(!parse_slot_contexts("262144x2,", c, err), "a trailing comma refused");
++    check(!parse_slot_contexts("26a144x2", c, err), "a bad digit refused");
++    check(!parse_slot_contexts("1024x2", c, err, 4096), "below the smallest context refused");
++    check(!parse_slot_contexts("1048576x2", c, err, 1, 1 << 16, 262144) && err.find("--max-context") != std::string::npos,
++          "above --max-context refused, naming it");
++    check(!parse_slot_contexts("4096x40", c, err, 1, 32), "more slots than allowed refused");
++    // best fit
++    const std::vector<int64_t> ceil = {262144, 262144, 1048576, 1048576};
++    check(best_fit_slot(ceil, {true, true, true, true}, 100000) == 0, "a short prompt takes the smallest slot");
++    check(best_fit_slot(ceil, {false, true, true, true}, 100000) == 1, "the next smallest when that is busy");
++    check(best_fit_slot(ceil, {true, true, true, true}, 300000) == 2, "a long prompt takes a 1M slot");
++    check(best_fit_slot(ceil, {false, false, true, true}, 100000) == 2, "a short prompt takes a 1M slot when no small one is free");
++    check(best_fit_slot(ceil, {true, true, false, false}, 300000) == -1, "a long prompt waits when no 1M slot is free");
++    check(best_fit_slot(ceil, {true, true, true, true}, 2000000) == -1, "a prompt no slot holds is refused");
++    std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
++    return failures == 0 ? 0 : 1;
++}
+-- 
+2.56.1
+

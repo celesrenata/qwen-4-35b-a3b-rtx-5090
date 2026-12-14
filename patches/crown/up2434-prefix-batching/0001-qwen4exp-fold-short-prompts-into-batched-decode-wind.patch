@@ -1,0 +1,76 @@
+From acc4dfb89d88b56c3f84be0a094aa640f28d8cdb Mon Sep 17 00:00:00 2001
+From: Hyacinth <hyacinth@HyacinthdeMacBook-Air.local>
+Date: Wed, 9 Dec 2026 19:11:44 +0800
+Subject: [PATCH 1/3] qwen4exp: fold short prompts into batched decode windows
+
+Override QfnSession::prompt_fold_window() to return the slot window width S
+when running batched dflash2 serving (non-solo, non-turns, !mtp_on, batch_spec).
+
+Short prompts (<= kWindowReadMax) now admit immediately via the shared
+BSlot::pend folding path instead of serializing single-slot read_windows calls
+ahead of active slots, and folded prompt tokens are noted into dflash2's context
+vocabulary ring via note_prompt on forced prompt-read windows.
+
+(cherry picked from commit 67bf76a6faaa3b2dc30e28e0cc8a6110fb42b318)
+---
+ src/models/qwen4exp/serve/batch.cpp       | 1 +
+ src/models/qwen4exp/serve/qfn_session.cpp | 5 +++++
+ src/models/qwen4exp/serve/qfn_session.hpp | 1 +
+ src/models/qwen4exp/serve/qfn_solo.cpp    | 1 +
+ 4 files changed, 8 insertions(+)
+
+diff --git a/src/models/qwen4exp/serve/batch.cpp b/src/models/qwen4exp/serve/batch.cpp
+index f661db55b..0931249b1 100644
+--- a/src/models/qwen4exp/serve/batch.cpp
++++ b/src/models/qwen4exp/serve/batch.cpp
+@@ -199,6 +199,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
+         s.rows_ = r.n_tokens;
+         s.pos0_ = r.pos;
+         s.own_ = r.drawn_drafts;
++        if (df_on && r.sampling == nullptr) dflash2.note_prompt(r.tokens, r.n_tokens);   // folded prompt read: rare words for the draft list
+         std::copy(r.tokens, r.tokens + r.n_tokens, tok + R);
+         R += r.n_tokens;
+         if (r.history != nullptr) pen_h = std::max(pen_h, r.history_len);
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index e85b29a4b..b35190de1 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -66,6 +66,11 @@ int QfnSession::batch_rows() const {
+     return std::min(e_.ver.zero_doorbell() ? basalt::kernels::kVerifyMaxT : basalt::kernels::kVerifyHostMaxT, e_.ver.max_t());
+ }
+ int QfnSession::max_window() const { return e_.solo() ? (e_.mtp_on || e_.df_on ? e_.S : 1) : e_.batch_spec ? e_.S : 1; }
++// fold short prompts (<= kWindowReadMax) into batched decode windows when dflash2 handles the drafter context in
++// decode_kept (mtp/dmtp require slot_read's prefill/begin_request path; solo and turns stay on slot_read)
++int QfnSession::prompt_fold_window() const {
++    return !e_.solo() && !e_.turns && e_.df_on && !e_.mtp_on && e_.batch_spec ? e_.S : 1;
++}
+ // a batch window runs on its first session with every slot's rows: the bound is the largest slot context (CROWN CR-07
+ // --slot-contexts: each slot's own ceiling is the serve layer's slot_context(b), and its state is sized for it)
+ int64_t QfnSession::batch_context() const {
+diff --git a/src/models/qwen4exp/serve/qfn_session.hpp b/src/models/qwen4exp/serve/qfn_session.hpp
+index 870a2e726..6d73c1cef 100644
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -34,6 +34,7 @@ public:
+     basalt::model::Result round_begin(int running) override;
+     basalt::model::Result decode_kept(basalt::model::ModelSession* const* sessions, const int* kept, int n) override;
+     int max_window() const override;
++    int prompt_fold_window() const override;
+     int own_window(const float* chance, int n) const override;
+     bool copy_drafts() const override { return max_window() > 1; }   // a window of one row has nothing to copy
+     basalt::model::Result draft_begin(int32_t anchor, int64_t pos, int n) override;
+diff --git a/src/models/qwen4exp/serve/qfn_solo.cpp b/src/models/qwen4exp/serve/qfn_solo.cpp
+index 8259e3008..c5a85b180 100644
+--- a/src/models/qwen4exp/serve/qfn_solo.cpp
++++ b/src/models/qwen4exp/serve/qfn_solo.cpp
+@@ -120,6 +120,7 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
+     if (!df_rings(b, e)) return {kv_short ? Status::Refused : Status::Error, e};
+     if (r.pos == 0 && (!commit_settle(e) || !ver.wait_commit(e) || !zero_slot(b, e))) return {Status::Error, e};
+     if (r.pos == 0 && solo_bound_ != nullptr && solo_bound_ != &ss) make_view(*solo_bound_, b);   // (zeroed: the view's PLE window too)
++    if (df_on && r.sampling == nullptr) dflash2.note_prompt(r.tokens, r.n_tokens);   // folded prompt read: rare words for the draft list
+     const bool rounded = std::exchange(round_ran_, false);
+     if (bslot_ss.empty()) {   // a start without slots has no batch round to run these: a window no round came before runs its own
+         if (mtp_on && !mtp.use_main(e)) return {Status::Error, e};
+-- 
+2.56.1
+

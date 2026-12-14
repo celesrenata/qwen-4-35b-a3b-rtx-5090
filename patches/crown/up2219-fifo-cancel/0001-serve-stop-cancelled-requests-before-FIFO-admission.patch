@@ -1,0 +1,54 @@
+From 0cacca22fcf566b339929d1adeb5de59c4188d1d Mon Sep 17 00:00:00 2001
+From: bigcatlovefish <xiaoheiai4719@gmail.com>
+Date: Fri, 11 Dec 2026 03:17:57 +0800
+Subject: [PATCH 1/2] serve: stop cancelled requests before FIFO admission
+
+---
+ serve/service.py | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/serve/service.py b/serve/service.py
+index 108c6d7aa..757961915 100644
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -1789,7 +1789,7 @@ class Service:
+                 # timeout does not abort a healthy queued request; one that left while queued gives its place up.
+                 got = False
+                 try:
+-                    while not got:
++                    while not got and not cancel.is_set():
+                         got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
+                         if got:
+                             turn.callback(self.fifo.release)
+@@ -1802,7 +1802,8 @@ class Service:
+                         self.status["queued"] -= 1
+                         self.waiting.pop(id(wait_key), None)
+                     raise
+-                if not got:                              # cancelled while queued
++                if not got or cancel.is_set():
++                    turn.close()                        # cancellation may win while the FIFO is acquired
+                     with self.status_lock:
+                         self.status["queued"] -= 1
+                         self.waiting.pop(id(wait_key), None)
+@@ -2414,7 +2415,7 @@ class Service:
+             if not par:
+                 got = False
+                 try:
+-                    while not got:
++                    while not got and not cancel.is_set():
+                         got = self.fifo.acquire(timeout=QUEUE_BEAT_S)
+                         if got:
+                             turn.callback(self.fifo.release)
+@@ -2427,7 +2428,8 @@ class Service:
+                         self.status["queued"] -= 1
+                         self.waiting.pop(id(wait_key), None)
+                     raise
+-                if not got:
++                if not got or cancel.is_set():
++                    turn.close()                        # cancellation may win while the FIFO is acquired
+                     with self.status_lock:
+                         self.status["queued"] -= 1
+                         self.waiting.pop(id(wait_key), None)
+-- 
+2.56.1
+

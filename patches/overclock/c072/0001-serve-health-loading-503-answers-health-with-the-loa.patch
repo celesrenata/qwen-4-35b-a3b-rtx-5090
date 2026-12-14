@@ -1,0 +1,195 @@
+From 2964815d4eb7cbaae3b4a54a63e918763ca94f8c Mon Sep 17 00:00:00 2001
+From: mikicvi <mikicvi@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 17:52:23 +0000
+Subject: [PATCH 1/2] serve: --health-loading 503 answers /health with the load
+ while a model loads
+
+The server listens before the model loads, so its page is up at once, and GET /health
+answers 200 with "loaded": false meanwhile. A proxy in front that takes any 200 as
+ready then reports the model serving seconds after the start while the weights are
+still going into RAM; requests wait and are served once loaded, so only the status
+is wrong, and a proxy with a health check of its own cannot see the load at all.
+
+With 503 the same body goes out under 503 with "status": "loading", "progress"
+(0..1, the percent of what loads now), "message" (which names it: the weights, the
+n-gram table, or a wake) and Retry-After, for the duration of any load: the start-up
+load, a swap, a wake. An idle unloaded model still answers 200, as does the default
+(200), which is unchanged; the web page reads its fields from either body.
+
+(cherry picked from commit e4c59959f3a3be4679e96c6b2dd53b81453a6d90)
+
+diff --git a/docs/configuration/index.md b/docs/configuration/index.md
+index 4d637028..b3a30e70 100644
+--- a/docs/configuration/index.md
++++ b/docs/configuration/index.md
+@@ -74,6 +74,7 @@ Command line `--name`; the Where column says which config block takes it.
+ | `grammar` | entry | switch (`--no-grammar`) | on | Hold tool calls and JSON formats (`json_object`, `json_schema`) to their schema inside the engine. Without it, other JSON formats are refused with 400. |
+ | `script-filter` | engine | `off`, `auto`, `ban-cjk` | off | Suppress cross-lingual script leakage (CJK, Hangul, Kana, Cyrillic, Thai, Arabic, Hebrew, Devanagari) in `--serve` without touching the unhit hot path (hits incur one masked redraw): `auto` applies a `-10` logit penalty on scripts absent from the system/last user turn with adaptive unlock; `ban-cjk` hard-bans (`-inf`) CJK/Hangul even on Chinese/Korean prompts. Overridable per request via `script_filter`. |
+ | `max-payload-mib` | server | MiB | `256` | Largest request body the server reads; a bigger one gets a 413. |
++| `health-loading` | server | `200` or `503` | `200` | The answer of `GET /health` while a model loads (the start-up load, a swap, a wake): `200` answers 200 with `"loaded": false` and the load's percent; `503` answers 503 with the same fields plus `progress` (0..1) and `message`, for a proxy in front that takes any 200 as ready. |
+ | `debug` | server | switch | off | One log line per request, and the raw model text. |
+ | `request-lines` | server | switch | off | Echo the per-request summary on stdout. |
+ | `gbnf-grammar` | server | `on`, `off` | off | `on`: a request on any generation API may hold its text to its own `grammar` (GBNF) or `grammar_schema` (a JSON schema); off: such a request gets a 400. The grammar of tools and response formats is `grammar`'s either way. [sampling](sampling.md#the-optional-samplers-and-raw-grammars) |
+diff --git a/docs/running.md b/docs/running.md
+index 466ad531..a904bf9f 100644
+--- a/docs/running.md
++++ b/docs/running.md
+@@ -5,7 +5,7 @@ Settings: [configuration](configuration/index.md). Diagnostic flags: `bin/basalt
+ ## Start-up
+ 
+ The page is up at once and the model loads behind it. The header reads `Loading` with the percent over one progress bar for the whole start, which runs from 0 to 100 once; choosing a model in the picker loads it, and the Unload button beside the model name unloads the loaded one until the next request; each reads `Loading…` or `Unloading…` until the server shows the change, and a refused one shows its error in the header. `/health` and `/metrics`
+-show the load: `load.percent` and `load.gib`, the GiB placed so far in one figure over every byte the model loads (a card, a second card, RAM, an n-gram table kept in RAM with `ple-io ram`). A failed start-up load ends the server. Requests wait during a load and get a 503 if it fails.
++show the load: `load.percent` and `load.gib`, the GiB placed so far in one figure over every byte the model loads (a card, a second card, RAM, an n-gram table kept in RAM with `ple-io ram`). With [`--health-loading 503`](configuration/index.md), `/health` answers 503 with `progress`, `message` and `Retry-After` while a load runs, for a proxy in front that takes any 200 as ready. A failed start-up load ends the server. Requests wait during a load and get a 503 if it fails.
+ 
+ ## Concurrent requests
+ 
+diff --git a/serve/config.py b/serve/config.py
+index 142b4c73..c9c66649 100644
+--- a/serve/config.py
++++ b/serve/config.py
+@@ -769,6 +769,10 @@ def build_parser() -> argparse.ArgumentParser:
+                     help="file for persistent token counts (default: <config>.totals.json next to the config, and with several "
+                          "models <config>.totals.<model>.json, the name lowercased with spaces dropped; "
+                          "'none' disables)")
++    ap.add_argument("--health-loading", choices=("200", "503"), default="200",
++                    help="GET /health while a model loads (the start-up load, a swap, a wake): 200 (the default) answers 200 with "
++                         "\"loaded\": false and the load's percent, as the web page reads; 503 answers 503 with the same fields "
++                         "plus \"progress\" (0..1), \"message\" and a Retry-After, for a proxy in front that takes any 200 as ready")
+     ap.add_argument("--totals-reset", action="store_true",
+                     help="reset the persistent counters: move the current file to .prev.json and start fresh")
+     ap.add_argument("--cost-in", type=cost_rate, default=0, metavar="USD",
+diff --git a/serve/handler.py b/serve/handler.py
+index 14844af6..82443c7f 100644
+--- a/serve/handler.py
++++ b/serve/handler.py
+@@ -600,10 +600,20 @@ def make_handler(target: Service | Router):
+                                             "startup": router.registry.status()}, {"Retry-After": str(RETRY_AFTER_S)})
+                 shown = router.shown()
+                 load = shown.load_progress()
+-                self._json(200, {"status": "ok", "max_context": shown.engine.max_context, "model": shown.model,
+-                                 "images": shown.vision is not None, "api_key": bool(shared.api_key),
+-                                 "loaded": shown.loaded(), "loading": shown.loading, "service": "basalt",
+-                                 "percent": load.get("percent") if load else None, "swap": router.swap_status()})
++                body = {"status": "ok", "max_context": shown.engine.max_context, "model": shown.model,
++                        "images": shown.vision is not None, "api_key": bool(shared.api_key),
++                        "loaded": shown.loaded(), "loading": shown.loading, "service": "basalt",
++                        "percent": load.get("percent") if load else None, "swap": router.swap_status()}
++                if shown.loading and getattr(shared, "health_loading_503", False):
++                    # --health-loading 503: a proxy in front takes any 200 as ready; this is the load, in the shape it reads
++                    pct = body["percent"]
++                    message = {"ngram": "loading the n-gram table", "wake": "waking the model"}.get(
++                        (load or {}).get("kind"), "loading the model's weights")
++                    return self._json(503, {**body, "status": "loading",
++                                            "progress": pct / 100.0 if isinstance(pct, (int, float)) else None,
++                                            "message": message},
++                                      {"Retry-After": str(RETRY_AFTER_S)})
++                self._json(200, body)
+             elif path == "/status":
+                 if not self._authorized():                  # it shows the last answer's tail
+                     return
+diff --git a/serve/server.py b/serve/server.py
+index 53e1573c..088d2801 100644
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -572,6 +572,7 @@ def main() -> int:
+     if a.max_payload_mib < 1:
+         fail(f"--max-payload-mib {a.max_payload_mib} must be at least 1")
+     shared.max_payload = a.max_payload_mib << 20
++    shared.health_loading_503 = a.health_loading == "503"
+     if a.api_key_file:
+         if a.api_key:
+             print("[server] error: give --api-key or --api-key-file, not both", file=sys.stderr)
+diff --git a/serve/startup.py b/serve/startup.py
+index a889f73f..0878ee6b 100644
+--- a/serve/startup.py
++++ b/serve/startup.py
+@@ -30,6 +30,7 @@ class Shared:
+         self.max_payload = 256 << 20
+         self.trusted_origins: list[str] = []
+         self.allowed_hosts: list[str] = []
++        self.health_loading_503 = False               # --health-loading 503: /health answers 503 while a model loads
+         self.host_names: set[str] = set(LOOPBACK_NAMES)
+         self.telemetry = None
+ 
+diff --git a/serve/tests/test_loading.py b/serve/tests/test_loading.py
+index 6102aeed..09312d97 100644
+--- a/serve/tests/test_loading.py
++++ b/serve/tests/test_loading.py
+@@ -291,5 +291,74 @@ class Loading(unittest.TestCase):
+             "[data-s=\"loading\"]", 'data-s="loading"'))
+ 
+ 
++class HealthWhileLoading(unittest.TestCase):
++    """--health-loading 503: /health answers 503 with the load in the shape a front proxy reads, then 200; the page
++    still gets its JSON meanwhile; without the flag the answer stays 200 (the tests above read it with urlopen)."""
++    HEADER = "Retry-After"
++
++    def setUp(self):
++        tok = ByteTokenizer()
++        self.engine = GatedEngine(tok)
++        self.svc = Service(self.engine, tok, ChatTemplate.from_file(TEMPLATE))
++        self.svc.health_loading_503 = True                   # what --health-loading 503 sets on the shared settings
++        self.httpd = serve(self.svc, port=0)
++        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
++
++    def tearDown(self):
++        self.engine.go.set()
++        self.httpd.shutdown()
++        self.httpd.server_close()
++
++    def health(self):
++        try:
++            with urllib.request.urlopen(self.base + "/health", timeout=5) as r:
++                return r.status, dict(r.headers), json.loads(r.read().decode())
++        except urllib.error.HTTPError as e:
++            return e.code, dict(e.headers), json.loads(e.read().decode())
++
++    def test_start_up_load_answers_503_with_the_progress_then_200(self):
++        self.svc.start_load()
++        self.assertTrue(self.engine.entered.wait(5))
++        code, headers, body = self.health()
++        self.assertEqual(code, 503)
++        self.assertEqual(body["status"], "loading")
++        self.assertEqual(body["message"], "loading the model's weights")
++        self.assertAlmostEqual(body["progress"], 0.42)
++        self.assertEqual(body["percent"], 42)
++        self.assertTrue(body["loading"])
++        self.assertFalse(body["loaded"])
++        self.assertEqual(body["service"], "basalt")
++        self.assertTrue(headers.get(self.HEADER))
++        self.assertIn("api_key", body)                        # the page's first fetch reads this field; the body keeps it
++        self.engine.go.set()
++        deadline = time.time() + 5
++        while not self.svc.loaded() and time.time() < deadline:
++            time.sleep(0.02)
++        code, _, body = self.health()
++        self.assertEqual(code, 200)
++        self.assertEqual(body["status"], "ok")
++        self.assertTrue(body["loaded"])
++        self.assertNotIn("progress", body)
++
++    def test_an_idle_unloaded_model_is_not_a_load(self):
++        self.svc.health_loading_503 = True
++        code, _, body = self.health()                       # never loaded, no load under way: as before the flag
++        self.assertEqual(code, 200)
++        self.assertFalse(body["loaded"])
++        self.assertFalse(body["loading"])
++        self.assertNotIn("progress", body)
++
++    def test_the_message_names_what_loads_now(self):
++        self.svc.start_load()
++        self.assertTrue(self.engine.entered.wait(5))
++        self.engine.load_status = {"kind": "ngram", "percent": 7, "gib": 1.4}     # the engine's line for the table
++        code, _, body = self.health()
++        self.assertEqual(code, 503)
++        self.assertEqual(body["message"], "loading the n-gram table")
++        self.assertAlmostEqual(body["progress"], 0.07)
++        self.engine.load_status = {"percent": 42, "gib": 12.3}                   # and its line for the weights
++        self.assertEqual(self.health()[2]["message"], "loading the model's weights")
++
++
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.56.1
+

@@ -1,0 +1,836 @@
+From 393cf5a50ee6238cdaf3a852ada660aa6cb87343 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 01:14:23 -0800
+Subject: [PATCH] feat: LV02 opt-in verification-window stats
+ (BASALT_QWEN4_LV02_STATS): per-layer plan counts kernel, window JSONL ring +
+ writer, CPU test, GPU parity (not yet built or run)
+
+---
+ CMakeLists.txt                                |  13 +
+ include/basalt/core/lv02_stats.hpp            | 237 ++++++++++++++++++
+ .../basalt/models/qwen4exp/decode/verify.hpp  |   6 +
+ .../models/qwen4exp/kernels/native_router.hpp |   3 +
+ .../decode/verify/batch_execution.cpp         |   2 +
+ .../qwen4exp/decode/verify/execution.cpp      |  17 ++
+ .../qwen4exp/decode/verify/lifecycle.cpp      |   5 +-
+ .../qwen4exp/decode/verify/record_layer.cpp   |   7 +
+ src/models/qwen4exp/kernels/native_router.cu  |  36 +++
+ src/program/serve/batch_round.cpp             |  45 ++++
+ tests/core/lv02_stats_test.cpp                |  92 +++++++
+ .../qwen4exp/kernels/lv02_stats_parity.cpp    | 121 +++++++++
+ 12 files changed, 583 insertions(+), 1 deletion(-)
+ create mode 100644 include/basalt/core/lv02_stats.hpp
+ create mode 100644 tests/core/lv02_stats_test.cpp
+ create mode 100644 tests/models/qwen4exp/kernels/lv02_stats_parity.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 286ac98b..57e48067 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1723,6 +1723,12 @@ target_include_directories(route_plan_parity PRIVATE ${_gpu_include_directories}
+ target_link_libraries(route_plan_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME route_plan_parity COMMAND route_plan_parity)
+ set_tests_properties(route_plan_parity PROPERTIES SKIP_RETURN_CODE 77)
++# the LV02 plan-stats kernel against a CPU reference on the router's own plans (GPU, synthetic, no model)
++add_executable(lv02_stats_parity tests/models/qwen4exp/kernels/lv02_stats_parity.cpp)
++target_include_directories(lv02_stats_parity PRIVATE ${_gpu_include_directories})
++target_link_libraries(lv02_stats_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
++basalt_gpu_test(NAME lv02_stats_parity COMMAND lv02_stats_parity)
++set_tests_properties(lv02_stats_parity PROPERTIES SKIP_RETURN_CODE 77)
+ # the overlapped windows kernels: the list copy of a stage snapshot against a CPU copy, and the flag raised behind a
+ # stream writes (GPU, synthetic, no model; --bench)
+ add_executable(pair_snapshot_parity tests/models/qwen4exp/kernels/pair_snapshot_parity.cpp)
+@@ -2204,6 +2210,13 @@ target_include_directories(window_clock_test PRIVATE include)
+ target_link_libraries(window_clock_test PRIVATE warnings Threads::Threads)
+ basalt_cpu_test(NAME window_clock_test COMMAND window_clock_test)
+ set_tests_properties(window_clock_test PROPERTIES TIMEOUT 60)
++# the LV02 verification-window records (core/lv02_stats.hpp): env unset is a no-op, env set writes one JSON line a window (CPU only)
++add_executable(lv02_stats_test tests/core/lv02_stats_test.cpp)
++target_include_directories(lv02_stats_test PRIVATE include)
++target_link_libraries(lv02_stats_test PRIVATE warnings Threads::Threads)
++basalt_cpu_test(NAME lv02_stats_test COMMAND lv02_stats_test)
++basalt_cpu_test(NAME lv02_stats_off_test COMMAND lv02_stats_test off)
++set_tests_properties(lv02_stats_test lv02_stats_off_test PROPERTIES TIMEOUT 60)
+ # the flight recorder: chrome_json's exact text and a Recorder end to end - dump, window, pruning (CPU only)
+ add_executable(trace_recorder_test tests/core/trace_recorder_test.cpp)
+ target_include_directories(trace_recorder_test PRIVATE include)
+diff --git a/include/basalt/core/lv02_stats.hpp b/include/basalt/core/lv02_stats.hpp
+new file mode 100644
+index 00000000..f8fd1d88
+--- /dev/null
++++ b/include/basalt/core/lv02_stats.hpp
+@@ -0,0 +1,237 @@
++// include/basalt/core/lv02_stats.hpp - opt-in verification-window records (LEVIATHAN LV-02, env BASALT_QWEN4_LV02_STATS=<file>).
++// Unset: enabled() is false, nothing is allocated, no kernel is captured and no thread runs.
++// Set: the verifier posts the device's per-layer expert counts once per window (post_layers, read from mapped memory after
++// the window's sync) and the serve scheduler posts the host's view (push), one JSON line per verification window.  Records
++// go through a preallocated ring to one writer thread, so the serve thread only copies a plain struct under a short lock.
++// Header-only: the verifier (models/qwen4exp) and the scheduler (program/serve) share the one state.
++#pragma once
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <vector>
++namespace basalt::core::lv02 {
++inline constexpr int kLayerWords = 16;   ///< words per layer in the device record
++inline constexpr int kMaxLayers = 64;
++inline constexpr int kMaxSlots = 16;
++inline constexpr int kHistBins = 5;      ///< entries per expert: 1, 2, 3-4, 5-8, 9+
++/// The device record of one layer (lv02_plan_stats writes it from the layer's plan).
++enum Word : int { W_UNIQUE = 0, W_ENTRIES = 1, W_HIST = 2 /* 5 words */, W_MAX = 7, W_VALID = 8 };
++
++/// One layer's counts as the engine hands them over.
++struct LayerCount {
++    uint32_t unique = 0, entries = 0, hist[kHistBins] = {}, max = 0;
++    bool valid = false;
++};
++/// What the verifier knows of one window: the layers' counts, the rows, top-k, the blob bytes of one expert.
++struct EngineWindow {
++    int rows = 0, k = 0, n_layers = 0;
++    uint64_t blob = 0;
++    double graph_ms = 0.0;   ///< graph launch to the host's sync
++    LayerCount layer[kMaxLayers];
++};
++/// What the scheduler knows of one window; fill and push it.
++struct HostWindow {
++    int n_slots = 0;
++    int slot[kMaxSlots] = {}, rows[kMaxSlots] = {}, accepted[kMaxSlots] = {}, committed[kMaxSlots] = {};
++    int pos[kMaxSlots] = {}, reading[kMaxSlots] = {};
++    int rows_planned = 0;   ///< rows before the graph-class trim
++    int concurrency = 0;    ///< active slots in the round
++    int group_index = 0, groups = 0;
++    double window_ms = 0.0, round_ms = 0.0, draft_ms = 0.0, gap_ms = 0.0;
++};
++struct Record {
++    uint64_t seq = 0;
++    double t_ms = 0.0;
++    HostWindow h;
++    EngineWindow e;
++    bool have_engine = false;
++    uint64_t dropped = 0;   ///< records the ring had no room for before this one
++};
++
++inline bool value_unset(const char* v) { return v == nullptr || v[0] == '\0'; }
++inline const char* path() {
++    static const char* p = [] { const char* v = std::getenv("BASALT_QWEN4_LV02_STATS"); return value_unset(v) ? nullptr : v; }();
++    return p;
++}
++inline bool enabled() { return path() != nullptr; }
++
++/// The JSON line of one record (no newline).  Per layer: unique experts; summed over layers: the entries-per-expert histogram.
++inline std::string format(const Record& r) {
++    char buf[8192];
++    int n = 0;
++    const auto put = [&](const char* fmt, auto... a) {
++        if (n >= (int) sizeof(buf) - 256) return;
++        if constexpr (sizeof...(a) == 0) n += std::snprintf(buf + n, sizeof(buf) - (size_t) n, "%s", fmt);
++        else n += std::snprintf(buf + n, sizeof(buf) - (size_t) n, fmt, a...);
++    };
++    const HostWindow& h = r.h;
++    int rows_sum = 0;
++    for (int i = 0; i < h.n_slots; ++i) rows_sum += h.rows[i];
++    put("{\"seq\":%llu,\"t_ms\":%.3f,\"concurrency\":%d,\"group\":%d,\"groups\":%d,\"T\":%d,\"rows_planned\":%d,\"trimmed\":%d,",
++        (unsigned long long) r.seq, r.t_ms, h.concurrency, h.group_index, h.groups, rows_sum, h.rows_planned,
++        h.rows_planned > rows_sum ? h.rows_planned - rows_sum : 0);
++    put("\"window_ms\":%.4f,\"round_ms\":%.4f,\"draft_ms\":%.4f,\"gap_ms\":%.4f,", h.window_ms, h.round_ms, h.draft_ms, h.gap_ms);
++    const char* keys[] = {"slot", "rows", "accepted", "committed", "pos", "reading"};
++    const int* vals[] = {h.slot, h.rows, h.accepted, h.committed, h.pos, h.reading};
++    put("\"dropped\":%llu,\"slots\":%d,", (unsigned long long) r.dropped, h.n_slots);
++    for (int a = 0; a < 6; ++a) {
++        put("\"%s\":[", keys[a]);
++        for (int i = 0; i < h.n_slots; ++i) put(i ? ",%d" : "%d", vals[a][i]);
++        put("],");
++    }
++    if (r.have_engine) {
++        const EngineWindow& e = r.e;
++        uint64_t uniq = 0, ent = 0, hist[kHistBins] = {}, mx = 0;
++        int layers = 0;
++        for (int l = 0; l < e.n_layers && l < kMaxLayers; ++l) {
++            const LayerCount& c = e.layer[l];
++            if (!c.valid) continue;
++            ++layers;
++            uniq += c.unique; ent += c.entries; mx = std::max<uint64_t>(mx, c.max);
++            for (int b = 0; b < kHistBins; ++b) hist[b] += c.hist[b];
++        }
++        const uint64_t idle = (uint64_t) layers * (uint64_t) e.rows * (uint64_t) e.k > uniq ? (uint64_t) layers * (uint64_t) e.rows * (uint64_t) e.k - uniq : 0;
++        put("\"graph_ms\":%.4f,\"layers\":%d,\"k\":%d,\"rows\":%d,\"unique_sum\":%llu,\"entries_sum\":%llu,\"max\":%llu,"
++            "\"idle_block_rows\":%llu,\"blob\":%llu,\"bytes_unique\":%llu,\"bytes_entries\":%llu,\"hist\":[",
++            e.graph_ms, layers, e.k, e.rows, (unsigned long long) uniq, (unsigned long long) ent, (unsigned long long) mx,
++            (unsigned long long) idle, (unsigned long long) e.blob, (unsigned long long) (uniq * e.blob),
++            (unsigned long long) (ent * e.blob));
++        for (int b = 0; b < kHistBins; ++b) put(b ? ",%llu" : "%llu", (unsigned long long) hist[b]);
++        put("],\"unique\":[");
++        bool first = true;
++        for (int l = 0; l < e.n_layers && l < kMaxLayers; ++l) {
++            put(first ? "%u" : ",%u", e.layer[l].valid ? e.layer[l].unique : 0u);
++            first = false;
++        }
++        put("]");
++    } else {
++        put("\"layers\":0");
++    }
++    put("}");
++    return std::string(buf, (size_t) std::min(n, (int) sizeof(buf) - 1));
++}
++
++/// The state: the pending engine window, and the ring and writer thread.
++struct State {
++    std::mutex mu;
++    std::condition_variable cv;
++    EngineWindow pending;
++    bool have_pending = false;
++    std::vector<Record> ring;      ///< preallocated
++    size_t head = 0, tail = 0;     ///< head: next write, tail: next read (head - tail = queued)
++    uint64_t seq = 0, dropped = 0;
++    bool stop = false;
++    std::thread writer;
++    std::FILE* out = nullptr;
++    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
++    std::chrono::steady_clock::time_point last_end{};
++    bool have_last_end = false;
++    static constexpr size_t kRing = 4096;
++    void run() {
++        std::unique_lock<std::mutex> lk(mu);
++        for (;;) {
++            cv.wait(lk, [&] { return stop || head != tail; });
++            while (head != tail) {
++                const Record r = ring[tail % kRing];   // a copy: formatted and written outside the lock
++                ++tail;
++                lk.unlock();
++                const std::string line = format(r);
++                std::fputs(line.c_str(), out);
++                std::fputc('\n', out);
++                lk.lock();
++            }
++            std::fflush(out);
++            if (stop) return;
++        }
++    }
++    ~State() {
++        if (!writer.joinable()) return;
++        { std::lock_guard<std::mutex> g(mu); stop = true; }
++        cv.notify_all();
++        writer.join();
++        if (out) std::fclose(out);
++    }
++};
++inline State& state() {
++    static State* s = [] {
++        State* st = new State();
++        if (enabled()) {
++            st->out = std::fopen(path(), "a");
++            if (st->out != nullptr) {
++                st->ring.resize(State::kRing);
++                st->writer = std::thread([st] { st->run(); });
++            }
++        }
++        return st;
++    }();
++    return *s;
++}
++/// Flushes the queue and stops the writer (the tests and a clean exit; the process exit loses at most the last queued lines).
++inline void shutdown() {
++    State& s = state();
++    if (!s.writer.joinable()) return;
++    { std::lock_guard<std::mutex> g(s.mu); s.stop = true; }
++    s.cv.notify_all();
++    s.writer.join();
++    if (s.out) { std::fclose(s.out); s.out = nullptr; }
++}
++inline bool active() { return enabled() && state().out != nullptr; }
++
++/// The verifier: this window's rows, top-k and blob bytes; `words` is n_layers records of kLayerWords; only layers
++/// [lb, le) of this stage are merged (a layer split posts each stage's own).
++inline void post_layers(const uint32_t* words, int lb, int le, int n_layers, int rows, int k, uint64_t blob, double graph_ms) {
++    if (!active()) return;
++    State& s = state();
++    std::lock_guard<std::mutex> g(s.mu);
++    EngineWindow& e = s.pending;
++    if (!s.have_pending) e = EngineWindow{};
++    s.have_pending = true;
++    e.rows = rows; e.k = k; e.n_layers = std::max(e.n_layers, std::min(n_layers, kMaxLayers)); e.blob = blob;
++    e.graph_ms = std::max(e.graph_ms, graph_ms);
++    for (int l = std::max(lb, 0); l < le && l < kMaxLayers; ++l) {
++        const uint32_t* w = words + (size_t) l * kLayerWords;
++        LayerCount& c = e.layer[l];
++        c.valid = w[W_VALID] != 0;
++        c.unique = w[W_UNIQUE]; c.entries = w[W_ENTRIES]; c.max = w[W_MAX];
++        for (int b = 0; b < kHistBins; ++b) c.hist[b] = w[W_HIST + b];
++    }
++}
++/// The scheduler, right after a window's decode call: the engine's counts of that window (false: none posted).
++inline bool take_engine(EngineWindow& e) {
++    if (!active()) return false;
++    State& s = state();
++    std::lock_guard<std::mutex> g(s.mu);
++    if (!s.have_pending) return false;
++    e = s.pending;
++    s.have_pending = false;
++    return true;
++}
++/// The scheduler: one window's host record (and its engine counts, when take_engine had them).  Sets seq, t_ms and gap_ms
++/// (the time from the previous window's end to this one's begin: dispatch, accept and draft work between windows).
++inline void push(HostWindow h, std::chrono::steady_clock::time_point window_begin, std::chrono::steady_clock::time_point window_end,
++                 const EngineWindow* e) {
++    if (!active()) return;
++    State& s = state();
++    std::lock_guard<std::mutex> g(s.mu);
++    Record r;
++    r.h = h;
++    r.seq = s.seq++;
++    r.t_ms = std::chrono::duration<double, std::milli>(window_end - s.t0).count();
++    r.h.gap_ms = s.have_last_end ? std::chrono::duration<double, std::milli>(window_begin - s.last_end).count() : 0.0;
++    s.last_end = window_end;
++    s.have_last_end = true;
++    r.dropped = s.dropped;
++    if (e != nullptr) { r.e = *e; r.have_engine = true; }
++    if (s.head - s.tail >= State::kRing) { ++s.dropped; return; }
++    s.ring[s.head % State::kRing] = r;
++    ++s.head;
++    s.cv.notify_one();
++}
++}  // namespace basalt::core::lv02
+diff --git a/include/basalt/models/qwen4exp/decode/verify.hpp b/include/basalt/models/qwen4exp/decode/verify.hpp
+index 233a048f..817c2991 100644
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -651,6 +651,12 @@ private:
+     bool ar_on() const { return (all_resident_ && !ar_off_) || (g_ != nullptr && g_->dense()); }   // (a dense model has no experts to plan: its windows ring no layer)
+     bool refresh_ar(std::string& err);
+     uint32_t* h_plan_err_ = nullptr; uint32_t* m_plan_err_ = nullptr;   // set by resident_plan on a -1 (zero-doorbell graph)
++    /// BASALT_QWEN4_LV02_STATS: per layer lv02::kLayerWords mapped words the window's plan counts land in (null: off, no
++    /// kernel is captured); lv02_clear before the launch, lv02_post after the window's sync
++    uint32_t* h_lv02_ = nullptr; uint32_t* m_lv02_ = nullptr;
++    std::chrono::steady_clock::time_point lv02_t0_{};
++    void lv02_clear();
++    void lv02_post(int rows);
+     bool device_plan_ = false;   // resident-only layers planned on the device
+     uint32_t* skip_ = nullptr;   // per group, the ring whose plan the device built (0: the host's)
+     unsigned long long* slot_off_d_ = nullptr;   // the slot offsets on the device
+diff --git a/include/basalt/models/qwen4exp/kernels/native_router.hpp b/include/basalt/models/qwen4exp/kernels/native_router.hpp
+index baa17bd5..2885cab9 100644
+--- a/include/basalt/models/qwen4exp/kernels/native_router.hpp
++++ b/include/basalt/models/qwen4exp/kernels/native_router.hpp
+@@ -35,6 +35,9 @@ struct ResidentPlanArgs {
+ inline constexpr int kRoutePlanMax = 1024;
+ void native_router_plan(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, bool norm,
+                         const ResidentPlanArgs& plan, void* stream);
++/// LV02 stats (opt-in): the counts of one layer's plan (groups = unique experts, entries, entries-per-expert histogram
++/// 1 / 2 / 3-4 / 5-8 / 9+, the largest group, a valid flag) written to out[0..8] (mapped host memory); reads the plan only.
++void lv02_plan_stats(const int32_t* plan, long long capx, uint32_t* out, void* stream);
+ /// Residency-biased routing (opt-in, changes the output): n_tok rows as native_router_multi, except that an
+ /// expert a GPU holds (any table of `held` has a slot for it) is picked as if its probability were exp(lambda) times
+ /// larger. Only the selection is biased: the weights are the router's own probabilities of the picked experts,
+diff --git a/src/models/qwen4exp/decode/verify/batch_execution.cpp b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+index 1dd8cf21..32ac879b 100644
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -151,6 +151,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+     order_after_commit();
+     set_head_keep(0);   // the slots sample with their own parameters: every row exact
+     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
++    lv02_clear();
+     const cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(R)], cs_);
+     if (le != cudaSuccess) {
+         if (dm) { release_gpu_waits(5000); (void) peer_released(); }
+@@ -241,6 +242,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+         return false;
+     }
+     if (!ar_plan_intact(err)) return false;
++    lv02_post(R);
+     if (prof_on_) collect_profile();
+     ++windows;
+     if (le_ < g.n_layers) return next_ == nullptr || next_->run_slot_segs(rows, lens, S, tokens, pos, pool, next_user_, out, err);
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 8c216480..35b0fcb5 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -1,5 +1,6 @@
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/core/diag.hpp"
++#include "basalt/core/lv02_stats.hpp"
+ #include "common.hpp"
+ #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+ #include "expert_plan.hpp"
+@@ -101,6 +102,20 @@ bool Verifier::run(int T, const int32_t* tokens, int64_t pos0, PoolMultiFn pool,
+ }
+ 
+ // The window's staging and launch, and the flags that need no host service.
++// LV02 stats: the window's device records zeroed before the launch, handed to the shared state after the sync
++void Verifier::lv02_clear() {
++    if (h_lv02_ == nullptr) return;
++    std::memset((void*) h_lv02_, 0, (size_t) basalt::core::lv02::kMaxLayers * basalt::core::lv02::kLayerWords * 4);
++    std::atomic_thread_fence(std::memory_order_seq_cst);
++    lv02_t0_ = std::chrono::steady_clock::now();
++}
++void Verifier::lv02_post(int rows) {
++    if (h_lv02_ == nullptr || g_ == nullptr || ss_ == nullptr) return;
++    std::atomic_thread_fence(std::memory_order_seq_cst);
++    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - lv02_t0_).count();
++    basalt::core::lv02::post_layers(h_lv02_, (int) lb_, (int) le_, (int) g_->n_layers, rows, (int) ss_->k,
++                                    (uint64_t) hits_.blob, ms);
++}
+ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string& err, cudaEvent_t after) {
+     using namespace basalt::kernels;
+     if (!commit_flush(err)) return false;
+@@ -153,6 +168,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+     dev.stamp(5);
+     if (next_ == nullptr && dev.on) { dev.next_window(); dev.record(DecodeEvents::kVerifyPre, cs_); }
+     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
++    lv02_clear();
+     // an async commit still running: the window's first node waits for it once the commit's begin kernel has run (the
+     // device then knows the epoch); if that does not happen within moments, the window follows the commit on the device
+     if (!finisher_on() || (commit_pending_ && !commit_begun()))
+@@ -424,6 +440,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+         return false;
+     }
+     if (!ar_plan_intact(err)) return false;
++    lv02_post(T);
+     if (fl_.do_ple && ple_dev_ != nullptr) {   // --exp ple_dev=2: the device's rows against the host's
+         const size_t nf = (size_t) T * (size_t) g.n_embd;
+         std::vector<float> dv(nf);
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index f2ab22df..f3ed2eff 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -1,4 +1,5 @@
+ #include "basalt/core/device_copy.hpp"
++#include "basalt/core/lv02_stats.hpp"
+ #include "common.hpp"
+ #include "basalt/models/qwen4exp/shape.hpp"
+ #include "expert_plan.hpp"
+@@ -115,7 +116,7 @@ Verifier::~Verifier() {
+     if (slot_off_d_) cudaFree(slot_off_d_);
+     if (arena_) cudaFree(arena_);
+     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
+-                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_};
++                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, h_lv02_};
+     for (void* h : hosts)
+         if (h) cudaFreeHost(h);
+ }
+@@ -295,6 +296,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+               mapped(64, (void**) &h_flagA_, (void**) &m_flagA_) &&
+               mapped(64, (void**) &h_flagB_, (void**) &m_flagB_) &&
+               mapped(64, (void**) &h_plan_err_, (void**) &m_plan_err_) &&
++              (!basalt::core::lv02::active() || g.dense() ||
++               mapped((uint64_t) basalt::core::lv02::kMaxLayers * basalt::core::lv02::kLayerWords * 4, (void**) &h_lv02_, (void**) &m_lv02_)) &&
+               mapped(64, (void**) &h_head_from_, (void**) &m_head_from_) &&
+               mapped(64, (void**) &h_pprev_, (void**) &m_pprev_) &&
+               mapped(T * K * N * 4, (void**) &h_ymiss_, (void**) &m_ymiss_);
+diff --git a/src/models/qwen4exp/decode/verify/record_layer.cpp b/src/models/qwen4exp/decode/verify/record_layer.cpp
+index dba5f3b4..beeb9169 100644
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -2,6 +2,7 @@
+ #include "record.hpp"
+ #include "expert_plan.hpp"
+ #include "basalt/core/load_progress.hpp"
++#include "basalt/core/lv02_stats.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+ #include "basalt/models/qwen4exp/decode/native_head.hpp"
+ #include "basalt/kernels/iq_kernels.hpp"
+@@ -462,6 +463,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+         doorbell_publish_res(xm, v_.ids_, layer_res, (int) g.n_expert, (int64_t) n * N, (int64_t) n * K,
+                              v_.m_x_, v_.m_ids_, v_.m_seq_, cs);
+     }
++    if (v_.m_lv02_ != nullptr && !dm && v_.ar_on() && l < basalt::core::lv02::kMaxLayers) {   // LV02 stats: the plan's counts
++        PdlScope pst(false);
++        try {
++            lv02_plan_stats(v_.plan_, (long long) v_.max_t_ * K, v_.m_lv02_ + (size_t) l * basalt::core::lv02::kLayerWords, cs);
++        } catch (const std::exception& e) { err = "verify lv02 stats: " + std::string(e.what()); return false; }
++    }
+     stamp(l, 17);
+     {
+         const WeightRef *wgi = need(v, "ffn_gate_inp_shexp.weight", err), *wsg = need(v, "ffn_gate_shexp.weight", err),
+diff --git a/src/models/qwen4exp/kernels/native_router.cu b/src/models/qwen4exp/kernels/native_router.cu
+index 369d5e03..612be5fc 100644
+--- a/src/models/qwen4exp/kernels/native_router.cu
++++ b/src/models/qwen4exp/kernels/native_router.cu
+@@ -228,6 +228,35 @@ __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __rest
+         counts[2] = 0;
+     }
+ }
++// LV02 stats (opt-in, BASALT_QWEN4_LV02_STATS): one layer's plan read back as counts.  The plan's groups are the window's
++// unique experts, group g's entries are start[g]..start[g+1]; one block of 256 threads folds the group sizes into
++// out[0] groups, out[1] entries, out[2..6] groups with 1, 2, 3-4, 5-8, 9+ entries, out[7] the largest group, out[8] = 1.
++// `out` is mapped host memory; nothing else reads or writes the plan, so the window's results do not change.
++__launch_bounds__(256, 1)
++__global__ void lv02_plan_stats_kernel(const int32_t* __restrict__ plan, long long capx, uint32_t* __restrict__ out) {
++    __shared__ uint32_t s_hist[5];
++    __shared__ uint32_t s_max;
++    if (threadIdx.x < 5) s_hist[threadIdx.x] = 0;
++    if (threadIdx.x == 0) s_max = 0;
++    __syncthreads();
++    const int groups = plan[0];
++    const int entries = plan[1];
++    const int32_t* start = plan + 4;
++    for (int g = (int) threadIdx.x; g < groups && g < capx; g += (int) blockDim.x) {
++        const int n = start[g + 1] - start[g];
++        const int bin = n <= 1 ? 0 : n == 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : 4;
++        atomicAdd(&s_hist[bin], 1u);
++        atomicMax(&s_max, (uint32_t) (n > 0 ? n : 0));
++    }
++    __syncthreads();
++    if (threadIdx.x == 0) {
++        out[0] = (uint32_t) (groups > 0 ? groups : 0);
++        out[1] = (uint32_t) (entries > 0 ? entries : 0);
++        out[7] = s_max;
++        out[8] = 1;
++    }
++    if (threadIdx.x < 5) out[2 + threadIdx.x] = s_hist[threadIdx.x];
++}
+ // The residency-biased router: the weights are `route`'s, the selection ranks the resident experts' probabilities times
+ // `boost`. One warp a token.  `logits` (the router kernel's output) is not __restrict__: nvcc may hoist a restrict
+ // const pointer's loads (ld.global.nc) above pdl_wait.
+@@ -406,6 +435,13 @@ void native_router_plan(const float* logits, int32_t* ids, float* weights, int n
+     const auto error = cudaGetLastError();
+     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+ }
++void lv02_plan_stats(const int32_t* plan, long long capx, uint32_t* out, void* stream) {
++    if (!stream || plan == nullptr || out == nullptr || capx < 1)
++        throw std::invalid_argument("lv02 plan stats requires a stream, a plan and an output");
++    lv02_plan_stats_kernel<<<1, 256, 0, static_cast<cudaStream_t>(stream)>>>(plan, capx, out);
++    const auto error = cudaGetLastError();
++    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
++}
+ void route_prior_top10(const float* logits, const ResidentTabs& held, float lambda, int32_t* ids, float* weights, int n_tok,
+                        unsigned long long* counts, void* stream) {
+     if (!stream || n_tok < 1 || !valid(logits, (size_t) n_tok * 512 * 4) || !valid(ids, (size_t) n_tok * 10 * 4) ||
+diff --git a/src/program/serve/batch_round.cpp b/src/program/serve/batch_round.cpp
+index f56f5ad2..0d83a2e7 100644
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -6,6 +6,7 @@
+ #include "state.hpp"
+ 
+ #include "basalt/core/diag.hpp"
++#include "basalt/core/lv02_stats.hpp"
+ #include "basalt/core/trace.hpp"
+ #include "basalt/core/window_clock.hpp"
+ #include "basalt/model/batch_driver.hpp"
+@@ -26,6 +27,13 @@ static bool draft_cost_on() {
+     return on;
+ }
+ 
++// LV02 stats (BASALT_QWEN4_LV02_STATS): one window's record until the round's end gives it the round's time
++struct Lv02Win {
++    basalt::core::lv02::HostWindow h;
++    basalt::core::lv02::EngineWindow e;
++    bool have = false;
++    Clock::time_point b, en;
++};
+ // A slot's window of one round: what it feeds, what it drew, and the penalty history rows of its draws.
+ struct SlotWin {
+     int T = 1;
+@@ -1052,7 +1060,18 @@ bool Runtime::batch_round() {
+                 w.parts = parts_diff(wp1, wp0);
+                 gap_offload_ms += std::min(win_ms, std::max(0.0, w.parts.cpu_offload_ms));   // the offload inside gap_work_ms
+             }
++            Lv02Win lw;
++            if (basalt::core::lv02::active()) lw.have = basalt::core::lv02::take_engine(lw.e);   // the window just run
+             if (!slot_window_finish(b, w)) return false;
++            if (basalt::core::lv02::active()) {
++                lw.b = w.tw0; lw.en = w.tw1;
++                lw.h.n_slots = 1; lw.h.concurrency = (int) act.size(); lw.h.groups = 1;
++                lw.h.slot[0] = b; lw.h.rows[0] = w.T; lw.h.rows_planned = w.T; lw.h.accepted[0] = std::max(0, w.a);
++                lw.h.committed[0] = w.kept; lw.h.pos[0] = (int) (bs[(size_t) b].p - w.kept); lw.h.reading[0] = w.reading ? 1 : 0;
++                lw.h.window_ms = w.win_ms;
++                lw.h.round_ms = std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count();
++                basalt::core::lv02::push(lw.h, lw.b, lw.en, lw.have ? &lw.e : nullptr);
++            }
+             stats_lookups_end();
+         }
+         return true;
+@@ -1112,6 +1131,8 @@ bool Runtime::batch_round() {
+ 
+     const std::vector<std::vector<size_t>> groups =
+         measured ? gpolicy.groups(rows, batch_cap, basalt::kernels::kWindowSegsMax) : batch_groups(rows, batch_cap);
++    const std::vector<int> rows_planned = rows;   // LV02 stats: the rows before the graph-class trim
++    std::vector<Lv02Win> lv02_wins;
+     // each group's rows down to a count whose graphs the model captured ahead: the longest decoding windows give up their
+     // last draft rows first (a slot keeps its row; a slot reading its prompt is not trimmed)
+     for (const std::vector<size_t>& group : groups) {
+@@ -1175,6 +1196,9 @@ bool Runtime::batch_round() {
+             tw1 = Clock::now();
+             if (have_parts) ss[0]->window_parts(wp1);   // while the window is still owned: the parts are this thread's own
+         }
++        Lv02Win lw;
++        if (basalt::core::lv02::active()) lw.have = basalt::core::lv02::take_engine(lw.e);   // the window just run
++        double group_draft_ms = 0.0;
+         bool group_busy = false;
+         for (const size_t i : group) group_busy = group_busy || !wins[i].reading;
+         if (group_busy) decode_busy_s += win_ms / 1000;
+@@ -1236,6 +1260,7 @@ bool Runtime::batch_round() {
+             const double draft_ms = ms_since(draft0);
+             gap_work_ms += draft_ms;
+             round_draft_ms += draft_ms;
++            group_draft_ms = draft_ms;
+             if (!r.ok() && r.status != basalt::model::Status::NotImplemented) return failed(r.message);
+             for (const size_t i : group) wins[i].drafting = r.ok() && wins[i].want > 0;
+         }
+@@ -1243,10 +1268,30 @@ bool Runtime::batch_round() {
+         for (const size_t i : group)
+             if (!slot_window_end(act[i], wins[i])) return false;
+         basalt::model::beside_yield().store(false, std::memory_order_release);
++        if (basalt::core::lv02::active()) {
++            lw.b = tw0; lw.en = tw1;
++            basalt::core::lv02::HostWindow& h = lw.h;
++            h.concurrency = n_act; h.groups = (int) groups.size();
++            h.group_index = (int) (&group - groups.data());
++            h.window_ms = win_ms; h.draft_ms = group_draft_ms;
++            for (const size_t i : group) {
++                if (h.n_slots >= basalt::core::lv02::kMaxSlots) break;
++                const int n = h.n_slots++;
++                h.slot[n] = act[i]; h.rows[n] = wins[i].T; h.accepted[n] = std::max(0, wins[i].a);
++                h.committed[n] = wins[i].kept; h.pos[n] = (int) (bs[(size_t) act[i]].p - wins[i].kept);
++                h.reading[n] = wins[i].reading ? 1 : 0;
++                h.rows_planned += rows_planned[i];
++            }
++            lv02_wins.push_back(std::move(lw));
++        }
+     }
+     // (a round that reads prompt rows is not the steady state the group means follow: they stay out of them)
+     if (measured && n_act > 1 && !any_reading) gpolicy.observe_round(round_win_rows, round_win_ms);
+     const double round_ms = std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
++    for (Lv02Win& lw : lv02_wins) {
++        lw.h.round_ms = round_ms;
++        basalt::core::lv02::push(lw.h, lw.b, lw.en, lw.have ? &lw.e : nullptr);
++    }
+     if (measured) spolicy.observe(round_tokens, round_ms);
+     if (draft_cost_on() && round_draft_ms > 0.0) dcost.observe_draft(round_draft_ms);
+     return true;
+diff --git a/tests/core/lv02_stats_test.cpp b/tests/core/lv02_stats_test.cpp
+new file mode 100644
+index 00000000..2a32c5cf
+--- /dev/null
++++ b/tests/core/lv02_stats_test.cpp
+@@ -0,0 +1,92 @@
++// tests/core/lv02_stats_test.cpp - the LV02 verification-window records (core/lv02_stats.hpp): with the env unset nothing
++// is active and every call is a no-op; with it set, an engine window posted by the verifier (per-layer counts) and a host
++// window pushed by the scheduler come out as one JSON line each, in order, with the unique-expert sums, the entries-per-
++// expert histogram, the idle block rows (layers * rows * k - unique) and the weight bytes (unique * blob, entries * blob).
++// Run as `lv02_stats_test off` for the unset case (CPU only).
++#include "basalt/core/lv02_stats.hpp"
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <sstream>
++#include <string>
++#include <vector>
++namespace lv = basalt::core::lv02;
++static int g_fail = 0;
++#define CHECK(c)                                                                          \
++    do {                                                                                  \
++        if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_fail; } \
++    } while (0)
++static bool has(const std::string& s, const char* part) { return s.find(part) != std::string::npos; }
++int main(int argc, char** argv) {
++    const std::string file = "lv02_stats_test.jsonl";
++    if (argc > 1 && std::strcmp(argv[1], "off") == 0) {
++        unsetenv("BASALT_QWEN4_LV02_STATS");
++        CHECK(!lv::enabled());
++        CHECK(!lv::active());
++        lv::EngineWindow e;
++        CHECK(!lv::take_engine(e));
++        lv::HostWindow h;
++        lv::push(h, std::chrono::steady_clock::now(), std::chrono::steady_clock::now(), nullptr);
++        std::printf(g_fail == 0 ? "lv02_stats_test off: ok\n" : "lv02_stats_test off: FAILED\n");
++        return g_fail == 0 ? 0 : 1;
++    }
++    std::remove(file.c_str());
++    setenv("BASALT_QWEN4_LV02_STATS", file.c_str(), 1);
++    CHECK(lv::active());
++    // two layers of a 3-row, top-2 window: layer 0 has experts with 3, 2, 1 entries (unique 3, 6 entries); layer 1 has six
++    // distinct experts (unique 6, 6 entries); layer 2 is not part of the stage and stays invalid
++    std::vector<uint32_t> w((size_t) 4 * lv::kLayerWords, 0u);
++    uint32_t* l0 = w.data();
++    l0[lv::W_UNIQUE] = 3; l0[lv::W_ENTRIES] = 6; l0[lv::W_HIST + 0] = 1; l0[lv::W_HIST + 1] = 1; l0[lv::W_HIST + 2] = 1;
++    l0[lv::W_MAX] = 3; l0[lv::W_VALID] = 1;
++    uint32_t* l1 = w.data() + lv::kLayerWords;
++    l1[lv::W_UNIQUE] = 6; l1[lv::W_ENTRIES] = 6; l1[lv::W_HIST + 0] = 6; l1[lv::W_MAX] = 1; l1[lv::W_VALID] = 1;
++    lv::post_layers(w.data(), 0, 2, 2, 3, 2, 1000, 1.5);
++    lv::EngineWindow e;
++    CHECK(lv::take_engine(e));
++    CHECK(!lv::take_engine(e));   // taken once
++    CHECK(e.rows == 3 && e.k == 2 && e.blob == 1000 && e.layer[0].unique == 3 && e.layer[1].valid && !e.layer[2].valid);
++    lv::HostWindow h;
++    h.n_slots = 2; h.concurrency = 2; h.groups = 1; h.rows_planned = 4;
++    h.slot[0] = 0; h.rows[0] = 2; h.accepted[0] = 1; h.committed[0] = 2; h.pos[0] = 100;
++    h.slot[1] = 3; h.rows[1] = 1; h.accepted[1] = 0; h.committed[1] = 1; h.pos[1] = 7;
++    h.window_ms = 12.5; h.round_ms = 14.0; h.draft_ms = 1.25;
++    const auto t0 = std::chrono::steady_clock::now();
++    lv::push(h, t0, t0 + std::chrono::milliseconds(12), &e);
++    lv::HostWindow h2 = h;   // no engine counts: the line says layers 0
++    lv::push(h2, t0 + std::chrono::milliseconds(20), t0 + std::chrono::milliseconds(30), nullptr);
++    lv::shutdown();
++    std::ifstream in(file);
++    std::vector<std::string> lines;
++    for (std::string line; std::getline(in, line);) lines.push_back(line);
++    CHECK(lines.size() == 2);
++    if (lines.size() == 2) {
++        const std::string& a = lines[0];
++        CHECK(has(a, "\"seq\":0"));
++        CHECK(has(a, "\"T\":3"));
++        CHECK(has(a, "\"rows_planned\":4,\"trimmed\":1"));
++        CHECK(has(a, "\"concurrency\":2"));
++        CHECK(has(a, "\"accepted\":[1,0]"));
++        CHECK(has(a, "\"committed\":[2,1]"));
++        CHECK(has(a, "\"pos\":[100,7]"));
++        CHECK(has(a, "\"unique_sum\":9"));
++        CHECK(has(a, "\"entries_sum\":12"));
++        CHECK(has(a, "\"max\":3"));
++        CHECK(has(a, "\"idle_block_rows\":3"));   // 2 layers * 3 rows * 2 picks = 12 block rows, 9 unique
++        CHECK(has(a, "\"bytes_unique\":9000"));
++        CHECK(has(a, "\"bytes_entries\":12000"));
++        CHECK(has(a, "\"hist\":[7,1,1,0,0]"));
++        CHECK(has(a, "\"unique\":[3,6]"));
++        CHECK(has(a, "\"graph_ms\":1.5000"));
++        CHECK(has(a, "\"gap_ms\":0.0000"));
++        const std::string& b = lines[1];
++        CHECK(has(b, "\"seq\":1"));
++        CHECK(has(b, "\"layers\":0"));
++        CHECK(has(b, "\"gap_ms\":8."));   // 20 ms begin minus 12 ms end
++    }
++    std::remove(file.c_str());
++    std::printf(g_fail == 0 ? "lv02_stats_test: ok\n" : "lv02_stats_test: FAILED\n");
++    return g_fail == 0 ? 0 : 1;
++}
+diff --git a/tests/models/qwen4exp/kernels/lv02_stats_parity.cpp b/tests/models/qwen4exp/kernels/lv02_stats_parity.cpp
+new file mode 100644
+index 00000000..2ea656b2
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/lv02_stats_parity.cpp
+@@ -0,0 +1,121 @@
++// tests/models/qwen4exp/kernels/lv02_stats_parity.cpp - the LV02 plan-stats kernel (lv02_plan_stats, opt-in
++// BASALT_QWEN4_LV02_STATS) against a CPU reference.
++//
++//     build/lv02_stats_parity
++//
++// The plan is the router's own (native_router_plan on random logits, every expert resident) at the engine's geometries
++// (256 experts top 8, 512 experts top 10, windows of 1..kVerifyMaxT rows, at most kRoutePlanMax entries).  Half of the
++// windows have the logits skewed toward six experts, so groups of 9+ entries occur.  The reference counts each expert's
++// entries from the ids the router picked and bins the experts 1 / 2 / 3-4 / 5-8 / 9+; groups, entries, histogram, largest
++// group and the valid word must be exact, and the plan must be unchanged by the stats kernel.  Prints us/call of the stats
++// kernel for the widest window of each geometry (stream-timed, 200 launches).
++#include "basalt/models/qwen4exp/kernels/native_router.hpp"
++#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
++#include <cuda_runtime.h>
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <numeric>
++#include <random>
++#include <vector>
++using namespace basalt::kernels;
++int main() {
++    int nd = 0;
++    if (cudaGetDeviceCount(&nd) != cudaSuccess || nd < 1) {
++        cudaGetLastError();
++        std::printf("lv02_stats_parity: no CUDA device, skipped\n");
++        return 77;
++    }
++    constexpr int MAXT = kVerifyMaxT, MAXE = 512, MAXK = 10;
++    const long long capx = (long long) MAXT * MAXK;
++    const size_t plan_words = (size_t) (((4 + (capx + 1) + 2 * capx) + 1) & ~1ll) + 4 * capx + 8;
++    std::mt19937 rng(20261211);
++    cudaStream_t s;
++    cudaStreamCreate(&s);
++    float *d_l, *d_w;
++    int32_t *d_i, *d_p, *d_res;
++    uint32_t *d_e, *h_out, *m_out;
++    cudaMalloc(&d_l, MAXT * MAXE * 4);
++    cudaMalloc(&d_w, MAXT * MAXK * 4);
++    cudaMalloc(&d_i, MAXT * MAXK * 4);
++    cudaMalloc(&d_p, plan_words * 4);
++    cudaMalloc(&d_res, MAXE * 4);
++    cudaMalloc(&d_e, 4);
++    cudaHostAlloc((void**) &h_out, 64, cudaHostAllocMapped);
++    cudaHostGetDevicePointer((void**) &m_out, h_out, 0);
++    const uint8_t* base = (const uint8_t*) (uintptr_t) 0x10000000ull;
++    long bad = 0, windows = 0, wide = 0;
++    for (int it = 0; it < 1000; ++it) {
++        const bool big = it % 2 == 1, skew = (it / 2) % 2 == 1;
++        const int NE = big ? 512 : 256, K = big ? 10 : 8;
++        const int nt = 1 + (int) (rng() % std::min(MAXT, kRoutePlanMax / K));
++        std::vector<float> lg((size_t) nt * NE);
++        std::normal_distribution<float> nrm(0.0f, 2.0f);
++        for (size_t i = 0; i < lg.size(); ++i) lg[i] = nrm(rng) + (skew && (int) (i % NE) < 6 ? 8.0f : 0.0f);
++        std::vector<int32_t> res(NE);
++        std::iota(res.begin(), res.end(), 0);
++        cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
++        cudaMemcpy(d_res, res.data(), NE * 4, cudaMemcpyHostToDevice);
++        cudaMemset(d_p, 0x5a, plan_words * 4);
++        cudaMemset(d_e, 0, 4);
++        ResidentPlanArgs pa;
++        pa.res = d_res; pa.n_expert = NE; pa.cache_base = base; pa.blob = 4096; pa.plan = d_p; pa.capx = capx; pa.plan_err = d_e;
++        native_router_plan(d_l, d_i, d_w, nt, NE, K, true, pa, s);
++        std::memset(h_out, 0xff, 64);
++        lv02_plan_stats(d_p, capx, m_out, s);
++        if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("lv02_stats_parity: CUDA error\n"); return 1; }
++        std::vector<int32_t> ids(nt * K);
++        std::vector<int32_t> plan_after(plan_words);
++        cudaMemcpy(ids.data(), d_i, nt * K * 4, cudaMemcpyDeviceToHost);
++        std::vector<int> cnt(NE, 0);
++        for (const int32_t e : ids) ++cnt[(size_t) e];
++        uint32_t groups = 0, hist[5] = {}, mx = 0;
++        for (const int c : cnt) {
++            if (c == 0) continue;
++            ++groups;
++            ++hist[c <= 1 ? 0 : c == 2 ? 1 : c <= 4 ? 2 : c <= 8 ? 3 : 4];
++            mx = std::max<uint32_t>(mx, (uint32_t) c);
++        }
++        wide += mx >= 9;
++        bool ok = h_out[0] == groups && h_out[1] == (uint32_t) (nt * K) && h_out[7] == mx && h_out[8] == 1;
++        for (int b = 0; b < 5; ++b) ok = ok && h_out[2 + b] == hist[b];
++        // the plan the stats kernel read is the router's: counts agree with the reference
++        cudaMemcpy(plan_after.data(), d_p, plan_words * 4, cudaMemcpyDeviceToHost);
++        ok = ok && plan_after[0] == (int32_t) groups && plan_after[1] == nt * K;
++        ++windows;
++        if (!ok) {
++            ++bad;
++            if (bad < 5)
++                std::printf("mismatch NE=%d K=%d nt=%d: groups %u/%u entries %u/%d max %u/%u valid %u\n", NE, K, nt, h_out[0],
++                            groups, h_out[1], nt * K, h_out[7], mx, h_out[8]);
++        }
++    }
++    // us/call at the widest windows
++    for (int g = 0; g < 2; ++g) {
++        const int NE = g ? 512 : 256, K = g ? 10 : 8, nt = std::min(MAXT, kRoutePlanMax / K);
++        std::vector<float> lg((size_t) nt * NE);
++        std::normal_distribution<float> nrm(0.0f, 2.0f);
++        for (auto& x : lg) x = nrm(rng);
++        std::vector<int32_t> res(NE);
++        std::iota(res.begin(), res.end(), 0);
++        cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
++        cudaMemcpy(d_res, res.data(), NE * 4, cudaMemcpyHostToDevice);
++        ResidentPlanArgs pa;
++        pa.res = d_res; pa.n_expert = NE; pa.cache_base = base; pa.blob = 4096; pa.plan = d_p; pa.capx = capx; pa.plan_err = d_e;
++        native_router_plan(d_l, d_i, d_w, nt, NE, K, true, pa, s);
++        cudaEvent_t a, b;
++        cudaEventCreate(&a);
++        cudaEventCreate(&b);
++        cudaStreamSynchronize(s);
++        cudaEventRecord(a, s);
++        for (int i = 0; i < 200; ++i) lv02_plan_stats(d_p, capx, m_out, s);
++        cudaEventRecord(b, s);
++        cudaEventSynchronize(b);
++        float ms = 0;
++        cudaEventElapsedTime(&ms, a, b);
++        std::printf("lv02_plan_stats NE=%d K=%d rows=%d: %.2f us/call\n", NE, K, nt, ms * 1000.0f / 200.0f);
++    }
++    std::printf("lv02_stats_parity: %ld windows (%ld with a group of 9+), %ld mismatches\n", windows, wide, bad);
++    return bad == 0 && wide > 0 ? 0 : 1;
++}
+-- 
+2.56.1
+

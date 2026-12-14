@@ -9,7 +9,7 @@ NAME=$1; N=$2; ARGS=${3:-}
 PY=${PY:-python3}; OUT=${OUT:-$HOME/ff-meas}; mkdir -p "$OUT"
 export PYTHONPATH=$PWD/tools/infra${PYTHONPATH:+:$PYTHONPATH}
 export PATH="$(dirname "$PY"):$HOME/ff-procps/bin:$PATH"   # python3 and ps on NixOS workers (see pyenv.nix)
-common=(-q -p no:cacheprovider -p exclusive_plugin)
+common=(-q -p no:cacheprovider -p exclusive_plugin -p nixos_ps_plugin)
 desel=()
 if [ -n "${SKIP_RES:-}" ]; then while read -r l; do desel+=(--deselect "$l"); done < <(grep -v '^#' tools/infra/needs-resources.txt); fi
 mut=(); while read -r l; do mut+=("$l"); done < <(grep -v '^#' tools/infra/mutators.txt)

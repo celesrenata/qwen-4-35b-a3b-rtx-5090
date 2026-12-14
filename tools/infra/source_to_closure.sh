@@ -4,7 +4,9 @@
 # FLAKE_TREE: a checked-out flake (git worktree). Only the files the flake reads are staged (flake.nix, flake.lock, nix/, patches/, pins/,
 # plus tests/engine, tools/wildfire/microbench, tools/deploy/qwen4-window.sh when present): 0.9 MB instead of 57 MB; the drvPath is the same.
 # HOST=auto picks the gremlin with the lowest 1-minute load that has at least 40 GB available memory (read-only uptime/free).
-# Phases: stage, eval, build, export (delta of the one output path to /dev/null, plus its zstd size), then it registers a 3-day GC root.
+# Phases: stage, eval, reuse-or-build, export (delta of the one output path to /dev/null, plus its zstd size), then a 3-day GC root on HOST and on a SECOND gremlin
+# (REPLICAS=0 disables the second copy; the default is two nodes holding the bits, because a rebuilt CUDA candidate has different bits and GC cannot be undone).
+# Reuse: an output that already exists on HOST, or on any pool gremlin or gremlin-1, is copied (nix copy, keeps the narHash) and NOT rebuilt.
 # It never touches esnixi. Shipping to esnixi stays the owner's step: `nix-store --export OUT | ssh root@esnixi nix-store --import`.
 set -euo pipefail
 tree="$1"; attr="$2"; host="${3:-auto}"
@@ -31,14 +33,32 @@ drv=$(ssh -n "$host" "cd ff-loop/$name && nix eval --raw path:\$(pwd)#$attr.drvP
 t2=$(now)
 out=$(ssh -n "$host" "nix-store -q --outputs $drv")
 ssh -n "$host" "nix copy --from ssh-ng://gremlin-1 --derivation $drv 2>/dev/null || true"
+reused=0
+if ssh -n "$host" "test -e $out"; then reused=1; reuse_from=$host
+else
+  for src in gremlin-1 ${FOXFIRE_HOSTS:-gremlin-2 gremlin-3 gremlin-4}; do
+    [ "$src" = "$host" ] && continue
+    if ssh -n "$src" "test -e $out" 2>/dev/null && ssh -n "$host" "NIX_SSHOPTS='-o StrictHostKeyChecking=accept-new' nix copy --from ssh-ng://$src $out" 2>/dev/null; then reused=1; reuse_from=$src; break; fi
+  done
+fi
+[ "$reused" = 1 ] && echo "reused existing output from $reuse_from (no rebuild): $out" >&2
 # the build runs detached on the gremlin and is polled, so a dropped ssh session (the Mac reaches the gremlins over WireGuard) does not kill it
 # no --builders override: an unprivileged user cannot set it, and nix may offload to a builder in /etc/nix/machines (the build log says where it ran)
+if [ "$reused" = 0 ]; then
+ssh -n "$host" "mkdir -p ~/ff-meas/build"
 ssh -n "$host" "nohup ~/ff-pyenv/bin/python ~/ff-stage/tools/infra/measure.py ~/ff-meas/build/$name.json -- nix build -L --no-link $drv^out > ~/ff-meas/build/$name.log 2>&1 < /dev/null &"
 until ssh -n -o ConnectTimeout=10 "$host" "test -e ~/ff-meas/build/$name.json" 2>/dev/null; do sleep 10; done
 ssh -n "$host" "grep -q '\"rc\": 0' ~/ff-meas/build/$name.json" || { echo "build failed, see $host:ff-meas/build/$name.log"; exit 1; }
+fi
 t3=$(now)
 nar=$(ssh -n "$host" "nix-store --export $out | wc -c")
 zst=$(ssh -n "$host" "nix-store --export $out | zstd -3 -c | wc -c")
 t4=$(now)
 ssh -n "$host" "bash ~/ff-meas/gcroots.sh add $name $out --days 3 --note 'source_to_closure.sh'" >/dev/null
-echo "{\"host\":\"$host\",\"attr\":\"$attr\",\"drv\":\"$drv\",\"out\":\"$out\",\"stage_s\":$(dt $t0 $t1),\"eval_s\":$(dt $t1 $t2),\"build_s\":$(dt $t2 $t3),\"export_s\":$(dt $t3 $t4),\"export_bytes\":$nar,\"export_zstd3_bytes\":$zst,\"total_s\":$(dt $t0 $t4)}"
+replica=""
+if [ "${REPLICAS:-1}" != 0 ]; then   # second node: another pool gremlin (never esnixi); replicate_roots.sh refuses a path whose narHash differs
+  for r in ${FOXFIRE_HOSTS:-gremlin-2 gremlin-3 gremlin-4}; do [ "$r" = "$host" ] && continue
+    if ssh -n -o ConnectTimeout=5 "$r" true 2>/dev/null; then ssh -n "$r" "mkdir -p ff-meas"; bash "$here/replicate_roots.sh" "$r" "$host" 3 "$name=$out" >&2 && replica=$r && break; fi
+  done
+fi
+echo "{\"host\":\"$host\",\"attr\":\"$attr\",\"drv\":\"$drv\",\"out\":\"$out\",\"stage_s\":$(dt $t0 $t1),\"eval_s\":$(dt $t1 $t2),\"build_s\":$(dt $t2 $t3),\"export_s\":$(dt $t3 $t4),\"export_bytes\":$nar,\"export_zstd3_bytes\":$zst,\"total_s\":$(dt $t0 $t4),\"reused\":$reused,\"replica\":\"$replica\"}"

@@ -1,0 +1,102 @@
+diff -ruN a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill/layout.cpp
+--- a/src/models/qwen4exp/prefill/layout.cpp	2026-12-13 20:15:57
++++ b/src/models/qwen4exp/prefill/layout.cpp	2026-12-13 20:16:28
+@@ -1,3 +1,7 @@
++#include <cstdlib>
++#include <string>
++#include <vector>
++#include "basalt/log.hpp"
+ #include "state.hpp"
+ #include "layout.hpp"
+ #include "basalt/prefill/i8_gemm.hpp"
+@@ -555,16 +559,21 @@
+     bool ok = true;
+     Alloc o;
+     o.count_only = true;
++    std::vector<std::pair<const char*, uint64_t>> inv;
+     o.take<uint16_t>((size_t) GEMM_SCRATCH, ok);
+     o.take<uint8_t>(GEMM_WS, ok);
++    inv.emplace_back("gemm", o.used);
+     auto f = [&](size_t n) { o.take<float>(n, ok); };
+     // `carve`'s order, buffer for buffer: R, inj, the row scales, mixed, mixed_bf, mixed_h, bo, steps, the int8
+     // activations (the other hyper-connection rows live in the region).
+     f(T * D);
+     f(T * HC); f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok);
+     o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
++    inv.emplace_back("rows", o.used);
+     o.take<uint8_t>(act_plane_bytes(T, g.native_dense), ok);
++    inv.emplace_back("act_plane", o.used);
+     if (g.native_dense) f(native_floats());
++    inv.emplace_back("native", o.used);
+     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
+     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
+     s.idx_dim = g.idx_key_dim;
+@@ -574,7 +583,9 @@
+     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(T, g.native_dense), qsa_set_bytes(T, cap, max_blocks, 256, 32, s, qsa_bf16_layout(ss, s, cap)),
+                                        moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)),
+                                        hc_set_bytes(T, g.hc_bf16, moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)))}), ok);
++    inv.emplace_back("region", o.used);
+     for (int i = 0; i < DQ; ++i) { o.take<uint16_t>(2 * FF * N, ok); o.take<uint16_t>(N * FF, ok); }
++    inv.emplace_back("dq", o.used);
+     if (mmq_plan().any || mmq_plan().mx8_any) {
+         const MmqPlan& mp = mmq_plan();
+         o.take<int32_t>(T * K, ok);
+@@ -583,10 +594,28 @@
+         o.take<uint8_t>(MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES, ok);
+     }
+     for (int i = 0; i < ring_slots(T); ++i) o.take<uint8_t>((size_t) MAXBLOB(), ok);
++    inv.emplace_back("ring", o.used);
+     f(T * N);
+     f((size_t) basalt::kernels::ple_hc_dim());
++    inv.emplace_back("tail", o.used);
+     basalt::kernels::KvHostPools stage;
+     take_stage(o, ss, s, stage, ok);
++    inv.emplace_back("stage", o.used);
++    if (std::getenv("BASALT_PHX_PF_INV")) {
++        std::string line;
++        uint64_t prev = 0;
++        for (const auto& [tag, at] : inv) {
++            line += std::string(" ") + tag + "=" + std::to_string((at - prev) >> 20);
++            prev = at;
++        }
++        const uint64_t gdn = gdn_set_bytes(T, g.native_dense);
++        const uint64_t qsa = qsa_set_bytes(T, cap, max_blocks, 256, 32, s, qsa_bf16_layout(ss, s, cap));
++        const uint64_t moe = moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true));
++        const uint64_t hc = hc_set_bytes(T, g.hc_bf16, moe);
++        basalt::log::info("basalt prefill", "phx inventory chunk %lld ring %d (MiB):%s; region parts gdn=%llu qsa=%llu moe=%llu hc=%llu; total %llu",
++                          (long long) chunk, ring_slots(T), line.c_str(), (unsigned long long) (gdn >> 20), (unsigned long long) (qsa >> 20),
++                          (unsigned long long) (moe >> 20), (unsigned long long) (hc >> 20), (unsigned long long) ((o.used + kSizingSlack) >> 20));
++    }
+     return o.used + kSizingSlack;
+ }
+ 
+diff -ruN a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/qfn_read.cpp
+--- a/src/models/qwen4exp/serve/qfn_read.cpp	2026-12-13 20:15:57
++++ b/src/models/qwen4exp/serve/qfn_read.cpp	2026-12-13 20:16:28
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ // src/models/qwen4exp/serve/qfn_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
+ // memory of its own, and gives them back.
+ #include "basalt/models/qwen4exp/as04_memlog.hpp"
+@@ -446,6 +447,21 @@
+                                  "of it stays free",
+                               (long long) tokens, (long long) want, (double) need / 1073741824.0,
+                               (double) free_b / 1073741824.0, (double) own_floor / 1073741824.0);
++            if (std::getenv("BASALT_PHX_PF_INV")) {
++                for (const int depth : {33, 64, 128}) {
++                    basalt::prefill::Prefill::set_ring_depth(depth);
++                    const uint64_t n2 = basalt::prefill::Prefill::bytes_needed(rt_.g, *p.ses, want);
++                    basalt::log::info("basalt batch", "phx inventory: at ring depth %d the buffers need %.3f GiB", depth,
++                                      (double) n2 / 1073741824.0);
++                }
++                for (const int64_t c : {4096, 2048, 1024}) {
++                    basalt::prefill::Prefill::set_ring_depth(33);
++                    const uint64_t n3 = basalt::prefill::Prefill::bytes_needed(rt_.g, *p.ses, c);
++                    basalt::log::info("basalt batch", "phx inventory: chunk %lld at ring depth 33 needs %.3f GiB", (long long) c,
++                                      (double) n3 / 1073741824.0);
++                }
++                basalt::prefill::Prefill::set_ring_depth(beside_ ? rt_.kRingDecoding : kFullRing);
++            }
+         }
+         std::vector<serve_loans::LentEntry> again;   // taken again: their slots hold no expert
+         if (!p.lent.empty()) {

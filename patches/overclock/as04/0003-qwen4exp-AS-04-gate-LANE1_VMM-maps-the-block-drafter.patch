@@ -1,0 +1,211 @@
+From 8d9ebfb70aed7d4640a91fd94810fb27d104d9d4 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 19:45:28 -0800
+Subject: [PATCH 3/3] qwen4exp: AS-04 gate LANE1_VMM maps the block drafter's
+ prompt lane only while a read runs (FOXFIRE AS-04)
+
+Measured on engine f316df29... (gpuq 20261209-191052-as04-cap2, unsuccessful): with LANE1_WS, SPEC_ROWS and
+GRAPH_MIB=0 dflash8 reached min_expert_slots 9899 (exact) at the default 700 MiB reserve, 10149 at 256 MiB and
+10225 at 128 MiB; dflash4 10240 (exact) at 128 MiB. Lane 1 (taps 80 MiB, packed rows 40, context rows 16, K/V 4) is
+used only inside QfnRead::read and the start's warm commit.
+---
+ include/basalt/models/qwen4exp/as04.hpp       |  5 ++
+ .../basalt/models/qwen4exp/decode/dflash2.hpp | 10 +++
+ src/models/qwen4exp/decode/dflash2.cpp        | 66 +++++++++++++++++--
+ src/models/qwen4exp/serve/qfn_read.cpp        | 17 +++++
+ src/models/qwen4exp/serve/qfn_solo.cpp        |  1 +
+ 5 files changed, 93 insertions(+), 6 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/as04.hpp b/include/basalt/models/qwen4exp/as04.hpp
+index a084bf6c..f763fd68 100644
+--- a/include/basalt/models/qwen4exp/as04.hpp
++++ b/include/basalt/models/qwen4exp/as04.hpp
+@@ -2,6 +2,7 @@
+ // capacity.  Every gate is an environment variable, off when unset; the sizing rules are pure functions (host-testable).
+ //   BASALT_QWEN4_AS04_LANE1_WS=1     the block drafter's lane 1 (a prompt read's commit) sizes its window-gemm workspace for
+ //                                    the calls that reach the window gemm: a Q8 product that q8_mma takes uses no workspace
++//   BASALT_QWEN4_AS04_LANE1_VMM=1    lane 1's taps and commit buffers (140 MiB) are mapped only while a prompt read runs
+ //   BASALT_QWEN4_AS04_SPEC_ROWS=1    a speculative verifier with slots is sized for slots x spec rows (a slot's window holds
+ //                                    at most spec rows, QfnSession::max_window) when that is below the default rows
+ //   BASALT_QWEN4_AS04_GRAPH_MIB=N    the start captures batch window graphs for at most N MiB; the other row counts capture
+@@ -42,6 +43,10 @@ inline bool lane1_ws_on() {
+     static const bool v = env_value("BASALT_QWEN4_AS04_LANE1_WS") == 1;
+     return v;
+ }
++inline bool lane1_vmm_on() {
++    static const bool v = env_value("BASALT_QWEN4_AS04_LANE1_VMM") == 1;
++    return v;
++}
+ inline bool spec_rows_on() {
+     static const bool v = env_value("BASALT_QWEN4_AS04_SPEC_ROWS") == 1;
+     return v;
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2.hpp b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+index 54b1c293..96025a8a 100644
+--- a/include/basalt/models/qwen4exp/decode/dflash2.hpp
++++ b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+@@ -109,6 +109,13 @@ public:
+     /// Context: tap rows [row0, row0 + n) of `lane` are positions pos .. pos + n - 1 of session `sess`.  Lane 1 runs on the
+     /// drafter's own stream and returns once it has run.
+     bool commit(int lane, int sess, int row0, int n, int64_t pos, cudaStream_t s, std::string& err);
++    /// FOXFIRE AS-04 (BASALT_QWEN4_AS04_LANE1_VMM=1): lane 1's taps and commit buffers sit in a fixed virtual range whose
++    /// memory is mapped only while a prompt read runs (lane 1's only users: the prompt path's tap writes and commit(1, ...)).
++    /// lane1_map maps it (false with `err` when the card has no room; `oom` says whether that was the cause); lane1_unmap
++    /// waits for the device and gives the memory back.  Both do nothing with the gate off.
++    bool lane1_map(std::string& err, bool* oom = nullptr);
++    void lane1_unmap();
++    uint64_t lane1_vmm_bytes() const { return l1_bytes_; }
+     /// commit(0, sess, 0, n, ...) on the drafter's early stream once `after` has fired (a solo window's taps), and work
+     /// queued on `s` from now on waits for it.  The window's rejected rows land at positions the next draft's block
+     /// writes before it reads them (pos + kept onwards, fewer than a block), so a window's rows commit before the host
+@@ -173,6 +180,9 @@ private:
+     Dflash2Config c_;
+     int64_t n_embd_ = 0, n_vocab_ = 0, cap_ = 0;
+     std::vector<void*> allocs_;
++    uint8_t* l1_va_ = nullptr;            // AS-04: lane 1's reserved range (null: lane 1 in allocs_)
++    uint64_t l1_bytes_ = 0;               // its bytes (a multiple of the VMM granularity)
++    unsigned long long l1_h_ = 0;         // the mapped memory's handle (0: unmapped)
+     uint8_t* w_ = nullptr;   // the section's bytes on the device
+     Mat fc_, sel_h_;
+     const uint16_t *pred_ = nullptr, *succ_ = nullptr;   // the selector's codebooks on the device, or their listed rows
+diff --git a/src/models/qwen4exp/decode/dflash2.cpp b/src/models/qwen4exp/decode/dflash2.cpp
+index 44cd1ff7..2b27f06f 100644
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -2,6 +2,7 @@
+ #include "basalt/models/qwen4exp/decode/dflash2.hpp"
+ 
+ #include "basalt/core/loader.hpp"
++#include "basalt/core/vmm.hpp"
+ #include "basalt/core/on_device.hpp"
+ #include "basalt/kernels/dense_ops.hpp"
+ #include "basalt/kernels/gqa_attn.hpp"
+@@ -121,6 +122,10 @@ bool Dflash2Config::from_meta(const Json& meta, const ModelGeometry& g, uint64_t
+ 
+ Dflash2Drafter::~Dflash2Drafter() {
+     for (void* p : allocs_) cudaFree(p);
++    if (l1_va_ != nullptr) {
++        if (l1_h_ != 0) (void) vmm::unmap(l1_va_, l1_bytes_, l1_h_);
++        (void) vmm::release_range(l1_va_, l1_bytes_);
++    }
+     if (h_meta_) cudaFreeHost(h_meta_);
+     if (h_ids_) cudaFreeHost(h_ids_);
+     if (h_conf_) cudaFreeHost(h_conf_);
+@@ -418,13 +423,43 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
+         const LaneSize& z = zs[k];
+         ln.rows = (int) z.rows;
+         ln.kv_rows = (int) z.kv;
+-        ln.taps = (float*) dev((size_t) z.rows * NT * N * 4, ok);
++        const size_t taps_b = (size_t) z.rows * NT * N * 4, act_b = (size_t) z.act * 2, ctx_b = (size_t) z.rows * N * 4,
++                     kv_b = (size_t) z.kv * KV * 4;
++        if (k == 1 && ok && basalt::models::qwen4exp::as04::lane1_vmm_on() && vmm::supported()) {
++            // FOXFIRE AS-04: lane 1's taps, packed rows, context rows and K/V rows in one reserved range, mapped now (the
++            // start's warm commit and the warm prompts) and between a read's start and its end only (lane1_map / _unmap)
++            auto up = [](size_t b) { return (b + 255) / 256 * 256; };
++            const uint64_t gran = std::max<uint64_t>(vmm::granularity(), 1);
++            const uint64_t all = up(taps_b) + up(act_b) + up(ctx_b) + 2 * up(kv_b);
++            l1_bytes_ = (all + gran - 1) / gran * gran;
++            l1_va_ = vmm::reserve(l1_bytes_);
++            if (l1_va_ == nullptr) { ok = false; }
++            else {
++                bool oom = false;
++                l1_h_ = vmm::map(l1_va_, l1_bytes_, &oom);
++                if (l1_h_ == 0) ok = false;
++            }
++            if (ok) {
++                uint8_t* at = l1_va_;
++                ln.taps = (float*) at; at += up(taps_b);
++                ln.act = at; at += up(act_b);
++                ln.ctx = (float*) at; at += up(ctx_b);
++                ln.kb = (float*) at; at += up(kv_b);
++                ln.vb = (float*) at;
++                basalt::log::info("basalt dflash2", "as04: lane 1's taps and commit buffers in %.1f MiB mapped only while a "
++                                  "prompt read runs", (double) l1_bytes_ / 1048576.0);
++            }
++            // zeroed: the start's warm commit reads row 0 before any window has written the taps (qfn_solo.cpp)
++            if (ok && cudaMemset(ln.taps, 0, taps_b) != cudaSuccess) ok = false;
++        } else {
++        ln.taps = (float*) dev(taps_b, ok);
+         // zeroed: the start's warm commit reads row 0 before any window has written the taps (qfn_solo.cpp)
+-        if (ok && cudaMemset(ln.taps, 0, (size_t) z.rows * NT * N * 4) != cudaSuccess) ok = false;
+-        ln.act = dev((size_t) z.act * 2, ok);
+-        ln.ctx = (float*) dev((size_t) z.rows * N * 4, ok);
+-        ln.kb = (float*) dev((size_t) z.kv * KV * 4, ok);
+-        ln.vb = (float*) dev((size_t) z.kv * KV * 4, ok);
++        if (ok && cudaMemset(ln.taps, 0, taps_b) != cudaSuccess) ok = false;
++        ln.act = dev(act_b, ok);
++        ln.ctx = (float*) dev(ctx_b, ok);
++        ln.kb = (float*) dev(kv_b, ok);
++        ln.vb = (float*) dev(kv_b, ok);
++        }
+         ln.pos3 = (int32_t*) dev((size_t) z.rows * 3 * 4, ok);
+         if (ok && cudaHostAlloc((void**) &ln.h_pos, (size_t) kStages * z.rows * 3 * 4, cudaHostAllocDefault) != cudaSuccess)
+             ok = false;
+@@ -808,6 +843,25 @@ bool Dflash2Drafter::commit(int lane, int sess, int row0, int n, int64_t pos, cu
+     return true;
+ }
+ 
++bool Dflash2Drafter::lane1_map(std::string& err, bool* oom) {
++    if (oom) *oom = false;
++    if (l1_va_ == nullptr || l1_h_ != 0) return true;
++    bool o = false;
++    l1_h_ = vmm::map(l1_va_, l1_bytes_, &o);
++    if (oom) *oom = o;
++    if (l1_h_ == 0) {
++        (void) cudaGetLastError();
++        err = "dflash2: lane 1's " + std::to_string(l1_bytes_ >> 20) + " MiB could not be mapped" + (o ? " (out of memory)" : "");
++        return false;
++    }
++    return true;
++}
++void Dflash2Drafter::lane1_unmap() {
++    if (l1_va_ == nullptr || l1_h_ == 0) return;
++    // the prompt path's streams may still write taps, and lane 1's commit stream may still run: the device drains first
++    (void) cudaDeviceSynchronize();
++    if (vmm::unmap(l1_va_, l1_bytes_, l1_h_)) l1_h_ = 0;
++}
+ bool Dflash2Drafter::commit_after(cudaEvent_t after, int sess, int n, int64_t pos, cudaStream_t s, std::string& err) {
+     if (cudaStreamWaitEvent(early_, after, 0) != cudaSuccess) { err = "dflash2: an early commit could not wait"; return false; }
+     if (!commit(0, sess, 0, n, pos, early_, err)) return false;
+diff --git a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/qfn_read.cpp
+index 1faf72e9..7f5f5763 100644
+--- a/src/models/qwen4exp/serve/qfn_read.cpp
++++ b/src/models/qwen4exp/serve/qfn_read.cpp
+@@ -589,6 +589,23 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
+         basalt::core::progress_beat();
+         return true;
+     };
++    // FOXFIRE AS-04 (BASALT_QWEN4_AS04_LANE1_VMM=1): the block drafter's lane 1 (the taps the prompt path writes and
++    // commit(1, ...) reads, both inside this read) is mapped for this read and given back after it
++    if (rt_.df_on) {
++        bool oom = false;
++        if (!rt_.dflash2.lane1_map(e, &oom)) {
++            if (!oom) return false;
++            e.clear();
++            if (!rt_.graph_room(rt_.dflash2.lane1_vmm_bytes(), e, "the block drafter's prompt lane") || !rt_.dflash2.lane1_map(e))
++                return false;
++            basalt::log::warn("basalt batch", "as04: the block drafter's prompt lane took %.1f MiB the card did not have free",
++                              (double) rt_.dflash2.lane1_vmm_bytes() / 1048576.0);
++        }
++    }
++    struct Lane1Back {
++        QfnEngine& r;
++        ~Lane1Back() { if (r.df_on) r.dflash2.lane1_unmap(); }
++    } lane1_back{rt_};
+     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
+     head.on_chunk = on_chunk;
+     const SplitPlan split = split_plan(a0, b0, rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
+diff --git a/src/models/qwen4exp/serve/qfn_solo.cpp b/src/models/qwen4exp/serve/qfn_solo.cpp
+index 33711c7d..821fa208 100644
+--- a/src/models/qwen4exp/serve/qfn_solo.cpp
++++ b/src/models/qwen4exp/serve/qfn_solo.cpp
+@@ -87,6 +87,7 @@ void QfnEngine::warm_dflash2_commit() {
+         df_early_off = true;   // the warm failed: leave the taps hook unset, so commits take the post-window
+         basalt::log::warn("basalt serve", "the block drafter's commit warm skipped: %s", e.c_str());
+     }
++    dflash2.lane1_unmap();   // FOXFIRE AS-04 (LANE1_VMM): lane 1's memory is mapped again by each prompt read
+ }
+ 
+ // the batch windows run again: the verifier on the stage's own session, the PLE window the solo commits advanced back in the slot
+-- 
+2.56.1
+

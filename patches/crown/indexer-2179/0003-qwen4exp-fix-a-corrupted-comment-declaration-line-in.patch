@@ -1,0 +1,26 @@
+From eabc57970fb9d0a65ead0fa38b3159e347b787f6 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 18:20:10 -0800
+Subject: [PATCH 3/3] qwen4exp: fix a corrupted comment/declaration line in the
+ #2179 port (nvcc: expected a declaration at XorTree)
+
+---
+ src/models/qwen4exp/kernels/qsa_select.cu | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/models/qwen4exp/kernels/qsa_select.cu b/src/models/qwen4exp/kernels/qsa_select.cu
+index 600cf4700..52fc36e15 100644
+--- a/src/models/qwen4exp/kernels/qsa_select.cu
++++ b/src/models/qwen4exp/kernels/qsa_select.cu
+@@ -855,7 +855,10 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_rg_kernel(const
+ // The xor butterfly's sums (pairing O = 16, 8, 4, 2, 1) of the C values a lane holds, transposed: while C > 1 the lane
+ // with bit O set keeps the upper half and sends the lower one, so an exchange moves only what the partner keeps; at C = 1
+ // it is the plain butterfly. Every partial sum is the butterfly's bit for bit (an add commutes). Of C0 starting values,
+-// lane l ends with the total of value (l / (3// lane l ends with the total of value (l / (3// lane l ends with the total of vale__ __forceinline__ void run(float* x, int lane) {
++// lane l ends with the total of value (l / (32 / C0)) % C0 in x[0].
++template <int C, int O>
++struct XorTree {
++    static __device__ __forceinline__ void run(float* x, int lane) {
+         if constexpr (C > 1) {
+             const bool up = (lane & O) != 0;
+ #pragma unroll

@@ -1,0 +1,137 @@
+From 6b94f9fce19ebb9fa499a5bcd3d209f6207a856d Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 01:29:51 -0800
+Subject: [PATCH 2/4] test: kv_stream_parity: add run_union, fix pointer
+ ternary (build fix; gremlin build of lv01-tests failed on both)
+
+---
+ .../qwen4exp/kernels/kv_stream_parity.cpp     | 106 +++++++++++++++++-
+ 1 file changed, 105 insertions(+), 1 deletion(-)
+
+diff --git a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+index 0255819d..fe7f22ee 100644
+--- a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
++++ b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+@@ -463,7 +463,8 @@ bool run_segments(bool bench, int fmt, bool fp4 = false) {
+             // 3. on the CPU: the selected blocks resident with the host copy's bytes, and the map inverts itself
+             ck(cudaMemcpy(pt.data(), m.page_table, n_blocks * 4, cudaMemcpyDeviceToHost), "pt");
+             ck(cudaMemcpy(sb.data(), m.slot_block, n_slots * 4, cudaMemcpyDeviceToHost), "sb");
+-            const void* pa[4] = {q4 ? pool[i].p.k_q4 : pool[i].p.k_q, q4 ? pool[i].p.v_q4 : pool[i].p.v_q,
++            const void* pa[4] = {q4 ? (const void*) pool[i].p.k_q4 : (const void*) pool[i].p.k_q,
++                                 q4 ? (const void*) pool[i].p.v_q4 : (const void*) pool[i].p.v_q,
+                                  pool[i].p.k_scale, pool[i].p.v_scale};
+             for (int r = 0; r < na; ++r) ck(cudaMemcpy(dl[r].data(), pa[r], dl[r].size(), cudaMemcpyDeviceToHost), "pool");
+             std::set<int32_t> blocks;
+@@ -553,6 +554,109 @@ bool run_segments(bool bench, int fmt, bool fp4 = false) {
+     }
+     return bad == 0;
+ }
++
++// 8 rows of one verification round with heavily overlapping selections over the smallest legal slot pool (1,024 slots):
++// every block any row selected must be resident after the ONE resolve (a row's block is never another row's victim), the
++// attention is BITWISE the resident pool's, and successive rounds on fresh bases evict constantly.
++bool run_union(int fmt, bool fp4) {
++    const char* name = fp4 ? "nvfp4" : "q4_0";
++    k::QsaShapes s = k::qsa_real_shapes();
++    const int64_t N = 30000, n_blocks = (N + 3) / 4, n_slots = k::kKvStreamMinSlots;
++    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), NQ = 8;
++    const int64_t H = s.n_head_kv, D = s.head_dim, NH = s.n_head;
++    std::mt19937 rng(4242 + (fp4 ? 1 : 0));
++    std::normal_distribution<float> nd(0.f, 1.f);
++    Pools ref, slots, host;
++    ref.alloc(n_blocks, s, fmt, false, fp4);
++    slots.alloc(n_slots, s, fmt, false, fp4);
++    host.alloc(n_blocks, s, fmt, true, fp4);
++    int32_t* ident = dalloc<int32_t>(n_blocks);
++    {
++        std::vector<int32_t> t(n_blocks);
++        for (int64_t i = 0; i < n_blocks; ++i) t[i] = (int32_t) i;
++        ck(cudaMemcpy(ident, t.data(), n_blocks * 4, cudaMemcpyHostToDevice), "ident");
++    }
++    k::KvStreamMap m;
++    m.page_table = dalloc<int32_t>(n_blocks);
++    m.slot_block = dalloc<int32_t>(n_slots); m.slot_stamp = dalloc<int32_t>(n_slots); m.slot_ref = dalloc<int32_t>(n_slots);
++    m.miss_block = dalloc<int32_t>(n_slots); m.miss_slot = dalloc<int32_t>(n_slots);
++    m.ctl = dalloc<int32_t>(k::kKvCtlInts);
++    m.n_blocks = n_blocks; m.n_slots = n_slots;
++    k::kv_stream_reset(m, nullptr);
++    float* kc = dalloc<float>(H * D);
++    float* vc = dalloc<float>(H * D);
++    int32_t* step = dalloc<int32_t>(k::kStepCount);
++    int32_t* steps = dalloc<int32_t>(NQ * k::kStepCount);
++    int32_t* ids = dalloc<int32_t>(NQ * cap);
++    float* q = dalloc<float>(NQ * NH * D);
++    float* scratch = dalloc<float>(NQ * k::qsa_decode_attn_scratch_floats(cap, s));
++    float* out_ref = dalloc<float>(NQ * NH * D);
++    float* out_str = dalloc<float>(NQ * NH * D);
++    std::vector<float> hk(H * D), hv(H * D), hq(NQ * NH * D), a((size_t) NQ * NH * D), b2((size_t) NQ * NH * D);
++    std::vector<int32_t> pt(n_blocks);
++    int bad = 0, rounds = 0;
++    int64_t union_max = 0, union_sum = 0;
++    for (int64_t pos = 0; pos < N; ++pos) {
++        for (auto& x : hk) x = nd(rng);
++        for (auto& x : hv) x = nd(rng);
++        const int32_t st[4] = {(int32_t) pos, (int32_t) (pos + 1), (int32_t) ((pos + 1) / 4), 0};
++        ck(cudaMemcpy(kc, hk.data(), hk.size() * 4, cudaMemcpyHostToDevice), "k");
++        ck(cudaMemcpy(vc, hv.data(), hv.size() * 4, cudaMemcpyHostToDevice), "v");
++        ck(cudaMemcpy(step, st, sizeof(st), cudaMemcpyHostToDevice), "step");
++        append(ref, ident, step, kc, vc, s, fmt, nullptr);
++        append(slots, m.page_table, step, kc, vc, s, fmt, &host.p);
++        if (pos < 4096 || pos % 211 != 210) continue;
++        // row t sits at position pos - (7 - t); every row selects the base's cells with ~5% of its blocks swapped
++        const int64_t n_kv0 = pos - 7 + 1, width = std::min<int64_t>(n_kv0, cap);
++        const std::vector<int32_t> base = selection(n_kv0, width, rng);
++        std::vector<int32_t> hids((size_t) NQ * cap, 0), hst(NQ * 4, 0);
++        std::set<int32_t> uni;
++        for (int t = 0; t < NQ; ++t) {
++            std::vector<int32_t> sel = base;
++            for (size_t i = 0; t > 0 && i + 3 < sel.size(); i += 4) {   // swap whole 4-cell blocks, keep ascending order
++                if (sel[i] % 4 != 0 || sel[i + 3] != sel[i] + 3 || rng() % 20 != 0) continue;
++                const int32_t nb = (int32_t) (rng() % (uint64_t) (n_kv0 / 4 - 1));
++                if (std::find(sel.begin(), sel.end(), nb * 4) != sel.end()) continue;
++                for (int j = 0; j < 4; ++j) sel[i + j] = nb * 4 + j;
++            }
++            std::sort(sel.begin(), sel.end());
++            sel.erase(std::unique(sel.begin(), sel.end()), sel.end());
++            const int64_t w = (int64_t) sel.size(), p = pos - (7 - t);
++            std::copy(sel.begin(), sel.end(), hids.begin() + (size_t) t * cap);
++            hst[t * 4 + 0] = (int32_t) p; hst[t * 4 + 1] = (int32_t) (p + 1); hst[t * 4 + 2] = (int32_t) ((p + 1) / 4);
++            hst[t * 4 + 3] = (int32_t) w;
++            for (int32_t c : sel) uni.insert(c / 4);
++        }
++        if ((int64_t) uni.size() > n_slots) { std::fprintf(stderr, "  union test: %zu blocks > pool\n", uni.size()); ++bad; continue; }
++        union_max = std::max<int64_t>(union_max, (int64_t) uni.size());
++        union_sum += (int64_t) uni.size();
++        for (auto& x : hq) x = nd(rng);
++        ck(cudaMemcpy(ids, hids.data(), hids.size() * 4, cudaMemcpyHostToDevice), "ids");
++        ck(cudaMemcpy(steps, hst.data(), hst.size() * 4, cudaMemcpyHostToDevice), "steps");
++        ck(cudaMemcpy(q, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice), "q");
++        k::qsa_dec_attn(q, ref.attn(ident), ids, steps, cap, s, scratch, out_ref, NQ, nullptr);
++        k::kv_stream_resolve(m, slots.attn(m.page_table), host.p, fmt, ids, steps, NQ, cap, s, nullptr);   // one resolve, 8 rows
++        k::qsa_dec_attn(q, slots.attn(m.page_table), ids, steps, cap, s, scratch, out_str, NQ, nullptr);
++        ck(cudaDeviceSynchronize(), "union round");
++        ck(cudaMemcpy(a.data(), out_ref, a.size() * 4, cudaMemcpyDeviceToHost), "a");
++        ck(cudaMemcpy(b2.data(), out_str, b2.size() * 4, cudaMemcpyDeviceToHost), "b");
++        ck(cudaMemcpy(pt.data(), m.page_table, n_blocks * 4, cudaMemcpyDeviceToHost), "pt");
++        int64_t missing = 0;
++        for (int32_t bk : uni) missing += pt[(size_t) bk] < 0;
++        if (missing != 0 || std::memcmp(a.data(), b2.data(), a.size() * 4) != 0) {
++            if (bad++ < 5) std::fprintf(stderr, "  %s union pos %lld: %lld of %zu selected blocks not resident / outputs differ\n", name,
++                                        (long long) pos, (long long) missing, uni.size());
++        }
++        ++rounds;
++    }
++    const k::KvStreamCounters c = k::kv_stream_counters(m);
++    std::printf("  %s union: %d rounds of 8 rows on %lld slots, union %lld blocks max (%.0f mean), %llu lookups, %llu misses, "
++                "overflow %d, %d failures\n", name, rounds, (long long) n_slots, (long long) union_max,
++                rounds ? (double) union_sum / rounds : 0.0, (unsigned long long) c.lookups, (unsigned long long) c.misses,
++                (int) c.overflow, bad);
++    if (c.overflow || c.calls != (uint64_t) rounds || rounds < 10 || c.misses <= (uint64_t) n_slots) ++bad;
++    return bad == 0;
++}
+ }  // namespace
+ 
+ int main(int argc, char** argv) {
+-- 
+2.56.1
+

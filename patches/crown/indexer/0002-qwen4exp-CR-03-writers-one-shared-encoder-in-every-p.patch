@@ -1,0 +1,528 @@
+From a154f53c33c160e76c2e91cd2b3285a8fbf3cfcb Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 04:53:12 -0800
+Subject: [PATCH 2/7] qwen4exp: CR-03 writers: one shared encoder in every
+ pooled-key append path
+
+native_qsa_indexer_body.inc (append, append_first, append_blocks, commit_layers, commit_seg), qsa_dec_fused_body.inc
+(indexer_append_row, kv_post, kv_post_seg) and native_qsa_indexer_spare_codes encode the FP32 key y (and re-encode the
+spare row from dead) through qsa_key_store; a layer without a coded pointer (--indexer-fp32-layers) keeps the FP32 store.
+Scales come from the FP32 y, group max = warp max then a named-barrier (bar.sync 1, D) shared max for groups wider than a warp.
+Ran: nvcc 13.5 -c -arch=sm_120a on native_qsa_indexer.cu (6.8 s) and qsa_dec_fused.cu (11 min): clean. GPU tests pending.
+---
+ .../qwen4exp/kernels/native_qsa_indexer.cu    |  27 ++-
+ .../kernels/native_qsa_indexer_body.inc       | 166 ++++++++----------
+ src/models/qwen4exp/kernels/qsa_dec_fused.cu  |   1 +
+ .../qwen4exp/kernels/qsa_dec_fused_body.inc   |  71 ++++----
+ 4 files changed, 131 insertions(+), 134 deletions(-)
+
+diff --git a/src/models/qwen4exp/kernels/native_qsa_indexer.cu b/src/models/qwen4exp/kernels/native_qsa_indexer.cu
+index 492107ca9..0f48d9d73 100644
+--- a/src/models/qwen4exp/kernels/native_qsa_indexer.cu
++++ b/src/models/qwen4exp/kernels/native_qsa_indexer.cu
+@@ -22,6 +22,7 @@
+ #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
+ #include "basalt/models/qwen4exp/kernels/mrope.hpp"
+ #include "basalt/kernels/kv_fp4.cuh"
++#include "basalt/models/qwen4exp/kernels/qsa_key_format.cuh"
+ #include "basalt/log.hpp"
+ #include <cuda_runtime.h>
+ #include <cuda_fp16.h>
+@@ -97,17 +98,35 @@ __global__ void indexer_spare_codes_kernel(const float* __restrict__ dead, uint8
+     const int d = blockIdx.x * blockDim.x + threadIdx.x;
+     if (d < n) row[d] = (uint8_t) kv4_e4m3_code(dead[d]);
+ }
++// the same row under any other key format: one block of the row's kQsaKeyDim threads and the append's own encoder
++// (qsa_key_store), so the codes AND the scales are what the append wrote from the same FP32 key
++template <QsaKeyFmt KF>
++__global__ void __launch_bounds__(kQsaKeyDim) indexer_spare_row_kernel(const float* __restrict__ dead, uint8_t* __restrict__ row) {
++    __shared__ float red[kQsaKeyDim / 32];
++    qsa_key_store<KF, kQsaKeyDim>(row, dead[threadIdx.x], (int) threadIdx.x, red);
++}
++template <QsaKeyFmt KF>
++void spare_row(const float* dead, uint8_t* row, void* stream) {
++    if constexpr (KF != QsaKeyFmt::F32) indexer_spare_row_kernel<KF><<<1, kQsaKeyDim, 0, (cudaStream_t) stream>>>(dead, row);
++}
+ }  // namespace
+-
+ void native_qsa_indexer_spare_codes(const float* dead, uint8_t* pooled_fp8_row, int64_t idx_dim, void* stream) {
+     if (dead == nullptr || pooled_fp8_row == nullptr || idx_dim < 1 || idx_dim > 65535 * 256) {
+         basalt::log::error("basalt", "native_qsa_indexer_spare_codes: bad arguments");
+         std::exit(1);   // the kernels' own "unsupported geometry" convention
+     }
+-    indexer_spare_codes_kernel<<<(unsigned) ((idx_dim + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
+-        dead, pooled_fp8_row, (int) idx_dim);
++    const QsaKeyFmt kf = qsa_key_format();
++    if (kf == QsaKeyFmt::E4M3 || kf == QsaKeyFmt::F32) {   // plain codes (the FP32 row never reaches here)
++        indexer_spare_codes_kernel<<<(unsigned) ((idx_dim + 255) / 256), 256, 0, (cudaStream_t) stream>>>(
++            dead, pooled_fp8_row, (int) idx_dim);
++    } else {
++        if (idx_dim != kQsaKeyDim) {
++            basalt::log::error("basalt", "native_qsa_indexer_spare_codes: the %s key format is built for a %d-wide indexer", qsa_key_name(kf), kQsaKeyDim);
++            std::exit(1);
++        }
++        QSA_KEYFMT_DISPATCH(kf, KF, { spare_row<KF>(dead, pooled_fp8_row, stream); })
++    }
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) { basalt::log::error("basalt", "native_qsa_indexer_spare_codes: %s", cudaGetErrorString(e)); std::exit(1); }
+ }
+-
+ }  // namespace basalt::kernels
+diff --git a/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc b/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
+index 910e00010..980b61c6c 100644
+--- a/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
++++ b/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
+@@ -9,10 +9,30 @@ __device__ float warp_sum(float x) {
+         x += __shfl_xor_sync(0xffffffffu, x, offset);
+     return x;
+ }
++// The pooled key y of block b (thread d of the row's D threads) and, past the first block, the spare row after it: the FP32
++// `dead` key coded the same way.  A coded layer (`pooled_fp8` set - a layer listed in --indexer-fp32-layers has none) is
++// written by the one shared encoder, qsa_key_store; the FP32 row is the plain store it always was.  `first`: the spare
++// itself (cell 0), written to `dead` and the first row only.
++template <QsaKeyFmt KF>
++__device__ __forceinline__ void store_pooled(float* __restrict__ pooled, uint8_t* __restrict__ pooled_fp8, int ps, int64_t b,
++                                             int d, float y, bool first, float* __restrict__ dead, bool spare = true) {
++    if constexpr (KF != QsaKeyFmt::F32) {
++        if (pooled_fp8 != nullptr) {
++            __shared__ float code_red[2][D / 32];
++            qsa_key_store<KF, D>(pooled_fp8 + std::size_t(b) * ps, y, d, code_red[0]);
++            if (first) dead[d] = y;
++            else if (spare) qsa_key_store<KF, D>(pooled_fp8 + std::size_t(b + 1) * ps, dead[d], d, code_red[1]);
++            return;
++        }
++    }
++    pooled[std::size_t(b) * ps + d] = y;
++    if (first) dead[d] = y;
++    else if (spare) pooled[std::size_t(b + 1) * ps + d] = dead[d];
++}
+ // TAB: the angles from the session's float64 table.  The host launches <false> whenever
+ // no table applies - the default - so the default kernel does not contain the table read (merely skipping it at run time
+ // would change the compiled default path's results).
+-template <bool TAB, bool FP8 = false>
++template <bool TAB, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __device__ __forceinline__ void append_one(const float* __restrict__ raw, const int32_t* __restrict__ pos_dev,
+                         int pos_base, const float* __restrict__ gamma, float epsilon,
+                         float* __restrict__ tail, float* __restrict__ dead,
+@@ -70,18 +90,10 @@ __device__ __forceinline__ void append_one(const float* __restrict__ raw, const
+         const float a = values[pair], z = values[pair + ROT / 2];
+         y = d < ROT / 2 ? a * c - z * s : a * s + z * c;
+     }
+-    if (FP8) {   // the pooled key as its plain E4M3 code - the same value the FP32 row would hold, coded
+-        pooled_fp8[std::size_t(b) * ps + d] = (uint8_t) kv4_e4m3_code(y);
+-        if (pos == 0) dead[d] = y;
+-        else pooled_fp8[std::size_t(b + 1) * ps + d] = (uint8_t) kv4_e4m3_code(dead[d]);
+-    } else {
+-        pooled[std::size_t(b) * ps + d] = y;
+-        if (pos == 0) dead[d] = y;
+-        else pooled[std::size_t(b + 1) * ps + d] = dead[d];
+-    }
++    store_pooled<KF>(pooled, pooled_fp8, ps, b, d, y, pos == 0, dead);
+     if (d == 0 && pos != 0) *block_pos = rope_pos;
+ }
+-template <bool TAB, bool FP8 = false>
++template <bool TAB, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void append(const float* __restrict__ raw, const int32_t* __restrict__ pos_dev,
+                         int pos_base, const float* __restrict__ gamma, float epsilon,
+                         float* __restrict__ tail, float* __restrict__ dead,
+@@ -90,12 +102,12 @@ __global__ void append(const float* __restrict__ raw, const int32_t* __restrict_
+                         int max_cells, float theta_scale, float freq_scale, float corr_low,
+                         float corr_high, float ext_factor, float mscale,
+                         const int32_t* __restrict__ mtab, RopeTab rt, const int32_t* __restrict__ rope_pos) {
+-    append_one<TAB, FP8>(raw, pos_dev, pos_base, gamma, epsilon, tail, dead, pooled, ps, pooled_fp8, block_pos, max_cells,
++    append_one<TAB, KF>(raw, pos_dev, pos_base, gamma, epsilon, tail, dead, pooled, ps, pooled_fp8, block_pos, max_cells,
+                          theta_scale, freq_scale, corr_low, corr_high, ext_factor, mscale, mtab, rt,
+                          rope_pos != nullptr ? *rope_pos - *pos_dev : 0);
+ }
+ // DEC_COMMIT: block l restores layer l's tail from its snapshot, then appends its n_tok rows in order
+-template <bool TAB, bool FP8 = false>
++template <bool TAB, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(THREADS) commit_layers(QsaCommitLayers a, float theta_scale, float freq_scale,
+                                                          float corr_low, float corr_high, float ext_factor,
+                                                          float mscale, const int32_t* __restrict__ mtab, RopeTab rt) {
+@@ -104,7 +116,7 @@ __global__ void __launch_bounds__(THREADS) commit_layers(QsaCommitLayers a, floa
+     __syncthreads();
+     for (int t = 0; t < a.n_tok; ++t) {
+         const int rope_off = a.rope_pos != nullptr ? __ldg(a.rope_pos + (size_t) t * a.rope_stride) - a.pos[t] : 0;
+-        append_one<TAB, FP8>(L.raw + (size_t) t * D, a.pos + t, 0, L.gamma, a.epsilon, L.tail, L.dead, L.pooled,
++        append_one<TAB, KF>(L.raw + (size_t) t * D, a.pos + t, 0, L.gamma, a.epsilon, L.tail, L.dead, L.pooled,
+                         L.pooled_stride, L.pooled_fp8, L.block_pos, L.max_cells, theta_scale, freq_scale, corr_low,
+                         corr_high, ext_factor, mscale, mtab, rt, rope_off);
+         __syncthreads();
+@@ -112,7 +124,7 @@ __global__ void __launch_bounds__(THREADS) commit_layers(QsaCommitLayers a, floa
+ }
+ // commit_layers per (layer, segment): block (l, j) restores its slot's tail from the slot's snapshot, then appends
+ // the segment's rows in order at pos[slot * pos_stride + t]
+-template <bool TAB, bool FP8 = false>
++template <bool TAB, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(THREADS) commit_seg(QsaSegCommit a, float theta_scale, float freq_scale,
+                                                       float corr_low, float corr_high, float ext_factor, float mscale,
+                                                       const int32_t* __restrict__ mtab, RopeTab rt) {
+@@ -125,7 +137,7 @@ __global__ void __launch_bounds__(THREADS) commit_seg(QsaSegCommit a, float thet
+     for (int t = 0; t < sg.len; ++t) {
+         const int32_t* pos = a.pos + (size_t) sg.slot * a.pos_stride + t;
+         const int rope_off = a.rope_pos != nullptr ? __ldg(a.rope_pos + (size_t) (sg.first + t) * a.rope_stride) - *pos : 0;
+-        append_one<TAB, FP8>(L.raw + (size_t) (sg.first + t) * D, pos, 0, L.gamma,
++        append_one<TAB, KF>(L.raw + (size_t) (sg.first + t) * D, pos, 0, L.gamma,
+                         a.epsilon, sl.tail, sl.dead, sl.pooled, sl.pooled_stride, sl.pooled_fp8, sl.block_pos,
+                         sl.max_cells, theta_scale, freq_scale, corr_low, corr_high, ext_factor, mscale, mtab, rt,
+                         rope_off);
+@@ -169,7 +181,7 @@ __device__ __forceinline__ float norm_scale(float mean, float* partials, int d)
+     return square_sum;
+ }
+ // cell 0 of a sequence: the spare (every gather index names cell 0), written to pooled[0] and dead
+-template <bool TAB, bool FP8 = false>
++template <bool TAB, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void append_first(const float* __restrict__ raw, const float* __restrict__ gamma, float epsilon,
+                              float* __restrict__ dead, float* __restrict__ pooled, uint8_t* __restrict__ pooled_fp8,
+                              float theta_scale,
+@@ -193,15 +205,9 @@ __global__ void append_first(const float* __restrict__ raw, const float* __restr
+     if (d >= D) return;
+     const float y = pooled_value<TAB>(values, d, 0, theta_scale, freq_scale, corr_low, corr_high, ext_factor, mscale,
+                                  mtab, true, rt);
+-    if (FP8) {
+-        pooled_fp8[d] = (uint8_t) kv4_e4m3_code(y);
+-        dead[d] = y;
+-    } else {
+-        pooled[d] = y;
+-        dead[d] = y;
+-    }
++    store_pooled<KF>(pooled, pooled_fp8, 0, 0, d, y, true, dead);
+ }
+-template <bool TAB, bool FP8 = false>
++template <bool TAB, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void append_blocks(const float* __restrict__ raw, int64_t n, int64_t p0, int pos_base,
+                               const float* __restrict__ gamma, float epsilon, const float* __restrict__ tail,
+                               const float* __restrict__ dead, float* __restrict__ pooled, int ps,
+@@ -232,13 +238,7 @@ __global__ void append_blocks(const float* __restrict__ raw, int64_t n, int64_t
+     const int rope_pos = pos_base + R * (int) b;
+     const float y = pooled_value<TAB>(values, d, rope_pos, theta_scale, freq_scale, corr_low, corr_high,
+                                                   ext_factor, mscale, mtab, false, rt);
+-    if (FP8) {
+-        pooled_fp8[std::size_t(b) * ps + d] = (uint8_t) kv4_e4m3_code(y);
+-        if (b == last_block) pooled_fp8[std::size_t(b + 1) * ps + d] = (uint8_t) kv4_e4m3_code(dead[d]);
+-    } else {
+-        pooled[std::size_t(b) * ps + d] = y;
+-        if (b == last_block) pooled[std::size_t(b + 1) * ps + d] = dead[d];
+-    }
++    store_pooled<KF>(pooled, pooled_fp8, ps, b, d, y, false, const_cast<float*>(dead), b == last_block);
+     if (b == last_block && d == 0) *block_pos = rope_pos;
+ }
+ // the tail after the batch: slot s holds the key of the batch's last cell with cell % 4 == s (s < 3), if any
+@@ -300,11 +300,13 @@ void native_qsa_indexer_append(const float* raw, const int32_t* relative_pos_dev
+         int64_t(pos_base) + max_cells > INT32_MAX || !std::isfinite(epsilon) || epsilon <= 0.0f ||
+         rope_scaling_invalid(scaling) != nullptr)
+         throw std::invalid_argument("native QSA indexer requires fixed geometry, aligned position base, positive capacity/epsilon, valid frequency/scaling and explicit stream");
+-    // the pooled row bytes follow the storage: E4M3 codes are one byte, the FP32 row four
++    // the pooled span's bytes follow the storage: a coded stride is bytes (a row is codes then scales), the FP32 row's is floats
++    const QsaKeyFmt kf = qsa_key_format_of(b.pooled_fp8);
+     const std::size_t pooled_value_bytes = b.pooled_fp8 != nullptr ? 1 : 4;
++    const std::size_t pooled_last_row = b.pooled_fp8 != nullptr ? qsa_key_row_bytes(kf, D) : std::size_t(D) * 4;
+     const Span spans[] = {{raw,D*4},{relative_pos_device,4},{gamma,D*4},{b.tail,(R-1)*D*4},
+         {b.dead,D*4},{b.pooled_fp8 != nullptr ? (const void*) b.pooled_fp8 : (const void*) b.pooled,
+-         (std::size_t(max_cells/R)*std::size_t(b.pooled_stride)+D)*pooled_value_bytes},{b.block_pos,4}};
++         std::size_t(max_cells/R)*std::size_t(b.pooled_stride)*pooled_value_bytes+pooled_last_row},{b.block_pos,4}};
+     for (const auto& span : spans) validate(span);
+     for (int i = 0; i < 7; ++i) for (int j = i + 1; j < 7; ++j)
+         if (overlaps(spans[i], spans[j])) throw std::invalid_argument("native QSA indexer buffers overlap");
+@@ -312,23 +314,17 @@ void native_qsa_indexer_append(const float* raw, const int32_t* relative_pos_dev
+     const RopeKernelArgs k = scaling.kernel_args(ROT);   // none: the identity constants
+     const RopeTab rt = rope_table_for(scaling);
+     const cudaStream_t cs = static_cast<cudaStream_t>(stream);
+-    if (b.pooled_fp8 != nullptr) {
+-        if (rt.cos != nullptr)
+-            append<true, true><<<1,THREADS,0,cs>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
++    const bool tab = rt.cos != nullptr;
++    QSA_KEYFMT_DISPATCH(kf, KF, {
++        if (tab)
++            append<true, KF><<<1,THREADS,0,cs>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
+                 b.tail,b.dead,b.pooled,int(b.pooled_stride),b.pooled_fp8,b.block_pos,int(max_cells),theta_scale,k.freq_scale,
+                 k.corr_low,k.corr_high,k.ext_factor,k.attn_factor,mrope_table(),rt,rope_pos_device);
+         else
+-            append<false, true><<<1,THREADS,0,cs>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
++            append<false, KF><<<1,THREADS,0,cs>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
+                 b.tail,b.dead,b.pooled,int(b.pooled_stride),b.pooled_fp8,b.block_pos,int(max_cells),theta_scale,k.freq_scale,
+                 k.corr_low,k.corr_high,k.ext_factor,k.attn_factor,mrope_table(),rt,rope_pos_device);
+-    } else if (rt.cos != nullptr)
+-        append<true><<<1,THREADS,0,cs>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
+-            b.tail,b.dead,b.pooled,int(b.pooled_stride),b.pooled_fp8,b.block_pos,int(max_cells),theta_scale,k.freq_scale,
+-            k.corr_low,k.corr_high,k.ext_factor,k.attn_factor,mrope_table(),rt,rope_pos_device);
+-    else
+-        append<false><<<1,THREADS,0,cs>>>(raw,relative_pos_device,pos_base,gamma,epsilon,
+-            b.tail,b.dead,b.pooled,int(b.pooled_stride),b.pooled_fp8,b.block_pos,int(max_cells),theta_scale,k.freq_scale,
+-            k.corr_low,k.corr_high,k.ext_factor,k.attn_factor,mrope_table(),rt,rope_pos_device);
++    })
+     const auto error = cudaGetLastError();
+     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+ }
+@@ -344,19 +340,15 @@ void native_qsa_indexer_commit_layers(const QsaCommitLayers& a, const QsaShapes&
+     const RopeKernelArgs k = scaling.kernel_args(ROT);
+     const RopeTab rt = rope_table_for(scaling);
+     const cudaStream_t st = static_cast<cudaStream_t>(stream);
+-    if (a.pooled_fp8) {
+-        if (rt.cos != nullptr)
+-            commit_layers<true, true><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
++    const bool tab = rt.cos != nullptr;
++    QSA_KEYFMT_DISPATCH(a.pooled_fp8 ? qsa_key_format() : QsaKeyFmt::F32, KF, {
++        if (tab)
++            commit_layers<true, KF><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
+                 k.corr_high, k.ext_factor, k.attn_factor, mrope_table(), rt);
+         else
+-            commit_layers<false, true><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
++            commit_layers<false, KF><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
+                 k.corr_high, k.ext_factor, k.attn_factor, mrope_table(), rt);
+-    } else if (rt.cos != nullptr)
+-        commit_layers<true><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
+-            k.corr_high, k.ext_factor, k.attn_factor, mrope_table(), rt);
+-    else
+-        commit_layers<false><<<(unsigned) a.n_layers, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low,
+-            k.corr_high, k.ext_factor, k.attn_factor, mrope_table(), rt);
++    })
+     const auto error = cudaGetLastError();
+     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+ }
+@@ -370,19 +362,15 @@ void native_qsa_indexer_commit_seg(const QsaSegCommit& a, const QsaShapes& s, co
+     const RopeTab rt = rope_table_for(scaling);
+     const cudaStream_t st = static_cast<cudaStream_t>(stream);
+     const dim3 grid((unsigned) a.n_layers, (unsigned) a.n_seg);
+-    if (a.pooled_fp8) {
+-        if (rt.cos != nullptr)
+-            commit_seg<true, true><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
+-                                                       k.ext_factor, k.attn_factor, mrope_table(), rt);
++    const bool tab = rt.cos != nullptr;
++    QSA_KEYFMT_DISPATCH(a.pooled_fp8 ? qsa_key_format() : QsaKeyFmt::F32, KF, {
++        if (tab)
++            commit_seg<true, KF><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
++                                                           k.ext_factor, k.attn_factor, mrope_table(), rt);
+         else
+-            commit_seg<false, true><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
+-                                                        k.ext_factor, k.attn_factor, mrope_table(), rt);
+-    } else if (rt.cos != nullptr)
+-        commit_seg<true><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
+-                                                   k.ext_factor, k.attn_factor, mrope_table(), rt);
+-    else
+-        commit_seg<false><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
+-                                                   k.ext_factor, k.attn_factor, mrope_table(), rt);
++            commit_seg<false, KF><<<grid, THREADS, 0, st>>>(a, theta_scale, k.freq_scale, k.corr_low, k.corr_high,
++                                                            k.ext_factor, k.attn_factor, mrope_table(), rt);
++    })
+     const auto error = cudaGetLastError();
+     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+ }
+@@ -398,39 +386,31 @@ void native_qsa_indexer_append_batch(const float* raw, int64_t n, int64_t p0, in
+     const cudaStream_t st = static_cast<cudaStream_t>(stream);
+     const int32_t* mtab = mrope_table();
+     const RopeTab rt = rope_table_for(scaling);
++    const QsaKeyFmt kf = qsa_key_format_of(b.pooled_fp8);
++    const bool tab = rt.cos != nullptr;
+     if (p0 == 0) {
+-        if (b.pooled_fp8 != nullptr) {
+-            if (rt.cos != nullptr)
+-                append_first<true, true><<<1, THREADS, 0, st>>>(raw, gamma, epsilon, b.dead, b.pooled, b.pooled_fp8,
+-                                                          theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
++        QSA_KEYFMT_DISPATCH(kf, KF, {
++            if (tab)
++                append_first<true, KF><<<1, THREADS, 0, st>>>(raw, gamma, epsilon, b.dead, b.pooled, b.pooled_fp8,
++                                                              theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
+             else
+-                append_first<false, true><<<1, THREADS, 0, st>>>(raw, gamma, epsilon, b.dead, b.pooled, b.pooled_fp8,
+-                                                           theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
+-        } else if (rt.cos != nullptr)
+-            append_first<true><<<1, THREADS, 0, st>>>(raw, gamma, epsilon, b.dead, b.pooled, b.pooled_fp8, theta_scale,
+-                                                      fsf, cl, ch, ef, ms, mtab, rt);
+-        else
+-            append_first<false><<<1, THREADS, 0, st>>>(raw, gamma, epsilon, b.dead, b.pooled, b.pooled_fp8, theta_scale,
+-                                                       fsf, cl, ch, ef, ms, mtab, rt);
++                append_first<false, KF><<<1, THREADS, 0, st>>>(raw, gamma, epsilon, b.dead, b.pooled, b.pooled_fp8,
++                                                               theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
++        })
+     }
+     // completed blocks: those whose last cell (4b+3) lies in [p0, p0 + n)
+     const int64_t first = p0 <= R - 1 ? 0 : (p0 - (R - 1) + R - 1) / R;       // the smallest b with 4b+3 >= p0
+     const int64_t hi = p0 + n - 1 >= R - 1 ? (p0 + n - 1 - (R - 1)) / R : -1;   // the largest b with 4b+3 <= p0+n-1
+     if (hi >= first) {
+         const unsigned blocks = (unsigned) (hi - first + 1);
+-        const bool fp8 = b.pooled_fp8 != nullptr;
+-        if (fp8 && rt.cos != nullptr)
+-            append_blocks<true, true><<<blocks, THREADS, 0, st>>>(raw, n, p0, pos_base, gamma, epsilon, b.tail,
+-                b.dead, b.pooled, int(b.pooled_stride), b.pooled_fp8, b.block_pos, first, hi, theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
+-        else if (fp8)
+-            append_blocks<false, true><<<blocks, THREADS, 0, st>>>(raw, n, p0, pos_base, gamma, epsilon, b.tail,
+-                b.dead, b.pooled, int(b.pooled_stride), b.pooled_fp8, b.block_pos, first, hi, theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
+-        else if (rt.cos != nullptr)
+-            append_blocks<true><<<blocks, THREADS, 0, st>>>(raw, n, p0, pos_base, gamma, epsilon, b.tail, b.dead,
+-                b.pooled, int(b.pooled_stride), b.pooled_fp8, b.block_pos, first, hi, theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
+-        else
+-            append_blocks<false><<<blocks, THREADS, 0, st>>>(raw, n, p0, pos_base, gamma, epsilon, b.tail, b.dead,
+-                b.pooled, int(b.pooled_stride), b.pooled_fp8, b.block_pos, first, hi, theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
++        QSA_KEYFMT_DISPATCH(kf, KF, {
++            if (tab)
++                append_blocks<true, KF><<<blocks, THREADS, 0, st>>>(raw, n, p0, pos_base, gamma, epsilon, b.tail,
++                    b.dead, b.pooled, int(b.pooled_stride), b.pooled_fp8, b.block_pos, first, hi, theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
++            else
++                append_blocks<false, KF><<<blocks, THREADS, 0, st>>>(raw, n, p0, pos_base, gamma, epsilon, b.tail,
++                    b.dead, b.pooled, int(b.pooled_stride), b.pooled_fp8, b.block_pos, first, hi, theta_scale, fsf, cl, ch, ef, ms, mtab, rt);
++        })
+     }
+     append_tail<<<R - 1, D, 0, st>>>(raw, n, p0, b.tail);
+     const auto error = cudaGetLastError();
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_fused.cu b/src/models/qwen4exp/kernels/qsa_dec_fused.cu
+index f6c4f7304..2da73a696 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_fused.cu
++++ b/src/models/qwen4exp/kernels/qsa_dec_fused.cu
+@@ -8,6 +8,7 @@
+ #include "basalt/kernels/f16_bits.hpp"
+ #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
+ #include "basalt/kernels/kv_fp4.cuh"
++#include "basalt/models/qwen4exp/kernels/qsa_key_format.cuh"
+ #include "basalt/kernels/kv_k8v5.cuh"
+ #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
+ #include "basalt/models/qwen4exp/kernels/mrope.hpp"
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc b/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
+index d7230cd86..e1cd50e9f 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
+@@ -92,7 +92,7 @@ __device__ __forceinline__ void append_q8_row(float x, int d, long long pos, int
+ // native_qsa_indexer.cu's append<TAB> for one row (pos_base 0). Thread d < ID owns column d of the tail, the dead row and
+ // the pooled rows (it alone reads and writes them), so the loads go out first and no barrier orders them; the RoPE angle
+ // is taken before the norm's reduction.
+-template <bool TAB, bool FP8 = false>
++template <bool TAB, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, const float* gamma, float epsilon,
+                                                    float* tail, float* dead, float* pooled, int ps, uint8_t* pooled_fp8,
+                                                    int32_t* block_pos,
+@@ -151,11 +151,17 @@ __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, co
+             const float a = values[pair], z = values[pair + ROT / 2];
+             y = d < ROT / 2 ? a * c - z * sn : a * sn + z * c;
+         }
+-        if (FP8) {   // the pooled key as its plain E4M3 code - the same value the FP32 row would hold, coded
+-            pooled_fp8[std::size_t(b) * ps + d] = (uint8_t) kv4_e4m3_code(y);
+-            if (pos == 0) dead[d] = y;
+-            else pooled_fp8[std::size_t(b + 1) * ps + d] = (uint8_t) kv4_e4m3_code(dd);
+-        } else {
++        bool coded = false;
++        if constexpr (KF != QsaKeyFmt::F32) {
++            if (pooled_fp8 != nullptr) {   // the pooled key coded by the one shared encoder (a layer in --indexer-fp32-layers has no coded rows)
++                __shared__ float code_red[2][ID / 32];
++                qsa_key_store<KF, ID>(pooled_fp8 + std::size_t(b) * ps, y, d, code_red[0]);
++                if (pos == 0) dead[d] = y;
++                else qsa_key_store<KF, ID>(pooled_fp8 + std::size_t(b + 1) * ps, dd, d, code_red[1]);
++                coded = true;
++            }
++        }
++        if (!coded) {
+             pooled[std::size_t(b) * ps + d] = y;
+             if (pos == 0) dead[d] = y;
+             else pooled[std::size_t(b + 1) * ps + d] = dd;
+@@ -244,7 +250,7 @@ __device__ __forceinline__ void append_q4_row(float x, int d, long long pos, int
+ }
+ 
+ // One block per token and KV head, followed by a block for the indexer snapshot and appends.
+-template <bool TAB, bool KV8, bool FP8 = false>
++template <bool TAB, bool KV8, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_kv, int page_size, const RopeArgs& ra,
+                                             int b) {
+     __shared__ float row[2 * HD];
+@@ -315,7 +321,7 @@ __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_
+         const int pos = __ldg(a.steps + (size_t) t * kStepCount + kStepPos);
+         // the slot's rows of the image position table: its rotary positions are staged as the table row, cell + offset
+         const int rope_off = a.pos_k != nullptr ? __ldg(a.pos_k + (size_t) t * (a.pos_stride > 0 ? a.pos_stride : n_kv)) - pos : 0;
+-        indexer_append_row<TAB, FP8>(a.idx_raw + (size_t) t * ID, pos, a.idx_k_norm, a.eps, a.tail, a.dead, a.pooled,
++        indexer_append_row<TAB, KF>(a.idx_raw + (size_t) t * ID, pos, a.idx_k_norm, a.eps, a.tail, a.dead, a.pooled,
+                                 a.pooled_stride, a.pooled_fp8, a.block_pos, a.max_cells, ra, row, sums, rope_off);
+         __syncthreads();
+     }
+@@ -350,9 +356,9 @@ __device__ __forceinline__ void q_post_dev(const QsaDecQPost& a, int n, int n_he
+     if (d < ID) qp[d] = row[d];
+ }
+ 
+-template <bool TAB, bool KV8, bool FP8 = false>
++template <bool TAB, bool KV8, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(THREADS) kv_post_kernel(QsaDecKvPost a, int n, int n_kv, int page_size, RopeArgs ra) {
+-    kv_post_dev<TAB, KV8, FP8>(a, n, n_kv, page_size, ra, blockIdx.x + (a.part == 2 ? n * n_kv : 0));
++    kv_post_dev<TAB, KV8, KF>(a, n, n_kv, page_size, ra, blockIdx.x + (a.part == 2 ? n * n_kv : 0));
+ }
+ // the per-sequence fields of a post call, from a slot
+ __device__ __forceinline__ void take_slot(QsaDecKvPost& a, const QsaSegSlot& sl) {
+@@ -367,14 +373,14 @@ __device__ __forceinline__ void take_slot(QsaDecKvPost& a, const QsaSegSlot& sl)
+ 
+ // kv_post_kernel with each row's slot from the table: blocks [0, n * n_kv) the rows' K/V, then one block per segment
+ // for its indexer appends (the segment's rows, in order, on its slot's tail)
+-template <bool TAB, bool KV8, bool FP8 = false>
++template <bool TAB, bool KV8, QsaKeyFmt KF = QsaKeyFmt::F32>
+ __global__ void __launch_bounds__(THREADS) kv_post_seg_kernel(QsaDecKvPost a, QsaSegTable t, int n, int n_kv,
+                                                               int page_size, RopeArgs ra) {
+     const int b = blockIdx.x + (a.part == 2 ? n * n_kv : 0);
+     if (b < n * n_kv) {
+         take_slot(a, t.slots[t.rows[b / n_kv].slot]);
+         a.tail_snap = nullptr;
+-        kv_post_dev<TAB, KV8, FP8>(a, n, n_kv, page_size, ra, b);
++        kv_post_dev<TAB, KV8, KF>(a, n, n_kv, page_size, ra, b);
+         return;
+     }
+     const QsaSeg sg = t.segs[b - n * n_kv];
+@@ -385,7 +391,7 @@ __global__ void __launch_bounds__(THREADS) kv_post_seg_kernel(QsaDecKvPost a, Qs
+     a.idx_raw += (size_t) sg.first * ID;
+     a.steps += (size_t) sg.first * kStepCount;
+     if (a.pos_k != nullptr) a.pos_k += (size_t) sg.first * (a.pos_stride > 0 ? a.pos_stride : n_kv);   // its rows' rotary offsets
+-    kv_post_dev<TAB, KV8, FP8>(a, sg.len, n_kv, page_size, ra, sg.len * n_kv);
++    kv_post_dev<TAB, KV8, KF>(a, sg.len, n_kv, page_size, ra, sg.len * n_kv);
+ }
+ 
+ template <bool TAB>
+@@ -431,15 +437,13 @@ void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const Rop
+     if (blocks == 0) return;
+     const cudaStream_t cs = (cudaStream_t) stream;
+     // the pooled keys' storage picks the indexer half of the kernel; the K/V half is untouched by it
+-    if (a.pooled_fp8 != nullptr) {
+-        if (ra.rt.cos != nullptr)
+-            kv_post_kernel<true, true, true><<<blocks, THREADS, 0, cs>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
++    const bool tab = ra.rt.cos != nullptr;
++    QSA_KEYFMT_DISPATCH(qsa_key_format_of(a.pooled_fp8), KF, {
++        if (tab)
++            kv_post_kernel<true, true, KF><<<blocks, THREADS, 0, cs>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
+         else
+-            kv_post_kernel<false, true, true><<<blocks, THREADS, 0, cs>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
+-    } else if (ra.rt.cos != nullptr)
+-        kv_post_kernel<true, true><<<blocks, THREADS, 0, cs>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
+-    else
+-        kv_post_kernel<false, true><<<blocks, THREADS, 0, cs>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
++            kv_post_kernel<false, true, KF><<<blocks, THREADS, 0, cs>>>(a, n, (int) s.n_head_kv, (int) s.page_size, ra);
++    })
+     check("qsa_dec_kv_post");
+ }
+ 
+@@ -455,24 +459,17 @@ void qsa_dec_kv_post_seg(const QsaDecKvPost& a, const QsaSegTable& t, int n, con
+     const unsigned blocks = kv_blocks + (a.idx_raw != nullptr && a.part != 1 ? (unsigned) t.n_seg : 0u);
+     if (blocks == 0) return;
+     const cudaStream_t cs = (cudaStream_t) stream;
+-    const bool fp8 = a.pooled_fp8 != nullptr;   // the indexer half's storage; the slots carry the same one
+-    if (ra.rt.cos != nullptr) {
+-        if (int8) {
+-            if (fp8) kv_post_seg_kernel<true, true, true><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+-            else kv_post_seg_kernel<true, true><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
++    // the indexer half's storage; the slots carry the same one
++    const bool tab = ra.rt.cos != nullptr;
++    QSA_KEYFMT_DISPATCH(qsa_key_format_of(a.pooled_fp8), KF, {
++        if (tab) {
++            if (int8) kv_post_seg_kernel<true, true, KF><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
++            else kv_post_seg_kernel<true, false, KF><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+         } else {
+-            if (fp8) kv_post_seg_kernel<true, false, true><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+-            else kv_post_seg_kernel<true, false><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
++            if (int8) kv_post_seg_kernel<false, true, KF><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
++            else kv_post_seg_kernel<false, false, KF><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+         }
+-    } else {
+-        if (int8) {
+-            if (fp8) kv_post_seg_kernel<false, true, true><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+-            else kv_post_seg_kernel<false, true><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+-        } else {
+-            if (fp8) kv_post_seg_kernel<false, false, true><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+-            else kv_post_seg_kernel<false, false><<<blocks, THREADS, 0, cs>>>(a, t, n, (int) s.n_head_kv, (int) s.page_size, ra);
+-        }
+-    }
++    })
+     check("qsa_dec_kv_post_seg");
+ }
+ 

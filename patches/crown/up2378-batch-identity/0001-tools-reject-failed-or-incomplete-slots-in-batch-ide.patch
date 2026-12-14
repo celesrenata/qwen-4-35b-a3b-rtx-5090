@@ -1,0 +1,345 @@
+From edae32d8de8e5c1f6d327e153f0c5b3680371b68 Mon Sep 17 00:00:00 2001
+From: Michael Wand <michael@baybridgeaquarium.com>
+Date: Fri, 11 Dec 2026 20:14:24 -0800
+Subject: [PATCH 1/2] tools: reject failed or incomplete slots in batch
+ identity checks
+
+Validate the completion reason and emitted count before comparing IDs. Use one batch reader in the standalone tool, the speculative cold/warm check and greedy slot rotations. Keep first-token admission, deferred picks and retries distinct, and stop the reference worker on failure.
+
+(cherry picked from commit c53351ff280256866b7d727e0db7dcf008d85fb9)
+---
+ tests/program/batch_spec_identity_test.py | 35 +++------------
+ tools/batch_identity.py                   | 52 ++++++++++++++++++-----
+ tools/greedy_identity.py                  | 32 +++-----------
+ tools/test_tools_fixes.py                 | 49 ++++++++++++++++++++-
+ 4 files changed, 103 insertions(+), 65 deletions(-)
+
+diff --git a/tests/program/batch_spec_identity_test.py b/tests/program/batch_spec_identity_test.py
+index 50c53a4cc..a82d0e2a5 100755
+--- a/tests/program/batch_spec_identity_test.py
++++ b/tests/program/batch_spec_identity_test.py
+@@ -19,6 +19,9 @@ from pathlib import Path
+ 
+ 
+ ROOT = Path(__file__).resolve().parents[2]
++sys.path.insert(0, str(ROOT / "tools"))
++from batch_identity import run_slots as batch_slots  # noqa: E402
++
+ PROMPTS = ("conv", "struct", "prose")
+ 
+ 
+@@ -69,35 +72,7 @@ class Engine:
+ 
+ 
+ def run_slots(eng: Engine, jobs: list[tuple[int, str]], max_new: int) -> dict[int, list[int]]:
+-    toks: dict[int, list[int]] = {b: [] for b, _ in jobs}
+-    live: set[int] = set()
+-
+-    def handle(line: str, admitting: int) -> int | None:
+-        f = line.split()
+-        if not f:
+-            return None
+-        if f[0] == "T" and admitting >= 0:
+-            toks[admitting].append(int(f[1]))
+-        elif f[0] == "BT":
+-            toks[int(f[1])].extend(int(x) for x in f[2:])
+-        elif f[0] == "BDONE":
+-            live.discard(int(f[1]))
+-        elif f[0] == "BADM":
+-            b = int(f[1])
+-            if f[2] != "0":
+-                live.add(b)
+-            return b
+-        elif f[0] == "ERR":
+-            raise RuntimeError(line)
+-        return None
+-
+-    for b, ids in jobs:
+-        eng.send(f"BGEN {b} {max_new} {ids}")
+-        while handle(eng.read(), b) != b:
+-            pass
+-    while live:
+-        handle(eng.read(), -1)
+-    return toks
++    return batch_slots(eng, jobs, max_new)[0]
+ 
+ 
+ def main() -> int:
+@@ -116,6 +91,8 @@ def main() -> int:
+     fixtures = Path(args.fixtures) if args.fixtures else default_fixtures(args.model)
+     flag = "--max-running"
+     slot_counts = [int(x) for x in args.slots.split(",") if x.strip()]
++    if not slot_counts or min(slot_counts) < 1 or args.tokens < 1:
++        ap.error("--slots and --tokens must be positive")
+ 
+     with tempfile.TemporaryDirectory(prefix="basalt_batch_spec_") as tmp:
+         tmp_dir = Path(tmp)
+diff --git a/tools/batch_identity.py b/tools/batch_identity.py
+index 668b1faa4..61b63f444 100644
+--- a/tools/batch_identity.py
++++ b/tools/batch_identity.py
+@@ -9,7 +9,8 @@ all N run together, one per slot, at temperature 0. Every slot's tokens, alone a
+ 
+ Prints per slot count the aggregate tokens per second of the together run (every slot's tokens over the wall time from the
+ first request to the last one's end), the experts the engine put in RAM, and IDENTICAL or DIFFERS per slot; `--out` keeps
+-every token, so two builds' runs can be compared. Exit 1 when any slot differs, 2 when the engine fails.
++every token, so two builds' runs can be compared. Exit 1 when any slot differs, 2 when the engine fails or a
++slot reports an unsuccessful finish, no tokens or an inconsistent token count.
+ """
+ from __future__ import annotations
+ 
+@@ -20,6 +21,7 @@ import subprocess
+ import sys
+ import time
+ from pathlib import Path
++from typing import Protocol
+ 
+ HERE = Path(__file__).resolve().parent
+ PROMPTS = ("conv", "struct", "prose")
+@@ -69,11 +71,18 @@ def ram_experts(log: Path) -> int:
+     return int(m.group(1)) if m else 0
+ 
+ 
+-def run_slots(eng: Engine, jobs: list[tuple[int, str]], max_new: int) -> tuple[dict[int, list[int]], float]:
++class SlotEngine(Protocol):
++    def send(self, line: str, /) -> None: ...
++    def read(self) -> str: ...
++
++
++def run_slots(eng: SlotEngine, jobs: list[tuple[int, str]], max_new: int) -> tuple[dict[int, list[int]], float]:
+     """Starts every (slot, ids) request, one BGEN after the other as each is admitted, and reads until all are done: each
+     slot's tokens and the wall time. A request the KV pool has no room for (BWAIT) asks again after the next BDONE, as the
+     server does."""
+     toks: dict[int, list[int]] = {b: [] for b, _ in jobs}
++    if not jobs or len(toks) != len(jobs) or max_new < 1:
++        raise RuntimeError("expected distinct slots and a positive token limit")
+     live: set[int] = set()
+     waiting: list[tuple[int, str]] = []
+     t0 = time.monotonic()
+@@ -82,18 +91,37 @@ def run_slots(eng: Engine, jobs: list[tuple[int, str]], max_new: int) -> tuple[d
+         f = line.split()
+         if not f:
+             return None
+-        if f[0] == "T" and admitting >= 0:
++        if f[0] == "T":
++            if admitting < 0 or len(f) != 2 or not f[1].isdecimal():
++                raise RuntimeError(f"unexpected admission token: {line}")
+             toks[admitting].append(int(f[1]))
+         elif f[0] == "BT":
++            if len(f) < 3 or not f[1].isdecimal() or int(f[1]) not in live or not all(x.isdecimal() for x in f[2:]):
++                raise RuntimeError(f"unexpected slot tokens: {line}")
+             toks[int(f[1])].extend(int(x) for x in f[2:])
++        elif f[0] == "DONE" and admitting >= 0:
++            # Admission has its own count (zero when the first pick is deferred to a batch window).
++            if len(f) < 6 or f[5] not in ("length", "stop") or f[1] != str(len(toks[admitting])):
++                raise RuntimeError(f"failed admission for slot {admitting}: {line}")
+         elif f[0] == "BDONE":
+-            live.discard(int(f[1]))
++            # BDONE includes any token sent during admission. Matching prefixes alone do not prove success.
++            if len(f) < 4 or not f[1].isdecimal() or int(f[1]) not in live:
++                raise RuntimeError(f"unexpected slot completion: {line}")
++            b = int(f[1])
++            if f[3] not in ("length", "stop") or f[2] != str(len(toks[b])) or not 0 < len(toks[b]) <= max_new:
++                raise RuntimeError(f"slot {b} received {len(toks[b])} tokens: {line}")
++            live.remove(b)
+             return "done"
+-        elif f[0] == "BADM" and int(f[1]) == admitting:
++        elif f[0] == "BADM":
++            if (len(f) < 3 or admitting < 0 or f[1] != str(admitting) or f[2] not in ("0", "1", "2")
++                    or len(toks[admitting]) != (0 if f[2] == "2" else 1)):
++                raise RuntimeError(f"invalid admission for slot {admitting}: {line}")
+             if f[2] != "0":
+                 live.add(admitting)
+             return "admitted"
+-        elif f[0] == "BWAIT" and int(f[1]) == admitting:
++        elif f[0] == "BWAIT":
++            if admitting < 0 or len(f) < 2 or f[1] != str(admitting) or toks[admitting]:
++                raise RuntimeError(f"unexpected wait: {line}")
+             return "wait"
+         elif f[0] == "ERR":
+             raise RuntimeError(line)
+@@ -140,6 +168,8 @@ def main() -> int:
+     cut = argv.index("--") if "--" in argv else len(argv)
+     a = ap.parse_args(argv[:cut])
+     extra = argv[cut + 1:]
++    if not re.fullmatch(r"[1-9][0-9]*(,[1-9][0-9]*)*", a.slots) or a.tokens < 1:
++        ap.error("--slots and --tokens must be positive")
+     fixtures = Path(a.fixtures) if a.fixtures else HERE.parent / "data" / "bench"
+ 
+     def prompt_ids(name: str) -> str:
+@@ -152,8 +182,10 @@ def main() -> int:
+     log = Path(a.log_dir) / "batch_identity.ref.log"
+     try:
+         eng = Engine([a.engine, "--model", a.model, "--serve", flag, "1", "--prompt-cache", "0"] + extra, log)
+-        ref = {name: run_slots(eng, [(0, prompt_ids(name))], a.tokens)[0][0] for name in PROMPTS}
+-        eng.stop()
++        try:
++            ref = {name: run_slots(eng, [(0, prompt_ids(name))], a.tokens)[0][0] for name in PROMPTS}
++        finally:
++            eng.stop()
+     except RuntimeError as e:
+         print(f"one slot: {e} (see {log})")
+         return 2
+@@ -175,9 +207,9 @@ def main() -> int:
+                 together, wall = run_slots(eng, list(enumerate(ids)), a.tokens)
+         except RuntimeError as e:
+             print(f"{n} slots: {e} (see {log})")
+-            eng.stop()
+             return 2
+-        eng.stop()
++        finally:
++            eng.stop()
+         total = sum(len(t) for t in together.values())
+         same = [together[b] == alone[b] == ref[PROMPTS[b % len(PROMPTS)]] for b in range(n)]
+         differs |= not all(same)
+diff --git a/tools/greedy_identity.py b/tools/greedy_identity.py
+index 7a24ff847..0a8e59c2b 100644
+--- a/tools/greedy_identity.py
++++ b/tools/greedy_identity.py
+@@ -30,6 +30,7 @@ from pathlib import Path
+ 
+ HERE = Path(__file__).resolve().parent
+ sys.path.insert(0, str(HERE))
++from batch_identity import run_slots  # noqa: E402
+ from model_file import ModelFile  # noqa: E402
+ 
+ PROMPTS = ("conv", "struct", "prose")
+@@ -134,7 +135,7 @@ class Engine:
+         self.proc = subprocess.Popen([engine_bin, "--serve", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=self.err, text=True, bufsize=1)
+ 
+-    def line(self) -> str:
++    def read(self) -> str:
+         line = self.proc.stdout.readline()
+         if not line:
+             raise EOFError("the engine ended")
+@@ -143,7 +144,7 @@ class Engine:
+         return line
+ 
+     def ready(self) -> None:
+-        while not self.line().startswith("READY"):
++        while not self.read().startswith("READY"):
+             pass
+ 
+     def send(self, text: str) -> None:
+@@ -153,34 +154,15 @@ class Engine:
+     def gen(self, ids: str, tokens: int) -> list[int]:
+         self.send(f"GEN {tokens} temperature=0 {ids}")
+         got: list[int] = []
+-        while not (line := self.line()).startswith("DONE"):
++        while not (line := self.read()).startswith("DONE"):
+             if line.startswith("T "):
+                 got.append(int(line.split()[1]))
+         return got
+ 
+     def batch(self, placement: dict[int, str], tokens: int) -> dict[int, list[int]]:
+         """The prompts of `placement` ({slot: ids}) admitted in that order and decoded together until each is done."""
+-        got: dict[int, list[int]] = {b: [] for b in placement}
+-        done: set[int] = set()
+-
+-        def take(line: str, admitting: int) -> None:
+-            f = line.split()
+-            if f[0] == "T":   # the admission's first token, when the slot's read samples it
+-                got[admitting].append(int(f[1]))
+-            elif f[0] == "BT":
+-                got[int(f[1])] += [int(x) for x in f[2:]]
+-            elif f[0] == "BDONE":
+-                done.add(int(f[1]))
+-
+-        for b, ids in placement.items():
+-            self.send(f"BGEN {b} {tokens} temperature=0 {ids}")
+-            while not (line := self.line()).startswith("BADM"):
+-                take(line, b)
+-            if line.split()[2] == "0":   # finished in its read
+-                done.add(b)
+-        while done != set(placement):
+-            take(self.line(), -1)
+-        return got
++        jobs = [(b, f"temperature=0 {ids}") for b, ids in placement.items()]
++        return run_slots(self, jobs, tokens)[0]
+ 
+     def close(self) -> None:
+         try:
+@@ -218,7 +200,7 @@ def slots_check(engine_bin: str, args: list[str], names: tuple[str, ...], prompt
+             order = " ".join(f"{names[i]}@{b}" for b, i in place.items())
+             for b, i in place.items():
+                 runs.append((f"together ({order})", i, got[b]))
+-    except (EOFError, BrokenPipeError, OSError) as x:
++    except (EOFError, BrokenPipeError, OSError, RuntimeError) as x:
+         tail = (logs / "slots.err").read_text().strip().splitlines()[-5:]
+         print(f"greedy_identity: the engine failed: {x} (logs: {logs})", *tail, sep="\n  ", file=sys.stderr)
+         return 2
+diff --git a/tools/test_tools_fixes.py b/tools/test_tools_fixes.py
+index 01efc75ab..67372cb6f 100644
+--- a/tools/test_tools_fixes.py
++++ b/tools/test_tools_fixes.py
+@@ -1,4 +1,4 @@
+-"""Unit tests for community_calibrate, serve_soak, greedy_identity, ppl_gate, check_isa_isolation, and CMake invariants."""
++"""Unit tests for community_calibrate, serve_soak, batch_identity, greedy_identity, ppl_gate, check_isa_isolation, and CMake invariants."""
+ import argparse
+ import contextlib
+ import io
+@@ -19,6 +19,7 @@ TOOLS = Path(__file__).resolve().parent
+ ROOT = TOOLS.parent
+ sys.path.insert(0, str(TOOLS))
+ 
++import batch_identity as bi  # noqa: E402
+ import check_benchmarks as cb  # noqa: E402
+ import check_isa_isolation as isa  # noqa: E402
+ import community_calibrate as cal  # noqa: E402
+@@ -225,6 +226,52 @@ class TestServeSoak(unittest.TestCase):
+             srv_hang.server_close()
+ 
+ 
++class TestBatchIdentity(unittest.TestCase):
++    def test_failed_slot_cannot_match_a_successful_reference(self):
++        # Both streams emit exactly the reference IDs. Only the final record distinguishes the failure.
++        for terminal in ("BDONE 1 2 room 1.0", "BDONE 1 2 cancel 1.0", "BDONE 1 2 error 1.0",
++                         "BDONE 1 1 length 1.0", "BDONE 1 3 stop 1.0", "BDONE 1 2", "BDONE 1 bad stop 1.0"):
++            with self.subTest(terminal=terminal):
++                engine = mock.Mock()
++                engine.read.side_effect = ["BADM 0 2", "BADM 1 2", "BT 1 8 9", "BT 0 8 9",
++                                           "BDONE 0 2 length 1.0", terminal]
++                with self.assertRaisesRegex(RuntimeError, "BDONE 1"):
++                    bi.run_slots(engine, [(0, "1"), (1, "2")], 2)
++
++    def test_cli_returns_engine_failure_and_closes_worker(self):
++        engine = mock.Mock()
++        engine.read.side_effect = ["BADM 0 2", "BT 0 7", "BDONE 0 1 room 1.0"]
++        out = io.StringIO()
++        with mock.patch.object(sys, "argv", ["batch_identity", "engine", "--model", "model"]), \
++                mock.patch.object(bi, "Engine", return_value=engine), contextlib.redirect_stdout(out):
++            self.assertEqual(bi.main(), 2)
++        engine.stop.assert_called_once()
++        self.assertIn("BDONE 0 1 room", out.getvalue())
++        self.assertNotIn("BATCH IDENTICAL", out.getvalue())
++
++    def test_empty_or_failed_admission(self):
++        for records in (["DONE 0 1 0 0 cancel", "BADM 0 0"], ["BADM 0 0"],
++                        ["T 9", "DONE 1 1 0 0 error", "BADM 0 0"], ["BADM 0 2", "BDONE 0 0 stop 1.0"]):
++            with self.subTest(records=records):
++                engine = mock.Mock()
++                engine.read.side_effect = records
++                with self.assertRaises(RuntimeError):
++                    bi.run_slots(engine, [(0, "1")], 2)
++
++    def test_interleaved_admissions_and_retry(self):
++        engine = mock.Mock()
++        engine.read.side_effect = ["T 7", "DONE 1 1 0 0 length", "BADM 0 1", "BWAIT 1",
++                                   "BT 0 8 9", "BDONE 0 3 length 1.0 1 2 2", "DONE 0 1 0 0 length", "BADM 1 2",
++                                   "BT 1 4 5", "BDONE 1 2 stop 1.0"]
++        self.assertEqual(bi.run_slots(engine, [(0, "1"), (1, "2")], 3)[0], {0: [7, 8, 9], 1: [4, 5]})
++        self.assertEqual(engine.send.call_count, 3)
++
++    def test_first_token_can_finish_during_admission(self):
++        engine = mock.Mock()
++        engine.read.side_effect = ["BADM 0 2", "T 3", "BT 0 4", "BDONE 0 1 stop 1.0", "DONE 1 1 0 0 stop", "BADM 1 0"]
++        self.assertEqual(bi.run_slots(engine, [(0, "1"), (1, "2")], 2)[0], {0: [4], 1: [3]})
++
++
+ class TestGreedyIdentity(unittest.TestCase):
+     def _make_pack(self, path: Path, arch: str) -> None:
+         w = mf.ModelWriter(str(path))
+-- 
+2.56.1
+

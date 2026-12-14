@@ -1,0 +1,50 @@
+From 34209021219b5c87ce24e1430a2674d0471c7769 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 01:20:29 -0800
+Subject: [PATCH] fix: LV02 stats JSON had two 'rows' keys (per-slot array and
+ engine scalar): per-slot is slot_rows, engine is erows; test pins both. CPU
+ test lv02_stats_test run on host g++: ok, off: ok
+
+---
+ include/basalt/core/lv02_stats.hpp | 4 ++--
+ tests/core/lv02_stats_test.cpp     | 2 ++
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/include/basalt/core/lv02_stats.hpp b/include/basalt/core/lv02_stats.hpp
+index f8fd1d88..7f907588 100644
+--- a/include/basalt/core/lv02_stats.hpp
++++ b/include/basalt/core/lv02_stats.hpp
+@@ -78,7 +78,7 @@ inline std::string format(const Record& r) {
+         (unsigned long long) r.seq, r.t_ms, h.concurrency, h.group_index, h.groups, rows_sum, h.rows_planned,
+         h.rows_planned > rows_sum ? h.rows_planned - rows_sum : 0);
+     put("\"window_ms\":%.4f,\"round_ms\":%.4f,\"draft_ms\":%.4f,\"gap_ms\":%.4f,", h.window_ms, h.round_ms, h.draft_ms, h.gap_ms);
+-    const char* keys[] = {"slot", "rows", "accepted", "committed", "pos", "reading"};
++    const char* keys[] = {"slot", "slot_rows", "accepted", "committed", "pos", "reading"};
+     const int* vals[] = {h.slot, h.rows, h.accepted, h.committed, h.pos, h.reading};
+     put("\"dropped\":%llu,\"slots\":%d,", (unsigned long long) r.dropped, h.n_slots);
+     for (int a = 0; a < 6; ++a) {
+@@ -98,7 +98,7 @@ inline std::string format(const Record& r) {
+             for (int b = 0; b < kHistBins; ++b) hist[b] += c.hist[b];
+         }
+         const uint64_t idle = (uint64_t) layers * (uint64_t) e.rows * (uint64_t) e.k > uniq ? (uint64_t) layers * (uint64_t) e.rows * (uint64_t) e.k - uniq : 0;
+-        put("\"graph_ms\":%.4f,\"layers\":%d,\"k\":%d,\"rows\":%d,\"unique_sum\":%llu,\"entries_sum\":%llu,\"max\":%llu,"
++        put("\"graph_ms\":%.4f,\"layers\":%d,\"k\":%d,\"erows\":%d,\"unique_sum\":%llu,\"entries_sum\":%llu,\"max\":%llu,"
+             "\"idle_block_rows\":%llu,\"blob\":%llu,\"bytes_unique\":%llu,\"bytes_entries\":%llu,\"hist\":[",
+             e.graph_ms, layers, e.k, e.rows, (unsigned long long) uniq, (unsigned long long) ent, (unsigned long long) mx,
+             (unsigned long long) idle, (unsigned long long) e.blob, (unsigned long long) (uniq * e.blob),
+diff --git a/tests/core/lv02_stats_test.cpp b/tests/core/lv02_stats_test.cpp
+index 2a32c5cf..22f65eb1 100644
+--- a/tests/core/lv02_stats_test.cpp
++++ b/tests/core/lv02_stats_test.cpp
+@@ -68,6 +68,8 @@ int main(int argc, char** argv) {
+         CHECK(has(a, "\"T\":3"));
+         CHECK(has(a, "\"rows_planned\":4,\"trimmed\":1"));
+         CHECK(has(a, "\"concurrency\":2"));
++        CHECK(has(a, "\"slot_rows\":[2,1]"));
++        CHECK(has(a, "\"erows\":3"));
+         CHECK(has(a, "\"accepted\":[1,0]"));
+         CHECK(has(a, "\"committed\":[2,1]"));
+         CHECK(has(a, "\"pos\":[100,7]"));
+-- 
+2.56.1
+

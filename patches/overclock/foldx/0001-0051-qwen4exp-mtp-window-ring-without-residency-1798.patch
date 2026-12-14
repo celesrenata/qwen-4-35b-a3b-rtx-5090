@@ -1,0 +1,30 @@
+From a3a2a6b54b7a9e0ba6ed2f6d0018839bdc2b95cd Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 12:31:24 -0800
+Subject: [PATCH 1/4] 
+ 0051-qwen4exp-mtp-window-ring-without-residency-1798.patch
+
+(cherry picked from commit 07b02e7cf62783b30866c8614a12ebfc45b56715)
+
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 2bd22197..c5d58385 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -463,11 +463,11 @@ KvPlan kv_plan(const QsaShapes& s, int64_t max_cells, int64_t ring_cells) {
+     p.pages = (max_cells + s.page_size - 1) / s.page_size;
+     p.slots = p.pages;
+     p.pooled_rows = max_cells / s.idx_block + 2;
+-    if (g_kv_resident <= 0 || ring_cells < 0) return p;   // ring_cells < 0: always fully resident
+-    if (ring_cells > 0) {
++    if (ring_cells < 0) return p;   // ring_cells < 0: always fully resident
++    if (ring_cells > 0) {   // an explicit drafter ring bounds the allocation with or without --kv-resident streaming (#1798)
+         const int64_t r = (ring_cells + s.page_size - 1) / s.page_size;
+         if (r < p.pages) { p.mode = 2; p.slots = r; p.pooled_rows = 2; }   // the drafter has no indexer
+-    } else {
++    } else if (g_kv_resident > 0) {
+         const int64_t r = (std::max(g_kv_resident, qsa_kv_resident_min()) + s.page_size - 1) / s.page_size;
+         if (r < p.pages) { p.mode = 1; p.slots = r; }
+     }
+-- 
+2.56.1
+

@@ -1,0 +1,310 @@
+FOXFIRE POSTINT PI-DF2 solo: upstream PR #1850 (head 1ec35ea04d355584a8dbe68ade115af47f7dc44c; commits aba97dbdd + 1ec35ea04): capture the solo DFlash2 draft block as a per-session CUDA graph and derive the captured window's chunk base from the device position.
+Ported onto series.integrated by a 3-way cherry-pick of the two PR commits (no conflicts; the PR's parent is main after a8c99e07, whose own dflash2.cpp differs only outside the touched hunks). Never combined with PI-DF2 batched (#1843): both rewrite dflash2.cpp draft_pass.
+Base: applies after series.integrated.
+
+diff --git a/include/basalt/kernels/gqa_attn.hpp b/include/basalt/kernels/gqa_attn.hpp
+index 5d48e7194..b7bdbf578 100644
+--- a/include/basalt/kernels/gqa_attn.hpp
++++ b/include/basalt/kernels/gqa_attn.hpp
+@@ -124,7 +124,9 @@ struct GqaWindowSeg {
+     bool block = false;
+     KvInt8 q8 = {};   ///< the int8 cache instead: every segment of a call int8 or none
+     int64_t min_pos = 0;
+-    const int32_t* pos_dev = nullptr;   ///< optional device pos0 (hi = pos0 + T, base = 0) for captured graphs
++    const int32_t* pos_dev = nullptr;   ///< optional device pos0 (hi = pos0 + T) for captured graphs; the chunk base
++                                        ///< is derived on the device from row 0's window start, so a sliding window
++                                        ///< replays at any position (a base baked at 0 would only cover the start)
+     bool causal = false;                ///< row t sees positions below pos0 + t + 1 only (a causal drafter's block)
+ };
+ /// gqa_window_attn for up to kWindowSegsMax segments of any rows in one launch (segment k's rows after segment k - 1's in
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2.hpp b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+index 6ae514e6f..4fd76a345 100644
+--- a/include/basalt/models/qwen4exp/decode/dflash2.hpp
++++ b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+@@ -212,6 +212,25 @@ private:
+     int64_t att_cells_ = 0;
+     int rows_max_ = 0;          // the rows the draft scratch holds (block x batch slots)
+     bool batch_synced_ = true;
++
++    // graph capture: the solo draft's body as one captured graph per session (--exp dflash2_graph, default on;
++    // =0 runs the stock direct path).  The block's anchor and positions travel through h_meta_ (pinned; the
++    // captured memcpy node re-reads them at every replay) and pos3 (tok_ + 1, the device positions the same copy
++    // writes); the attention kernels read them through their device hooks - GqaWindowSeg::pos_dev and
++    // attn_qk_prepare's cell0_dev - as the dense forward's captured graphs do.  ctx_send stays host-side ahead of
++    // the launch: its ring logic and staging copies are not capturable, and the head reads map_ after them.
++    struct DraftGraph { cudaGraphExec_t exec = nullptr; bool broken = false; };
++    std::vector<DraftGraph> df_graphs_;   ///< [session], sized with rings_ at load
++    std::mutex df_graph_mu_;              ///< held across a session's capture and its launch
++    bool df_graph_broken_ = false;        ///< a capture failed: every session falls back to the direct path
++    /// The draft body's launches in the stock order (the setup copies in, the layers, the head, the selector, the
++    /// drafts out).  `pdl` starts the block's kernels as programmatic dependents (a failed capture is retried
++    /// plain).  `captured` routes pos and the cache's first cell through pos3 (the device hooks) instead of the
++    /// host values.  The caller has written h_meta_ and queued ctx_send's copies on `s` before this runs.
++    bool record_draft_body(int sess, int64_t pos, cudaStream_t s, bool pdl, bool captured, std::string& err);
++    /// The session's graph, captured on its first draft (the body recorded, not run; the launch that follows
++    /// produces the drafts), instantiated and uploaded once.  False leaves the session to the direct path.
++    bool capture_draft_graph(int sess, cudaStream_t s, std::string& err);
+ };
+ 
+ }  // namespace basalt::core
+diff --git a/src/kernels/cuda/gqa_attn.cu b/src/kernels/cuda/gqa_attn.cu
+index 5601c39df..b6d9eb26c 100644
+--- a/src/kernels/cuda/gqa_attn.cu
++++ b/src/kernels/cuda/gqa_attn.cu
+@@ -115,6 +115,14 @@ __device__ __forceinline__ int64_t row_hi(const Range& r, int t) {
+ __device__ __forceinline__ int64_t row_lo(const Range& r, int t) {
+     return r.window > 0 ? max(r.min_pos, row_pos0(r) + (r.block ? 0 : t) - r.window + 1) : 0;
+ }
++// The chunk a launch's splits start from: the base the launcher bakes, or - for a captured window, whose position the
++// host never sees - row 0's window start read from the device.  That is the same value the direct launch bakes, so a
++// replay's chunk-to-split map, its merge order and its bits are the direct launch's at any position.  A full-history
++// window keeps the baked 0: its row 0 starts at min_pos, which the captured callers keep at 0 (the decode windows'
++// row_lo is 0 with no window at all, and the dense forward's capture guard holds dctx_from at 0).
++__device__ __forceinline__ int64_t row_base(const Range& r) {
++    return r.pos_dev ? row_lo(r, 0) / CHUNK : r.base;
++}
+ 
+ // Block (query head, row t), one thread per dim: the row's splits merged in order.  Splits past the row's last chunk
+ // saw no cell of it ({max kNeg, sum 0, zeros}: every term they add is an exact zero), so the merge stops at the last
+@@ -129,7 +137,7 @@ __global__ void __launch_bounds__(HD) decode_merge_kernel(const float* part, int
+     const int k = seg_of(row0, seg_n(segs), row), t = row - row0[k];
+     const Range r = seg_range(segs, k);
+     const float* p = part + ((int64_t) row * n_head + h) * gx * (HD + 2);
+-    const int64_t chunks = (row_hi(r, t) + CHUNK - 1) / CHUNK - r.base;   // the row's chunks from the first split's
++    const int64_t chunks = (row_hi(r, t) + CHUNK - 1) / CHUNK - row_base(r);   // the row's chunks from the first split's
+     const int used = (int) max((int64_t) 1, min((int64_t) gx, chunks));
+     float m = kNeg;
+     for (int b = 0; b < used; ++b) m = fmaxf(m, p[(int64_t) b * (HD + 2)]);
+@@ -380,7 +388,7 @@ __global__ void __launch_bounds__(128, HD == 128 ? 3 : 1)
+         for (int i = 0; i < 16; ++i) tile_hi[j] = max(tile_hi[j], rhi[16 * j + i]);
+         hi_max = max(hi_max, tile_hi[j]);
+     }
+-    const int64_t first_c0 = (int64_t) (r.base + blockIdx.x) * CHUNK;
++    const int64_t first_c0 = (int64_t) (row_base(r) + blockIdx.x) * CHUNK;
+     if (first_c0 >= hi_max) return;   // a split past every row's cells: the merge reads none of its rows
+     const int64_t own = row_pos0(r);   // cells from the window's first position on are this window's (written just before)
+     const int pre = (int) max((int64_t) 0, min((int64_t) CHUNK, own - first_c0));
+@@ -400,14 +408,14 @@ __global__ void __launch_bounds__(128, HD == 128 ? 3 : 1)
+ #pragma unroll
+     for (int n = 0; n < HD / 16; ++n) acc2[n][0] = acc2[n][1] = acc2[n][2] = acc2[n][3] = 0.0f;
+     for (int chunk = blockIdx.x; chunk < n_chunks; chunk += gx) {
+-        const int64_t c0 = (int64_t) (r.base + chunk) * CHUNK;
++        const int64_t c0 = (int64_t) (row_base(r) + chunk) * CHUNK;
+         if (c0 >= hi_max) break;   // past every row's cells
+         if (staged) commit();
+         else load_kv(c0, hi_max, chunk == (int) blockIdx.x ? pre : 0, CHUNK);   // the first chunk's earlier cells are in
+         staged = false;
+         __syncthreads();
+         if (!q8.k8v5 && chunk + gx < n_chunks) {   // the chunk after this one, in flight while this one is computed
+-            const int64_t c02 = (int64_t) (r.base + chunk + gx) * CHUNK;
++            const int64_t c02 = (int64_t) (row_base(r) + chunk + gx) * CHUNK;
+             if (c02 < hi_max) {
+                 fetch(c02, hi_max);
+                 staged = true;
+@@ -1696,6 +1704,8 @@ void gqa_window_attn_segs(const float* q, int n_head, int n_kv, int head_dim, co
+         r.causal = g.causal ? 1 : 0;
+         r.block = g.block && !g.causal ? 1 : 0;
+         r.pos_dev = g.pos_dev;
++        // pos_dev: the kernels derive the base from the device position (row_base, row 0's window start); the baked 0
++        // is a placeholder the kernel never reads for a captured segment.
+         const int64_t lo = g.pos_dev ? 0 : std::max<int64_t>(g.min_pos, g.pos0 - g.window + 1);
+         r.base = (int) (lo / CHUNK);
+         const int used = g.pos_dev ? n_chunks : (int) ((g.hi + CHUNK - 1) / CHUNK) - r.base;
+diff --git a/src/models/qwen4exp/decode/dflash2.cpp b/src/models/qwen4exp/decode/dflash2.cpp
+index 43dea1b82..7100939c1 100644
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -1,6 +1,7 @@
+ // src/models/qwen4exp/decode/dflash2.cpp - see the header.
+ #include "basalt/models/qwen4exp/decode/dflash2.hpp"
+ 
++#include "basalt/core/diag.hpp"
+ #include "basalt/core/loader.hpp"
+ #include "basalt/core/on_device.hpp"
+ #include "basalt/kernels/dense_ops.hpp"
+@@ -100,6 +101,9 @@ bool Dflash2Config::from_meta(const Json& meta, const ModelGeometry& g, uint64_t
+ }
+ 
+ Dflash2Drafter::~Dflash2Drafter() {
++    // the graphs point at the allocations below: destroy the execs first (a destroy waits for its launches)
++    for (DraftGraph& g : df_graphs_)
++        if (g.exec) cudaGraphExecDestroy(g.exec);
+     for (void* p : allocs_) cudaFree(p);
+     if (h_meta_) cudaFreeHost(h_meta_);
+     if (h_ids_) cudaFreeHost(h_ids_);
+@@ -312,6 +316,7 @@ bool Dflash2Drafter::load(const FileRange& section, const FileRange& vocab, cons
+     // the rings: a window and a block past it, so a block's own cells never cover a position the window still reads
+     cap_ = c_.window + 64;
+     rings_.assign((size_t) std::max(sessions, 1), std::vector<Ring>((size_t) c_.layers));
++    df_graphs_.assign(rings_.size(), DraftGraph{});   // one draft graph per session (--exp dflash2_graph)
+     if (!rings_for(0, err)) return false;
+     const int B = c_.block, R = kTapRows;
+     for (Lane& ln : lane_) {
+@@ -703,8 +708,6 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+     log_dispatch_once();
+     const auto t0 = std::chrono::steady_clock::now();
+     const int B = c_.block, D1 = B - 1;
+-    const int64_t N = n_embd_, AQ = (int64_t) c_.n_head * c_.head_dim, KV = (int64_t) c_.n_kv * c_.head_dim;
+-    const int groups = (int) (N / c_.conv_group);
+     h_meta_[0] = anchor;
+     for (int t = 0; t < B; ++t) h_meta_[1 + 3 * t] = h_meta_[2 + 3 * t] = h_meta_[3 + 3 * t] = (int32_t) (pos + t);
+     if (!mask_x_set_) {   // the mask rows once: a draft gathers only its anchor
+@@ -713,11 +716,52 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+         native_embed()->gather_dev(tok_ + 1, D1, mask_x_, s);
+         mask_x_set_ = true;
+     }
+-    // the anchor, then 3 positions a row, in one copy (the mask rows' ids at tok_ + 1 are used once, above)
++    // --exp dflash2_graph (default on) runs the body as the session's captured graph.  The anchor and the block's
++    // positions are in h_meta_ (written above; the captured memcpy node re-reads the pinned bytes at every replay),
++    // ctx_send's copies queue on `s` ahead of the launch, and the graph is the body.  =0 runs the stock direct
++    // path below, the body kernel by kernel.
++    static const bool graph_on = basalt::core::exp_flag("dflash2_graph", 1) != 0;
++    if (graph_on && !df_graph_broken_ && (size_t) sess < df_graphs_.size()) {
++        std::lock_guard<std::mutex> lock(df_graph_mu_);
++        std::string gerr;
++        if (map_ != nullptr && !ctx_send(&anchor, 1, s, gerr)) { err = gerr; return false; }
++        if (capture_draft_graph(sess, s, gerr) && df_graphs_[(size_t) sess].exec != nullptr) {
++            const cudaError_t le = cudaGraphLaunch(df_graphs_[(size_t) sess].exec, s);
++            if (le != cudaSuccess) {
++                err = std::string("dflash2: the draft graph's launch failed: ") + cudaGetErrorString(le);
++                (void) cudaGetLastError();
++                return false;
++            }
++            ms_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++            ++rounds;
++            if (cudaGetLastError() != cudaSuccess) { err = "dflash2: draft failed on the device"; return false; }
++            return true;
++        }
++        (void) cudaGetLastError();   // the capture failed and the session fell back: the direct path is the stock one
++    }
++    // the direct path: ctx_send's copies, then the body.  The stock order put the anchor upload between the meta
++    // copy and the block's copies; the two touch different buffers (map_'s rows against tok_'s and x_), so the
++    // order between them stands and the bits do not move.
++    if (map_ != nullptr && !ctx_send(&anchor, 1, s, err)) return false;
++    if (!record_draft_body(sess, pos, s, true, false, err)) return false;
++    ms_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
++    ++rounds;
++    return true;
++}
++
++// The draft body: the setup copies in, the layers, the head, the selector, the drafts out - every launch draft()
++// makes, in the stock order.  `pdl` starts the block's kernels as programmatic dependents (a failed capture is
++// retried plain); `captured` routes the block's position and the cache's first cell through pos3 (row 0's position
++// is the draft's pos) instead of the host values, so a replay at a new position reads the new one - GqaWindowSeg's
++// pos_dev and attn_qk_prepare's cell0_dev, the same hooks the dense forward's captured graphs use.  The caller has
++// written h_meta_ and queued ctx_send's copies on `s` before this runs.
++bool Dflash2Drafter::record_draft_body(int sess, int64_t pos, cudaStream_t s, bool pdl, bool captured, std::string& err) {
++    const int B = c_.block, D1 = B - 1;
++    const int64_t N = n_embd_, AQ = (int64_t) c_.n_head * c_.head_dim, KV = (int64_t) c_.n_kv * c_.head_dim;
++    const int groups = (int) (N / c_.conv_group);
++    // the anchor, then 3 positions a row, in one copy (the mask rows' ids at tok_ + 1 are used once, in draft())
+     cudaMemcpyAsync(tok_, h_meta_, (size_t) (1 + 3 * B) * 4, cudaMemcpyHostToDevice, s);
+     const int32_t* pos3 = tok_ + 1;
+-    // a window keeps drafts (scored tokens), then the anchor: the one kept token the rows may lack
+-    if (map_ != nullptr && !ctx_send(&anchor, 1, s, err)) return false;
+     cudaMemcpyAsync(x_ + N, mask_x_, (size_t) D1 * N * 4, cudaMemcpyDeviceToDevice, s);
+     native_embed()->gather_dev(tok_, 1, x_, s);
+     kernels::WindowSegs segs;
+@@ -727,7 +771,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+     rope.rot = c_.head_dim;
+     rope.theta = c_.theta;
+     // the block's kernels start as programmatic dependents (each stages its weights while the one before it finishes)
+-    std::optional<kernels::PdlScope> pdl(std::in_place, true, true);
++    std::optional<kernels::PdlScope> pdl_scope(std::in_place, pdl, true);
+     for (int l = 0; l < c_.layers; ++l) {
+         const Layer& D = L_[(size_t) l];
+         const Ring& rg = rings_[(size_t) sess][(size_t) l];
+@@ -747,7 +791,7 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+             gemm(w, r, y, 3, N, act_, B, lane_[0].ws, s);
+         }
+         kernels::attn_qk_prepare(q_, kb_, vb_, D.q_norm, D.k_norm, c_.eps, rope, pos3, B, c_.n_head, c_.n_kv, qo_, rg.k, rg.v,
+-                                 pos, s, c_.head_dim, false, cap_);
++                                 pos, s, c_.head_dim, false, cap_, captured ? pos3 : nullptr);
+         kernels::GqaWindowSeg gs;
+         gs.k_cache = rg.k;
+         gs.v_cache = rg.v;
+@@ -758,6 +802,9 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+         gs.cap = cap_;
+         gs.causal = c_.causal;
+         gs.min_pos = 0;
++        // the captured graph's position hook: pos0 read from the device (hi = pos0 + T, base = 0) - a row's sums
++        // depend on its own range alone, so the bits stand against the host values the direct path bakes in
++        gs.pos_dev = captured ? pos3 : nullptr;
+         // one segment: every split of the context the plain layout gives (a batch draft's many segments take the wide one)
+         kernels::gqa_window_attn_segs(qo_, c_.n_head, c_.n_kv, c_.head_dim, &gs, 1, att_scr_, att_cells_, nullptr, s, false,
+                                       static_cast<uint16_t*>(act_));
+@@ -811,12 +858,71 @@ bool Dflash2Drafter::draft(int sess, int32_t anchor, int64_t pos, cudaStream_t s
+     kernels::CandidateDraw draw;
+     kernels::candidate_path(lp_, kernels::kLogprobStride, c_.top_k, selh_, pred_, succ_, c_.rank, tok_, D1, ids_, conf_, draw, s,
+                             nullptr, nullptr, pairs_);
+-    pdl.reset();
++    pdl_scope.reset();
+     cudaMemcpyAsync(h_ids_, ids_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s);
+     cudaMemcpyAsync(h_conf_, conf_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s);
+     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: draft failed on the device"; return false; }
+-    ms_draft += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+-    ++rounds;
++    return true;
++}
++
++// The session's draft graph: captured on its first draft (the body's launches are recorded, not run - the launch
++// that follows produces the drafts), instantiated and uploaded once.  A body that will not capture with
++// programmatic dependent launch is retried plain (as the verify window's is); a body that will not capture at all
++// marks every session broken and the direct path runs from then on.  The capture passes pos 0: the graph's launches
++// read the position through the device hooks, and the host values serve only the launchers' bounds checks.
++bool Dflash2Drafter::capture_draft_graph(int sess, cudaStream_t s, std::string& err) {
++    if ((size_t) sess >= df_graphs_.size()) return false;
++    DraftGraph& g = df_graphs_[(size_t) sess];
++    if (g.exec != nullptr) return true;
++    if (g.broken || df_graph_broken_) return false;
++    cudaGraph_t graph = nullptr;
++    std::string rerr;
++    for (int pdl = 1; pdl >= 0; --pdl) {
++        if (cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
++            (void) cudaGetLastError();
++            rerr = "dflash2: the draft graph's capture would not begin";
++            break;
++        }
++        const bool ok = record_draft_body(sess, 0, s, pdl != 0, true, rerr);
++        cudaGraph_t g2 = nullptr;
++        const cudaError_t ce = cudaStreamEndCapture(s, &g2);
++        if (ok && ce == cudaSuccess) {
++            graph = g2;
++            break;
++        }
++        if (g2) cudaGraphDestroy(g2);
++        (void) cudaGetLastError();
++        rerr = !ok ? rerr : std::string("dflash2: the draft graph's capture ended badly: ") + cudaGetErrorString(ce);
++        if (pdl) {
++            basalt::log::warn("basalt dflash2",
++                              "the draft body would not capture with programmatic dependent launch (%s): capturing it plain",
++                              rerr.c_str());
++            rerr.clear();
++        }
++    }
++    if (graph == nullptr) {
++        g.broken = true;
++        df_graph_broken_ = true;
++        err = rerr.empty() ? "dflash2: the draft graph's capture failed" : rerr;
++        return false;
++    }
++    cudaGraphExec_t exec = nullptr;
++    const cudaError_t ie = cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0);
++    size_t nodes = 0;
++    (void) cudaGraphGetNodes(graph, nullptr, &nodes);
++    cudaGraphDestroy(graph);
++    if (ie != cudaSuccess) {
++        (void) cudaGetLastError();
++        g.broken = true;
++        df_graph_broken_ = true;
++        err = std::string("dflash2: the draft graph would not instantiate: ") + cudaGetErrorString(ie);
++        return false;
++    }
++    const cudaError_t ue = cudaGraphUpload(exec, s);
++    (void) cudaGetLastError();
++    g.exec = exec;
++    basalt::log::info("basalt dflash2", "captured the solo draft graph for session %d (%zu nodes, upload %s)", sess, nodes,
++                      cudaGetErrorString(ue));
+     return true;
+ }
+ 

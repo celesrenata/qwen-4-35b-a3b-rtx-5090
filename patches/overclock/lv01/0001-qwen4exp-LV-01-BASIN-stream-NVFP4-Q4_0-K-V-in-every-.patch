@@ -1,0 +1,522 @@
+From c8306adfabd18557cc01962f129909bf27488b0c Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 01:13:38 -0800
+Subject: [PATCH 1/4] qwen4exp: LV-01 BASIN: stream NVFP4/Q4_0 K/V in every
+ decode path (fused prelude, batch segment windows, copy_seg q4 runs); drain
+ before freeing pinned K/V; BASIN_STATS/FAIL_HOSTALLOC gates; kv_stream_parity
+ NVFP4 single/segment/8-row union (not yet built: CUDA build on Gremlin
+ pending)
+
+---
+ src/models/qwen4exp/cli/kv_batch.hpp          |  8 +-
+ src/models/qwen4exp/decode/layer.cpp          | 48 +++++++++-
+ .../qwen4exp/decode/verify/batch_sessions.cpp | 11 ++-
+ .../qwen4exp/decode/verify/record_qsa.cpp     |  6 +-
+ src/models/qwen4exp/kernels/kv_stream.cu      | 18 +++-
+ src/program/cli/help.cpp                      |  2 +-
+ tests/models/qwen4exp/cli/kv_batch_test.cpp   |  4 +-
+ .../qwen4exp/kernels/kv_stream_parity.cpp     | 96 +++++++++++--------
+ 8 files changed, 132 insertions(+), 61 deletions(-)
+
+diff --git a/src/models/qwen4exp/cli/kv_batch.hpp b/src/models/qwen4exp/cli/kv_batch.hpp
+index a88d5a0a..45451c0a 100644
+--- a/src/models/qwen4exp/cli/kv_batch.hpp
++++ b/src/models/qwen4exp/cli/kv_batch.hpp
+@@ -5,12 +5,12 @@
+ namespace basalt::models::qwen4exp::cli {
+ 
+ // Batch windows (several slots' rows in one window) run on INT8 or K8V5 K/V (resident or streamed), on resident FP16
+-// with the FP16 segment K/V append, and on resident Q4_0/NVFP4 with segment attention modes 5/6 (the rotated batch
+-// tail). The other formats (K8V4, streamed Q4_0/NVFP4) have no segment attention kernels: their slots take turns on
+-// the verifier's solo windows.
++// with the FP16 segment K/V append, and on Q4_0/NVFP4 (resident or streamed, LV-01 BASIN) with segment attention
++// modes 5/6 (the rotated batch tail; a streamed slot's pages resolve through its map first). The other formats
++// (K8V4, streamed FP16) have no segment kernels: their slots take turns on the verifier's solo windows.
+ inline bool kv_has_batch_kernels(const std::string& kv, int kv_resident) {
+     return kv == "int8" || kv == "k8v5" || (kv == "fp16" && kv_resident == 0) ||
+-           ((kv == "q4_0" || kv == "nvfp4") && kv_resident == 0);
++           kv == "q4_0" || kv == "nvfp4";
+ }
+ 
+ }  // namespace basalt::models::qwen4exp::cli
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index aef66e71..8314adeb 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -33,6 +33,7 @@
+ #include "basalt/models/qwen4exp/kernels/fused_gdn.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+ #include <algorithm>
++#include <atomic>
+ #include <cstdlib>
+ #include <exception>
+ #include <cuda_runtime.h>
+@@ -451,6 +452,32 @@ namespace {
+ // KV streaming: 0 keeps every cell in VRAM.
+ int64_t g_kv_resident = 0;
+ uint64_t g_kv_host_bytes = 0;
++// LV-01 BASIN test/diagnostic gates; both unset == arm F bit-for-bit.
++// BASALT_QWEN4_BASIN_FAIL_HOSTALLOC=N: the Nth pinned K/V host allocation of the process fails (host allocation failure path).
++bool basin_fail_hostalloc() {
++    static const long long n = [] { const char* e = std::getenv("BASALT_QWEN4_BASIN_FAIL_HOSTALLOC"); return e ? std::atoll(e) : 0LL; }();
++    static std::atomic<long long> count{0};
++    return n > 0 && ++count == n;
++}
++// BASALT_QWEN4_BASIN_STATS=1: log each streamed state's resolve counters (from the device's own ctl block) before its map is
++// reset for a new sequence and before the state is released, and report an overflowed resolve loudly.
++bool basin_stats() {
++    static const bool on = [] { const char* e = std::getenv("BASALT_QWEN4_BASIN_STATS"); return e && *e && *e != '0'; }();
++    return on;
++}
++void basin_report(const QsaState& st, const char* when) {
++    if (!basin_stats() || st.kv_mode != 1 || st.map.ctl == nullptr) return;
++    cudaDeviceSynchronize();
++    const basalt::kernels::KvStreamCounters c = basalt::kernels::kv_stream_counters(st.map);
++    if (c.calls == 0) return;
++    basalt::log::info("basalt", "basin: kv stream (%s) fmt=%s slots=%lld calls=%llu lookups=%llu misses=%llu hits=%llu overflow=%d",
++                      when, st.kv_fp4 ? "nvfp4" : (st.kv_q4 ? "q4_0" : (st.kv_int8 ? "int8" : "other")), (long long) st.n_slots,
++                      (unsigned long long) c.calls, (unsigned long long) c.lookups, (unsigned long long) c.misses,
++                      (unsigned long long) (c.lookups > c.misses ? c.lookups - c.misses : 0), c.overflow ? 1 : 0);
++    if (c.overflow)
++        basalt::log::error("basalt", "basin: a KV stream resolve overflowed its slot pool (a window selected more blocks than "
++                           "--kv-resident holds); attention read stale slots - raise --kv-resident");
++}
+ // the elastic KV's floor (0: off)
+ int64_t g_kv_elastic = 0;
+ bool g_kv_lazy = false;
+@@ -820,7 +847,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+         const uint64_t bytes = (uint64_t) pages * basalt::kernels::kv_block_bytes(s, qsa_kv_format(st)) + 4 * 256;
+         uint8_t* h = nullptr;
+         uint8_t* d = nullptr;
+-        if (cudaHostAlloc((void**) &h, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
++        if (basin_fail_hostalloc() || cudaHostAlloc((void**) &h, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+             cudaHostGetDevicePointer((void**) &d, h, 0) != cudaSuccess) {
+             if (h != nullptr) cudaFreeHost(h);
+             qsa_state_release(st);
+@@ -888,6 +915,9 @@ void qsa_state_release(QsaState& st) {
+     if (st.host_step != nullptr) { cudaFreeHost(st.host_step); st.host_step = nullptr; }
+     if (st.host_pos != nullptr) { cudaFreeHost(st.host_pos); st.host_pos = nullptr; }
+     if (st.host_pinned != nullptr) {
++        basin_report(st, "release");
++        // a graph or copy kernel may still be reading or writing the mapped copy: free it only once the device is drained
++        cudaDeviceSynchronize();
+         cudaFreeHost(st.host_pinned);
+         st.host_pinned = nullptr;
+         st.host = basalt::kernels::KvHostPools{};
+@@ -930,7 +960,10 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
+     // A streamed state starts over with nothing resident. Its host copy is not cleared (GBs over PCIe per new
+     // conversation): no reader names a cell before this sequence has written it, and a block copied in whole
+     // carries the unwritten cells past the end, which nothing reads.
+-    if (st.kv_mode == 1) basalt::kernels::kv_stream_reset(st.map, stream);
++    if (st.kv_mode == 1) {
++        if (basin_stats()) { cudaStreamSynchronize(cs); basin_report(st, "new sequence"); }
++        basalt::kernels::kv_stream_reset(st.map, stream);
++    }
+     cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
+     cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
+     // elastic: the pooled rows of the backed pages and the spare rows past them (mapping more zeroes the rest)
+@@ -1120,6 +1153,17 @@ basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st) {
+ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
+                     int64_t cap, void* stream) {
+     if (st.kv_mode != 1) return;
++    // LV-01 BASIN: a round's n_q rows may select up to n_q * (cap / page_size + 2) distinct blocks, all of which must hold a
++    // slot at once (a row's block is never another row's victim). A pool smaller than that can overflow (ctl[3], reported
++    // by BASALT_QWEN4_BASIN_STATS); say so once, at record time, instead of letting it pass silently.
++    {
++        const int64_t need = n_q * (cap / qsa_shapes(g).page_size + 2);
++        static std::atomic<bool> warned{false};
++        if (need > st.n_slots && !warned.exchange(true))
++            basalt::log::warn("basalt", "basin: a %lld-row window may select %lld blocks but a streamed layer holds %lld slots; "
++                              "an overflowing resolve is flagged in the counters - raise --kv-resident",
++                              (long long) n_q, (long long) need, (long long) st.n_slots);
++    }
+     basalt::kernels::kv_stream_resolve(st.map, qsa_attn_pools(st), st.host, qsa_kv_format(st), ids, steps, n_q, cap,
+                                        qsa_shapes(g), stream);
+ }
+diff --git a/src/models/qwen4exp/decode/verify/batch_sessions.cpp b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+index 6cb56529..e90b6447 100644
+--- a/src/models/qwen4exp/decode/verify/batch_sessions.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+@@ -101,7 +101,8 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string&
+         int mode0 = -1;   // slot 0's K/V format code for this QSA layer
+         for (SessionState* x : slots) {
+             const QsaState& st = x->qsa_states[qi];
+-            const bool packed4 = st.kv_q4 && st.kv_rot && st.kv_mode == 0 && !st.kv_hybrid && !st.kv_k8v5;
++            // resident or streamed (mode 1: the segment kernels read through the page table, LV-01 BASIN)
++            const bool packed4 = st.kv_q4 && st.kv_rot && st.kv_mode <= 1 && !st.kv_hybrid && !st.kv_k8v5;
+             if ((st.kv_mode > 1 || (st.kv_rot && !st.kv_k8v5) || st.kv_hybrid || st.kv_q4) && !packed4) {
+                 err = "verify: batch windows need INT8, K8V5, resident FP16 or resident Q4_0/NVFP4 K/V";
+                 return false;
+@@ -112,16 +113,16 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string&
+                 err = "verify: batch slots must share one K/V format";
+                 return false;
+             }
+-            // FP16 is supported by the batch chain only resident: the streamed resolve copies INT8 or K8V5 pools.
+-            if (!st.kv_int8 && !st.kv_k8v5 && st.kv_mode != 0) {
++            // FP16 is supported by the batch chain only resident: the streamed resolve copies INT8, K8V5 or Q4_0/NVFP4 pools.
++            if (!st.kv_int8 && !st.kv_k8v5 && !st.kv_q4 && st.kv_mode != 0) {
+                 err = "verify: a batch window's FP16 K/V must be resident (drop --kv-resident)";
+                 return false;
+             }
+-            if ((st.kv_int8 || st.kv_k8v5) && st.kv_mode == 1 && st.n_slots < basalt::kernels::kKvStreamMinSlots) {
++            if ((st.kv_int8 || st.kv_k8v5 || st.kv_q4) && st.kv_mode == 1 && st.n_slots < basalt::kernels::kKvStreamMinSlots) {
+                 err = "verify: a streamed slot holds too few pages for the resolve; raise --kv-resident";
+                 return false;
+             }
+-            batch_stream_ = batch_stream_ || ((st.kv_int8 || st.kv_k8v5) && st.kv_mode == 1);
++            batch_stream_ = batch_stream_ || ((st.kv_int8 || st.kv_k8v5 || st.kv_q4) && st.kv_mode == 1);
+         }
+     }
+     const SlotsArena at(*g_, S, max_t_);
+diff --git a/src/models/qwen4exp/decode/verify/record_qsa.cpp b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+index 9081d12c..d5fc9ec1 100644
+--- a/src/models/qwen4exp/decode/verify/record_qsa.cpp
++++ b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+@@ -55,9 +55,9 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+     const bool fused_pre = (((st.kv_int8 || fp16_batch) && !st.kv_rot && !st.kv_hybrid && !st.kv_q4) || k8v5_batch) &&
+                            qsa_dec_fused_supported(s);
+     // --kv q4_0 in the same prelude: the rotation and the Q4_0 pack live in that launch, so the layer stops paying
+-    // the per-token norm/rope, two FWHT launches, T appends and T indexer appends. Mode 0 only; a streamed q4_0
+-    // cache keeps the per-token path, which writes the host copy.
+-    const bool fused_q4 = !fused_pre && st.kv_q4 && st.kv_rot && st.kv_mode == 0 && st.host.k_q4 == nullptr &&
++    // the per-token norm/rope, two FWHT launches, T appends and T indexer appends. Mode 0, or streamed (mode 1,
++    // LV-01 BASIN): the append writes the pinned host copy always and the VRAM slot only while the page is resident.
++    const bool fused_q4 = !fused_pre && st.kv_q4 && st.kv_rot && (st.kv_mode == 0 || (st.kv_mode == 1 && st.host.k_q4 != nullptr)) &&
+                           qsa_dec_fused_supported(s);
+     auto kv_post_args = [&] {
+         QsaDecKvPost kp;
+diff --git a/src/models/qwen4exp/kernels/kv_stream.cu b/src/models/qwen4exp/kernels/kv_stream.cu
+index dfd616aa..8bbae9fd 100644
+--- a/src/models/qwen4exp/kernels/kv_stream.cu
++++ b/src/models/qwen4exp/kernels/kv_stream.cu
+@@ -57,16 +57,22 @@ __host__ __device__ Runs runs_k8v5(const QsaAttnPools& slots, const KvHostPools&
+     return r;
+ }
+ 
++// The Q4_0/NVFP4 pools' runs: K blocks, then V blocks (host and device callers).
++__host__ __device__ Runs runs_q4(const QsaAttnPools& slots, const KvHostPools& host, const QsaShapes& s) {
++    const int bytes = (int) (s.n_head_kv * s.page_size) * (int) kv_q4_bytes_per_head((int) s.head_dim);
++    Runs r{};
++    r.src[0] = (const uint8_t*) host.k_q4; r.dst[0] = (uint8_t*) slots.k_q4; r.len[0] = bytes;
++    r.src[1] = (const uint8_t*) host.v_q4; r.dst[1] = (uint8_t*) slots.v_q4; r.len[1] = bytes;
++    r.n = 2;
++    return r;
++}
+ Runs runs_of(const QsaAttnPools& slots, const KvHostPools& host, int fmt, const QsaShapes& s) {
+     const int rows = (int) (s.n_head_kv * s.page_size);
+     Runs r{};
+     if (fmt == kKvK8V5) {
+         r = runs_k8v5(slots, host, s);
+     } else if (fmt == kKvQ4) {
+-        const int bytes = rows * (int) kv_q4_bytes_per_head((int) s.head_dim);
+-        r.src[0] = (const uint8_t*) host.k_q4; r.dst[0] = (uint8_t*) slots.k_q4; r.len[0] = bytes;
+-        r.src[1] = (const uint8_t*) host.v_q4; r.dst[1] = (uint8_t*) slots.v_q4; r.len[1] = bytes;
+-        r.n = 2;
++        r = runs_q4(slots, host, s);
+     } else if (fmt == kKvInt8) {
+         r = runs_int8(slots, host, s);
+     } else {
+@@ -224,7 +230,9 @@ __global__ void copy_seg_kernel(QsaSegTable t, QsaShapes s) {
+     if (sg.slot < 0 || sg.len <= 0) return;
+     const QsaSegSlot& sl = t.slots[sg.slot];
+     if (sl.map.ctl == nullptr) return;
+-    const Runs r = sl.k_q80 != nullptr ? runs_k8v5(sl.pools(), sl.host, s) : runs_int8(sl.pools(), sl.host, s);
++    const Runs r = sl.k_q80 != nullptr ? runs_k8v5(sl.pools(), sl.host, s)
++                 : sl.k_q4 != nullptr  ? runs_q4(sl.pools(), sl.host, s)
++                                       : runs_int8(sl.pools(), sl.host, s);
+     copy_misses(sl.map, r, blockIdx.x, gridDim.x);
+ }
+ 
+diff --git a/src/program/cli/help.cpp b/src/program/cli/help.cpp
+index 2d6f66ec..c61ea5ea 100644
+--- a/src/program/cli/help.cpp
++++ b/src/program/cli/help.cpp
+@@ -32,7 +32,7 @@ void usage() {
+                  "  --kv fp16|int8       KV storage: int8 codes + fp16 scale per 64 values, half the\n"
+                  "                       VRAM; default fp16\n"
+                  "  --kv nvfp4           4-bit K/V: E2M1 codes + an E4M3 scale per 16 values, K after a Hadamard\n"
+-                 "                       rotation; about half of int8's memory, one card, not with --kv-resident\n"
++                 "                       rotation; about half of int8's memory, one card; --kv-resident streams it on qwen4exp only\n"
+                  "  --kv q4_0           4-bit K/V after a Hadamard rotation: half of int8's memory,\n"
+                  "                       slightly lower precision\n"
+                  "  --kv k8v4            hybrid: INT8 K (exact attention scores) + rotated Q4_0 V, 816 B/cell\n"
+diff --git a/tests/models/qwen4exp/cli/kv_batch_test.cpp b/tests/models/qwen4exp/cli/kv_batch_test.cpp
+index 03c3d01b..bea9b817 100644
+--- a/tests/models/qwen4exp/cli/kv_batch_test.cpp
++++ b/tests/models/qwen4exp/cli/kv_batch_test.cpp
+@@ -18,9 +18,9 @@ int main() {
+     check(kv_has_batch_kernels("k8v5", 0), "k8v5 runs shared windows");
+     check(kv_has_batch_kernels("k8v5", 1024), "a resident-budget k8v5 runs shared windows");
+     check(kv_has_batch_kernels("nvfp4", 0), "a resident nvfp4 runs shared windows (rotated keys, gated in the merge)");
+-    check(!kv_has_batch_kernels("nvfp4", 20480), "a streamed nvfp4 takes turns");
++    check(kv_has_batch_kernels("nvfp4", 20480), "a streamed nvfp4 runs shared windows (LV-01 BASIN)");
+     check(kv_has_batch_kernels("q4_0", 0), "a resident q4_0 runs shared windows (rotated keys, gated in the merge)");
+-    check(!kv_has_batch_kernels("q4_0", 20480), "a streamed q4_0 takes turns");
++    check(kv_has_batch_kernels("q4_0", 20480), "a streamed q4_0 runs shared windows (LV-01 BASIN)");
+     check(!kv_has_batch_kernels("k8v4", 0), "k8v4 has no segment attention: it takes turns");
+     std::printf("%s\n", failures ? "FAILED" : "all passed");
+     return failures ? 1 : 0;
+diff --git a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+index cce3f736..0255819d 100644
+--- a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
++++ b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+@@ -9,7 +9,8 @@
+ //   3. no call overflowed, and the hit/miss counters add up;
+ //   4. a ring (the MTP drafter's layout) restored from the host copy reads the same values as the resident pool;
+ //   5. that ring saved back (kv_ring_save) over a second host copy gives the first's bytes.
+-// INT8, FP16 and Q4_0 pools. Then the batch windows' form, kv_stream_resolve_seg (run_segments).
++// INT8, FP16, Q4_0 and NVFP4 pools. Then the batch windows' form, kv_stream_resolve_seg (run_segments; INT8, Q4_0, NVFP4),
++// and an 8-row union over the smallest slot pool (run_union; Q4_0, NVFP4).
+ //
+ //     build/kv_stream_parity [--bench]
+ #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
+@@ -55,7 +56,9 @@ template <typename T> T* halloc(size_t n) {   // pinned, mapped; returns the dev
+ 
+ struct Pools {   // one K/V pool set of `pages` pages
+     k::KvHostPools p;   // reused as a plain pointer bundle
+-    void alloc(int64_t pages, const k::QsaShapes& s, int fmt, bool host) {
++    bool fp4 = false;   // the kKvQ4 bytes are NVFP4 (E2M1 + E4M3 scales), not Q4_0
++    void alloc(int64_t pages, const k::QsaShapes& s, int fmt, bool host, bool nvfp4 = false) {
++        fp4 = nvfp4;
+         const size_t rows = (size_t) pages * s.n_head_kv * s.page_size;
+         if (fmt == k::kKvQ4) {
+             const size_t b = rows * k::kv_q4_bytes_per_head((int) s.head_dim);
+@@ -74,14 +77,14 @@ struct Pools {   // one K/V pool set of `pages` pages
+     k::QsaAttnPools attn(const int32_t* table) const {
+         k::QsaAttnPools a;
+         a.k_pool = p.k_pool; a.v_pool = p.v_pool; a.k_q = p.k_q; a.v_q = p.v_q; a.k_scale = p.k_scale;
+-        a.v_scale = p.v_scale; a.k_q4 = p.k_q4; a.v_q4 = p.v_q4; a.page_table = table;
++        a.v_scale = p.v_scale; a.k_q4 = p.k_q4; a.v_q4 = p.v_q4; a.kv_fp4 = fp4; a.page_table = table;
+         return a;
+     }
+ };
+ 
+ void append(const Pools& pl, const int32_t* table, const int32_t* step, const float* kc, const float* vc,
+             const k::QsaShapes& s, int fmt, const k::KvHostPools* host) {
+-    if (fmt == k::kKvQ4) k::kv_append_q4_step(pl.p.k_q4, pl.p.v_q4, table, step, kc, vc, s, nullptr, host);
++    if (fmt == k::kKvQ4) k::kv_append_q4_step(pl.p.k_q4, pl.p.v_q4, table, step, kc, vc, s, nullptr, host, pl.fp4);
+     else if (fmt == k::kKvInt8) k::kv_append_q8_step(pl.p.k_q, pl.p.v_q, pl.p.k_scale, pl.p.v_scale, table, step, kc, vc, s, nullptr, host);
+     else k::kv_append_step(pl.p.k_pool, pl.p.v_pool, table, step, kc, vc, s, nullptr, host);
+ }
+@@ -131,19 +134,19 @@ std::vector<HostArray> host_arrays(const Pools& x, const Pools& y, int fmt, cons
+     return {{host_of(x.p.k_pool), host_of(y.p.k_pool), n}, {host_of(x.p.v_pool), host_of(y.p.v_pool), n}};
+ }
+ 
+-bool run(int fmt) {
+-    const char* name = fmt == k::kKvQ4 ? "q4_0" : fmt == k::kKvInt8 ? "int8" : "fp16";
++bool run(int fmt, bool fp4 = false) {
++    const char* name = fp4 ? "nvfp4" : fmt == k::kKvQ4 ? "q4_0" : fmt == k::kKvInt8 ? "int8" : "fp16";
+     k::QsaShapes s = k::qsa_real_shapes();
+     const int64_t N = 40000, n_blocks = (N + 3) / 4, n_slots = 8 * 516 + 700;   // must evict: slots < blocks
+     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), NQ = 8;
+     const int64_t H = s.n_head_kv, D = s.head_dim, NH = s.n_head;
+-    std::mt19937 rng(7 + 4 * fmt);
++    std::mt19937 rng(7 + 4 * fmt + (fp4 ? 1000 : 0));
+     std::normal_distribution<float> nd(0.f, 1.f);
+ 
+     Pools ref, slots, host;
+-    ref.alloc(n_blocks, s, fmt, false);
+-    slots.alloc(n_slots, s, fmt, false);
+-    host.alloc(n_blocks, s, fmt, true);
++    ref.alloc(n_blocks, s, fmt, false, fp4);
++    slots.alloc(n_slots, s, fmt, false, fp4);
++    host.alloc(n_blocks, s, fmt, true, fp4);
+     int32_t* ident = dalloc<int32_t>(n_blocks);
+     {
+         std::vector<int32_t> t(n_blocks);
+@@ -170,6 +173,11 @@ bool run(int fmt) {
+     float* out_str = dalloc<float>(NQ * NH * D);
+     std::vector<float> hk(H * D), hv(H * D), hq(NQ * NH * D), a((size_t) NQ * NH * D), b2((size_t) NQ * NH * D);
+     std::vector<int32_t> pt(n_blocks), sb(n_slots);
++    // NVFP4 pools are read by the gated-merge kernels (qsa_dec_attn); the older batch kernel takes the other formats
++    const auto attend = [&](const k::QsaAttnPools& pl, int n, float* out) {
++        if (fp4) k::qsa_dec_attn(q, pl, ids, steps, cap, s, scratch, out, n, nullptr);
++        else k::qsa_decode_attn_batch(q, pl, ids, steps, cap, s, scratch, out, n, nullptr);
++    };
+ 
+     int batches = 0, bad = 0;
+     for (int64_t pos = 0; pos < N; ++pos) {
+@@ -198,9 +206,9 @@ bool run(int fmt) {
+         ck(cudaMemcpy(ids, hids.data(), hids.size() * 4, cudaMemcpyHostToDevice), "ids");
+         ck(cudaMemcpy(steps, hst.data(), hst.size() * 4, cudaMemcpyHostToDevice), "steps");
+         ck(cudaMemcpy(q, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice), "q");
+-        k::qsa_decode_attn_batch(q, ref.attn(ident), ids, steps, cap, s, scratch, out_ref, n_q, nullptr);
++        attend(ref.attn(ident), n_q, out_ref);
+         k::kv_stream_resolve(m, slots.attn(m.page_table), host.p, fmt, ids, steps, n_q, cap, s, nullptr);
+-        k::qsa_decode_attn_batch(q, slots.attn(m.page_table), ids, steps, cap, s, scratch, out_str, n_q, nullptr);
++        attend(slots.attn(m.page_table), n_q, out_str);
+         ck(cudaDeviceSynchronize(), "batch");
+         ck(cudaMemcpy(a.data(), out_ref, (size_t) n_q * NH * D * 4, cudaMemcpyDeviceToHost), "a");
+         ck(cudaMemcpy(b2.data(), out_str, (size_t) n_q * NH * D * 4, cudaMemcpyDeviceToHost), "b");
+@@ -232,7 +240,7 @@ bool run(int fmt) {
+     {
+         const int64_t R = 1500, b1 = n_blocks, b0 = b1 - R;
+         Pools ring;
+-        ring.alloc(R, s, fmt, false);
++        ring.alloc(R, s, fmt, false, fp4);
+         int32_t* rt = dalloc<int32_t>(n_blocks);
+         k::kv_ring_table(rt, n_blocks, R, nullptr);
+         k::kv_ring_restore(ring.attn(rt), host.p, fmt, b0, b1, R, s, nullptr);
+@@ -241,8 +249,8 @@ bool run(int fmt) {
+         for (int64_t i = 0; i < width; ++i) hids[i] = (int32_t) (N - width + i);   // the window's last cells
+         ck(cudaMemcpy(ids, hids.data(), hids.size() * 4, cudaMemcpyHostToDevice), "ids");
+         ck(cudaMemcpy(steps, hst.data(), 16, cudaMemcpyHostToDevice), "steps");
+-        k::qsa_decode_attn_batch(q, ref.attn(ident), ids, steps, cap, s, scratch, out_ref, 1, nullptr);
+-        k::qsa_decode_attn_batch(q, ring.attn(rt), ids, steps, cap, s, scratch, out_str, 1, nullptr);
++        attend(ref.attn(ident), 1, out_ref);
++        attend(ring.attn(rt), 1, out_str);
+         ck(cudaDeviceSynchronize(), "ring");
+         ck(cudaMemcpy(a.data(), out_ref, (size_t) NH * D * 4, cudaMemcpyDeviceToHost), "a");
+         ck(cudaMemcpy(b2.data(), out_str, (size_t) NH * D * 4, cudaMemcpyDeviceToHost), "b");
+@@ -251,7 +259,7 @@ bool run(int fmt) {
+         if (!ok) ++bad;
+         // 5. the ring saved back over a second host copy: blocks [b0, b1) byte-equal to the first's (on the CPU)
+         Pools back;
+-        back.alloc(n_blocks, s, fmt, true);
++        back.alloc(n_blocks, s, fmt, true, fp4);
+         k::kv_ring_save(ring.attn(rt), back.p, fmt, b0, b1, R, s, nullptr);
+         ck(cudaDeviceSynchronize(), "ring save");
+         bool same = true;
+@@ -276,15 +284,20 @@ bool run(int fmt) {
+ //      map inverts itself;
+ //   4. no overflow, a slot's resolve calls equal the windows it was in, and the pools evict.
+ // --bench: the segment resolve against one solo resolve per slot, in steady state and cold (every block missing).
+-bool run_segments(bool bench) {
+-    const int fmt = k::kKvInt8, NS = 4, RESIDENT = NS - 1;
++bool run_segments(bool bench, int fmt, bool fp4 = false) {
++    const int NS = 4, RESIDENT = NS - 1;
++    const bool q4 = fmt == k::kKvQ4;
++    const char* name = fp4 ? "nvfp4" : q4 ? "q4_0" : "int8";
++    const int na = q4 ? 2 : 4;   // arrays per pool set
++    const int seg_mode = q4 ? (fp4 ? 6 : 5) : 1;   // qsa_dec_attn_seg: kv_mode_of's codes
+     k::QsaShapes s = k::qsa_real_shapes();
+     const int64_t N = 24000, n_blocks = (N + 3) / 4, n_slots = 8 * 516 + 700;
+     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), MAXR = k::kQsaSegMaxRows;
+     const int64_t H = s.n_head_kv, D = s.head_dim, NH = s.n_head;
+     const size_t codes = (size_t) (H * s.page_size * D), scales = (size_t) (H * s.page_size * (D / k::KV_Q8_GROUP) * 2);
+-    const size_t run_len[4] = {codes, codes, scales, scales};
+-    std::mt19937 rng(91);
++    const size_t q4n = (size_t) (H * s.page_size) * k::kv_q4_bytes_per_head((int) D);
++    const size_t run_len[4] = {q4 ? q4n : codes, q4 ? q4n : codes, scales, scales};
++    std::mt19937 rng(91 + (fp4 ? 1 : 0) + (q4 ? 10 : 0));
+     std::normal_distribution<float> nd(0.f, 1.f);
+ 
+     int32_t* ident = dalloc<int32_t>(n_blocks);
+@@ -306,18 +319,19 @@ bool run_segments(bool bench) {
+     auto seg_slot = [](const Pools& p, int32_t* table) {
+         k::QsaSegSlot e;
+         e.k_q = p.p.k_q; e.v_q = p.p.v_q; e.k_scale = p.p.k_scale; e.v_scale = p.p.v_scale; e.page_table = table;
++        e.k_q4 = p.p.k_q4; e.v_q4 = p.p.v_q4; e.kv_fp4 = p.fp4;
+         return e;
+     };
+     std::vector<Pools> ref(NS), pool(NS), twin(NS), host(NS);
+     std::vector<k::KvStreamMap> maps(NS), tmaps(NS);
+     std::vector<k::QsaSegSlot> h_str(NS), h_res(NS);   // the streamed table and the all-resident one
+     for (int i = 0; i < NS; ++i) {
+-        ref[i].alloc(n_blocks, s, fmt, false);
++        ref[i].alloc(n_blocks, s, fmt, false, fp4);
+         h_res[i] = seg_slot(ref[i], ident);
+         if (i == RESIDENT) { h_str[i] = h_res[i]; continue; }
+-        pool[i].alloc(n_slots, s, fmt, false);
+-        twin[i].alloc(n_slots, s, fmt, false);
+-        host[i].alloc(n_blocks, s, fmt, true);
++        pool[i].alloc(n_slots, s, fmt, false, fp4);
++        twin[i].alloc(n_slots, s, fmt, false, fp4);
++        host[i].alloc(n_blocks, s, fmt, true, fp4);
+         maps[i] = new_map();
+         tmaps[i] = new_map();
+         h_str[i] = seg_slot(pool[i], maps[i].page_table);
+@@ -326,8 +340,9 @@ bool run_segments(bool bench) {
+     }
+     std::vector<std::array<const uint8_t*, 4>> hh(NS);   // the host copies' arrays, read by the CPU
+     for (int i = 0; i < NS; ++i)
+-        if (i != RESIDENT) hh[i] = {host_of(host[i].p.k_q), host_of(host[i].p.v_q), host_of(host[i].p.k_scale),
+-                                    host_of(host[i].p.v_scale)};
++        if (i != RESIDENT && q4) hh[i] = {host_of(host[i].p.k_q4), host_of(host[i].p.v_q4), nullptr, nullptr};
++        else if (i != RESIDENT) hh[i] = {host_of(host[i].p.k_q), host_of(host[i].p.v_q), host_of(host[i].p.k_scale),
++                                         host_of(host[i].p.v_scale)};
+     k::QsaSegSlot* d_str = dalloc<k::QsaSegSlot>(NS);
+     k::QsaSegSlot* d_res = dalloc<k::QsaSegSlot>(NS);
+     ck(cudaMemcpy(d_str, h_str.data(), NS * sizeof(k::QsaSegSlot), cudaMemcpyHostToDevice), "slots");
+@@ -348,7 +363,7 @@ bool run_segments(bool bench) {
+     std::vector<float> hk(H * D), hv(H * D), hq(MAXR * NH * D), a((size_t) MAXR * NH * D), b2((size_t) MAXR * NH * D);
+     std::vector<int32_t> pt(n_blocks), sb(n_slots);
+     std::vector<std::vector<uint8_t>> dl(4);
+-    for (int i = 0; i < 4; ++i) dl[i].resize((size_t) n_slots * run_len[i]);
++    for (int i = 0; i < na; ++i) dl[i].resize((size_t) n_slots * run_len[i]);
+     std::vector<int> windows_in(NS, 0);
+     std::vector<k::QsaSeg> segs, rows;
+     std::vector<int32_t> hids, hst;
+@@ -426,8 +441,8 @@ bool run_segments(bool bench) {
+         for (int j = 0; j < nseg; ++j) ++windows_in[segs[(size_t) j].slot];
+         k::kv_stream_resolve_seg(table(d_str), ids, steps, cap, s, nullptr);
+         for (int j = 0; j < nseg; ++j) solo(j);
+-        k::qsa_dec_attn_seg(q, table(d_res), 1, ids, steps, cap, s, scratch, out_ref, R, nullptr);
+-        k::qsa_dec_attn_seg(q, table(d_str), 1, ids, steps, cap, s, scratch, out_str, R, nullptr);
++        k::qsa_dec_attn_seg(q, table(d_res), seg_mode, ids, steps, cap, s, scratch, out_ref, R, nullptr);
++        k::qsa_dec_attn_seg(q, table(d_str), seg_mode, ids, steps, cap, s, scratch, out_str, R, nullptr);
+         for (int j = 0; j < nseg; ++j) solo_attn(j, out_solo);
+         ck(cudaDeviceSynchronize(), "window");
+         // 1. the attention against the resident pools'
+@@ -448,8 +463,9 @@ bool run_segments(bool bench) {
+             // 3. on the CPU: the selected blocks resident with the host copy's bytes, and the map inverts itself
+             ck(cudaMemcpy(pt.data(), m.page_table, n_blocks * 4, cudaMemcpyDeviceToHost), "pt");
+             ck(cudaMemcpy(sb.data(), m.slot_block, n_slots * 4, cudaMemcpyDeviceToHost), "sb");
+-            const void* pa[4] = {pool[i].p.k_q, pool[i].p.v_q, pool[i].p.k_scale, pool[i].p.v_scale};
+-            for (int r = 0; r < 4; ++r) ck(cudaMemcpy(dl[r].data(), pa[r], dl[r].size(), cudaMemcpyDeviceToHost), "pool");
++            const void* pa[4] = {q4 ? pool[i].p.k_q4 : pool[i].p.k_q, q4 ? pool[i].p.v_q4 : pool[i].p.v_q,
++                                 pool[i].p.k_scale, pool[i].p.v_scale};
++            for (int r = 0; r < na; ++r) ck(cudaMemcpy(dl[r].data(), pa[r], dl[r].size(), cudaMemcpyDeviceToHost), "pool");
+             std::set<int32_t> blocks;
+             const k::QsaSeg& g = segs[(size_t) j];
+             for (int t = g.first; t < g.first + g.len; ++t)
+@@ -457,7 +473,7 @@ bool run_segments(bool bench) {
+             for (int32_t bk : blocks) {
+                 const int32_t pg = pt[(size_t) bk];
+                 bool ok = pg >= 0 && pg < n_slots;
+-                for (int r = 0; ok && r < 4; ++r)
++                for (int r = 0; ok && r < na; ++r)
+                     ok = std::memcmp(dl[r].data() + (size_t) pg * run_len[r], hh[i][r] + (size_t) bk * run_len[r],
+                                      run_len[r]) == 0;
+                 if (!ok) {
+@@ -484,8 +500,8 @@ bool run_segments(bool bench) {
+     for (int i = 0; i < NS; ++i) {
+         if (i == RESIDENT) continue;
+         const k::KvStreamCounters c = k::kv_stream_counters(maps[i]), tc = k::kv_stream_counters(tmaps[i]);
+-        std::printf("  segments int8, slot %d: %llu calls in %d windows, %llu block lookups (solo %llu), %llu misses "
+-                    "(%.1f%% hit; solo %llu), overflow %d\n", i, (unsigned long long) c.calls, windows_in[i],
++        std::printf("  segments %s, slot %d: %llu calls in %d windows, %llu block lookups (solo %llu), %llu misses "
++                    "(%.1f%% hit; solo %llu), overflow %d\n", name, i, (unsigned long long) c.calls, windows_in[i],
+                     (unsigned long long) c.lookups, (unsigned long long) tc.lookups, (unsigned long long) c.misses,
+                     c.lookups ? 100.0 * (double) (c.lookups - c.misses) / (double) c.lookups : 0.0,
+                     (unsigned long long) tc.misses, (int) c.overflow);
+@@ -493,10 +509,10 @@ bool run_segments(bool bench) {
+             c.lookups != tc.lookups || tc.calls != c.calls)
+             ++bad;
+     }
+-    std::printf("  segments int8: %d windows, the attention bitwise the resident pools' and the solo path's, %lld "
+-                "selected blocks byte-equal to their host copies; %d failures\n", windows, (long long) checked_blocks, bad);
++    std::printf("  segments %s: %d windows, the attention bitwise the resident pools' and the solo path's, %lld "
++                "selected blocks byte-equal to their host copies; %d failures\n", name, windows, (long long) checked_blocks, bad);
+ 
+-    if (bench && bad == 0) {   // every streamed slot in one window, 4 rows each, at the sequence's end
++    if (bench && bad == 0 && !q4) {   // every streamed slot in one window, 4 rows each, at the sequence's end
+         cudaEvent_t e0, e1;
+         ck(cudaEventCreate(&e0), "event");
+         ck(cudaEventCreate(&e1), "event");
+@@ -542,8 +558,10 @@ bool run_segments(bool bench) {
+ int main(int argc, char** argv) {
+     const bool bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
+     std::printf("kv_stream_parity: streamed vs resident KV, bitwise\n");
+-    const bool a = run(k::kKvInt8), b = run(k::kKvF16), c = run(k::kKvQ4), d = run_segments(bench);
+-    if (!a || !b || !c || !d) ++g_fail;
++    const bool a = run(k::kKvInt8), b = run(k::kKvF16), c = run(k::kKvQ4), d = run_segments(bench, k::kKvInt8);
++    const bool e = run(k::kKvQ4, true), f = run_segments(false, k::kKvQ4, true), g = run_segments(false, k::kKvQ4, false);
++    const bool h = run_union(k::kKvQ4, false), i = run_union(k::kKvQ4, true);
++    if (!a || !b || !c || !d || !e || !f || !g || !h || !i) ++g_fail;
+     std::printf(g_fail ? "FAIL\n" : "PASS\n");
+     return g_fail ? 1 : 0;
+ }
+-- 
+2.56.1
+

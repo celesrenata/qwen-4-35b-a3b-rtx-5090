@@ -19,7 +19,7 @@ env = dict(os.environ, PYTHONPATH=str(HERE) + os.pathsep + os.environ.get("PYTHO
 lines = lambda f: [l.strip() for l in open(f) if l.strip() and not l.startswith("#")]
 mut = lines(HERE / "mutators.txt"); res = lines(HERE / "needs-resources.txt") if a.skip_res else []
 wrap = [] if a.no_ns else [str(HERE / "ns_run.sh")]
-base = wrap + [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "shard_plugin"]
+base = wrap + [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "shard_plugin", "-p", "nixos_ps_plugin"]
 def deselect(): return [x for r in res for x in ("--deselect", r)]
 if a.ids_file:
     ids_file = a.ids_file

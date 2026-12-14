@@ -1,0 +1,203 @@
+From bcd1459f6fee62ceb2c01bd313bb6d2a2879001e Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 01:20:41 -0800
+Subject: [PATCH] qwen4exp: LV-04 opt-in PLE overlap probe (--exp ple_trace=1
+ counters, --exp ple_skip=1 upper-bound probe)
+
+---
+ .../decode/verify/batch_execution.cpp         | 12 ++++-
+ .../qwen4exp/decode/verify/execution.cpp      | 18 +++++--
+ .../qwen4exp/decode/verify/ple_trace.hpp      | 48 +++++++++++++++++++
+ 3 files changed, 72 insertions(+), 6 deletions(-)
+ create mode 100644 src/models/qwen4exp/decode/verify/ple_trace.hpp
+
+diff --git a/src/models/qwen4exp/decode/verify/batch_execution.cpp b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+index 1dd8cf21..d27312f1 100644
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -9,6 +9,7 @@
+ #include "basalt/core/peer_experts.hpp"
+ #include "basalt/kernels/gdn_window.hpp"
+ #include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
++#include "ple_trace.hpp"
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+@@ -120,10 +121,15 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
+     }
+     for (int sg = S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
+     ple_defer_n_ = 0;
++    if (ple_trace().on) ple_trace().windows++;
+     if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
+         ple_defer_keys_.assign(ple_rows, ple_rows + (size_t) R * PLE_N_HEADS);
+         ple_defer_n_ = (size_t) R;
+-    } else if (do_ple && !ss_->ple.table->gather_batch(ple_rows, (size_t) R, h_ple_, err)) return false;
++    } else if (do_ple && !ple_trace().skip) {
++        const Clock::time_point tpg = Clock::now();
++        if (!ss_->ple.table->gather_batch(ple_rows, (size_t) R, h_ple_, err)) return false;
++        ple_trace_gather(Clock::time_point{}, tpg, Clock::now(), (int) R, true);   // before the launch: nothing on the GPU to overlap
++    }
+     *(volatile uint32_t*) h_seq_ = 0;
+     *(volatile uint32_t*) h_flag_ = 0;
+     *(volatile uint32_t*) h_flagA_ = 0;
+@@ -164,11 +170,13 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+     if (ple_defer_n_ > 0) {   // the GPU runs the window's head while the rows are gathered; the graph waits for the hand-off
+         const size_t n = ple_defer_n_;
+         ple_defer_n_ = 0;
+-        if (!ss_->ple.table->gather_batch(ple_defer_keys_.data(), n, h_ple_, err)) {
++        const Clock::time_point tpd = Clock::now();
++        if (!ple_trace().skip && !ss_->ple.table->gather_batch(ple_defer_keys_.data(), n, h_ple_, err)) {
+             ar_handoff();   // the window runs on stale rows and is discarded with the error
+             (void) cudaStreamSynchronize(cs_);
+             return false;
+         }
++        if (!ple_trace().skip) ple_trace_gather(Clock::time_point{}, tpd, Clock::now(), (int) n, false);
+     }
+     if (ar_on()) ar_handoff();
+     for (int64_t k = 0; k < steps; ++k) {
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 8c216480..3328be38 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -4,6 +4,7 @@
+ #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+ #include "expert_plan.hpp"
+ #include "diagnostics.hpp"
++#include "ple_trace.hpp"
+ #include "basalt/core/load_progress.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+ #include "basalt/core/on_device.hpp"
+@@ -23,6 +24,7 @@
+ #include <atomic>
+ #include <chrono>
+ #include <cmath>
++#include <cstdio>
+ #include <cstring>
+ #include <string>
+ #include <utility>
+@@ -129,7 +131,11 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+     }
+     fl_.ple_rows.resize((size_t) kVerifyMaxT * PLE_N_HEADS);
+     uint32_t* const ple_rows = fl_.ple_rows.data();
+-    if (do_ple) {
++    PleTrace& plt = ple_trace();
++    const bool ple_skip = plt.skip;   // LV-04 probe: the host does no PLE work
++    if (plt.on) plt.windows++;
++    if (do_ple && !ple_skip) {
++        const Clock::time_point tpf = Clock::now();
+         int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
+         for (int t = 0; t < T; ++t) {
+             ngram_rows(&tokens[t], prev, 1, ss.ple.consts, ple_rows + t * PLE_N_HEADS);
+@@ -137,6 +143,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+             prev[1] = tokens[t];
+         }
+         ss.ple.table->prefetch_batch(ple_rows, (size_t) T);
++        if (plt.on) plt.prefetch_ns += ns_between(tpf, Clock::now());
+     }
+     std::atomic_thread_fence(std::memory_order_seq_cst);
+     gm.mark(12);
+@@ -221,7 +228,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+     fl_.early_sample = early_sample;
+     fl_.probe = probe;
+     if (ar_on()) {
+-        if (do_ple) {
++        if (do_ple && !ple_skip) {
+             const Clock::time_point tp = Clock::now();
+             if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+                 release_gpu_waits(5000);
+@@ -229,6 +236,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+                 return false;
+             }
+             ms_host += ms_since(tp);
++            ple_trace_gather(tl, tp, Clock::now(), T, false);
+         }
+         ar_handoff();
+     } else {
+@@ -236,7 +244,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0] || lb_ == 1) && do_ple;
+     if (ple_early) {
+         const Clock::time_point tp = Clock::now();
+-        if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
++        if (!ple_skip && !ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+             release_gpu_waits(5000);
+             (void) peer_released();
+             return false;
+@@ -245,6 +253,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+         basalt::platform::store_fence();
+         *(volatile uint32_t*) (h_flag_ + 8) = 1;
+         ms_host += ms_since(tp);
++        if (!ple_skip) ple_trace_gather(tl, tp, Clock::now(), T, false);
+     }
+     fl_.ple_early = ple_early;
+     }
+@@ -341,11 +350,12 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
+         // MtpDrafter::draft and Layer 0's attention + router + expert execution!
+         if (k == 0 && do_ple && !ple_early) {
+             const Clock::time_point tp = Clock::now();
+-            if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
++            if (!ple_trace().skip && !ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+                 release_gpu_waits(5000);
+                 (void) peer_released();
+                 return -1;
+             }
++            if (!ple_trace().skip) ple_trace_gather(Clock::time_point{}, tp, Clock::now(), T, true);
+             std::atomic_thread_fence(std::memory_order_seq_cst);
+             basalt::platform::store_fence();
+             ms_host += ms_since(tp);
+diff --git a/src/models/qwen4exp/decode/verify/ple_trace.hpp b/src/models/qwen4exp/decode/verify/ple_trace.hpp
+new file mode 100644
+index 00000000..fcdd0cf9
+--- /dev/null
++++ b/src/models/qwen4exp/decode/verify/ple_trace.hpp
+@@ -0,0 +1,48 @@
++// ple_trace.hpp - LV-04 PLE overlap probe (opt-in, default off): see PleTrace.
++#pragma once
++#include "common.hpp"
++#include "basalt/core/diag.hpp"
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++namespace basalt::core::verify_detail {
++// LV-04 PLE overlap probe. --exp ple_trace=1: the host's PLE work per window (n-gram rows + prefetch before the launch, the gather after it)
++// and the time from the graph launch to the gather's start, printed at exit. --exp ple_skip=1 (a probe, NOT a valid decode): the host does no
++// PLE work and h_ple_ keeps its old rows, which bounds what an ideal prefetch could save. Both default off.
++struct PleTrace {
++    bool on = basalt::core::exp_flag("ple_trace", 0) != 0;
++    bool skip = basalt::core::exp_flag("ple_skip", 0) != 0;
++    std::atomic<uint64_t> windows{0}, gathers{0}, rows_tokens{0};
++    std::atomic<uint64_t> prefetch_ns{0}, gather_ns{0}, launch_to_gather_ns{0}, gather_max_ns{0}, late_gathers{0};
++    ~PleTrace() {
++        if (!on) return;
++        const double w = (double) (windows.load() ? windows.load() : 1), g = (double) (gathers.load() ? gathers.load() : 1);
++        std::fprintf(stderr,
++                     "ple_trace: windows=%llu gathers=%llu late_gathers=%llu tokens=%llu prefetch_us/window=%.2f gather_us/gather=%.2f "
++                     "gather_max_us=%.1f launch_to_gather_start_us=%.2f skip=%d\n",
++                     (unsigned long long) windows.load(), (unsigned long long) gathers.load(), (unsigned long long) late_gathers.load(),
++                     (unsigned long long) rows_tokens.load(), prefetch_ns.load() / 1e3 / w, gather_ns.load() / 1e3 / g,
++                     gather_max_ns.load() / 1e3, launch_to_gather_ns.load() / 1e3 / g, skip ? 1 : 0);
++    }
++};
++inline PleTrace& ple_trace() {
++    static PleTrace t;
++    return t;
++}
++inline uint64_t ns_between(Clock::time_point a, Clock::time_point b) {
++    return (uint64_t) std::chrono::duration_cast<std::chrono::nanoseconds>(b - a).count();
++}
++inline void ple_trace_gather(Clock::time_point launched, Clock::time_point start, Clock::time_point end, int T, bool late) {
++    PleTrace& t = ple_trace();
++    if (!t.on) return;
++    t.gathers++;
++    t.rows_tokens += (uint64_t) T;
++    const uint64_t d = ns_between(start, end);
++    t.gather_ns += d;
++    uint64_t m = t.gather_max_ns.load();
++    while (d > m && !t.gather_max_ns.compare_exchange_weak(m, d)) {}
++    if (late) t.late_gathers++;
++    if (launched != Clock::time_point{}) t.launch_to_gather_ns += ns_between(launched, start);
++}
++}  // namespace basalt::core::verify_detail
+-- 
+2.56.1
+

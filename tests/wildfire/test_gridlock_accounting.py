@@ -84,3 +84,33 @@ def test_default_report_is_unchanged_and_corrected_mode_adds_a_block(tmp_path):
     assert "corrected_accounting" in b["gl-a-s0-up"] and "corrected_accounting" not in a["gl-a-s0-up"]
     b["gl-a-s0-up"].pop("corrected_accounting")
     assert a == b
+# ---- CONVERGENCE: the numerator_outside_interval correction (common_saturation). Red first: these tests fail on the code before common_saturation existed.
+def _staggered():
+    """Two sessions, 1,000 tokens each at 100 t/s: A decodes in [0, 10], B in [6, 16]. Only [6, 10] has both decoding."""
+    a = req("a", 0.0, 10.0, [0.5 + 0.1 * i for i in range(90)], 1000, level=2)
+    b = dict(req("b", 5.8, 16.0, [6.0 + 0.1 * i for i in range(100)], 1000, level=2), agent=1)
+    return [a, b], line(50, 1000, 100.0, ttft=0.0) * 2
+def test_common_saturation_counts_only_tokens_inside_the_common_interval():
+    reqs, srv = _staggered()
+    lv = ga.analyze_cell(reqs, srv)["patterns"]["decode"][2]
+    cs = lv["common_saturation"]["bursts"][0]
+    assert cs["window"] == pytest.approx([6.0, 10.0]) and cs["incomplete"] is False
+    assert [r["tokens_in_interval"] for r in cs["per_session"]] == pytest.approx([400.0, 400.0])
+    assert cs["aggregate_tok_s"] == pytest.approx(200.0) and cs["tokens_outside_interval"] == pytest.approx(1200.0)
+    assert lv["common_saturation"]["aggregate_tok_s_median"] == pytest.approx(200.0)
+    assert cs["fairness_jain"] == pytest.approx(1.0) and cs["per_session"][0]["tok_s_in_interval"] == pytest.approx(100.0)
+    # the historical column divides whole-request tokens by the union of the intervals: it counts the 1,200 outside tokens and reads 125, not the 200 of the interval both sessions share
+    assert lv["all"]["server_decode_union"]["tok_s"] == pytest.approx(125.0)
+def test_common_saturation_never_counts_more_than_rate_times_window():
+    reqs, srv = _staggered()
+    cs = ga.analyze_cell(reqs, srv)["patterns"]["decode"][2]["common_saturation"]["bursts"][0]
+    for r in cs["per_session"]:
+        assert r["tokens_in_interval"] <= r["server_decode_tok_s"] * cs["window_s"] + 1e-9
+def test_common_saturation_without_a_server_line_is_incomplete_not_a_rate():
+    reqs, _ = _staggered()
+    cs = ga.analyze_cell(reqs, line(50, 1000, 100.0, ttft=0.0))["patterns"]["decode"][2]["common_saturation"]["bursts"][0]
+    assert cs["incomplete"] is True and "aggregate_tok_s" not in cs
+def test_common_saturation_sessions_that_never_overlap_have_no_interval():
+    a, b = req("a", 0.0, 5.0, [1.0, 5.0], 500, level=2), dict(req("b", 6.0, 11.0, [7.0, 11.0], 500, level=2), agent=1)
+    cs = ga.analyze_cell([a, b], line(50, 500, 100.0, ttft=0.0) * 2)["patterns"]["decode"][2]["common_saturation"]["bursts"][0]
+    assert cs["incomplete"] is True and cs["window"] is None

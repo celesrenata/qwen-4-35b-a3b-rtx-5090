@@ -1,0 +1,77 @@
+From a3511f0167a8170bea738d020b64e93c17979ad0 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 17:10:41 -0800
+Subject: [PATCH] qwen4exp: DMTP refuses a given --draft-vocab for every head
+ (the int8 top-k head returned before the check); host test of the refusal in
+ draft_list_test
+
+---
+ include/basalt/models/qwen4exp/decode/dmtp_checks.hpp | 6 ++++++
+ src/models/qwen4exp/decode/dmtp.cpp                   | 4 ++--
+ tests/models/qwen4exp/draft_list_test.cpp             | 4 ++++
+ 3 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/decode/dmtp_checks.hpp b/include/basalt/models/qwen4exp/decode/dmtp_checks.hpp
+index 7cfc598c3..648a22ff5 100644
+--- a/include/basalt/models/qwen4exp/decode/dmtp_checks.hpp
++++ b/include/basalt/models/qwen4exp/decode/dmtp_checks.hpp
+@@ -15,6 +15,12 @@ inline bool dmtp_roundable(int64_t rows, int64_t K, int chunk, bool nvfp4) {
+     return rows > 0 && K > 0 && chunk > 0 && K % chunk == 0 && (!nvfp4 || kernels::nvfp4p::fits(rows, K));
+ }
+ 
++/// What the drafter says to a draft vocabulary given on its own (--draft-vocab): this drafter has no list of its own and
++/// every head it binds (int8 top-k, Q8_0 screened, whole vocabulary) scores the whole vocabulary, so a given list is
++/// refused, never ignored. Empty when none is given.
++inline const char* dmtp_list_refusal(bool list_given) {
++    return list_given ? "dmtp: --draft-vocab: this drafter scores the whole vocabulary" : "";
++}
+ constexpr int64_t kDmtpMaxRows = kDflash2MaxRows;
+ constexpr int64_t kDmtpMaxK = kDflash2MaxK;
+ 
+diff --git a/src/models/qwen4exp/decode/dmtp.cpp b/src/models/qwen4exp/decode/dmtp.cpp
+index 1d7c9535f..b65835242 100644
+--- a/src/models/qwen4exp/decode/dmtp.cpp
++++ b/src/models/qwen4exp/decode/dmtp.cpp
+@@ -643,6 +643,8 @@ bool DmtpDrafter::load(const FileRange& section, const Json& meta, const ModelGe
+ }
+ 
+ bool DmtpDrafter::bind(const NativeHead* head, int64_t n_vocab, std::string& err) {
++    // a list given on its own (--draft-vocab) is refused for every head, before any of them takes its early return
++    if (*dmtp_list_refusal(list_given) != '\0') { err = dmtp_list_refusal(list_given); return false; }
+     if (head == nullptr) { head_ = nullptr; return true; }   // the block forward alone
+     if (!head->loaded() || (head->i8() == nullptr && !head->planes() && !kernels::native_mmvq_supported(head->type()))) {
+         err = "dmtp: the target's head is not in a form the drafter reads";
+@@ -661,8 +663,6 @@ bool DmtpDrafter::bind(const NativeHead* head, int64_t n_vocab, std::string& err
+         return true;
+     }
+     if (head->weights() == nullptr) { err = "dmtp: the int8 head's top-k takes a 2048-wide model and top_k 16 or less"; return false; }
+-    // the other heads score the whole vocabulary: a list given on its own (--draft-vocab) is refused, not ignored
+-    if (list_given) { err = "dmtp: --draft-vocab: this head scores the whole vocabulary"; return false; }
+     if (head->type() == kGgmlQ8_0 && (!head->planes() || n_embd_ == 2048) &&
+         kernels::q80_screen_supported((int) n_embd_)) {   // screened through a 2-bit copy
+         screen_ = dev(kernels::q80_screen_bytes((int) n_embd_, n_vocab), ok);
+diff --git a/tests/models/qwen4exp/draft_list_test.cpp b/tests/models/qwen4exp/draft_list_test.cpp
+index d3444c3bf..c8791dd6d 100644
+--- a/tests/models/qwen4exp/draft_list_test.cpp
++++ b/tests/models/qwen4exp/draft_list_test.cpp
+@@ -2,6 +2,7 @@
+ // accepts and refuses (order, repeats, range, size, the room the context rows need), and the bytes read once at start,
+ // which every reader then sees whatever the file holds later - host only.
+ #include "basalt/models/qwen4exp/decode/dflash2_vocab.hpp"
++#include "basalt/models/qwen4exp/decode/dmtp_checks.hpp"
+ 
+ #include <cstdio>
+ #include <cstring>
+@@ -89,6 +90,9 @@ int main() {
+     check(dflash2_read_list(r, V, 2, base, err) && base == std::vector<int32_t>({2, 6, 30}), "a block drafter reads its base tier");
+     std::remove(bad.c_str());
+     std::remove(good.c_str());
++    // the DMTP drafter's answer to a given list: one answer for the int8 top-k head and the others alike (bind asks it first)
++    check(*dmtp_list_refusal(false) == '\0', "dmtp: no list given: nothing to refuse");
++    check(std::strstr(dmtp_list_refusal(true), "--draft-vocab") != nullptr, "dmtp: a list given: refused, whatever the head");
+     std::printf("qwen4exp_draft_list_test: %d failures\n", failures);
+     return failures == 0 ? 0 : 1;
+ }
+-- 
+2.56.1
+

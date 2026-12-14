@@ -1,0 +1,710 @@
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp b/include/basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp
+index 2e4fce7f..2b27aba0 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa_dec_attn.hpp
+@@ -29,9 +29,11 @@ bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s);
+ /// q_full / attn_gated non-null: also attn_gated = attn * sigmoid(gate half of q_full) per head.
+ /// xq non-null (with the gated rows): the merge also writes the gated rows' q8_1 blocks (native_quantize_q8_1's).
+ /// merge_after non-null: a cudaEvent_t the merge also waits for (the gate half of q_full written on another stream).
++/// rotate_out: the pools hold rotated K/V (q4_0, nvfp4), so the merge turns each head's output back by the
++/// normalized 256-point Hadamard before the gate (the gate is a function of the un-rotated value).
+ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
+                   const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream,
+                   const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr,
+-                  void* merge_after = nullptr);
++                  void* merge_after = nullptr, bool rotate_out = false);
+ 
+ }  // namespace basalt::kernels
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_seg.hpp b/include/basalt/models/qwen4exp/kernels/qsa_seg.hpp
+index 47161b08..2514ce78 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_seg.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa_seg.hpp
+@@ -40,6 +40,8 @@ struct QsaSegSlot {
+     uint16_t *k_pool = nullptr, *v_pool = nullptr;   ///< FP16 pools, or null
+     int8_t *k_q = nullptr, *v_q = nullptr;            ///< INT8 codes
+     uint16_t *k_scale = nullptr, *v_scale = nullptr;
++    uint8_t *k_q4 = nullptr, *v_q4 = nullptr;         ///< packed Q4_0/NVFP4 blocks, or null
++    bool kv_fp4 = false;                               ///< those blocks are NVFP4 (E2M1 + E4M3), else Q4_0
+     uint8_t *k_q80 = nullptr, *v_q51 = nullptr;       ///< K8V5 blocks, or null
+     int32_t* page_table = nullptr;
+     KvHostPools host;                                 ///< the host copy; all null when resident
+@@ -53,6 +55,7 @@ struct QsaSegSlot {
+     QSA_SEG_HD QsaAttnPools pools() const {
+         QsaAttnPools p;
+         p.k_pool = k_pool; p.v_pool = v_pool; p.k_q = k_q; p.v_q = v_q; p.k_scale = k_scale; p.v_scale = v_scale;
++        p.k_q4 = k_q4; p.v_q4 = v_q4; p.kv_fp4 = kv_fp4;
+         p.k_q80 = k_q80; p.v_q51 = v_q51;
+         p.page_table = page_table;
+         return p;
+@@ -98,10 +101,12 @@ void qsa_block_scores_seg_wide(const QsaSegTable& t, const float* q_idx, const i
+ void kv_stream_resolve_seg(const QsaSegTable& t, const int32_t* ids, const int32_t* steps, int64_t cap,
+                            const QsaShapes& s, void* stream);
+ 
+-/// qsa_dec_attn over rows of different sequences (INT8 pools when `int8`, else FP16). Same outputs and scratch.
+-void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, bool int8, const int32_t* ids, const int32_t* steps,
++/// qsa_dec_attn over rows of different sequences: `mode` is kv_mode_of's (0 FP16, 1 INT8, 5 Q4_0, 6 NVFP4);
++/// rotate_out un-turns each head's output before the gate for the rotated modes (5/6). Same outputs and scratch.
++void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int32_t* ids, const int32_t* steps,
+                       int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream,
+-                      const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr);
++                      const float* q_full = nullptr, float* attn_gated = nullptr, void* xq = nullptr,
++                      bool rotate_out = false);
+ 
+ /// qsa_decode_attn_batch over rows of different sequences for K8V5 pools (bit-identical to solo K8V5).
+ void qsa_decode_attn_seg_k8v5(const float* q, const QsaSegTable& t, const int32_t* ids, const int32_t* steps,
+diff --git a/src/models/qwen4exp/cli/kv_batch.hpp b/src/models/qwen4exp/cli/kv_batch.hpp
+index 053b2b5d..bef9a2d2 100644
+--- a/src/models/qwen4exp/cli/kv_batch.hpp
++++ b/src/models/qwen4exp/cli/kv_batch.hpp
+@@ -4,11 +4,11 @@
+ 
+ namespace basalt::models::qwen4exp::cli {
+ 
+-// Batch windows (several slots' rows in one window) run on INT8 or K8V5 K/V (resident or streamed), or on resident FP16
+-// with the FP16 segment K/V append. The other formats (rotated 4-bit, K8V4) have no segment attention kernels: their
++// Batch windows (several slots' rows in one window) run on INT8, K8V5, Q4_0 or NVFP4 K/V (resident or streamed), or on
++// resident FP16 with the FP16 segment K/V append. The other formats (K8V4) have no segment attention kernels: their
+ // slots take turns on the verifier's solo windows.
+ inline bool kv_has_batch_kernels(const std::string& kv, int kv_resident) {
+-    return kv == "int8" || kv == "k8v5" || (kv == "fp16" && kv_resident == 0);
++    return kv == "int8" || kv == "k8v5" || kv == "q4_0" || kv == "nvfp4" || (kv == "fp16" && kv_resident == 0);
+ }
+ 
+ }  // namespace basalt::models::qwen4exp::cli
+diff --git a/src/models/qwen4exp/decode/mtp/forward.cpp b/src/models/qwen4exp/decode/mtp/forward.cpp
+index c5c38926..e89b385a 100644
+--- a/src/models/qwen4exp/decode/mtp/forward.cpp
++++ b/src/models/qwen4exp/decode/mtp/forward.cpp
+@@ -190,7 +190,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
+             QsaDecQPost qp;   // the query split, norm and RoPE in one launch
+             qp.q_full = qfull_; qp.qcur = qcur_; qp.pos_q = pos; qp.q_norm = f32("self_attn.q_norm.weight"); qp.eps = EPS;
+             qsa_dec_q_post(qp, T, s, rope_scaling(), cs);
+-        } else
++        } else {
+         for (int t = 0; t < T; ++t) {
+             float* qc = qcur_ + t * NH * HD;
+             if (cudaMemcpy2DAsync(qc, (size_t) HD * 4, qfull_ + t * NH * 2 * HD, (size_t) HD * 2 * 4, (size_t) HD * 4,
+@@ -199,7 +199,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
+                 return false;
+             }
+             norm_rope(qc, f32("self_attn.q_norm.weight"), (int) NH, (int) HD, pos + t * NH);
+-            if (st_.kv_rot) fwht256_inplace_cuda(qc, NH, cs);
++        }
++        if (st_.kv_rot) fwht256_inplace_cuda(qcur_, (int64_t) T * NH, cs);   // one launch for every row
+         }
+         const QsaAttnPools pools = qsa_attn_pools(st_);
+         if (window_ > 0) window_ids(const_cast<int32_t*>(step), T, (int) window_, ident_, cap_, cs);
+@@ -207,9 +208,10 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
+         kv_open_ = false;
+         pscope(true);   // the attention follows the join
+         bool aq_done = false;
+-        if (!st_.kv_rot && qsa_dec_attn_supported(pools, s)) {   // the gate in the merge writes the q8_1 rows
++        if (qsa_dec_attn_supported(pools, s)) {   // the merge un-rotates rotated pools, then gates and writes q8_1
+             aq_done = true;
+-            qsa_dec_attn(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs, qfull_, attn32_, (void*) xq_);
++            qsa_dec_attn(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs, qfull_, attn32_, (void*) xq_,
++                         nullptr, st_.kv_rot);
+         } else {
+             qsa_decode_attn_batch(qcur_, pools, ident_, step, cap_, s, attn_scratch_, attn_, T, cs);
+             if (st_.kv_rot) fwht256_inplace_cuda(attn_, (int64_t) T * NH, cs);
+diff --git a/src/models/qwen4exp/decode/verify/batch_sessions.cpp b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+index 97d03f42..0167f6b0 100644
+--- a/src/models/qwen4exp/decode/verify/batch_sessions.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+@@ -73,8 +73,8 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string&
+         for (int64_t m = 0; m < l; ++m) qi += is_qsa_layer(*g_, m) ? 1 : 0;
+         for (SessionState* x : slots) {
+             const QsaState& st = x->qsa_states[qi];
+-            if (st.kv_mode > 1 || (st.kv_rot && !st.kv_k8v5) || st.kv_hybrid || st.kv_q4) {
+-                err = "verify: batch windows need INT8, K8V5 or resident FP16 K/V";
++            if (st.kv_mode > 1 || (st.kv_rot && !st.kv_k8v5 && !st.kv_q4) || st.kv_hybrid) {
++                err = "verify: batch windows need INT8, K8V5, Q4_0/NVFP4 or resident FP16 K/V";
+                 return false;
+             }
+             // FP16 is supported by the batch chain only resident: the streamed resolve copies INT8 or K8V5 pools.
+@@ -126,6 +126,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string&
+                 QsaSegSlot& e = hs[(size_t) i];
+                 e.k_pool = st.k_pool; e.v_pool = st.v_pool; e.k_q = st.k_q; e.v_q = st.v_q;
+                 e.k_scale = st.k_scale; e.v_scale = st.v_scale; e.k_q80 = st.k_q80; e.v_q51 = st.v_q51;
++                e.k_q4 = st.k_q4; e.v_q4 = st.v_q4; e.kv_fp4 = st.kv_fp4;
+                 e.page_table = st.page_table; e.host = st.host;
+                 if (st.kv_mode == 1) e.map = st.map;   // a resident slot keeps the null map the resolve skips
+                 e.tail = st.idx_tail; e.dead = st.idx_dead; e.pooled = st.idx_pooled;
+diff --git a/src/models/qwen4exp/decode/verify/record_qsa.cpp b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+index c5b389d1..35700404 100644
+--- a/src/models/qwen4exp/decode/verify/record_qsa.cpp
++++ b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+@@ -284,8 +284,8 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+             return false;
+         }
+         norm_rope(qc, wqn, (int) NH, (int) HD, v_.pos_ + t * NH);
+-        if (st.kv_rot) fwht256_inplace_cuda(qc, NH, cs);   // <Hq, Hk> = <q, k>
+     }
++    if (st.kv_rot) fwht256_inplace_cuda(v_.qcur_, (int64_t) T * NH, cs);   // <Hq, Hk> = <q, k>, one launch for every row
+     for (int t = 0; t < T; ++t) {
+         float* qx = v_.qidx_ + t * IQ * ID;
+         bf16_gemv_fp32_mmvf(v_.mixed_ + t * N, (const uint16_t*) wiq->data, qx, (int) N, (int) (IQ * ID), cs);
+@@ -311,8 +311,9 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+         } else {
+             gated_merge = true;
+             attn_q8 = true;
+-            qsa_dec_attn_seg(v_.qcur_, seg_tab, st.kv_int8, v_.sel_, v_.step_, v_.cap_, s, v_.attn_scratch_, v_.attn_, n, cs,
+-                             v_.qfull_, v_.attn32_, v_.xq_);
++            const int seg_mode = st.kv_q4 ? (st.kv_fp4 ? 6 : 5) : (st.kv_int8 ? 1 : 0);
++            qsa_dec_attn_seg(v_.qcur_, seg_tab, seg_mode, v_.sel_, v_.step_, v_.cap_, s, v_.attn_scratch_, v_.attn_, n, cs,
++                             v_.qfull_, v_.attn32_, v_.xq_, st.kv_rot);
+         }
+     } else {
+     if (!qsaf_wide) {   // else on the selection's branch
+@@ -330,10 +331,9 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+     qsa_kv_resolve(st, *v_.g_, v_.sel_, v_.step_, n, v_.cap_, cs);
+     stamp(l, 12);
+     const QsaAttnPools pools = qsa_attn_pools(st);
+-    // staged chunks and the gate in the merge, the same bits. A `--kv q4_0` cache has rotated keys, so its merge
+-    // cannot gate: the merge reads the attention output in the rotated domain, and the gate is a function of the
+-    // un-rotated one. It takes the same chunks and the caller gates after the rotation.
+-    gated_merge = !st.kv_rot && !st.kv_hybrid && qsa_dec_attn_supported(pools, s);
++    // staged chunks and the gate in the merge, the same bits. A `--kv q4_0`/nvfp4 cache has rotated keys: the
++    // merge turns each head's output back by the same Hadamard before gating, so it takes these pools too.
++    gated_merge = !st.kv_hybrid && qsa_dec_attn_supported(pools, s);
+     chunk_attn = gated_merge || (fused_q4 && qsa_dec_attn_supported(pools, s));
+     attn_q8 = gated_merge;
+     PdlScope pa(pdl);   // the chunks after the top-k, the merge after them
+@@ -341,13 +341,13 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+         qsa_dec_attn(v_.qcur_, pools, v_.sel_, v_.step_, v_.cap_, s,
+                      v_.attn_scratch_, v_.attn_, n, cs,
+                      gated_merge ? v_.qfull_ : nullptr, gated_merge ? v_.attn32_ : nullptr,
+-                     attn_q8 ? v_.xq_ : nullptr, qhalf ? (void*) v_.qev_[1] : nullptr);
++                     attn_q8 ? v_.xq_ : nullptr, qhalf ? (void*) v_.qev_[1] : nullptr, st.kv_rot);
+     else
+     qsa_decode_attn_batch(v_.qcur_, pools, v_.sel_, v_.step_, v_.cap_,
+                           s, v_.attn_scratch_, v_.attn_, n, cs);
+     }
+     stamp(l, 13);
+-    if (st.kv_rot || st.kv_hybrid) fwht256_inplace_cuda(v_.attn_, (int64_t) n * NH, cs);   // back: H^-1 = H
++    if ((st.kv_rot || st.kv_hybrid) && !chunk_attn && !gated_merge) fwht256_inplace_cuda(v_.attn_, (int64_t) n * NH, cs);   // back: H^-1 = H
+     if (qhalf && !chunk_attn) cudaStreamWaitEvent(cs, v_.qev_[1], 0);
+     if (gated_merge) {}   // the merge wrote attn32_
+     else if (qb) native_qsa_gate_apply(v_.attn_, v_.qfull_, v_.attn32_,
+diff --git a/src/models/qwen4exp/kernels/fwht256.cuh b/src/models/qwen4exp/kernels/fwht256.cuh
+new file mode 100644
+index 00000000..2f4fc283
+--- /dev/null
++++ b/src/models/qwen4exp/kernels/fwht256.cuh
+@@ -0,0 +1,47 @@
++// The FWHT-256 butterflies as one device function, shared by the rotation kernel and by the decode merge that
++// turns a head's output back before the gate. Device code only: no kernel, no host entry point.
++#pragma once
++
++#include <cuda_runtime.h>
++
++namespace basalt::kernels {
++
++// Fast Walsh-Hadamard Transform for N = 256: one warp per row, 8 values per lane in registers. Orthonormal (scale
++// 1/sqrt(256) = 1/16), so it is its own inverse. Element i of the row is reg[i] at index i * 32 + lane, so the
++// caller loads and stores the row strided by a warp and only the butterflies happen here.
++__device__ __forceinline__ void fwht256_regs(float (&reg)[8], int lane, float scale) {
++    constexpr int warp_size = 32;
++    constexpr int N = 256;
++    constexpr int el_w = N / warp_size;   // 8
++
++#pragma unroll
++    for (int i = 0; i < el_w; ++i) reg[i] *= scale;
++
++    // the low 5 index bits live across lanes
++#pragma unroll
++    for (int h = 1; h < warp_size; h *= 2) {
++#pragma unroll
++        for (int j = 0; j < el_w; ++j) {
++            const float val = reg[j];
++            const float val2 = __shfl_xor_sync(0xffffffffu, val, h, warp_size);
++            reg[j] = (lane & h) == 0 ? val + val2 : val2 - val;
++        }
++    }
++    // the high 3 bits across each lane's registers
++#pragma unroll
++    for (int h = warp_size; h < N; h *= 2) {
++        const int step = h / warp_size;
++#pragma unroll
++        for (int j = 0; j < el_w; j += 2 * step) {
++#pragma unroll
++            for (int k = 0; k < step; ++k) {
++                const float x = reg[j + k];
++                const float y = reg[j + k + step];
++                reg[j + k] = x + y;
++                reg[j + k + step] = x - y;
++            }
++        }
++    }
++}
++
++}  // namespace basalt::kernels
+\ No newline at end of file
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn.cu b/src/models/qwen4exp/kernels/qsa_dec_attn.cu
+index cf8eec61..1fb53e8c 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn.cu
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn.cu
+@@ -7,6 +7,7 @@
+ #include "basalt/kernels/packed_byte.hpp"
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/kernels/q8_1_fm.cuh"
++#include "fwht256.cuh"   // fwht256_regs: the merge's un-rotation of a rotated pool
+ #include "smem_opt_in.cuh"
+ 
+ #include <cuda_fp16.h>
+@@ -55,18 +56,18 @@ bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s) {
+         default: return q4_flash::qsa_dec_attn_supported(pools, s);
+     }
+ }
+-void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream, const float* q_full, float* attn_gated, void* xq, void* merge_after) {
++void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream, const float* q_full, float* attn_gated, void* xq, void* merge_after, bool rotate_out) {
+     switch (shape_index()) {
+-        case kMoeShape: q4_moe::qsa_dec_attn(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, merge_after); break;
+-        case kA3bShape: q4_moe::qsa_dec_attn(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, merge_after); break;
+-        default: q4_flash::qsa_dec_attn(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, merge_after);
++        case kMoeShape: q4_moe::qsa_dec_attn(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, merge_after, rotate_out); break;
++        case kA3bShape: q4_moe::qsa_dec_attn(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, merge_after, rotate_out); break;
++        default: q4_flash::qsa_dec_attn(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, merge_after, rotate_out);
+     }
+ }
+-void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, bool int8, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream, const float* q_full, float* attn_gated, void* xq) {
++void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream, const float* q_full, float* attn_gated, void* xq, bool rotate_out) {
+     switch (shape_index()) {
+-        case kMoeShape: q4_moe::qsa_dec_attn_seg(q, t, int8, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq); break;
+-        case kA3bShape: q4_moe::qsa_dec_attn_seg(q, t, int8, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq); break;
+-        default: q4_flash::qsa_dec_attn_seg(q, t, int8, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq);
++        case kMoeShape: q4_moe::qsa_dec_attn_seg(q, t, mode, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, rotate_out); break;
++        case kA3bShape: q4_moe::qsa_dec_attn_seg(q, t, mode, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, rotate_out); break;
++        default: q4_flash::qsa_dec_attn_seg(q, t, mode, ids, steps, cap, s, scratch, attn, n_q, stream, q_full, attn_gated, xq, rotate_out);
+     }
+ }
+ 
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
+index 294c6583..b1c4679a 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
+@@ -106,7 +106,8 @@ struct AttnArgs {
+     const float* q_full;       // non-null: the gated output too
+     float* attn_gated;
+     void* xq;                  // non-null (with the gated output): the gated rows' q8_1 blocks
+-    int n_rows = 0;            // verify_attn without SEG: the rows (all of one sequence)
++int n_rows = 0;            // verify_attn without SEG: the rows (all of one sequence)
++    bool rot = false;          // the pools hold rotated K/V: un-turn each head's output before the gate
+ };
+ 
+ // k8 of the row's dimensions [d0, d0+8) as the reference's load8 computes them
+@@ -431,7 +432,21 @@ __device__ __forceinline__ void attn_merge_dev(const AttnArgs& a, int h, int qi,
+         acc = fmaf(pa[(size_t) c * cs], w, acc);
+     }
+     const int n_head = a.n_kv_heads * G;
+-    const float o = L > 0.0f ? acc / L : 0.0f;
++    float o = L > 0.0f ? acc / L : 0.0f;
++    if (a.rot) {
++        // The pool's keys are rotated, so the merged output is in the rotated domain. Every warp turns the head's 256
++        // values back from the same shared row with fwht256_regs (the same butterflies and stage order as
++        // fwht256_kernel, the 1/16 applied on the load), and each thread reads back the element it transformed.
++        float* xs = s_red + WARPS;
++        xs[d] = o;
++        __syncthreads();
++        const int lane = d & 31;
++        float reg[8];
++#pragma unroll
++        for (int j = 0; j < 8; ++j) reg[j] = xs[j * 32 + lane];
++        basalt::kernels::fwht256_regs(reg, lane, 0.0625f);
++        o = reg[d >> 5];
++    }
+     a.attn[((size_t) qi * n_head + h) * HD + d] = o;
+     if (a.attn_gated != nullptr) {
+         const float raw = a.q_full[((size_t) qi * n_head + h) * 2 * HD + HD + d];
+@@ -1179,7 +1194,7 @@ bool qsa_dec_attn_supported(const QsaAttnPools& pools, const QsaShapes& s) {
+ 
+ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap,
+                   const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream, const float* q_full,
+-                  float* attn_gated, void* xq, void* merge_after) {
++                  float* attn_gated, void* xq, void* merge_after, bool rotate_out) {
+     if (n_q <= 0) return;
+     if (!Q4_NS::qsa_dec_attn_supported(pools, s) || cap <= 0 || !scratch || !ids || !steps || n_q > 65535) {
+         basalt::log::error("basalt", "qsa_dec_attn: unsupported geometry, pools or buffers");
+@@ -1197,6 +1212,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
+     a.attn_gated = q_full != nullptr ? attn_gated : nullptr;
+     cudaStream_t st = (cudaStream_t) stream;
+     a.xq = a.attn_gated != nullptr ? xq : nullptr;
++    a.rot = rotate_out;
+     const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+     if (mode == 6) {   // NVFP4 stores rotated keys, so the unrotated draft path never uses it.
+         constexpr size_t bytes = sizeof(ChunkSmem<6>);
+@@ -1237,7 +1253,7 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
+         opt_in<0>(attn_chunk_v2<0, false>, bytes);
+         launch_pdl(attn_chunk_v2<0, false>, grid, dim3(THREADS), bytes, st, a);
+     }
+-    const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS) * sizeof(float);
++    const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS + HD) * sizeof(float);
+     if (merge_after != nullptr) cudaStreamWaitEvent(st, (cudaEvent_t) merge_after, 0);
+     if (a.chunk == 0) {
+         opt_in_merge<0>(draft_merge, mbytes);
+@@ -1253,9 +1269,9 @@ void qsa_dec_attn(const float* q, const QsaAttnPools& pools, const int32_t* ids,
+     }
+ }
+ 
+-void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, bool int8, const int32_t* ids, const int32_t* steps,
++void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, int mode, const int32_t* ids, const int32_t* steps,
+                       int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream,
+-                      const float* q_full, float* attn_gated, void* xq) {
++                      const float* q_full, float* attn_gated, void* xq, bool rotate_out) {
+     if (n_q <= 0) return;
+     if (s.head_dim != HD || s.n_head != (int64_t) G * s.n_head_kv || cap <= 0 || !scratch || !ids || !steps ||
+         n_q > 65535 || t.n_rows < n_q) {
+@@ -1273,8 +1289,9 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, bool int8, const int
+     a.attn_gated = q_full != nullptr ? attn_gated : nullptr;
+     cudaStream_t st = (cudaStream_t) stream;
+     a.xq = a.attn_gated != nullptr ? xq : nullptr;
++    a.rot = rotate_out;
+     const dim3 grid((unsigned) a.n_chunks, (unsigned) s.n_head_kv, (unsigned) n_q);
+-    if (int8 && G == 8) {
++if (mode == 1 && G == 8) {
+         verify_attn_launch<true>(a, (int) n_q, st, nullptr);
+         const cudaError_t e = cudaGetLastError();
+         if (e != cudaSuccess) {
+@@ -1282,16 +1299,24 @@ void qsa_dec_attn_seg(const float* q, const QsaSegTable& t, bool int8, const int
+             std::exit(1);
+         }
+         return;
+-    } else if (int8) {
++    } else if (mode == 1) {   // INT8
+         constexpr size_t bytes = sizeof(ChunkSmem<1>);
+         opt_in<2>(attn_chunk_v2<1, true>, bytes);
+         launch_pdl(attn_chunk_v2<1, true>, grid, dim3(THREADS), bytes, st, a);
+-    } else {
++    } else if (mode == 6) {   // NVFP4: rotated keys, read from the slot's packed blocks
++        constexpr size_t bytes = sizeof(ChunkSmem<6>);
++        opt_in<7>(attn_chunk_v2<6, true>, bytes);
++        launch_pdl(attn_chunk_v2<6, true>, grid, dim3(THREADS), bytes, st, a);
++    } else if (mode == 5) {   // Q4_0: rotated keys too
++        constexpr size_t bytes = sizeof(ChunkSmem<5>);
++        opt_in<4>(attn_chunk_v2<5, true>, bytes);
++        launch_pdl(attn_chunk_v2<5, true>, grid, dim3(THREADS), bytes, st, a);
++    } else {   // FP16
+         constexpr size_t bytes = sizeof(ChunkSmem<0>);
+         opt_in<3>(attn_chunk_v2<0, true>, bytes);
+         launch_pdl(attn_chunk_v2<0, true>, grid, dim3(THREADS), bytes, st, a);
+     }
+-    const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS) * sizeof(float);
++    const size_t mbytes = (size_t) (2 * a.n_chunks + WARPS + HD) * sizeof(float);
+     opt_in_merge<1>(attn_merge_v2, mbytes);
+     launch_pdl(attn_merge_v2, dim3((unsigned) s.n_head, (unsigned) n_q), dim3(THREADS), mbytes, st, a);
+     const cudaError_t e = cudaGetLastError();
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc b/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
+index a4229f74..605e7cdd 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
+@@ -350,6 +350,7 @@ __global__ void __launch_bounds__(THREADS) kv_post_kernel(QsaDecKvPost a, int n,
+ // the per-sequence fields of a post call, from a slot
+ __device__ __forceinline__ void take_slot(QsaDecKvPost& a, const QsaSegSlot& sl) {
+     a.k_q = sl.k_q; a.v_q = sl.v_q; a.k_scale = sl.k_scale; a.v_scale = sl.v_scale;
++    a.k_q4 = sl.k_q4; a.v_q4 = sl.v_q4; a.kv_fp4 = sl.kv_fp4;
+     a.k_q80 = sl.k_q80; a.v_q51 = sl.v_q51;
+     a.k_pool = sl.k_pool; a.v_pool = sl.v_pool; a.page_table = sl.page_table;
+     a.host = sl.host; a.tail = sl.tail; a.dead = sl.dead; a.pooled = sl.pooled; a.block_pos = sl.block_pos;
+diff --git a/tests/models/qwen4exp/cli/kv_batch_test.cpp b/tests/models/qwen4exp/cli/kv_batch_test.cpp
+index 674b60b3..74b59464 100644
+--- a/tests/models/qwen4exp/cli/kv_batch_test.cpp
++++ b/tests/models/qwen4exp/cli/kv_batch_test.cpp
+@@ -17,7 +17,11 @@ int main() {
+     check(!kv_has_batch_kernels("fp16", 1024), "a streamed fp16 takes turns");
+     check(kv_has_batch_kernels("k8v5", 0), "k8v5 runs shared windows");
+     check(kv_has_batch_kernels("k8v5", 1024), "a resident-budget k8v5 runs shared windows");
+-    for (const char* kv : {"q4_0", "nvfp4", "k8v4"}) check(!kv_has_batch_kernels(kv, 0), "a format without segment attention takes turns");
++    check(kv_has_batch_kernels("q4_0", 0), "q4_0 runs shared windows (rotated keys, gated in the merge)");
++    check(kv_has_batch_kernels("q4_0", 1024), "a resident-budget q4_0 runs shared windows");
++    check(kv_has_batch_kernels("nvfp4", 0), "nvfp4 runs shared windows (rotated keys, gated in the merge)");
++    check(kv_has_batch_kernels("nvfp4", 1024), "a resident-budget nvfp4 runs shared windows");
++    check(!kv_has_batch_kernels("k8v4", 0), "k8v4 has no segment attention: it takes turns");
+     std::printf("%s\n", failures ? "FAILED" : "all passed");
+     return failures ? 1 : 0;
+ }
+diff --git a/tests/models/qwen4exp/kernels/qsa_seg_parity.cpp b/tests/models/qwen4exp/kernels/qsa_seg_parity.cpp
+index 6a370c4a..209179ef 100644
+--- a/tests/models/qwen4exp/kernels/qsa_seg_parity.cpp
++++ b/tests/models/qwen4exp/kernels/qsa_seg_parity.cpp
+@@ -58,11 +58,13 @@ const int NKV = (int) S_.n_head_kv, HD = (int) S_.head_dim, NH = (int) S_.n_head
+           ID = (int) S_.idx_dim, P = (int) S_.page_size, TS = (int) (S_.idx_block - 1) * ID;
+ const int PAGES = MAX_CELLS / P, MAXB = MAX_CELLS / 4 + 2;
+ const size_t ROWS = (size_t) PAGES * NKV * P;
++const size_t Q4ROW = (size_t) (HD / 32) * 18;   // sizeof(block_q4_0) per 32 values
+ 
+ // one slot's state of one layer
+ struct Slot {
+     int8_t *kq, *vq, *hkq, *hvq;
+     uint16_t *ks, *vs, *hks, *hvs, *kp, *vp;
++    uint8_t *kq4, *vq4;   // packed Q4_0/NVFP4 blocks, one pool read by both modes 5 and 6
+     int32_t* table;
+     float *tail, *dead, *pooled, *snap;
+     int32_t* bpos;
+@@ -76,6 +78,7 @@ Slot make_slot(std::mt19937& rng) {
+     x.ks = dalloc<uint16_t>(ROWS * HD / 64); x.vs = dalloc<uint16_t>(ROWS * HD / 64);
+     x.hks = dalloc<uint16_t>(ROWS * HD / 64); x.hvs = dalloc<uint16_t>(ROWS * HD / 64);
+     x.kp = dalloc<uint16_t>(ROWS * HD); x.vp = dalloc<uint16_t>(ROWS * HD);
++    x.kq4 = dalloc<uint8_t>(ROWS * Q4ROW); x.vq4 = dalloc<uint8_t>(ROWS * Q4ROW);
+     x.table = dalloc<int32_t>(PAGES);
+     x.tail = dalloc<float>(TS); x.dead = dalloc<float>(ID); x.pooled = dalloc<float>((size_t) MAXB * ID);
+     x.snap = dalloc<float>(TS); x.bpos = dalloc<int32_t>(1);
+@@ -94,6 +97,14 @@ Slot make_slot(std::mt19937& rng) {
+     std::shuffle(tb.begin(), tb.end(), rng);
+     for (int i = 5; i < PAGES; i += 61) tb[i] = -1;   // streamed-out pages: host copy only
+     up(x.table, tb);
++    // the packed pools: random codes, and a block scale that reads sanely both as fp16 (q4_0) and as two E4M3
++    // bytes (nvfp4), so one pool serves modes 5 and 6
++    {
++        std::vector<uint8_t> pk(ROWS * Q4ROW);
++        for (auto& v : pk) v = (uint8_t) (rng() & 0xff);
++        for (size_t b = 0; b + 18 <= pk.size(); b += 18) { pk[b] = 0x3C; pk[b + 1] = 0x3C; }
++        up(x.kq4, pk); up(x.vq4, pk);
++    }
+     auto rf = [&](float* d, size_t n, float scale) {
+         std::vector<float> h(n);
+         for (auto& v : h) v = nd(rng) * scale;
+@@ -112,6 +123,7 @@ Slot clone(const Slot& a) {
+     cp(b.kq, a.kq, ROWS * HD); cp(b.vq, a.vq, ROWS * HD); cp(b.hkq, a.hkq, ROWS * HD); cp(b.hvq, a.hvq, ROWS * HD);
+     cp(b.ks, a.ks, ROWS * HD / 64); cp(b.vs, a.vs, ROWS * HD / 64); cp(b.hks, a.hks, ROWS * HD / 64);
+     cp(b.hvs, a.hvs, ROWS * HD / 64); cp(b.kp, a.kp, ROWS * HD); cp(b.vp, a.vp, ROWS * HD);
++    cp(b.kq4, a.kq4, ROWS * Q4ROW); cp(b.vq4, a.vq4, ROWS * Q4ROW);
+     cp(b.table, a.table, PAGES); cp(b.tail, a.tail, TS); cp(b.dead, a.dead, ID); cp(b.pooled, a.pooled, (size_t) MAXB * ID);
+     cp(b.snap, a.snap, TS); cp(b.bpos, a.bpos, 1);
+     return b;
+@@ -121,17 +133,21 @@ k::KvHostPools host_of(const Slot& x) {
+     h.k_q = x.hkq; h.v_q = x.hvq; h.k_scale = x.hks; h.v_scale = x.hvs;
+     return h;
+ }
+-k::QsaSegSlot seg_slot(const Slot& x) {
++k::QsaSegSlot seg_slot(const Slot& x, int mode) {
+     k::QsaSegSlot t;
+-    t.k_pool = x.kp; t.v_pool = x.vp; t.k_q = x.kq; t.v_q = x.vq; t.k_scale = x.ks; t.v_scale = x.vs;
+-    t.page_table = x.table; t.host = host_of(x); t.tail = x.tail; t.dead = x.dead; t.pooled = x.pooled; t.pooled_stride = (int32_t) ID;
++if (mode == 1) { t.k_q = x.kq; t.v_q = x.vq; t.k_scale = x.ks; t.v_scale = x.vs; }
++    else if (mode == 5 || mode == 6) { t.k_q4 = x.kq4; t.v_q4 = x.vq4; t.kv_fp4 = mode == 6; }
++    else { t.k_pool = x.kp; t.v_pool = x.vp; }
++    t.page_table = x.table; t.host = host_of(x); t.tail = x.tail; t.dead = x.dead; t.pooled = x.pooled;
++    t.pooled_stride = (int32_t) ID;
+     t.tail_snap = x.snap; t.block_pos = x.bpos; t.max_cells = MAX_CELLS;
+     return t;
+ }
+-k::QsaAttnPools pools_of(const Slot& x, bool int8) {
++k::QsaAttnPools pools_of(const Slot& x, int mode) {
+     k::QsaAttnPools a;
+     a.page_table = x.table;
+-    if (int8) { a.k_q = x.kq; a.v_q = x.vq; a.k_scale = x.ks; a.v_scale = x.vs; }
++    if (mode == 1) { a.k_q = x.kq; a.v_q = x.vq; a.k_scale = x.ks; a.v_scale = x.vs; }
++    else if (mode == 5 || mode == 6) { a.k_q4 = x.kq4; a.v_q4 = x.vq4; a.kv_fp4 = mode == 6; }
+     else { a.k_pool = x.kp; a.v_pool = x.vp; }
+     return a;
+ }
+@@ -159,13 +175,20 @@ int main(int argc, char** argv) {
+     std::vector<Slot> A[NL], B[NL];
+     for (int l = 0; l < NL; ++l)
+         for (int i = 0; i < NSLOT; ++i) { A[l].push_back(make_slot(rng)); B[l].push_back(clone(A[l].back())); }
+-    std::vector<k::QsaSegSlot*> d_slots(NL);
+-    for (int l = 0; l < NL; ++l) {
+-        std::vector<k::QsaSegSlot> h;
+-        for (const Slot& x : B[l]) h.push_back(seg_slot(x));
+-        d_slots[l] = dalloc<k::QsaSegSlot>(NSLOT);
+-        up(d_slots[l], h);
++    const int kModes[4] = {1, 0, 5, 6};   // int8, fp16, q4_0, nvfp4: the regimes the chain is compared in
++    std::vector<k::QsaSegSlot*> d_slots[4];
++    for (int mi = 0; mi < 4; ++mi) {
++        d_slots[mi].resize(NL);
++        for (int l = 0; l < NL; ++l) {
++            std::vector<k::QsaSegSlot> h;
++            for (const Slot& x : B[l]) h.push_back(seg_slot(x, kModes[mi]));
++            d_slots[mi][l] = dalloc<k::QsaSegSlot>(NSLOT);
++            up(d_slots[mi][l], h);
++        }
+     }
++    auto slots_for = [&](int mode) -> std::vector<k::QsaSegSlot*>& {
++        return d_slots[mode == 1 ? 0 : mode == 0 ? 1 : mode == 5 ? 2 : 3];
++    };
+     k::QsaSeg *d_rows = dalloc<k::QsaSeg>(MAXROWS), *d_segs = dalloc<k::QsaSeg>(NSLOT);
+ 
+     // inputs of a window, shared by both variants
+@@ -245,15 +268,15 @@ int main(int argc, char** argv) {
+         return b;
+     };
+     // the solo chain for segment j of layer l (the kernels the verify window runs on one sequence's rows)
+-    auto solo_kv = [&](const Window& w, int j, int l, bool int8) {
++    auto solo_kv = [&](const Window& w, int j, int l, int mode) {
+         Slot& x = A[l][w.slot[j]];
+-        if (!int8) return;
++        if (mode != 1) return;   // the packed modes' pools are prefilled: only the attention chain is compared
+         k::QsaDecKvPost a = kv_args(O[0], true, w.first[j]);
+         a.k_q = x.kq; a.v_q = x.vq; a.k_scale = x.ks; a.v_scale = x.vs; a.page_table = x.table; a.host = host_of(x);
+         a.tail = x.tail; a.dead = x.dead; a.pooled = x.pooled; a.pooled_stride = (int) ID; a.block_pos = x.bpos; a.tail_snap = x.snap;
+         k::qsa_dec_kv_post(a, w.len[j], S_, sc, cs);
+     };
+-    auto solo_rest = [&](const Window& w, int j, int l, bool int8) {
++    auto solo_rest = [&](const Window& w, int j, int l, int mode) {
+         Slot& x = A[l][w.slot[j]];
+         const int f = w.first[j], n = w.len[j];
+         k::qsa_dec_q_post(q_args(O[0], f), n, S_, sc, cs);
+@@ -261,26 +284,27 @@ int main(int argc, char** argv) {
+                             O[0].scores + (size_t) f * MAXB, cs);
+         k::qsa_block_topk(O[0].scores + (size_t) f * MAXB, steps + f * k::kStepCount, n, MAXB, cap, S_,
+                           O[0].ids + (size_t) f * cap, cs);
+-        k::qsa_dec_attn(O[0].qcur + (size_t) f * NH * HD, pools_of(x, int8), O[0].ids + (size_t) f * cap,
++        k::qsa_dec_attn(O[0].qcur + (size_t) f * NH * HD, pools_of(x, mode), O[0].ids + (size_t) f * cap,
+                         steps + f * k::kStepCount, cap, S_, O[0].scratch + sf * f, O[0].attn + (size_t) f * NH * HD, n, cs,
+-                        qfull + (size_t) f * NH * 2 * HD, O[0].gated + (size_t) f * NH * HD, O[0].xq + f * q8row);
++                        qfull + (size_t) f * NH * 2 * HD, O[0].gated + (size_t) f * NH * HD, O[0].xq + f * q8row,
++                        nullptr, mode == 5 || mode == 6);
+     };
+-    auto seg_table = [&](const Window& w, int l) {
++    auto seg_table = [&](const Window& w, int l, int mode) {
+         k::QsaSegTable t;
+-        t.slots = d_slots[l]; t.rows = d_rows; t.segs = d_segs; t.n_rows = w.R; t.n_seg = std::min(w.R, NSLOT);   // as many entries as rows, the unused ones skipped
++        t.slots = slots_for(mode)[l]; t.rows = d_rows; t.segs = d_segs; t.n_rows = w.R; t.n_seg = std::min(w.R, NSLOT);   // as many entries as rows, the unused ones skipped
+         return t;
+     };
+-    auto seg_kv = [&](const Window& w, int l, bool int8) {
+-        if (!int8) return;
+-        k::qsa_dec_kv_post_seg(kv_args(O[1], true, 0), seg_table(w, l), w.R, S_, sc, int8, cs);
++    auto seg_kv = [&](const Window& w, int l, int mode) {
++        if (mode != 1) return;
++        k::qsa_dec_kv_post_seg(kv_args(O[1], true, 0), seg_table(w, l, mode), w.R, S_, sc, mode == 1, cs);
+     };
+-    auto seg_rest = [&](const Window& w, int l, bool int8) {
+-        const k::QsaSegTable t = seg_table(w, l);
++    auto seg_rest = [&](const Window& w, int l, int mode) {
++        const k::QsaSegTable t = seg_table(w, l, mode);
+         k::qsa_dec_q_post(q_args(O[1], 0), w.R, S_, sc, cs);
+         k::qsa_block_scores_seg(t, O[1].qidx, steps, w.R, MAXB, S_, O[1].scores, cs);
+         k::qsa_block_topk(O[1].scores, steps, w.R, MAXB, cap, S_, O[1].ids, cs);
+-        k::qsa_dec_attn_seg(O[1].qcur, t, int8, O[1].ids, steps, cap, S_, O[1].scratch, O[1].attn, w.R, cs, qfull,
+-                            O[1].gated, O[1].xq);
++        k::qsa_dec_attn_seg(O[1].qcur, t, mode, O[1].ids, steps, cap, S_, O[1].scratch, O[1].attn, w.R, cs, qfull,
++                            O[1].gated, O[1].xq, mode == 5 || mode == 6);
+     };
+     auto commit_solo = [&](const Window& w, int j) {
+         for (int l = 0; l < NL; ++l) {
+@@ -294,9 +318,9 @@ int main(int argc, char** argv) {
+             k::native_qsa_indexer_commit_layers(qa, S_, sc, cs);
+         }
+     };
+-    auto commit_seg = [&](const Window& w) {
++    auto commit_seg = [&](const Window& w, int mode) {
+         k::QsaSegCommit c;
+-        for (int l = 0; l < NL; ++l) { c.layer[l].slots = d_slots[l]; c.layer[l].raw = raw; c.layer[l].gamma = iknorm; }
++        for (int l = 0; l < NL; ++l) { c.layer[l].slots = slots_for(mode)[l]; c.layer[l].raw = raw; c.layer[l].gamma = iknorm; }
+         c.segs = d_segs; c.pos = cpos; c.pos_stride = CB; c.epsilon = 1e-6f; c.n_layers = NL; c.n_seg = std::min(w.R, NSLOT);
+         c.rope_pos = pos_k; c.rope_stride = NKV;
+         k::native_qsa_indexer_commit_seg(c, S_, sc, cs);
+@@ -327,7 +351,7 @@ int main(int argc, char** argv) {
+     };
+ 
+     // ---- parity: windows of random segments
+-    auto parity = [&](const char* label, int nseg, const std::vector<int>& start, int windows, bool int8,
++    auto parity = [&](const char* label, int nseg, const std::vector<int>& start, int windows, int mode,
+                       int max_rows) {
+         size_t tot = 0;
+         std::vector<int> pos0(NSLOT, 0);
+@@ -353,9 +377,9 @@ int main(int argc, char** argv) {
+             for (int l = 0; l < NL; ++l) {
+                 for (Out& o : O) { cpy(o.kcur, kcur0, (size_t) R * NKV * HD); cpy(o.qidx, qidx0, (size_t) R * IQ * ID); }
+                 // the indexer appends of a layer-0 window are the commit's to redo: the snapshot keeps the pre-window tail
+-                for (int j = 0; j < w.S; ++j) { solo_kv(w, j, l, int8); solo_rest(w, j, l, int8); }
+-                seg_kv(w, l, int8);
+-                seg_rest(w, l, int8);
++                for (int j = 0; j < w.S; ++j) { solo_kv(w, j, l, mode); solo_rest(w, j, l, mode); }
++                seg_kv(w, l, mode);
++                seg_rest(w, l, mode);
+                 ck(cudaStreamSynchronize(cs), "sync");
+                 size_t d = 0;
+                 cmp("kcur", bad(O[0].kcur, O[1].kcur, (size_t) R * NKV * HD), d);
+@@ -369,10 +393,10 @@ int main(int argc, char** argv) {
+                 if (d) std::printf("  window %d layer %d (S %d, R %d)\n", wi, l, w.S, R);
+                 tot += d;
+             }
+-            if (int8) {
++            if (mode == 1) {
+                 // commit the window's kept rows on a restored tail, then advance
+                 for (int j = 0; j < w.S; ++j) commit_solo(w, j);
+-                commit_seg(w);
++                commit_seg(w, mode);
+                 ck(cudaStreamSynchronize(cs), "sync");
+             }
+             cmp_state(tot, false);
+@@ -383,10 +407,11 @@ int main(int argc, char** argv) {
+         }
+         cmp_state(tot, true);
+         if (tot) ++g_fail;
+-        std::printf("%-30s S %d %s, %d windows, %d rows: %s\n", label, nseg, int8 ? "int8" : "fp16", windows, rows_total,
++        std::printf("%-30s S %d %s, %d windows, %d rows: %s\n", label, nseg,
++                    mode == 1 ? "int8" : mode == 0 ? "fp16" : mode == 5 ? "q4_0" : "nvfp4", windows, rows_total,
+                     tot ? "FAIL" : "bitwise");
+     };
+-    for (int mode = 1; mode >= 0; --mode) {
++    for (int mode : kModes) {
+         parity("one sequence", 1, {1700}, 24, mode, 8);
+         parity("two, one at cell 0", 2, {0, 3000}, 24, mode, 12);
+         parity("five, around the width", 5, {5, 2040, 2049, 2300, 5000}, 24, mode, 14);
+@@ -403,7 +428,7 @@ int main(int argc, char** argv) {
+         for (int j = 0; j < nseg; ++j) { w.slot[j] = j; w.first[j] = R; w.len[j] = nseg == 2 ? 4 : lens[j]; R += w.len[j]; }
+         w.R = R;
+         stage(w, pos0, false);
+-        const k::QsaSegTable t = seg_table(w, 0);
++        const k::QsaSegTable t = seg_table(w, 0, 1);
+         cudaEvent_t e0, e1;
+         cudaEventCreate(&e0);
+         cudaEventCreate(&e1);
+@@ -418,8 +443,8 @@ int main(int argc, char** argv) {
+             cudaEventElapsedTime(&ms, e0, e1);
+             return 1e3 * ms / iters;
+         };
+-        const double kv_s = time([&] { for (int j = 0; j < nseg; ++j) solo_kv(w, j, 0, true); });
+-        const double kv_g = time([&] { seg_kv(w, 0, true); });
++        const double kv_s = time([&] { for (int j = 0; j < nseg; ++j) solo_kv(w, j, 0, 1); });
++        const double kv_g = time([&] { seg_kv(w, 0, 1); });
+         const double sc_s = time([&] {
+             for (int j = 0; j < nseg; ++j)
+                 k::qsa_block_scores(A[0][j].pooled, (int64_t) ID, A[0][j].dead, O[0].qidx + (size_t) w.first[j] * IQ * ID,
+@@ -429,21 +454,40 @@ int main(int argc, char** argv) {
+         const double at_s = time([&] {
+             for (int j = 0; j < nseg; ++j) {
+                 const int f = w.first[j];
+-                k::qsa_dec_attn(O[0].qcur + (size_t) f * NH * HD, pools_of(A[0][j], true), O[0].ids + (size_t) f * cap,
++                k::qsa_dec_attn(O[0].qcur + (size_t) f * NH * HD, pools_of(A[0][j], 1), O[0].ids + (size_t) f * cap,
+                                 steps + f * k::kStepCount, cap, S_, O[0].scratch + sf * f, O[0].attn + (size_t) f * NH * HD,
+                                 w.len[j], cs, qfull + (size_t) f * NH * 2 * HD, O[0].gated + (size_t) f * NH * HD,
+                                 O[0].xq + f * q8row);
+             }
+         });
+         const double at_g = time([&] {
+-            k::qsa_dec_attn_seg(O[1].qcur, t, true, O[1].ids, steps, cap, S_, O[1].scratch, O[1].attn, w.R, cs, qfull,
++            k::qsa_dec_attn_seg(O[1].qcur, t, 1, O[1].ids, steps, cap, S_, O[1].scratch, O[1].attn, w.R, cs, qfull,
+                                 O[1].gated, O[1].xq);
+         });
+         const double cm_s = time([&] { for (int j = 0; j < nseg; ++j) commit_solo(w, j); });
+-        const double cm_g = time([&] { commit_seg(w); });
++        const double cm_g = time([&] { commit_seg(w, 1); });
+         std::printf("S %d (%d rows): kv_post %6.1f -> %6.1f us | scores %6.1f -> %6.1f | attn+merge %6.1f -> %6.1f | commit "
+                     "(%d layers) %6.1f -> %6.1f   (per-segment launches -> one segment launch)\n",
+                     nseg, R, kv_s, kv_g, sc_s, sc_g, at_s, at_g, NL, cm_s, cm_g);
++        // the rotated 4-bit paths: their KV post and commit are the appender's, so only attention + merge is timed
++        for (int m : {5, 6}) {
++            const k::QsaSegTable tm = seg_table(w, 0, m);
++            const double ps = time([&] {
++                for (int j = 0; j < nseg; ++j) {
++                    const int f = w.first[j];
++                    k::qsa_dec_attn(O[0].qcur + (size_t) f * NH * HD, pools_of(A[0][j], m), O[0].ids + (size_t) f * cap,
++                                    steps + f * k::kStepCount, cap, S_, O[0].scratch + sf * f,
++                                    O[0].attn + (size_t) f * NH * HD, w.len[j], cs, qfull + (size_t) f * NH * 2 * HD,
++                                    O[0].gated + (size_t) f * NH * HD, O[0].xq + f * q8row, nullptr, true);
++                }
++            });
++            const double pg = time([&] {
++                k::qsa_dec_attn_seg(O[1].qcur, tm, m, O[1].ids, steps, cap, S_, O[1].scratch, O[1].attn, w.R, cs,
++                                    qfull, O[1].gated, O[1].xq, true);
++            });
++            std::printf("S %d (%d rows) %-5s attn+merge %6.1f -> %6.1f us   (per-segment launches -> one segment launch)\n",
++                        nseg, R, m == 5 ? "q4_0" : "nvfp4", ps, pg);
++        }
+     }
+     std::printf("%s\n", g_fail ? "qsa_seg_parity: FAIL" : "qsa_seg_parity: OK (bitwise)");
+     return g_fail ? 1 : 0;

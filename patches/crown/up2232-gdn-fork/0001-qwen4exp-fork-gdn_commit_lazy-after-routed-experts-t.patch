@@ -1,0 +1,196 @@
+From 001283827c93c20ede9a88de7acdd6c680c5007b Mon Sep 17 00:00:00 2001
+From: rezin77 <365696085+rezin77@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 18:17:50 -0500
+Subject: [PATCH] qwen4exp: fork gdn_commit_lazy after routed experts to avoid
+ tile SM contention
+
+---
+ .../qwen4exp/decode/verify/record_layer.cpp   |  1 +
+ .../qwen4exp/decode/verify/record_moe.cpp     | 97 ++++++++++---------
+ src/models/qwen4exp/kernels/dec_moe_host.cuh  |  3 +-
+ src/models/qwen4exp/kernels/verify_kernels.cu |  3 +-
+ .../qwen4exp/kernels/dec_moe_parity.cpp       | 12 +++
+ 5 files changed, 67 insertions(+), 49 deletions(-)
+
+diff --git a/src/models/qwen4exp/decode/verify/record_layer.cpp b/src/models/qwen4exp/decode/verify/record_layer.cpp
+index dba5f3b46..0b6300913 100644
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -444,6 +444,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
+             }
+             cudaEventRecord(v_.ev_ring_join_, v_.ring_hi_);
+             ra.mode = 1;
++            if (v_.tile_type(l) != 0) ra.xq = nullptr;   // tile layers read mixed_ directly; skip unused q8_1 rows
+         }
+         if (!glue_on) dec_moe_route(ra, cs);
+     } else if (route_planned) {
+diff --git a/src/models/qwen4exp/decode/verify/record_moe.cpp b/src/models/qwen4exp/decode/verify/record_moe.cpp
+index e8c40aa58..69b1f6cfa 100644
+--- a/src/models/qwen4exp/decode/verify/record_moe.cpp
++++ b/src/models/qwen4exp/decode/verify/record_moe.cpp
+@@ -78,53 +78,6 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+         // layer's activation kind (as native_expert_act_rows)
+         const void* gx = f.gu_act == basalt::kernels::cpu::kNativeActF32 ? (const void*) v_.mixed_ : (const void*) v_.nat_xq_;
+         DmPlan* P = v_.dm_->plan;
+-        // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
+-        // projection weights into L2 while this layer's combine waits
+-        const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
+-        if (lz_next) {
+-            GdnLazyPf pf;
+-            {
+-                const LayerView nv(wt, l + 1);
+-                const char* names_gdn[] = {"attn_qkv.weight", "attn_gate.weight", "ssm_out.weight"};
+-                const char* names_qsa[] = {"attn_q.weight", "attn_k.weight", "attn_v.weight", "indexer.q_proj.weight",
+-                                           "indexer.k_proj.weight", "attn_output.weight"};
+-                const bool qsa = is_qsa_layer(g, l + 1);
+-                const int nr = qsa ? 6 : 3;
+-                int r = 0;
+-                auto add = [&](const void* p, uint64_t b) {
+-                    if (p == nullptr || (b & ~15ull) == 0) return;
+-                    if (r == kLazyPfRanges) { note_fallback("lazy L2 prefetch list full: a range is left out", kLazyPfRanges, qsa ? 1 : 0); return; }
+-                    pf.p[r] = p; pf.n[r++] = b & ~15ull;
+-                };
+-                for (int i = 0; i < nr; ++i) {
+-                    const WeightRef* w = nv.get(qsa ? names_qsa[i] : names_gdn[i]);
+-                    if (w == nullptr) continue;
+-                    if (w->native_data != nullptr)
+-                        add(w->native_data, (uint64_t) iq_row_bytes(w->native_type, w->ne0) * (uint64_t) w->ne1);
+-                    else
+-                        add(w->data, w->bytes);
+-                }
+-                // then the FFN read's matrices: its 8-bit copies (codes and scales are one range), the router and
+-                // the shared expert's gate row
+-                for (const char* nm : {"hc_ffn_down.weight", "hc_ffn_inject.weight", "hc_ffn_up.weight"}) {
+-                    const WeightRef* w = nv.get(nm);
+-                    basalt::kernels::Hc8View hv;
+-                    if (w != nullptr && basalt::kernels::hc8_view(w->data, hv)) add(hv.q, hv.bytes);
+-                }
+-                for (const char* nm : {"ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"}) {
+-                    const WeightRef* w = nv.get(nm);
+-                    if (w != nullptr) add(w->data, w->bytes);
+-                }
+-                pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
+-            }
+-            cudaEventRecord(v_.lz_fork_, cs);
+-            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+-            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
+-                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+-                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, v_.fin_blocks_, &pf);
+-            cudaEventRecord(v_.lz_join_, v_.lz_s_);
+-            lz_open = true;
+-        }
+         if (tty != 0) {   // MXFP8: CUDA0's groups (P->counts[0]) on the tiles, from the layer input's float rows
+             v_.landed_glue_ = false;
+             PdlScope ps(false);
+@@ -209,6 +162,56 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+     }
+     if (dm) {
++        // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
++        // projection weights into L2 while this layer's combine waits; forked after the routed experts and side
++        // streams finish so its blocks do not hold SMs against the high-SMEM tile kernels, capped to half the
++        // device so the next layer's fused read can still start via PDL
++        const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
++        if (lz_next) {
++            GdnLazyPf pf;
++            {
++                const LayerView nv(wt, l + 1);
++                const char* names_gdn[] = {"attn_qkv.weight", "attn_gate.weight", "ssm_out.weight"};
++                const char* names_qsa[] = {"attn_q.weight", "attn_k.weight", "attn_v.weight", "indexer.q_proj.weight",
++                                           "indexer.k_proj.weight", "attn_output.weight"};
++                const bool qsa = is_qsa_layer(g, l + 1);
++                const int nr = qsa ? 6 : 3;
++                int r = 0;
++                auto add = [&](const void* p, uint64_t b) {
++                    if (p == nullptr || (b & ~15ull) == 0) return;
++                    if (r == kLazyPfRanges) { note_fallback("lazy L2 prefetch list full: a range is left out", kLazyPfRanges, qsa ? 1 : 0); return; }
++                    pf.p[r] = p; pf.n[r++] = b & ~15ull;
++                };
++                for (int i = 0; i < nr; ++i) {
++                    const WeightRef* w = nv.get(qsa ? names_qsa[i] : names_gdn[i]);
++                    if (w == nullptr) continue;
++                    if (w->native_data != nullptr)
++                        add(w->native_data, (uint64_t) iq_row_bytes(w->native_type, w->ne0) * (uint64_t) w->ne1);
++                    else
++                        add(w->data, w->bytes);
++                }
++                // then the FFN read's matrices: its 8-bit copies (codes and scales are one range), the router and
++                // the shared expert's gate row
++                for (const char* nm : {"hc_ffn_down.weight", "hc_ffn_inject.weight", "hc_ffn_up.weight"}) {
++                    const WeightRef* w = nv.get(nm);
++                    basalt::kernels::Hc8View hv;
++                    if (w != nullptr && basalt::kernels::hc8_view(w->data, hv)) add(hv.q, hv.bytes);
++                }
++                for (const char* nm : {"ffn_gate_inp.weight", "ffn_gate_inp_shexp.weight"}) {
++                    const WeightRef* w = nv.get(nm);
++                    if (w != nullptr) add(w->data, w->bytes);
++                }
++                pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
++            }
++            cudaEventRecord(v_.lz_fork_, cs);
++            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
++            const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
++            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
++                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
++                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &pf);
++            cudaEventRecord(v_.lz_join_, v_.lz_s_);
++            lz_open = true;
++        }
+         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
+         // one peer's done word also ends the poll, but with further peers only a release does (word 60).  Without
+         // --wait-stats it also waits for the CPU pool's word itself, with no wait launch before it.
+diff --git a/src/models/qwen4exp/kernels/dec_moe_host.cuh b/src/models/qwen4exp/kernels/dec_moe_host.cuh
+index 3fddf5a85..f2241bbda 100644
+--- a/src/models/qwen4exp/kernels/dec_moe_host.cuh
++++ b/src/models/qwen4exp/kernels/dec_moe_host.cuh
+@@ -10,7 +10,8 @@ void dec_moe_route(const DmRouteArgs& a, void* stream) {
+         basalt::log::error("basalt", "dec_moe_route: %d entries / n_embd %d", a.n_tok * a.k, a.n_embd);
+         std::exit(1);
+     }
+-    const dim3 grid((unsigned) dec_moe_route_blocks(a.n_tok, a.n_embd));
++    const int blocks = (a.mode == 1 && a.xq == nullptr && a.sh_gw == nullptr) ? 1 : dec_moe_route_blocks(a.n_tok, a.n_embd);
++    const dim3 grid((unsigned) blocks);
+     dm_route_kernel<<<grid, kDmThreads, 0, (cudaStream_t) stream>>>(a);
+     check("dec_moe_route");
+ }
+diff --git a/src/models/qwen4exp/kernels/verify_kernels.cu b/src/models/qwen4exp/kernels/verify_kernels.cu
+index 8b9db7ba7..96de875de 100644
+--- a/src/models/qwen4exp/kernels/verify_kernels.cu
++++ b/src/models/qwen4exp/kernels/verify_kernels.cu
+@@ -481,8 +481,9 @@ __global__ void __launch_bounds__(32 * RG) gdn_commit_lazy_kernel(GdnCommitLayer
+     // reads the step's last word (it lands once that part is in L2), then looks at the stop word again
+     uint64_t total_b = 0;
+     for (int r = 0; r < kLazyPfRanges; ++r) total_b += pf.n[r];
++    const int pf_blocks = min((int) gridDim.x, kLazyPfBlocks);
+     uint32_t acc = 0;
+-    for (uint64_t o0 = (uint64_t) blockIdx.x * kLazyPfStep; o0 < total_b; o0 += (uint64_t) kLazyPfBlocks * kLazyPfStep) {
++    for (uint64_t o0 = (uint64_t) blockIdx.x * kLazyPfStep; o0 < total_b; o0 += (uint64_t) pf_blocks * kLazyPfStep) {
+         const uint64_t o1 = min(o0 + kLazyPfStep, total_b);
+         const char* last = nullptr;
+         for (uint64_t o = o0; o < o1;) {
+diff --git a/tests/models/qwen4exp/kernels/dec_moe_parity.cpp b/tests/models/qwen4exp/kernels/dec_moe_parity.cpp
+index 995a3a4fc..a88b652d8 100644
+--- a/tests/models/qwen4exp/kernels/dec_moe_parity.cpp
++++ b/tests/models/qwen4exp/kernels/dec_moe_parity.cpp
+@@ -904,6 +904,18 @@ int main(int argc, char** argv) {
+                 cudaFree(d_pub);
+                 std::snprintf(what, sizeof what, "split route T=%d", T);
+                 report(what, l, bad2, (size_t) 6);
++                // mode 1 with xq == nullptr (tile layers): plan-only single-block launch matches P
++                ck(cudaMemsetAsync(d_plan, 0xee, sizeof(K::DmPlan), s0), "memset");
++                r1.xq = nullptr;
++                K::dec_moe_route(r1, s0);
++                ck(cudaStreamSynchronize(s0), "plan-only route");
++                ck(cudaMemcpy(&P2, d_plan, sizeof P2, cudaMemcpyDeviceToHost), "plan");
++                size_t bad3 = std::memcmp(P.counts, P2.counts, sizeof P.counts) != 0;
++                for (int g = 0; g <= P.counts[0]; ++g) bad3 += P.start[g] != P2.start[g] || (g < P.counts[0] && P.ptr[g] != P2.ptr[g]);
++                for (int e = 0; e < P.counts[1]; ++e) bad3 += P.dst[e] != P2.dst[e] || P.tok[e] != P2.tok[e];
++                for (int i = 0; i < n; ++i) bad3 += P.kind[i] != P2.kind[i];
++                std::snprintf(what, sizeof what, "plan-only route T=%d", T);
++                report(what, l, bad3, (size_t) n);
+             }
+ 
+             // tail: new = grouped into parts by the device plan, then dec_moe_combine reading the tiers' rows
+-- 
+2.56.1
+

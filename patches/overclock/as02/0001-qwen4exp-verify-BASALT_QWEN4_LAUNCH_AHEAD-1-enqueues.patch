@@ -1,0 +1,693 @@
+From c44641a38b96f6c7bb7ef76e280a0a0a9a6056f1 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 18:01:33 -0800
+Subject: [PATCH 1/7] qwen4exp verify: BASALT_QWEN4_LAUNCH_AHEAD=1 enqueues the
+ next one-row window behind a host-released IF gate (FOXFIRE AS-02)
+
+---
+ .../basalt/models/qwen4exp/decode/verify.hpp  |  38 +++
+ .../qwen4exp/kernels/verify_kernels.hpp       |   8 +
+ .../qwen4exp/decode/verify/batch_sessions.cpp |   1 +
+ src/models/qwen4exp/decode/verify/commit.cpp  |   8 +-
+ .../qwen4exp/decode/verify/diagnostics.cpp    |   1 +
+ .../qwen4exp/decode/verify/execution.cpp      |  27 +-
+ .../decode/verify/expert_resources.cpp        |  15 +-
+ src/models/qwen4exp/decode/verify/la.cpp      | 261 ++++++++++++++++++
+ .../qwen4exp/decode/verify/lifecycle.cpp      |  10 +
+ .../qwen4exp/decode/verify/record_inputs.cpp  |   2 +-
+ .../qwen4exp/decode/verify/sampling.cpp       |   4 +
+ src/models/qwen4exp/kernels/verify_kernels.cu |  57 ++++
+ 12 files changed, 424 insertions(+), 8 deletions(-)
+ create mode 100644 src/models/qwen4exp/decode/verify/la.cpp
+
+diff --git a/include/basalt/models/qwen4exp/decode/verify.hpp b/include/basalt/models/qwen4exp/decode/verify.hpp
+index 233a048f..0b1a040f 100644
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -472,6 +472,8 @@ public:
+     double ms_wait = 0, ms_pool = 0, ms_host = 0, ms_commit = 0;
+     double ms_launch = 0;   ///< host time inside the window graph's launch
+     int64_t windows = 0;
++    /// Stop token ids the launch-ahead gate checks on the device (at most 8); the host stays the authority.
++    void set_stop_ids(const int32_t* ids, int n) { la_stop_n_ = n < 0 ? 0 : n > 8 ? 8 : n; for (int i = 0; i < la_stop_n_; ++i) la_stop_[i] = ids[i]; }
+     /// --profile: GPU stage times of the windows since the last call (ms per window), as one line; empty when off.
+     std::string profile_report();
+ 
+@@ -539,7 +541,43 @@ private:
+         bool waiting = false;               ///< the wait for ring k has started
+         uint32_t spins = 0;
+         std::chrono::steady_clock::time_point wait_t0, last_flush;
++        cudaEvent_t la_ev = nullptr;        ///< a launch-ahead window: its end is this event, not the stream's
++        int la_s = 0;                       ///< ... its buffer set
++        uint32_t la_e = 0;                  ///< ... and the epoch its gate must have passed
+     } fl_;
++    // AS-02 launch-ahead (BASALT_QWEN4_LAUNCH_AHEAD=1, native greedy one-row windows).  The next window's graph is enqueued
++    // behind the running one as [gate kernel] -> IF [the whole window].  The gate waits for the host's word (so the host
++    // stays the authority on every termination), takes the token from the running window's head on the device, and
++    // skips the body when the host or the device says stop: a window that did not start wrote nothing.  la.cpp.
++    bool la_on_ = false;                    ///< the env flag, read at init
++    bool la_off_ = false;                   ///< a capture or launch failed: no launch-ahead from now on
++    bool la_block_ = false;                 ///< the window being run must not adopt or enqueue (a rerun)
++    bool la_rec_ = false;                   ///< record_window is capturing a launch-ahead body: its token comes from the gate
++    bool la_pending_ = false;               ///< a gate window is enqueued and not yet released
++    int la_s_ = 0;                          ///< the pending window's buffer set (0: the main buffers)
++    int64_t la_pos_ = -1;                   ///< the pending window's position
++    int32_t la_tok_ = -1;                   ///< the token the window before it produced (what its gate hands over)
++    uint32_t la_e_ = 0;                     ///< the epoch of the last gate enqueued
++    uint64_t la_gate_ns_ = 3000000;
++    cudaGraphExec_t la_exec_[2] = {};
++    cudaEvent_t ev_la_[2] = {};
++    uint32_t* h_la_ = nullptr;   uint32_t* m_la_ = nullptr;     // the gate's words
++    int32_t* h_step1_ = nullptr; int32_t* m_step1_ = nullptr;   // the second buffer set (one row)
++    int32_t* h_pos1_ = nullptr;  int32_t* m_pos1_ = nullptr;
++    int32_t* h_out1_ = nullptr;  int32_t* m_out1_ = nullptr;
++    int la_stop_n_ = 0;
++    int32_t la_stop_[8] = {};
++    long long la_n_enq_ = 0, la_n_adopt_ = 0, la_n_skip_ = 0, la_n_devstop_ = 0, la_n_timeout_ = 0, la_n_missed_ = 0;
++    bool la_alloc(std::string& err);
++    void la_free();
++    bool la_capture(int s, std::string& err);   ///< the gate-and-body graph writing buffer set `s`
++    bool la_prepare(std::string& err);          ///< both, before a one-row window launches (stream idle)
++    bool la_can(int T, int64_t pos0) const;     ///< this one-row window may have its successor enqueued
++    bool la_enqueue(int s, int64_t pos_next, std::string& err);
++    int la_adopt(int T, const int32_t* tokens, int64_t pos0, std::string& err);   ///< 1 adopted, 0 not, -1 error
++    bool la_settle(std::string& err);           ///< a pending gate is told to skip and waited for
++    void la_drop();                             ///< the launch-ahead graphs (another session's state is bound)
++    bool la_rerun(int32_t* out, std::string& err);
+     // the pair's snapshot and optimistic commit
+     void* pair_snap_ = nullptr;
+     float* df_taps_ = nullptr;   ///< set_dflash2_taps
+diff --git a/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp b/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
+index 24256b2f..0ab46fbc 100644
+--- a/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
++++ b/include/basalt/models/qwen4exp/kernels/verify_kernels.hpp
+@@ -157,6 +157,14 @@ void gpu_stamp(unsigned long long* buf, int i, void* stream);
+ void resident_plan(const int32_t* ids, int n_entries, int k, const int32_t* res_layer, int n_expert,
+                    const uint8_t* cache_base, const unsigned long long* slot_off, long long blob, int32_t* plan,
+                    long long capx, uint32_t* skip, uint32_t ring, void* stream, uint32_t* plan_err = nullptr);
++/// AS-02 launch-ahead gate words (the host's `ctl` word block, see decode/verify/la.cpp).
++constexpr uint32_t kLaEpochMask = 0x1fffffffu, kLaDevStop = 0x20000000u, kLaTimeout = 0x40000000u, kLaSkip = 0x80000000u;
++constexpr int kLaMaxStop = 8;
++/// The IF-conditional's gate: sets `cond` to 1 when the host released this epoch and the device sees no stop (the previous
++/// window's token `prev_tok` is not a stop id, the next position fits); then also hands that token to `tok_dst`.  False
++/// when this CUDA cannot make conditional nodes.
++bool la_gate(unsigned long long cond, uint32_t* ctl, const int32_t* prev_tok, int32_t* tok_dst, int set,
++             unsigned long long timeout_ns, void* stream);
+ /// wait_flag_ge that also returns when *skip == value (device memory).
+ void wait_flag_ge_or(const uint32_t* flag, uint32_t value, const uint32_t* skip, void* stream);
+ /// copy_i32_from_mapped unless *skip == value.
+diff --git a/src/models/qwen4exp/decode/verify/batch_sessions.cpp b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+index 6cb56529..ae106e38 100644
+--- a/src/models/qwen4exp/decode/verify/batch_sessions.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+@@ -179,6 +179,7 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
+     if (s == nullptr || ss_ == nullptr) { err = "verify: bind_session without a session"; return false; }
+     if (s == ss_) return true;
+     if (!wait_commit(err)) return false;   // the last commit still works on the old session's state
++    la_drop();   // AS-02: the gated windows point at the old session's state
+     SoloGraphs cur;
+     std::copy(std::begin(exec_), std::end(exec_), std::begin(cur.exec));
+     std::copy(std::begin(exec_nr_), std::end(exec_nr_), std::begin(cur.exec_nr));
+diff --git a/src/models/qwen4exp/decode/verify/commit.cpp b/src/models/qwen4exp/decode/verify/commit.cpp
+index 58bf52ae..72d199b3 100644
+--- a/src/models/qwen4exp/decode/verify/commit.cpp
++++ b/src/models/qwen4exp/decode/verify/commit.cpp
+@@ -233,7 +233,7 @@ bool Verifier::commit_flush(std::string& err) {
+ bool Verifier::commit_early(std::string& err) {
+     static const bool on = basalt::core::exp_flag("commit_early", 0) != 0;
+     // the previous epoch's graph has read h_commit_ once its begin kernel ran (h_pend_)
+-    if (!on || early_ || last_batch_ || last_t_ != 1 || next_ != nullptr || !g_commit_async || gs_split_ ||
++    if (!on || la_pending_ || early_ || last_batch_ || last_t_ != 1 || next_ != nullptr || !g_commit_async || gs_split_ ||
+         commit_deferred_ != 0 || commit_exec_[lazy_on() ? 1 : 0] == nullptr || !commit_begun())
+         return true;
+     if (!commit(1, err, 1)) return false;
+@@ -254,7 +254,9 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
+     }
+     const Clock::time_point t0 = Clock::now();
+     if ((parts & 1) && commit_in_window()) {   // no commit graph and no epoch: the next window's finisher returns at once
+-        if (!g_commit_async || next_ != nullptr) {
++        if (la_pending_) {
++            // AS-02: the window's end was waited for by its event, and the stream holds the successor's gate: nothing is queued for this commit
++        } else if (!g_commit_async || next_ != nullptr) {
+             const cudaError_t se = cudaStreamSynchronize(cs_);
+             if (se != cudaSuccess) { err = std::string("verify: commit: ") + cudaGetErrorString(se); return false; }
+         } else {
+@@ -328,7 +330,7 @@ bool Verifier::commit(int n_keep, std::string& err, int parts) {
+ }
+ 
+ bool Verifier::wait_commit(std::string& err) {
+-    if (!commit_flush(err)) return false;
++    if (!commit_flush(err) || !la_settle(err)) return false;
+     if (commit_pending_ || lz_pending_) {
+         const OnDevice on_device(device_);
+         apply_lazy();
+diff --git a/src/models/qwen4exp/decode/verify/diagnostics.cpp b/src/models/qwen4exp/decode/verify/diagnostics.cpp
+index d3967f80..cb1a37fd 100644
+--- a/src/models/qwen4exp/decode/verify/diagnostics.cpp
++++ b/src/models/qwen4exp/decode/verify/diagnostics.cpp
+@@ -59,6 +59,7 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
+     // also returns on its flag.)  A host function raising flag B later only raises.
+     for (uint32_t* p : {h_flag_, h_flagA_, h_flagB_})
+         if (p != nullptr) *(volatile uint32_t*) p = UINT32_MAX;
++    if (h_la_ != nullptr) *(volatile uint32_t*) h_la_ = UINT32_MAX;   // a launch-ahead gate: skip
+     if (h_flag_ != nullptr) {
+         *(volatile uint32_t*) (h_flag_ + 8) = UINT32_MAX;
+         *(volatile uint32_t*) (h_flag_ + 12) = UINT32_MAX;   // the hand-off a later stage's graph waits for
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 8c216480..41bd6e9a 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -110,10 +110,16 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+     if (T < 1 || T > solo_max_t()) { err = "verify: window size out of range"; return false; }
+     if (released_.load()) { err = "verify: an earlier window never finished on the GPU; restart the engine"; return false; }
+     if (wait_abort_code() != 0) { err = "verify: a device wait timed out in an earlier window; restart the engine"; return false; }
++    if (la_pending_) {   // AS-02: the successor of the last window is already enqueued behind its gate
++        const int r = la_adopt(T, tokens, pos0, err);
++        if (r < 0) return false;
++        if (r > 0) return true;
++    }
+     const ModelGeometry& g = *g_;
+     SessionState& ss = *ss_;
+     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
+     if (!refresh_ar(err) || !capture(T, err) || !capture_commit(err)) return false;
++    if (T == 1 && la_on_ && !la_off_ && !la_block_ && !la_prepare(err)) return false;
+     DecodeGaps& gm = decode_gaps();
+     gm.mark(11);
+     const Clock::time_point t0 = Clock::now();
+@@ -213,6 +219,9 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+     gm.mark(15);
+     fl_.T = T;
+     fl_.pos0 = pos0;
++    fl_.la_ev = nullptr;
++    fl_.la_s = 0;
++    fl_.la_e = 0;
+     fl_.k = 0;
+     fl_.waiting = false;
+     fl_.do_ple = do_ple;
+@@ -231,6 +240,14 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
+             ms_host += ms_since(tp);
+         }
+         ar_handoff();
++        // AS-02: the successor goes out behind this window now; this window's end is then its own event
++        if (la_on_ && la_can(T, pos0 + T) && !sampled && !biased && !early_sample && !do_ple) {
++            if (cudaEventRecord(ev_la_[0], cs_) != cudaSuccess) { err = "verify: launch-ahead event failed"; return false; }
++            fl_.la_ev = ev_la_[0];
++            fl_.la_s = 0;
++            fl_.la_e = 0;   // (the control window has no gate)
++            if (!la_enqueue(1, pos0 + 1, err)) return false;
++        }
+     } else {
+     // the side branch of layer 1's PLE projections (and a stage starting at layer 1) waits for the rows alone
+     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0] || lb_ == 1) && do_ple;
+@@ -410,7 +427,11 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+     // then releases every verifier's GPU waits (release_live_verifiers) before it ends the engine, so no spin kernel
+     // outlives the process - which could leave the GPU in a lost state.  The wait itself stays a blocking sync: polling
+     // with cudaStreamQuery here would cost decode time (a core calling the driver beside the expert workers).
+-    const cudaError_t se = cudaStreamSynchronize(cs_);
++    // a launch-ahead window is waited for by its own event: the stream also holds its successor's gate
++    const cudaError_t se = fl_.la_ev != nullptr ? cudaEventSynchronize(fl_.la_ev) : cudaStreamSynchronize(cs_);
++    if (fl_.la_ev != nullptr && fl_.la_e != 0 && se == cudaSuccess &&
++        ((volatile uint32_t*) h_la_)[2 + fl_.la_s] != fl_.la_e)   // its gate did not run it
++        return la_rerun(out, err);
+     gm.mark(-1);
+     const bool dm_ok = dm_end(err);
+     if (!window_intact(err) || !dm_ok) return false;
+@@ -476,7 +497,9 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+         }
+     }
+     gm.mark(2);
+-    for (int t = 0; t < T; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
++    const volatile int32_t* const ho = fl_.la_ev != nullptr && fl_.la_s == 1 ? h_out1_ : h_out_;
++    for (int t = 0; t < T; ++t) out[t] = ho[t];
++    if (la_pending_ && T == 1) la_tok_ = out[0];
+     gm.mark(3);
+     ++windows;
+     progress_at("decode");
+diff --git a/src/models/qwen4exp/decode/verify/expert_resources.cpp b/src/models/qwen4exp/decode/verify/expert_resources.cpp
+index 90fa5b0d..8b7945b5 100644
+--- a/src/models/qwen4exp/decode/verify/expert_resources.cpp
++++ b/src/models/qwen4exp/decode/verify/expert_resources.cpp
+@@ -23,6 +23,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
++#include <cstdio>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -294,14 +295,24 @@ void Verifier::dm_free() {
+ }
+ 
+ std::vector<std::string> Verifier::route_report() const {
+-    if (dm_ == nullptr || dm_->route_counts == nullptr) return {};
++    std::vector<std::string> la;
++    if (la_on_) {
++        char b[256];
++        std::snprintf(b, sizeof b, "launch-ahead: %s, %lld gated windows enqueued, %lld released and run, %lld skipped by the host, "
++                      "%lld by the device's stop state, %lld gate timeouts, %lld rerun on the control path",
++                      la_off_ ? "turned off" : "on", la_n_enq_, la_n_adopt_, la_n_skip_, la_n_devstop_, la_n_timeout_, la_n_missed_);
++        la.push_back(b);
++    }
++    if (dm_ == nullptr || dm_->route_counts == nullptr) return la;
+     const OnDevice on(device_);
+     unsigned long long c[8] = {};
+     if (basalt::core::device_copy(c, dm_->route_counts, sizeof c, cudaMemcpyDeviceToHost) != cudaSuccess) {
+         cudaGetLastError();
+         return {};
+     }
+-    return ::basalt::core::route_report(c, route_tail_skip_, route_prior_);
++    std::vector<std::string> r = ::basalt::core::route_report(c, route_tail_skip_, route_prior_);
++    la.insert(la.end(), r.begin(), r.end());
++    return la;
+ }
+ 
+ }  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/verify/la.cpp b/src/models/qwen4exp/decode/verify/la.cpp
+new file mode 100644
+index 00000000..7dd0bf63
+--- /dev/null
++++ b/src/models/qwen4exp/decode/verify/la.cpp
+@@ -0,0 +1,261 @@
++#include "common.hpp"
++#include "basalt/core/on_device.hpp"
++#include "basalt/kernels/pdl.hpp"
++#include "basalt/log.hpp"
++#include "basalt/models/qwen4exp/decode/verify.hpp"
++#include "basalt/platform/compiler.hpp"
++#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
++#include "record.hpp"
++#include <algorithm>
++#include <atomic>
++#include <cstdlib>
++#include <string>
++// FOXFIRE AS-02: graph launch-ahead for the native one-row decode window (BASALT_QWEN4_LAUNCH_AHEAD=1).
++//
++// The window's launch-to-start gap (a 708-node graph, ~180 us) is paid after the host has read the token and decided to go on.
++// Here the successor is enqueued while its predecessor still runs, as [gate kernel] -> IF [the whole window]:
++//  - the gate waits for the host's word; the host raises it (adopts the window) only after it has the token and has decided
++//    to go on, so stop strings, tool calls, cancellation and the output limit stay the host's, and a window it does not
++//    release is skipped (IF = 0) with every state-writing node unexecuted: no committed state is ever written by a window
++//    that was not asked for, and nothing has to be rolled back;
++//  - the gate also takes the token from the predecessor's head on the device (no host staging of it) and ends the chain on
++//    its own when that token is a stop id or the next position does not fit;
++//  - the position, step and output buffers are two sets, so the window being read by the host and the window enqueued behind
++//    it never share a word; the successor's tables are staged while the predecessor runs.
++// A gate that timed out or skipped is told by its verdict word (ctl[2 + set]); the host reruns such a window on the control path.
++namespace basalt::core {
++using namespace verify_detail;
++bool Verifier::la_alloc(std::string& err) {
++    const ModelGeometry& g = *g_;
++    const uint64_t NH = (uint64_t) g.n_head, NKV = (uint64_t) g.n_head_kv, IQ = (uint64_t) g.idx_q_heads;
++    const uint64_t T = (uint64_t) max_t_;
++    const bool ok = mapped(T * basalt::kernels::kStepCount * 4, (void**) &h_step1_, (void**) &m_step1_) &&
++                    mapped(T * (NH + NKV + IQ) * 4, (void**) &h_pos1_, (void**) &m_pos1_) &&
++                    mapped(T * 4 + 16, (void**) &h_out1_, (void**) &m_out1_) &&
++                    mapped(64 * 4, (void**) &h_la_, (void**) &m_la_) &&
++                    cudaEventCreateWithFlags(&ev_la_[0], cudaEventDisableTiming) == cudaSuccess &&
++                    cudaEventCreateWithFlags(&ev_la_[1], cudaEventDisableTiming) == cudaSuccess;
++    if (!ok) err = "verify: launch-ahead staging allocation failed";
++    return ok;
++}
++void Verifier::la_free() {
++    for (cudaGraphExec_t& e : la_exec_)
++        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
++    for (cudaEvent_t& e : ev_la_)
++        if (e) { cudaEventDestroy(e); e = nullptr; }
++    for (void* h : {(void*) h_step1_, (void*) h_pos1_, (void*) h_out1_, (void*) h_la_})
++        if (h) cudaFreeHost(h);
++    h_step1_ = h_pos1_ = h_out1_ = nullptr;
++    h_la_ = nullptr;
++}
++void Verifier::la_drop() {
++    for (cudaGraphExec_t& e : la_exec_)
++        if (e) { cudaGraphExecDestroy(e); e = nullptr; }
++}
++// the gate-and-body graph for buffer set `s`; a failure turns launch-ahead off and is not an error of the window
++bool Verifier::la_capture(int s, std::string& err) {
++    (void) err;
++    if (la_exec_[s] != nullptr) return true;
++    const OnDevice on_device(device_);
++    const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
++    std::string why;
++    for (int attempt = 0; attempt < 2; ++attempt) {
++        const bool use_pdl = attempt == 0 && pdl_try;
++        if (attempt == 1 && !pdl_try) break;
++        why.clear();
++        cudaGraph_t top = nullptr;
++        cudaGraphConditionalHandle h{};
++        cudaGraphExec_t ex = nullptr;
++        bool ok = cudaGraphCreate(&top, 0) == cudaSuccess &&
++                  cudaGraphConditionalHandleCreate(&h, top, 0, cudaGraphCondAssignDefault) == cudaSuccess;
++        cudaGraphNode_t prev = nullptr;
++        if (ok) ok = cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
++        if (ok) {
++            const bool gated = basalt::kernels::la_gate((unsigned long long) h, m_la_, s == 1 ? m_out_ : m_out1_, tok_, s,
++                                                         la_gate_ns_, cs_);
++            cudaGraph_t g0 = nullptr;
++            const bool ended = cudaStreamEndCapture(cs_, &g0) == cudaSuccess;
++            ok = gated && ended && g0 != nullptr && cudaGraphAddChildGraphNode(&prev, top, nullptr, 0, g0) == cudaSuccess;
++            if (g0) cudaGraphDestroy(g0);
++            if (!gated) why = "this CUDA has no conditional nodes";
++        }
++        if (ok) {
++            cudaGraphNodeParams np{};
++            np.type = cudaGraphNodeTypeConditional;
++            np.conditional.handle = h;
++            np.conditional.type = cudaGraphCondTypeIf;
++            np.conditional.size = 1;
++            cudaGraphNode_t node = nullptr;
++            ok = cudaGraphAddNode(&node, top, &prev, nullptr, 1, &np) == cudaSuccess;
++            if (ok) {
++                cudaGraph_t body = np.conditional.phGraph_out[0];
++                ok = cudaStreamBeginCaptureToGraph(cs_, body, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
++                if (ok) {
++                    int32_t *sv_step = m_step_, *sv_pos = m_pos_, *sv_out = m_out_;
++                    if (s == 1) { m_step_ = m_step1_; m_pos_ = m_pos1_; m_out_ = m_out1_; }
++                    la_rec_ = true;
++                    pdl_rec_ = use_pdl;
++                    basalt::kernels::pdl_count() = 0;
++                    std::string rerr;
++                    const bool rec = record_window(1, cs_, rerr);
++                    pdl_rec_ = false;
++                    la_rec_ = false;
++                    m_step_ = sv_step; m_pos_ = sv_pos; m_out_ = sv_out;
++                    cudaGraph_t cap = nullptr;   // the body itself, owned by the node
++                    const bool ended = cudaStreamEndCapture(cs_, &cap) == cudaSuccess;
++                    ok = rec && ended;
++                    if (!rec) why = rerr;
++                }
++            }
++        }
++        if (ok) {
++            ok = cudaGraphInstantiateWithFlags(&ex, top, cudaGraphInstantiateFlagUseNodePriority) == cudaSuccess;
++            if (!ok) {
++                (void) cudaGetLastError();
++                ex = nullptr;
++                ok = cudaGraphInstantiate(&ex, top, 0) == cudaSuccess;
++            }
++        }
++        if (top) cudaGraphDestroy(top);
++        if (ok) {
++            (void) cudaGraphUpload(ex, cs_);
++            ok = cudaStreamSynchronize(cs_) == cudaSuccess;
++        }
++        if (ok) {
++            la_exec_[s] = ex;
++            basalt::log::info("basalt verify", "launch-ahead: captured the gated one-row window, buffer set %d%s", s,
++                              use_pdl ? " (programmatic dependent launch)" : "");
++            return true;
++        }
++        if (why.empty()) why = cudaGetErrorString(cudaGetLastError());
++        (void) cudaGetLastError();
++        if (ex) cudaGraphExecDestroy(ex);
++        basalt::log::warn("basalt verify", "launch-ahead: the gated window failed to capture%s (%s)",
++                          use_pdl ? " with programmatic dependent launch" : "", why.c_str());
++    }
++    la_off_ = true;
++    return true;
++}
++// before a one-row window launches (the stream is idle): both buffer sets' graphs, once
++bool Verifier::la_prepare(std::string& err) {
++    if (!la_on_ || la_off_ || la_block_ || la_exec_[0] != nullptr && la_exec_[1] != nullptr) return true;
++    if (lb_ != 0 || le_ != g_->n_layers || next_ != nullptr || !ar_on() || tail_on() || prof_on_ || hs_two_ || hs_rows_ > 0)
++        return true;
++    return la_capture(0, err) && (la_off_ || la_capture(1, err));
++}
++bool Verifier::la_can(int T, int64_t pos_next) const {
++    if (!la_on_ || la_off_ || la_block_ || T != 1 || g_ == nullptr || ss_ == nullptr) return false;
++    if (la_exec_[0] == nullptr || la_exec_[1] == nullptr) return false;
++    if (lb_ != 0 || le_ != g_->n_layers || next_ != nullptr || !ar_on() || tail_on() || gs_split_ || prof_on_ || lazy_on() ||
++        hs_two_ || hs_rows_ > 0 || last_batch_)
++        return false;
++    if (ss_->ple.ready() && ple_stage()) return false;   // the PLE rows are gathered on the host from the token
++    // greedy only: a sampled, biased or penalized request draws on the host after the window
++    if ((!sampling_.greedy && sampling_.temperature > 0.0f) || sampling_.logit_bias != nullptr || hist_d_ != nullptr) return false;
++    if (commit_deferred_ != 0 || early_ || taps_hook_ || post_launch_ || df_taps_event() != nullptr) return false;
++    if (!commit_in_window()) return false;
++    return pos_next + 1 <= (int64_t) ss_->qsa_states[ss_->qsa_primary()].max_cells;
++}
++// the successor of the window at pos_next - 1 (stream order: behind it), its tables staged now in buffer set `s`
++bool Verifier::la_enqueue(int s, int64_t pos_next, std::string& err) {
++    using namespace basalt::kernels;
++    const OnDevice on_device(device_);
++    const ModelGeometry& g = *g_;
++    const QsaShapes sh = shapes_of(g);
++    int32_t* const step = s == 1 ? h_step1_ : h_step_;
++    int32_t* const pos = s == 1 ? h_pos1_ : h_pos_;
++    int32_t* const pk = pos + (size_t) max_t_ * g.n_head;
++    int32_t* const pi = pk + (size_t) max_t_ * g.n_head_kv;
++    qsa_step_fill(step, pos_next, sh);
++    const int32_t rope_pos = (int32_t) pos_next + solo_rope_off_;
++    for (int64_t h = 0; h < g.n_head; ++h) pos[h] = rope_pos;
++    for (int64_t h = 0; h < g.n_head_kv; ++h) pk[h] = rope_pos;
++    for (int64_t h = 0; h < g.idx_q_heads; ++h) pi[h] = rope_pos;
++    volatile uint32_t* c = h_la_;
++    c[4] = (uint32_t) pos_next;
++    c[5] = (uint32_t) ss_->qsa_states[ss_->qsa_primary()].max_cells;
++    c[6] = (uint32_t) la_stop_n_;
++    for (int i = 0; i < la_stop_n_; ++i) c[8 + i] = (uint32_t) la_stop_[i];
++    std::atomic_thread_fence(std::memory_order_seq_cst);
++    set_head_keep(head_keep());
++    const cudaError_t le = cudaGraphLaunch(la_exec_[s], cs_);
++    if (le != cudaSuccess) {
++        (void) cudaGetLastError();
++        la_off_ = true;
++        basalt::log::warn("basalt verify", "launch-ahead: the gated window did not launch (%s); off", cudaGetErrorString(le));
++        return true;   // nothing was enqueued: the window ahead runs as the control path does
++    }
++    if (cudaEventRecord(ev_la_[s], cs_) != cudaSuccess) {
++        err = "verify: launch-ahead event failed";
++        return false;
++    }
++    ++la_e_;
++    la_pending_ = true;
++    la_s_ = s;
++    la_pos_ = pos_next;
++    ++la_n_enq_;
++    return true;
++}
++// A pending gate is told to skip and waited for: its body does not run, no state is written.
++bool Verifier::la_settle(std::string& err) {
++    if (!la_pending_) return true;
++    la_pending_ = false;
++    const OnDevice on_device(device_);
++    *(volatile uint32_t*) h_la_ = la_e_ | basalt::kernels::kLaSkip;
++    std::atomic_thread_fence(std::memory_order_seq_cst);
++    const cudaError_t se = cudaEventSynchronize(ev_la_[la_s_]);
++    if (se != cudaSuccess) { err = std::string("verify: launch-ahead settle: ") + cudaGetErrorString(se); return false; }
++    const uint32_t r = ((volatile uint32_t*) h_la_)[2 + la_s_];
++    if (r & basalt::kernels::kLaDevStop) ++la_n_devstop_;
++    else if (r & basalt::kernels::kLaTimeout) ++la_n_timeout_;
++    else ++la_n_skip_;
++    return true;
++}
++// run_begin's first act for a pending gate window: the host's window is that window when it is the one-row window at the
++// predecessor's position with the token the predecessor produced; then the gate is released and the next one is enqueued
++int Verifier::la_adopt(int T, const int32_t* tokens, int64_t pos0, std::string& err) {
++    if (la_block_ || T != 1 || pos0 != la_pos_ || tokens[0] != la_tok_ || !la_can(1, pos0)) return la_settle(err) ? 0 : -1;
++    if (!refresh_ar(err)) return -1;
++    if (!la_pending_) return 0;   // (refresh_ar settled it)
++    if (!ar_on() || la_exec_[la_s_] == nullptr) return la_settle(err) ? 0 : -1;   // the residency changed
++    const OnDevice on_device(device_);
++    last_batch_ = false;
++    last_t_ = 1;
++    last_pos0_ = pos0;
++    last_tokens_[0] = tokens[0];
++    staged_ = false;
++    in_place_run_ = 0;
++    *(volatile int32_t*) h_head_from_ = head_sampling_ ? std::clamp(head_from_, 0, 1) : 1;
++    head_from_ = 0;
++    if (h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
++    fl_.T = 1;
++    fl_.pos0 = pos0;
++    fl_.k = 0;
++    fl_.waiting = false;
++    fl_.do_ple = fl_.ple_early = fl_.sampled = fl_.biased = fl_.early_sample = fl_.probe = false;
++    fl_.la_ev = ev_la_[la_s_];
++    fl_.la_s = la_s_;
++    fl_.la_e = la_e_;
++    top_valid_ = false;
++    const int s = la_s_;
++    la_pending_ = false;
++    std::atomic_thread_fence(std::memory_order_seq_cst);
++    basalt::platform::store_fence();
++    *(volatile uint32_t*) h_la_ = fl_.la_e;   // the release
++    if (++la_n_adopt_ % 2000 == 0)
++        basalt::log::info("basalt verify", "launch-ahead: %lld enqueued, %lld released, %lld skipped by the host, %lld by the device, %lld timeouts, %lld rerun",
++                          la_n_enq_, la_n_adopt_, la_n_skip_, la_n_devstop_, la_n_timeout_, la_n_missed_);
++    if (la_can(1, pos0 + 1)) return la_enqueue(1 - s, pos0 + 1, err) ? 1 : -1;
++    return 1;
++}
++// a window the gate did not run (a timeout, or a stop the device saw that the host did not): the control path runs it
++bool Verifier::la_rerun(int32_t* out, std::string& err) {
++    ++la_n_missed_;
++    const int32_t tok = last_tokens_[0];
++    const int64_t pos0 = fl_.pos0;
++    la_block_ = true;
++    const bool ok = run_begin(1, &tok, pos0, err) && run_serve(nullptr, nullptr, err) && run_end(out, err);
++    la_block_ = false;
++    return ok;
++}
++}  // namespace basalt::core
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index f2ab22df..e809a02c 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -30,6 +30,7 @@
+ #include "basalt/log.hpp"
+ #include <algorithm>
+ #include <cmath>
++#include <cstdlib>
+ #include <string>
+ 
+ namespace basalt::core {
+@@ -43,6 +44,7 @@ Verifier::~Verifier() {
+         slot.compare_exchange_strong(me, nullptr);
+     }
+     const OnDevice on_device(device_);
++    if (la_pending_) { std::string le; (void) la_settle(le); }
+     if (cs_) cudaStreamSynchronize(cs_);
+     if (cm_) cudaStreamSynchronize(cm_);
+     if (lz_s_) cudaStreamSynchronize(lz_s_);
+@@ -103,6 +105,7 @@ Verifier::~Verifier() {
+         if (e) cudaEventDestroy(e);
+     if (ev_ring_) cudaEventDestroy(ev_ring_);
+     if (ev_ring_join_) cudaEventDestroy(ev_ring_join_);
++    la_free();
+     if (commit_done_) cudaEventDestroy(commit_done_);
+     if (ev_fork_) cudaEventDestroy(ev_fork_);
+     if (ev_rg_) cudaEventDestroy(ev_rg_);
+@@ -299,6 +302,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+               mapped(64, (void**) &h_pprev_, (void**) &m_pprev_) &&
+               mapped(T * K * N * 4, (void**) &h_ymiss_, (void**) &m_ymiss_);
+     if (!ok) { err = "verify: mapped staging allocation failed"; return false; }
++    if (const char* la = std::getenv("BASALT_QWEN4_LAUNCH_AHEAD"); la != nullptr && la[0] != 0 && !(la[0] == '0' && la[1] == 0)) {
++        la_on_ = lb_ == 0 && le_ == g.n_layers && la_alloc(err);   // (a layer-split stage has no launch-ahead)
++        if (!la_on_) basalt::log::warn("basalt verify", "launch-ahead is off: %s", err.empty() ? "layer split" : err.c_str());
++        err.clear();
++        if (const char* us = std::getenv("BASALT_QWEN4_LAUNCH_AHEAD_GATE_US"); la_on_ && us != nullptr && std::atoi(us) > 0)
++            la_gate_ns_ = (unsigned long long) std::atoi(us) * 1000ull;
++    }
+     // the GPU plan: counts(4) | start(cap+1) | dst(cap) | tok(cap) | pad | ptr(cap u64) | ptr2(cap u64) | start2(cap+1)
+     {
+         const int64_t cap = (int64_t) (T * K);
+diff --git a/src/models/qwen4exp/decode/verify/record_inputs.cpp b/src/models/qwen4exp/decode/verify/record_inputs.cpp
+index 7d4359c3..17a8cb88 100644
+--- a/src/models/qwen4exp/decode/verify/record_inputs.cpp
++++ b/src/models/qwen4exp/decode/verify/record_inputs.cpp
+@@ -68,7 +68,7 @@ bool Verifier::WindowRecorder::inputs() {
+     // ---- the window's inputs, from mapped staging
+     {   // the window's rows of each section only (the position sections are MT rows apart)
+         MappedSegs sg;
+-        sg.add(v_.tok_, v_.m_tok_, T);
++        if (!v_.la_rec_) sg.add(v_.tok_, v_.m_tok_, T);   // (a launch-ahead body: its gate wrote the token)
+         sg.add(v_.step_, v_.m_step_, (int64_t) T * kStepCount);
+         sg.add(v_.pos_, v_.m_pos_, (int64_t) T * NH);
+         sg.add(v_.pos_ + MT * NH, v_.m_pos_ + MT * NH, (int64_t) T * NKV);
+diff --git a/src/models/qwen4exp/decode/verify/sampling.cpp b/src/models/qwen4exp/decode/verify/sampling.cpp
+index 9879dd3d..4da51dc6 100644
+--- a/src/models/qwen4exp/decode/verify/sampling.cpp
++++ b/src/models/qwen4exp/decode/verify/sampling.cpp
+@@ -73,6 +73,7 @@ bool Verifier::head_exact_again() const {
+ 
+ bool Verifier::exact_head_rows(int T, std::string& err) {
+     using namespace basalt::kernels;
++    if (!la_settle(err)) return false;   // AS-02: work queued behind a pending gate would run after its window
+     if (head_screened_) {
+         if (head_exact_again()) return true;
+         err = "verify head: the exact pass failed";
+@@ -107,6 +108,7 @@ bool Verifier::reserve_wide_sampler(std::string& err) {
+ bool Verifier::resample_row(int t, int64_t pos0, const uint32_t* allow_mask, size_t n_words, const float* bias,
+                             int32_t& token, std::string& err) {
+     if (next_ != nullptr) return next_->resample_row(t, pos0, allow_mask, n_words, bias, token, err);   // a layer split: the head is on the last stage
++    if (!la_settle(err)) return false;
+     const OnDevice on_device(device_);
+     const size_t want_words = ((size_t) n_vocab_ + 31u) / 32u;
+     if (head_logits_ == nullptr || t < 0 || (allow_mask != nullptr && n_words != want_words)) {
+@@ -160,6 +162,7 @@ bool Verifier::row_logprobs(int t0, int n, const int32_t* picks, int top, float*
+     using basalt::kernels::kLogprobStride;
+     if (next_ != nullptr) return next_->row_logprobs(t0, n, picks, top, host, bounded);   // a layer split: the head is on the last stage
+     if (head_logits_ == nullptr || host == nullptr || picks == nullptr || t0 < 0 || n <= 0 || n_vocab_ <= 0) return false;
++    { std::string le; if (!la_settle(le)) return false; }
+     const OnDevice on_device(device_);
+     if (head_screened_ && !bounded && !head_exact_again()) return false;
+     if (lp_cap_ < (size_t) n) {
+@@ -183,6 +186,7 @@ bool Verifier::copy_logits(int t, float* host) const {
+     if (next_ != nullptr) return next_->copy_logits(t, host);   // a layer split: the head is on the last stage
+     if (head_logits_ == nullptr || host == nullptr || t < 0 || n_vocab_ <= 0) return false;
+     const OnDevice on_device(device_);
++    if (head_screened_) { std::string le; if (!const_cast<Verifier*>(this)->la_settle(le)) return false; }
+     if (head_screened_ && (!head_exact_again() || cudaStreamSynchronize(cs_) != cudaSuccess)) return false;
+     return basalt::core::device_copy(host, head_logits_ + (size_t) t * (size_t) n_vocab_, (size_t) n_vocab_ * sizeof(float),
+                       cudaMemcpyDeviceToHost) == cudaSuccess;
+diff --git a/src/models/qwen4exp/kernels/verify_kernels.cu b/src/models/qwen4exp/kernels/verify_kernels.cu
+index 8b9db7ba..c797e343 100644
+--- a/src/models/qwen4exp/kernels/verify_kernels.cu
++++ b/src/models/qwen4exp/kernels/verify_kernels.cu
+@@ -874,6 +874,63 @@ bool mtp_draft_cond(const unsigned long long*, int, const float*, const int32_t*
+                     int) { return false; }
+ #endif
+ 
++// FOXFIRE AS-02: the launch-ahead gate (see decode/verify/la.cpp).  The window behind it was enqueued before the window
++// before it ended; this kernel decides, on the device and once that window is over, whether the body runs.  ctl is mapped
++// host memory: [0] the host's word (epoch = go, epoch | kLaSkip = skip), [1] the last epoch a gate consumed, [2 + set]
++// each variant's verdict, [3 + 1] position and limit words, then the stop ids.  The body is an IF node: a gate that
++// says no leaves every state-writing node of the window unexecuted.
++#if defined(CUDART_VERSION) && CUDART_VERSION >= 12040
++namespace {
++__device__ __forceinline__ unsigned long long la_globaltimer() {
++    unsigned long long t;
++    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
++    return t;
++}
++struct LaGateArgs {
++    unsigned long long cond;
++    volatile uint32_t* ctl;
++    const volatile int32_t* prev_tok;
++    int32_t* tok_dst;
++    int set;
++    unsigned long long timeout_ns;
++};
++__global__ void la_gate_kernel(LaGateArgs a) {
++    volatile uint32_t* c = a.ctl;
++    const uint32_t e = c[1] + 1u;
++    uint32_t why = 0;
++    bool live = true;
++    const int32_t tok = *a.prev_tok;
++    // the device's own termination state: a stop id, or no room for the next position
++    const int32_t pos_next = (int32_t) c[4], limit = (int32_t) c[5];
++    const uint32_t n_stop = c[6] < (uint32_t) kLaMaxStop ? c[6] : (uint32_t) kLaMaxStop;
++    if (pos_next + 1 > limit) { live = false; why = kLaDevStop; }
++    for (uint32_t i = 0; live && i < n_stop; ++i)
++        if ((int32_t) c[8 + i] == tok) { live = false; why = kLaDevStop; }
++    if (live) {
++        const unsigned long long t0 = la_globaltimer();
++        uint32_t v;
++        while (((v = c[0]) & kLaEpochMask) < e) {
++            if (la_globaltimer() - t0 > a.timeout_ns) { live = false; why = kLaTimeout; break; }
++        }
++        if (live && v != e) { live = false; why = kLaSkip; }
++    }
++    if (live) *a.tok_dst = tok;
++    c[2 + a.set] = e | why;
++    c[1] = e;
++    __threadfence_system();
++    cudaGraphSetConditional((cudaGraphConditionalHandle) a.cond, live ? 1u : 0u);
++}
++}  // namespace
++bool la_gate(unsigned long long cond, uint32_t* ctl, const int32_t* prev_tok, int32_t* tok_dst, int set,
++             unsigned long long timeout_ns, void* stream) {
++    LaGateArgs a{cond, (volatile uint32_t*) ctl, (const volatile int32_t*) prev_tok, tok_dst, set, timeout_ns};
++    la_gate_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(a);
++    check("la_gate");
++    return true;
++}
++#else
++bool la_gate(unsigned long long, uint32_t*, const int32_t*, int32_t*, int, unsigned long long, void*) { return false; }
++#endif
+ namespace {
+ struct MtpStageArgs {
+     MtpStageSeg s[6];
+-- 
+2.56.1
+

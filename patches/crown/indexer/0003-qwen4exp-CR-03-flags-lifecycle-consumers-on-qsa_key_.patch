@@ -1,0 +1,1488 @@
+From 9b7bc05c6d3aeb91d38f08103ec9828bd9ecdd18 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 04:53:12 -0800
+Subject: [PATCH 3/7] qwen4exp: CR-03 flags, lifecycle consumers on
+ qsa_key_row_bytes, tests
+
+--indexer-repr NAME, --indexer-fp32-layers L,..., banner line 'indexer-repr NAME' from the engine start; layer.cpp state
+bytes/alloc/zero/copy, grouped stride in bytes, selective FP32 per state (ordinal passed by session.cpp), snapshot id and
+page spans, conversation validation, pair snapshot words (pipeline.cpp), commit/batch_capture pick the coded kernel when
+any layer is coded. Tests: qsa_scores_parity (every format x every entry point vs FP32 kernels over decoded keys),
+qsa_key_format_parity (writers vs host reference byte for byte, rollback, grouped commit, fused kernel, spare recode,
+adversarial keys), conversation_snapshot_test, prompt_split_state_test, conversation_validation_test.
+Ran: nvcc 13.5 -c -arch=sm_120a on every changed .cpp/.cu and test (gremlin-3): clean. Build and GPU run pending.
+---
+ CMakeLists.txt                                |   5 +
+ .../basalt/models/qwen4exp/decode/layer.hpp   |  30 +-
+ include/basalt/models/qwen4exp/options.hpp    |   6 +
+ .../conversation/conversation_snapshot.cpp    |  16 +-
+ .../conversation/conversation_state.cpp       |   9 +-
+ src/models/qwen4exp/decode/layer.cpp          |  83 +++--
+ src/models/qwen4exp/decode/session.cpp        |   7 +-
+ .../qwen4exp/decode/verify/batch_capture.cpp  |   2 +-
+ src/models/qwen4exp/decode/verify/commit.cpp  |   2 +-
+ .../qwen4exp/decode/verify/pipeline.cpp       |  13 +-
+ src/models/qwen4exp/flags.cpp                 |   4 +-
+ src/models/qwen4exp/load/qfn_run.cpp          |  39 ++-
+ src/program/cli/help.cpp                      |   7 +
+ tests/core/conversation_snapshot_test.cpp     | 134 ++++++--
+ tests/core/conversation_validation_test.cpp   |  27 +-
+ tests/core/prompt_split_state_test.cpp        |  26 +-
+ .../kernels/qsa_key_format_parity.cpp         | 293 ++++++++++++++++++
+ tests/models/qwen4exp/kernels/qsa_key_ref.hpp | 104 +++++++
+ .../qwen4exp/kernels/qsa_scores_parity.cpp    | 213 ++++++++++++-
+ 19 files changed, 924 insertions(+), 96 deletions(-)
+ create mode 100644 tests/models/qwen4exp/kernels/qsa_key_format_parity.cpp
+ create mode 100644 tests/models/qwen4exp/kernels/qsa_key_ref.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5d40360f8..3ff6915dc 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1954,6 +1954,11 @@ add_executable(qsa_scores_parity tests/models/qwen4exp/kernels/qsa_scores_parity
+ target_include_directories(qsa_scores_parity PRIVATE ${_gpu_include_directories})
+ target_link_libraries(qsa_scores_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME qsa_scores_parity COMMAND qsa_scores_parity 20)
++# CROWN CR-03: the writers of every pooled-key row format against the host reference encoder, byte for byte
++add_executable(qsa_key_format_parity tests/models/qwen4exp/kernels/qsa_key_format_parity.cpp)
++target_include_directories(qsa_key_format_parity PRIVATE ${_gpu_include_directories})
++target_link_libraries(qsa_key_format_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
++basalt_gpu_test(NAME qsa_key_format_parity COMMAND qsa_key_format_parity)
+ endif()
+ add_executable(dequant_f16_parity tests/kernels/dequant_f16_parity.cpp)
+ target_include_directories(dequant_f16_parity PRIVATE ${_gpu_include_directories})
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index 0e6aaaf50..9202560b1 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -37,6 +37,7 @@
+ #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
+ #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+ #include "basalt/models/qwen4exp/kernels/ple.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa_key_format.hpp"
+ 
+ #include <cstdio>
+ #include <cstdlib>
+@@ -250,14 +251,17 @@ struct QsaState {
+     float* idx_tail = nullptr;       ///< (idx_block - 1, idx_dim): the raw tail of the block being filled
+     float* idx_dead = nullptr;       ///< (idx_dim,): the spare slot's key, CONSTANT for the sequence
+     float* idx_pooled = nullptr;     ///< (max_cells/idx_block + 2) rows of idx_dim, `idx_pooled_stride` floats apart
+-    int64_t idx_pooled_stride = 0;   ///< idx_dim: the state's own rows; layers x idx_dim: a session's layers interleaved
+-    /// The pooled keys as plain E4M3 codes, one byte per value and no scale (`--indexer-fp8`, the official
+-    /// engines' indexer cache: vLLM's indexer_kv_dtype fp8, SGLang's fp8_e4m3).  Exactly one of this and
++    /// distance between pooled rows: idx_dim floats (FP32) or one coded row's bytes (qsa_key_row_bytes) for the state's own
++    /// rows; layers times that for a session's layers interleaved
++    int64_t idx_pooled_stride = 0;
++    /// The pooled keys as coded rows: plain E4M3 codes, one byte per value and no scale (`--indexer-fp8`, the official
++    /// engines' indexer cache: vLLM's indexer_kv_dtype fp8, SGLang's fp8_e4m3), or any other qsa_key_format.hpp format
++    /// (`--indexer-repr`; a row is [codes][FP32 scales]; the format is the process's, qsa_key_format()).  Exactly one of this and
+     /// `idx_pooled` is set - a branch on `idx_fp8`, never a reinterpret of one buffer as the other.  The raw
+     /// tail and the spare key above stay FP32 either way (the official ring is bf16 and ~18 KiB a layer).
+-    /// `idx_pooled_fp8` rows sit `idx_pooled_stride` bytes apart, the same numbers as the float stride.
++    /// `idx_pooled_fp8` rows sit `idx_pooled_stride` bytes apart.
+     bool idx_fp8 = false;
+-    uint8_t* idx_pooled_fp8 = nullptr;  ///< (max_cells/idx_block + 2, idx_dim) E4M3 codes (idx_fp8 true)
++    uint8_t* idx_pooled_fp8 = nullptr;  ///< (max_cells/idx_block + 2) coded rows (idx_fp8 true)
+     int32_t* idx_block_pos = nullptr;
+ 
+     float* cos_tab = nullptr;        ///< (max_cells, n_rot/2), built on the HOST in float64
+@@ -363,7 +367,17 @@ bool qsa_kv_rotated();
+ /// initializing the session (and the drafter), like the KV-format globals; default off, and the off path is
+ /// bit for bit what ran before.
+ void qsa_set_indexer_fp8(bool enabled);
+-bool qsa_indexer_fp8();
++bool qsa_indexer_fp8();   ///< whether the pooled keys are coded at all (any format but FP32)
++/// CROWN CR-03 (`--indexer-repr NAME`): the pooled keys' storage format (qsa_key_format.hpp); `--indexer-fp8` is
++/// E4M3 (plain codes, snapshot bit +64).  A coded row is [codes][FP32 scales] in qsa_key_row_bytes() bytes, so every
++/// consumer that moves a row moves its scales with it.  FP32 (the default) is bit for bit what ran before.  Sets the
++/// process-wide kernel format too (qsa_set_key_format).
++void qsa_set_indexer_repr(basalt::kernels::QsaKeyFmt fmt);
++basalt::kernels::QsaKeyFmt qsa_indexer_repr();
++/// `--indexer-fp32-layers`: bit i keeps the session's i-th QSA layer's pooled keys FP32 whatever the format (the
++/// "selective FP32" screening arm); refused with the grouped elastic layout by the start.
++void qsa_set_indexer_fp32_layers(uint32_t mask);
++uint32_t qsa_indexer_fp32_layers();
+ /// The state's KV format for the block-moving functions of kv_stream.hpp (kKvF16 / kKvInt8 / kKvQ4 / kKvK8V5).
+ inline int qsa_kv_format(const QsaState& st) {
+     // A hybrid K8V4 state is mode 0 only and never reaches the block movers; refuse rather than let it
+@@ -378,7 +392,7 @@ inline int qsa_kv_format(const QsaState& st) {
+                       : basalt::kernels::kKvF16;
+ }
+ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
+-                        const QsaState* share_rope = nullptr, int64_t ring_cells = 0);
++                        const QsaState* share_rope = nullptr, int64_t ring_cells = 0, int layer = -1);
+ /// KV streaming: the pools a reader sees (the VRAM slots) and, when streamed, make the selection's blocks resident.
+ basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
+ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
+@@ -394,7 +408,7 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream);
+ /// (DEVICE memory, `qsa_prompt_state_bytes` long) and writes nothing; `qsa_prompt_state_clear` zeroes it and writes the
+ /// page table, on `stream`.
+ uint64_t qsa_prompt_state_bytes(const ModelGeometry& g, int64_t max_cells);
+-uint64_t qsa_prompt_state_carve(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st);
++uint64_t qsa_prompt_state_carve(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st, int layer = -1);
+ void qsa_prompt_state_clear(const QsaState& st, const ModelGeometry& g, void* stream);
+ /// A queued copy of device memory between two sessions' cards (`dst`, `src`, bytes); false when it could not be queued.
+ using DeviceCopy = std::function<bool(void* dst, const void* src, uint64_t bytes)>;
+diff --git a/include/basalt/models/qwen4exp/options.hpp b/include/basalt/models/qwen4exp/options.hpp
+index da54fa79c..09cecf891 100644
+--- a/include/basalt/models/qwen4exp/options.hpp
++++ b/include/basalt/models/qwen4exp/options.hpp
+@@ -38,6 +38,12 @@ struct Options : CommonOptions {
+     /// the official engines' indexer cache (vLLM's indexer_kv_dtype fp8, SGLang's fp8_e4m3).  The raw tail
+     /// and spare key stay FP32; the scores decode and run the FP32 arithmetic unchanged.
+     bool indexer_fp8 = false;
++    /// --indexer-repr NAME (CROWN CR-03): the pooled keys' storage format, "" (the default, FP32) or a qsa_key_format.hpp name:
++    /// e4m3 (the same as --indexer-fp8: plain codes, no scale), e4m3r, e4m3g2, e4m3g4, e4m3g8, i8r, i8g4, f16, bf16.  Given
++    /// both, the later of --indexer-fp8 / --indexer-repr wins.
++    std::string indexer_repr;
++    /// --indexer-fp32-layers L,L,...: the QSA layers (0-based, in order) whose pooled keys stay FP32 under any coded format
++    std::string indexer_fp32_layers;
+     /// Per-stage CUDA-event timings inside the layer halves.  `--no-capture` only: an event recorded inside a
+     /// stream capture is silently dropped, so the captured path cannot carry this.
+     bool stage_timing = false;
+diff --git a/src/models/qwen4exp/conversation/conversation_snapshot.cpp b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+index 1e970a675..01050954e 100644
+--- a/src/models/qwen4exp/conversation/conversation_snapshot.cpp
++++ b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+@@ -58,16 +58,19 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
+     // snapshot or prompt checkpoint taken with the rotation never restores into one without it, nor the reverse.
+     // (Q4_0 is always rotated: nothing to tell apart; without the rotation the format is the one it always was.)
+     const int rotated = st.kv_rot && !st.kv_q4 && !st.kv_hybrid && !st.kv_k8v5 ? 16 : 0;
+-    // The indexer's pooled keys add their own bit (+64) under --indexer-fp8: the rows are one-byte E4M3 codes
+-    // then, and a state of the other storage must not eat them any more than a rotated KV would.
+-    const int idx_fp8 = st.idx_fp8 ? 64 : 0;
++    // The indexer's pooled keys add their own id under a coded format (qsa_key_snapshot_id): +64 for --indexer-fp8's plain
++    // E4M3 codes (unchanged), 64 + 128 * (ordinal - 1) for the scaled / 16-bit formats whose rows carry their scales.  A
++    // state of another storage must not eat them any more than a rotated KV would: a snapshot of one format never
++    // restores into a state of another, and the id is the state's own (an FP32 layer of a coded start is id 0).
++    const int idx_fp8 = st.idx_fp8 ? basalt::kernels::qsa_key_snapshot_id(basalt::kernels::qsa_key_format()) : 0;
+     l = {(st.kv_k8v5 ? 5 : st.kv_hybrid ? 3 : st.kv_fp4 ? 4 : qsa_kv_format(st)) + rotated + idx_fp8,
+          cells, pooled, s.page_size, 0, 0, 0, 0, 0};
+     using conversation_detail::product;
+     if (!product(l.data, {(uint64_t) cells, (uint64_t) g.n_head_kv, per}) ||
+         !product(l.scales, {(uint64_t) cells, (uint64_t) g.n_head_kv,
+                            int8_keys && !st.kv_q4 ? (uint64_t) (g.head_dim / 64) * 2 : 0}) ||
+-        !product(l.pooled, {(uint64_t) pooled, (uint64_t) g.idx_key_dim, st.idx_fp8 ? 1 : sizeof(float)})) {
++        !product(l.pooled, {(uint64_t) pooled, st.idx_fp8 ? (uint64_t) basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) g.idx_key_dim)
++                                                          : (uint64_t) g.idx_key_dim * sizeof(float), 1})) {
+         error = "conversation snapshot: K/V byte count overflow";
+         return false;
+     }
+@@ -189,7 +192,7 @@ bool paged_transfer(bool to_dev, void* dev, size_t page, size_t stride, void* im
+ void page_span(const QsaState& st, const Layout& l, size_t bytes, size_t i, size_t& page, size_t& stride) {
+     if (i == 4) {
+         page = l.pooled_rows > 0 && bytes ? bytes / (size_t) l.pooled_rows : 0;
+-        // the pooled rows sit idx_pooled_stride storage units apart: bytes under --indexer-fp8, floats without it
++        // the pooled rows sit idx_pooled_stride storage units apart: bytes when coded (a row is its codes and scales), floats without
+         stride = page != 0 ? (size_t) st.idx_pooled_stride * (st.idx_fp8 ? 1u : sizeof(float)) : 0;
+         return;
+     }
+@@ -262,7 +265,8 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
+         // Recopy the partial page and the indexer's moving spare row. Completed
+         // pages/rows strictly before the first rewritten token remain identical.
+         const size_t keep = i == 4 ? (index ? size_t(unchanged_tokens / basalt::kernels::qsa_real_shapes().idx_block) *
+-                                            g.idx_key_dim * (st.idx_fp8 ? 1 : 4) : 0)
++                                            (st.idx_fp8 ? basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) g.idx_key_dim)
++                                                        : (size_t) g.idx_key_dim * 4) : 0)
+                                   : l.cells ? (sizes[i] / size_t(l.cells)) * size_t(whole_cells) : 0;
+         if (keep > dst[i]->size()) { error = "conversation snapshot: missing reusable prefix"; return false; }
+         dst[i]->resize_for_overwrite(sizes[i], pool, compact_growth);   // every new byte is copied in below
+diff --git a/src/models/qwen4exp/conversation/conversation_state.cpp b/src/models/qwen4exp/conversation/conversation_state.cpp
+index c14a6773c..2acc8c2c5 100644
+--- a/src/models/qwen4exp/conversation/conversation_state.cpp
++++ b/src/models/qwen4exp/conversation/conversation_state.cpp
+@@ -66,8 +66,9 @@ bool checkpoint_targets(const SessionState& ss, const ModelGeometry& g, size_t t
+         if (!st.idx_tail || !st.idx_dead || !st.idx_block_pos || (!st.idx_pooled && !st.idx_pooled_fp8) ||
+             st.max_cells < 0 || tokens > (uint64_t) st.max_cells ||
+             (tokens && tokens / (uint64_t) block >= (uint64_t) std::max<int64_t>(0, st.idx_pooled_rows)) ||
+-            !product(pooled_bytes, {tokens / (uint64_t) block + 1, (uint64_t) g.idx_key_dim,
+-                                    st.idx_fp8 ? 1 : sizeof(float)}))
++            !product(pooled_bytes, {tokens / (uint64_t) block + 1,
++                                    st.idx_fp8 ? (uint64_t) basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) g.idx_key_dim)
++                                               : (uint64_t) g.idx_key_dim * sizeof(float), 1}))
+             return fail(error, "invalid indexer running-state target");
+     }
+     return true;
+@@ -269,8 +270,8 @@ bool conversation_checkpoint_restore(const ConversationCheckpoint& c, SessionSta
+         for (size_t j = 0; j < owned_qsa(ss); ++j) {
+             const auto& st = owned(ss, j);
+             if (!z.dead) continue;
+-            // the FP32 spare key bit-copies; its E4M3 image (--indexer-fp8) must be CODED, not copied: the
+-            // codes of the values, exactly as the append that maintains the invariant writes them
++            // the FP32 spare key bit-copies; its coded image (--indexer-fp8 / --indexer-repr) must be CODED, not copied: the
++            // codes (and scales) of the values, exactly as the append that maintains the invariant writes them
+             if (st.idx_fp8) {
+                 basalt::kernels::native_qsa_indexer_spare_codes(st.idx_dead,
+                                                                 st.idx_pooled_fp8 + row * st.idx_pooled_stride,
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index a1f4863e2..45b875935 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -145,9 +145,28 @@ bool qsa_kv_hybrid() { return g_kv_hybrid; }
+ void qsa_set_kv_k8v5(bool enabled) { g_kv_k8v5 = enabled; }
+ bool qsa_kv_k8v5() { return g_kv_k8v5; }
+ bool qsa_kv_rotated() { return g_kv_q4 || g_kv_k8v5 || g_kv_hybrid; }
+-namespace { bool g_idx_fp8 = false; }   // the indexer's pooled keys as plain E4M3 codes (--indexer-fp8)
+-void qsa_set_indexer_fp8(bool enabled) { g_idx_fp8 = enabled; }
++namespace {
++bool g_idx_fp8 = false;   // the indexer's pooled keys are coded (--indexer-fp8 / --indexer-repr): any format but FP32
++basalt::kernels::QsaKeyFmt g_idx_fmt = basalt::kernels::QsaKeyFmt::F32;
++uint32_t g_idx_fp32_mask = 0;   // --indexer-fp32-layers: the QSA layers (bit = ordinal in the session's qsa_states) kept FP32
++// one pooled key row of a state that is / is not coded, in bytes
++uint64_t idx_row_bytes(int64_t idx_dim, bool coded) {
++    return coded ? (uint64_t) basalt::kernels::qsa_key_row_bytes(g_idx_fmt, (int) idx_dim) : (uint64_t) idx_dim * 4;
++}
++// the storage units a state's pooled rows sit apart when they are its own: floats FP32, bytes coded
++int64_t idx_own_stride(int64_t idx_dim, bool coded) { return coded ? (int64_t) idx_row_bytes(idx_dim, true) : idx_dim; }
++bool idx_layer_coded(int layer) { return g_idx_fp8 && !(layer >= 0 && layer < 32 && ((g_idx_fp32_mask >> layer) & 1u)); }
++}  // namespace
++void qsa_set_indexer_repr(basalt::kernels::QsaKeyFmt fmt) {
++    g_idx_fmt = fmt;
++    g_idx_fp8 = fmt != basalt::kernels::QsaKeyFmt::F32;
++    basalt::kernels::qsa_set_key_format(fmt);
++}
++basalt::kernels::QsaKeyFmt qsa_indexer_repr() { return g_idx_fmt; }
++void qsa_set_indexer_fp8(bool enabled) { qsa_set_indexer_repr(enabled ? basalt::kernels::QsaKeyFmt::E4M3 : basalt::kernels::QsaKeyFmt::F32); }
+ bool qsa_indexer_fp8() { return g_idx_fp8; }
++void qsa_set_indexer_fp32_layers(uint32_t mask) { g_idx_fp32_mask = mask; }
++uint32_t qsa_indexer_fp32_layers() { return g_idx_fp32_mask; }
+ uint64_t gdn_buffers_bytes(const ModelGeometry& g) {    const int64_t C = g.ssm_conv_channels;    const int64_t V = g.ssm_value_dim;    const uint64_t parts[] = {        q8k_bytes(g.n_embd),
+ // x_q8k
+ (uint64_t) (g.n_embd / 32) * 34,
+@@ -581,7 +600,8 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
+     if (p.mode == 1) n += basalt::kernels::kv_stream_map_bytes(p.slots) + 6 * 16;   // the residency map
+     n += (uint64_t) (s.idx_block - 1) * s.idx_dim * 4;                         // tail
+     n += (uint64_t) s.idx_dim * 4;                                             // dead
+-    if (!elastic) n += (uint64_t) p.pooled_rows * s.idx_dim * (g_idx_fp8 ? 1 : 4);   // pooled (E4M3 codes: 1 B/value)
++    // pooled keys; a state's row follows its format, and with FP32 layers listed every layer is sized for the larger FP32 row
++    if (!elastic) n += (uint64_t) p.pooled_rows * idx_row_bytes(s.idx_dim, g_idx_fp8 && g_idx_fp32_mask == 0);
+     n += 16;                                                                   // block_pos
+     if (with_rope && !elastic) n += (uint64_t) max_cells * (s.n_rot / 2) * 4 * 2;   // cos + sin tables
+     n += basalt::kernels::qsa_step_bytes();                                    // counts
+@@ -600,7 +620,7 @@ uint64_t qsa_kv_resident_extra_bytes(const ModelGeometry& g, int64_t max_cells)
+     return whole > streamed ? whole - streamed : 0;
+ }
+ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
+-                        const QsaState* share_rope, int64_t ring_cells) {
++                        const QsaState* share_rope, int64_t ring_cells, int layer) {
+     const QsaShapes s = qsa_shapes(g);
+     const KvPlan p = kv_plan(s, max_cells, ring_cells);
+     const int64_t pages = p.pages;
+@@ -677,7 +697,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+                     // the layers' pooled indexer keys, a row of each layer every page (two spare rows of each past the last)
+                     const bool pooled_rows = s.page_size == s.idx_block;
+                     if (pooled_rows) {
+-                        const uint64_t prow = (uint64_t) s.idx_dim * (g_idx_fp8 ? 1 : 4) * (uint64_t) grp->layers;
++                        const uint64_t prow = idx_row_bytes(s.idx_dim, g_idx_fp8) * (uint64_t) grp->layers;
+                         stride.push_back(prow);
+                         tails.push_back(2 * prow);
+                     }
+@@ -717,7 +737,8 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+         // the indexer's pooled keys (one row per idx_block cells, two spare rows past the last block): a tenant of the
+         // group's interleaved range, or this state's own; then, for the state that owns the rope table, its cos and sin
+         // rows.  The pooled row bytes follow the storage: E4M3 codes are one byte a value, the FP32 rows four.
+-        const uint64_t row = (uint64_t) s.idx_dim * (g_idx_fp8 ? 1 : 4), rope_row = (uint64_t) (s.n_rot / 2) * 4;
++        const bool coded = idx_layer_coded(layer);
++        const uint64_t row = idx_row_bytes(s.idx_dim, coded), rope_row = (uint64_t) (s.n_rot / 2) * 4;
+         const bool pooled_grouped = grouped && grp->pooled >= 0;
+         if (pooled_grouped && grp->pooled_taken >= grp->layers) {
+             basalt::log::error("basalt", "elastic KV: a state's pooled keys do not fit the session's shared range");
+@@ -776,16 +797,17 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+             return grouped ? grp->arena->array((size_t) tenant[i]) + (uint64_t) tenant_at[i] * kv_pb[i] : a->array(i);
+         };
+         st.kv_arena = a;
+-        st.idx_fp8 = g_idx_fp8;
++        st.idx_fp8 = coded;
+         if (pooled_grouped) {
+-            // the group's pooled rows are one storage a process: the tenant's slice of the interleaved range
+-            if (g_idx_fp8) st.idx_pooled_fp8 = (uint8_t*) (grp->arena->array((size_t) grp->pooled) + (uint64_t) pooled_tenant * row);
++            // the group's pooled rows are one storage a process (--indexer-fp32-layers is refused with this layout): the
++            // tenant's slice of the interleaved range, rows idx_pooled_stride = layers whole rows apart
++            if (coded) st.idx_pooled_fp8 = (uint8_t*) (grp->arena->array((size_t) grp->pooled) + (uint64_t) pooled_tenant * row);
+             else st.idx_pooled = (float*) (grp->arena->array((size_t) grp->pooled) + (uint64_t) pooled_tenant * row);
+-            st.idx_pooled_stride = s.idx_dim * grp->layers;
++            st.idx_pooled_stride = idx_own_stride(s.idx_dim, coded) * grp->layers;
+         } else {
+-            if (g_idx_fp8) st.idx_pooled_fp8 = a->array(n_own);
++            if (coded) st.idx_pooled_fp8 = a->array(n_own);
+             else st.idx_pooled = (float*) a->array(n_own);
+-            st.idx_pooled_stride = s.idx_dim;
++            st.idx_pooled_stride = idx_own_stride(s.idx_dim, coded);
+         }
+         if (share_rope == nullptr) {
+             st.cos_tab = (float*) a->array(rope_at);
+@@ -850,11 +872,13 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+     st.idx_tail = c.take<float>((uint64_t) (s.idx_block - 1) * s.idx_dim);
+     st.idx_dead = c.take<float>((uint64_t) s.idx_dim);
+     st.idx_pooled_rows = p.pooled_rows;
+-    st.idx_fp8 = g_idx_fp8;   // the drafter's ring has no indexer; the flag is inert there
++    const bool coded = idx_layer_coded(layer);
++    st.idx_fp8 = coded;   // the drafter's ring has no indexer; the flag is inert there
+     if (!elastic) {
+-        if (g_idx_fp8) st.idx_pooled_fp8 = c.take<uint8_t>((uint64_t) p.pooled_rows * s.idx_dim);
++        // a state with FP32 layers listed is sized for the FP32 row whatever it holds (qsa_state_bytes); it takes what it uses
++        if (coded) st.idx_pooled_fp8 = c.take<uint8_t>((uint64_t) p.pooled_rows * idx_row_bytes(s.idx_dim, true));
+         else st.idx_pooled = c.take<float>((uint64_t) p.pooled_rows * s.idx_dim);
+-        st.idx_pooled_stride = s.idx_dim;
++        st.idx_pooled_stride = idx_own_stride(s.idx_dim, coded);
+     }
+     st.idx_block_pos = c.take<int32_t>(1);
+     if (share_rope != nullptr) {
+@@ -1002,19 +1026,20 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
+     cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
+     cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 4, cs);
+     // elastic: the pooled rows of the backed pages and the spare rows past them (mapping more zeroes the rest)
+-    const KvArena* pooled_in = st.idx_pooled_stride != s.idx_dim ? st.kv_group : st.kv_arena;   // the range backing them
++    const KvArena* pooled_in = st.idx_pooled_stride != idx_own_stride(s.idx_dim, st.idx_fp8) ? st.kv_group : st.kv_arena;   // the range backing them
+     const int64_t pooled_rows =
+         pooled_in != nullptr ? std::min(st.idx_pooled_rows, pooled_in->cells() / s.idx_block + 2) : st.idx_pooled_rows;
+-    // E4M3 code 0 is +0.0: a zeroed FP8 row is the zeroed FP32 row's image, as a fresh sequence's zeros() wants.
+-    // Both stores stride: the grouped range interleaves the sessions' rows (idx_pooled_stride = idx_dim * layers),
+-    // so a flat memset would take the neighbours' rows and skip this state's own past its first window.
+-    if (st.idx_fp8) cudaMemset2DAsync(st.idx_pooled_fp8, (size_t) st.idx_pooled_stride, 0, (size_t) s.idx_dim, (size_t) pooled_rows, cs);
++    // A coded row of zero bytes decodes to 0 in every format (codes 0, scale 0): a zeroed row is the zeroed FP32 row's
++    // image, as a fresh sequence's zeros() wants.  Both stores stride: the grouped range interleaves the sessions' rows
++    // (idx_pooled_stride = a row * layers), so a flat memset would take the neighbours' rows and skip this state's own
++    // past its first window.  The scales are part of the row's span, so they are re-zeroed with it.
++    if (st.idx_fp8) cudaMemset2DAsync(st.idx_pooled_fp8, (size_t) st.idx_pooled_stride, 0, (size_t) idx_row_bytes(s.idx_dim, true), (size_t) pooled_rows, cs);
+     else cudaMemset2DAsync(st.idx_pooled, (size_t) st.idx_pooled_stride * 4, 0, (size_t) s.idx_dim * 4, (size_t) pooled_rows, cs);
+ }
+ 
+ namespace {
+ // The prompt-time state's layout, the pool part as qsa_state_init's whole-in-VRAM one
+-uint64_t qsa_prompt_layout(const ModelGeometry& g, int64_t max_cells, uint8_t* base, QsaState& st) {
++uint64_t qsa_prompt_layout(const ModelGeometry& g, int64_t max_cells, uint8_t* base, QsaState& st, int layer, bool size_max) {
+     const QsaShapes s = qsa_shapes(g);
+     const int64_t pages = (max_cells + s.page_size - 1) / s.page_size;
+     Cursor c{base};
+@@ -1068,10 +1093,12 @@ uint64_t qsa_prompt_layout(const ModelGeometry& g, int64_t max_cells, uint8_t* b
+     st.idx_tail = c.take<float>((uint64_t) (s.idx_block - 1) * s.idx_dim);
+     st.idx_dead = c.take<float>((uint64_t) s.idx_dim);
+     st.idx_pooled_rows = max_cells / s.idx_block + 2;
+-    st.idx_fp8 = g_idx_fp8;
+-    if (g_idx_fp8) st.idx_pooled_fp8 = c.take<uint8_t>((uint64_t) st.idx_pooled_rows * s.idx_dim);
++    const bool coded = idx_layer_coded(layer);
++    st.idx_fp8 = coded;
++    if (coded) st.idx_pooled_fp8 = c.take<uint8_t>((uint64_t) st.idx_pooled_rows * idx_row_bytes(s.idx_dim, true));
+     else st.idx_pooled = c.take<float>((uint64_t) st.idx_pooled_rows * s.idx_dim);
+-    st.idx_pooled_stride = s.idx_dim;
++    st.idx_pooled_stride = idx_own_stride(s.idx_dim, coded);
++    if (size_max && coded) c.take<uint8_t>((uint64_t) st.idx_pooled_rows * (s.idx_dim * 4 - idx_row_bytes(s.idx_dim, true)));   // sized for the FP32 row
+     st.idx_block_pos = c.take<int32_t>(1);
+     return c.used;
+ }
+@@ -1079,11 +1106,11 @@ uint64_t qsa_prompt_layout(const ModelGeometry& g, int64_t max_cells, uint8_t* b
+ 
+ uint64_t qsa_prompt_state_bytes(const ModelGeometry& g, int64_t max_cells) {
+     QsaState st;
+-    return align_up16(qsa_prompt_layout(g, max_cells, reinterpret_cast<uint8_t*>(uint64_t{1} << 20), st)) + 256;
++    return align_up16(qsa_prompt_layout(g, max_cells, reinterpret_cast<uint8_t*>(uint64_t{1} << 20), st, -1, g_idx_fp32_mask != 0)) + 256;   // with FP32 layers listed every layer's state is sized for the FP32 row
+ }
+ 
+-uint64_t qsa_prompt_state_carve(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st) {
+-    return qsa_prompt_layout(g, max_cells, (uint8_t*) base, st);
++uint64_t qsa_prompt_state_carve(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st, int layer) {
++    return qsa_prompt_layout(g, max_cells, (uint8_t*) base, st, layer, false);
+ }
+ 
+ void qsa_prompt_state_clear(const QsaState& st, const ModelGeometry& g, void* stream) {
+@@ -1154,7 +1181,7 @@ bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometr
+     const uint64_t row = (uint64_t) s.idx_dim * 4;
+     void* const dst_pooled = dst.idx_fp8 ? (void*) dst.idx_pooled_fp8 : (void*) dst.idx_pooled;
+     const void* const src_pooled = src.idx_fp8 ? (const void*) src.idx_pooled_fp8 : (const void*) src.idx_pooled;
+-    const uint64_t pooled_row = (uint64_t) s.idx_dim * (dst.idx_fp8 ? 1 : 4);   // E4M3 codes: a quarter of the row
++    const uint64_t pooled_row = idx_row_bytes(s.idx_dim, dst.idx_fp8);   // a coded row: its codes and scales
+     const int64_t r0 = cell0 / s.idx_block;
+     const int64_t r1 = std::min<int64_t>({cell1 / s.idx_block + 2, dst.idx_pooled_rows, src.idx_pooled_rows});
+     if (r1 > r0) {
+diff --git a/src/models/qwen4exp/decode/session.cpp b/src/models/qwen4exp/decode/session.cpp
+index 7485d5be8..c256ed781 100644
+--- a/src/models/qwen4exp/decode/session.cpp
++++ b/src/models/qwen4exp/decode/session.cpp
+@@ -113,7 +113,8 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
+     qsa_set_kv_group(&group);
+     for (int64_t j = 0; j < s.qsa_alloc; ++j)
+         if (qsa_state_init(g, max_cells, qp + (j == 0 ? 0 : first + (uint64_t) (j - 1) * rest),
+-                           s.qsa_states[s.qsa_ord0 + j], j == 0 ? nullptr : &s.qsa_states[s.qsa_ord0]) == 0) {
++                           s.qsa_states[s.qsa_ord0 + j], j == 0 ? nullptr : &s.qsa_states[s.qsa_ord0], 0,
++                           (int) (s.qsa_ord0 + j)) == 0) {
+             qsa_set_kv_group(nullptr);
+             s.kv_group = group.arena;
+             session_release(s);
+@@ -181,7 +182,7 @@ uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, v
+     group.layers = s.qsa_alloc;
+     qsa_set_kv_group(&group);
+     for (int64_t j = 0; j < s.qsa_alloc; ++j)
+-        if (qsa_state_init(g, max_cells, qp + (uint64_t) j * rest, s.qsa_states[s.qsa_ord0 + j], rope) == 0) {
++        if (qsa_state_init(g, max_cells, qp + (uint64_t) j * rest, s.qsa_states[s.qsa_ord0 + j], rope, 0, (int) (s.qsa_ord0 + j)) == 0) {
+             qsa_set_kv_group(nullptr);
+             s.kv_group = group.arena;
+             session_release(s);
+@@ -330,7 +331,7 @@ uint64_t prompt_session_layout(const ModelGeometry& g, int64_t max_cells, int64_
+     s.gdn_state = (float*) take((uint64_t) s.gdn_alloc * gdn_state_floats(g) * 4);
+     if (s.qsa_states == nullptr && g.n_qsa_layers() > 0) s.qsa_states = new QsaState[(size_t) g.n_qsa_layers()]();
+     const uint64_t per = qsa_prompt_state_bytes(g, max_cells);
+-    for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_prompt_state_carve(g, max_cells, take(per), s.qsa_states[s.qsa_ord0 + j]);
++    for (int64_t j = 0; j < s.qsa_alloc; ++j) qsa_prompt_state_carve(g, max_cells, take(per), s.qsa_states[s.qsa_ord0 + j], (int) (s.qsa_ord0 + j));
+     s.ple_hist = (float*) take(ple_hist_bytes());
+     s.ple.hist = s.ple_hist;
+     s.ple.emb_dev = (float*) take((uint64_t) basalt::kernels::ple_n_embd() * 4);
+diff --git a/src/models/qwen4exp/decode/verify/batch_capture.cpp b/src/models/qwen4exp/decode/verify/batch_capture.cpp
+index 1f0798058..24ca8e63b 100644
+--- a/src/models/qwen4exp/decode/verify/batch_capture.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_capture.cpp
+@@ -119,7 +119,7 @@ bool Verifier::capture_commit_batch(int R, std::string& err) {
+                 QsaSegCommitLayer& q = qc.layer[qc.n_layers++];
+                 q.slots = d_qslots_[(size_t) qsa_index];
+                 // every slot of the process stores its pooled keys in one format; the first's says which
+-                qc.pooled_fp8 = slots_[0]->qsa_states[qsa_index].idx_fp8;
++                qc.pooled_fp8 = qc.pooled_fp8 || slots_[0]->qsa_states[qsa_index].idx_fp8;   // any coded layer picks the coded kernel
+                 q.raw = idx_raw_L_ + (size_t) (qsa_index * MT) * ID;
+                 q.gamma = (const float*) wikn->data;
+                 ++qsa_index;
+diff --git a/src/models/qwen4exp/decode/verify/commit.cpp b/src/models/qwen4exp/decode/verify/commit.cpp
+index 58bf52ae1..7a25a38b6 100644
+--- a/src/models/qwen4exp/decode/verify/commit.cpp
++++ b/src/models/qwen4exp/decode/verify/commit.cpp
+@@ -156,7 +156,7 @@ bool Verifier::capture_commit(std::string& err) {
+                 q.gamma = (const float*) wikn->data;
+                 q.tail = st.idx_tail; q.dead = st.idx_dead; q.pooled = st.idx_pooled; q.pooled_fp8 = st.idx_pooled_fp8;
+                 q.block_pos = st.idx_block_pos;
+-                qa.pooled_fp8 = st.idx_fp8;
++                qa.pooled_fp8 = qa.pooled_fp8 || st.idx_fp8;   // any coded layer picks the coded kernel; an FP32 layer (--indexer-fp32-layers) has no coded pointer
+                 q.max_cells = (int) st.max_cells; q.pooled_stride = (int) st.idx_pooled_stride;
+             }
+             if (ok) native_qsa_indexer_commit_layers(qa, s, rope_scaling(), cm_);
+diff --git a/src/models/qwen4exp/decode/verify/pipeline.cpp b/src/models/qwen4exp/decode/verify/pipeline.cpp
+index 214004742..93f8b9790 100644
+--- a/src/models/qwen4exp/decode/verify/pipeline.cpp
++++ b/src/models/qwen4exp/decode/verify/pipeline.cpp
+@@ -105,16 +105,17 @@ bool Verifier::pl_qsa_copy(bool save, std::string& err) {
+                 list.n = 0;
+             }
+         };
+-        // the pooled rows' words follow the storage: the E4M3 codes are a quarter of the FP32 rows' bytes
+-        // (ID = idx_key_dim is a multiple of 4, so the byte count is whole words)
+-        if (rows > 0 && st.idx_pooled_stride == ID) {
+-            if (st.idx_fp8) add(st.idx_pooled_fp8 + (size_t) b0 * ID, mine, (int) (rows * ID / 4));
++        // the pooled rows' words follow the storage: a coded row is its codes then its scales, qsa_key_row_bytes() bytes
++        // (a multiple of 4 for every format, so the byte count is whole words) and moves as one span: a rolled-back row
++        // cannot keep a scale from a different write
++        const int64_t rw = st.idx_fp8 ? (int64_t) (basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) ID) / 4) : ID;
++        if (rows > 0 && st.idx_pooled_stride == (st.idx_fp8 ? rw * 4 : ID)) {
++            if (st.idx_fp8) add(st.idx_pooled_fp8 + (size_t) b0 * rw * 4, mine, (int) (rows * rw));
+             else add(st.idx_pooled + (size_t) b0 * ID, mine, (int) (rows * ID));
+         } else   // a session's interleaved layers: a row at a time
+             for (int64_t r = 0; r < rows; ++r)
+                 if (st.idx_fp8)
+-                    add(st.idx_pooled_fp8 + (size_t) (b0 + r) * st.idx_pooled_stride, mine + (size_t) r * (ID / 4),
+-                        (int) (ID / 4));
++                    add(st.idx_pooled_fp8 + (size_t) (b0 + r) * st.idx_pooled_stride, mine + (size_t) r * rw, (int) rw);
+                 else
+                     add(st.idx_pooled + (size_t) (b0 + r) * st.idx_pooled_stride, mine + r * ID, (int) ID);
+         add(st.idx_block_pos, mine + kPairRows * ID, 1);
+diff --git a/src/models/qwen4exp/flags.cpp b/src/models/qwen4exp/flags.cpp
+index 975fdbc40..710a668f0 100644
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -36,7 +36,9 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
+     else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
+     else if (a == "--no-capture") o.no_capture = true;
+     else if (a == "--no-pool") o.no_pool = true;
+-    else if (a == "--indexer-fp8") o.indexer_fp8 = true;
++    else if (a == "--indexer-fp8") { o.indexer_fp8 = true; o.indexer_repr = "e4m3"; }   // the later of the two flags wins
++    else if (a == "--indexer-repr") { o.indexer_repr = args.next("--indexer-repr"); o.indexer_fp8 = o.indexer_repr != "fp32"; }
++    else if (a == "--indexer-fp32-layers") o.indexer_fp32_layers = args.next("--indexer-fp32-layers");
+     else if (a == "--diag-main-card-bits") basalt::core::diagnostics().main_card_bits = true;
+     else if (a == "--diag-fixed-experts") o.diag_fixed_experts = true;
+     else if (a == "--stage-timing") o.stage_timing = true;
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 04afc79c3..fa3aaf568 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -263,7 +263,44 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+     // --attention-config.indexer_kv_dtype fp8, SGLang's --qsa-indexer-dtype fp8_e4m3): a quarter of the FP32
+     // rows' bytes.  The raw tail and spare key stay FP32, as the official engines' own (bf16) ring does.
+     // With the KV formats above: before any session or drafter state is sized or created.
+-    basalt::core::qsa_set_indexer_fp8(o.indexer_fp8);
++    // CROWN CR-03: --indexer-repr NAME picks any pooled-key format (qsa_key_format.hpp); --indexer-fp8 is e4m3.  The later of
++    // the two flags is o.indexer_repr (flags.cpp); a start without either keeps the FP32 rows.
++    {
++        basalt::kernels::QsaKeyFmt repr = o.indexer_fp8 ? basalt::kernels::QsaKeyFmt::E4M3 : basalt::kernels::QsaKeyFmt::F32;
++        if (!o.indexer_repr.empty() && !basalt::kernels::qsa_key_parse(o.indexer_repr.c_str(), repr)) {
++            basalt::log::error("basalt generate", "--indexer-repr %s: not a key format (fp32, e4m3, e4m3r, e4m3g2, e4m3g4, e4m3g8, i8r, i8g4, f16, bf16)",
++                               o.indexer_repr.c_str());
++            return 2;
++        }
++        uint32_t fp32_mask = 0;
++        for (size_t at = 0; at < o.indexer_fp32_layers.size();) {
++            const size_t comma = std::min(o.indexer_fp32_layers.find(',', at), o.indexer_fp32_layers.size());
++            const std::string item = o.indexer_fp32_layers.substr(at, comma - at);
++            char* end = nullptr;
++            const long v = std::strtol(item.c_str(), &end, 10);
++            if (item.empty() || end == nullptr || *end != '\0' || v < 0 || v > 31) {
++                basalt::log::error("basalt generate", "--indexer-fp32-layers %s: a comma list of QSA layer numbers (0..31)", o.indexer_fp32_layers.c_str());
++                return 2;
++            }
++            fp32_mask |= 1u << v;
++            at = comma + 1;
++        }
++        if (fp32_mask != 0 && repr == basalt::kernels::QsaKeyFmt::F32) {
++            basalt::log::error("basalt generate", "--indexer-fp32-layers keeps layers FP32 under a coded --indexer-repr; the rows are FP32 already");
++            return 2;
++        }
++        if (fp32_mask != 0 && o.vram_elastic) {
++            basalt::log::error("basalt generate", "--indexer-fp32-layers is not supported with --vram-elastic (the grouped layout interleaves one row size)");
++            return 2;
++        }
++        basalt::core::qsa_set_indexer_repr(repr);
++        basalt::core::qsa_set_indexer_fp32_layers(fp32_mask);
++        if (repr != basalt::kernels::QsaKeyFmt::F32)   // the arm's own evidence line (the default start prints nothing new)
++            basalt::log::info("basalt generate", "indexer-repr %s: pooled key row %zu B (FP32 %d B), %d scale(s) a row%s",
++                              basalt::kernels::qsa_key_name(repr), basalt::kernels::qsa_key_row_bytes(repr, basalt::kernels::kQsaKeyDim),
++                              basalt::kernels::kQsaKeyDim * 4, basalt::kernels::qsa_key_groups(repr),
++                              fp32_mask != 0 ? (", fp32 layers " + o.indexer_fp32_layers).c_str() : "");
++    }
+     if (const auto code = cli::validate_kv_streaming(o)) return *code;
+     basalt::core::qsa_set_kv_resident(o.kv_resident);
+     if (const char* und = std::getenv("BASALT_QWEN4_BASIN_UNDONE"); o.kv_resident > 0 && und != nullptr)
+diff --git a/src/program/cli/help.cpp b/src/program/cli/help.cpp
+index c61ea5ea8..5bd28cbf8 100644
+--- a/src/program/cli/help.cpp
++++ b/src/program/cli/help.cpp
+@@ -45,6 +45,13 @@ void usage() {
+                  "  --indexer-fp8        the QSA indexer's pooled keys as plain E4M3 codes, 1 byte per value and no\n"
+                  "                       scale (a quarter of the FP32 rows' bytes; vLLM's indexer_kv_dtype fp8,\n"
+                  "                       SGLang's fp8_e4m3).  The raw tail and spare key stay FP32.  Default: FP32\n"
++                 "  --indexer-repr NAME  the pooled keys' storage format: fp32 (default), e4m3 (= --indexer-fp8),\n"
++                 "                       e4m3r / e4m3g2 / e4m3g4 / e4m3g8 (E4M3 codes with one FP32 scale per row /\n"
++                 "                       2 / 4 / 8 groups), i8r / i8g4 (INT8 codes, a scale per row / 4 groups), f16,\n"
++                 "                       bf16.  A row carries its scales; the later of --indexer-fp8 and\n"
++                 "                       --indexer-repr wins.  Qwen4-35B-A3B's 128-wide indexer head only\n"
++                 "  --indexer-fp32-layers L,L,...  keep these QSA layers' pooled keys FP32 under a coded format (0-based;\n"
++                 "                       not with --vram-elastic)\n"
+                  "  --kv-resident N      KV streaming: keep N cells of each QSA layer in VRAM (min 20480) and the\n"
+                  "                       whole K/V in pinned RAM; the freed VRAM goes to expert slots. 0 (default):\n"
+                  "                       all of it in VRAM. A context of N cells or fewer is not streamed.\n"
+diff --git a/tests/core/conversation_snapshot_test.cpp b/tests/core/conversation_snapshot_test.cpp
+index b2b802323..4d8f70d4c 100644
+--- a/tests/core/conversation_snapshot_test.cpp
++++ b/tests/core/conversation_snapshot_test.cpp
+@@ -607,33 +607,117 @@ int main() {
+                 check(conversation_kv_restore(a,f.state,f.g,upto,index,err),"unrotated image still restores");
+             }
+             {
+-                // the FP8 indexer (--indexer-fp8, the format's +64) is one-byte E4M3 codes where the default
+-                // holds FP32 rows: an image of the other storage is refused in either direction, like a
+-                // rotated KV's, and its own payload roundtrips byte for byte.  The fp8 pool gets its own
+-                // quarter-sized allocation (the fp32 one unplugged), so a stride bug lands outside the rows
+-                // instead of hiding in the fp32 buffer's slack.
+-                f.state.idx_fp8 = true;
+-                uint8_t* fp8_pool = nullptr;
+-                const size_t fp8_bytes = (size_t) f.state.idx_pooled_rows * f.g.idx_key_dim;
+-                cuda_check(cudaMalloc((void**) &fp8_pool, fp8_bytes));
+-                cuda_check(cudaMemset(fp8_pool, 0, fp8_bytes));
++                // CROWN CR-03: every coded pooled-key format (the plain E4M3 of --indexer-fp8, whose format id +64 never
++                // changed, and the scaled / 16-bit ones whose rows carry their scales) is its own snapshot format: an
++                // image of another storage is refused in either direction, like a rotated KV's, and its own payload
++                // roundtrips byte for byte (A/B/A), copies on the device, rewrites a partial page, and moves only this
++                // state's rows under a grouped (interleaved) stride.  A coded pool gets its own allocation (the fp32
++                // one unplugged), so a stride bug lands outside the rows instead of hiding in the fp32 buffer's slack.
++                const auto saved_fmt = qsa_key_format();
+                 float* fp32_pool = f.state.idx_pooled;
+-                f.state.idx_pooled_fp8 = fp8_pool;
+-                f.state.idx_pooled = nullptr;
+-                ConversationKv coded;
+-                check(conversation_kv_save(coded,f.state,f.g,upto,index,err),"save an fp8-indexer image");
+-                check(!conversation_kv_restore(a,f.state,f.g,upto,index,err),"an fp32 image into an fp8-indexer state rejected");
+-                check(conversation_kv_restore(coded,f.state,f.g,upto,index,err),"the fp8-indexer state restores its own image");
+-                ConversationKv read_back;
+-                check(conversation_kv_save(read_back,f.state,f.g,upto,index,err),"read back the fp8-indexer restore");
+-                check(equal(coded,read_back),"fp8-indexer A/B/A byte-exact");
+-                f.state.idx_fp8 = false;
+-                f.state.idx_pooled_fp8 = nullptr;
+-                f.state.idx_pooled = fp32_pool;
+-                cuda_check(cudaFree(fp8_pool));
+-                check(!conversation_kv_restore(coded,f.state,f.g,upto,index,err),"an fp8-indexer image into an fp32 state rejected");
++                const int64_t fp32_stride = f.state.idx_pooled_stride;
++                const size_t rows_n = (size_t) f.state.idx_pooled_rows;
++                ConversationKv previous;   // the previous format's image, to be refused here
++                for (int fi = 1; fi < kQsaKeyFmtCount; ++fi) {
++                    const auto cf = (QsaKeyFmt) fi;
++                    qsa_set_key_format(cf);
++                    const size_t rb = qsa_key_row_bytes(cf, (int) f.g.idx_key_dim);
++                    auto pattern = [&](size_t n, uint8_t salt) {
++                        std::vector<uint8_t> v(n);
++                        for (size_t j = 0; j < n; ++j) v[j] = (uint8_t) (salt + j * 7 + j / 131);
++                        return v;
++                    };
++                    uint8_t* pool = nullptr;
++                    cuda_check(cudaMalloc((void**) &pool, rows_n * rb + 256));
++                    const auto p1 = pattern(rows_n * rb, 5), p2 = pattern(rows_n * rb, 99);
++                    cuda_check(cudaMemcpy(pool, p1.data(), p1.size(), cudaMemcpyHostToDevice));
++                    f.state.idx_fp8 = true;
++                    f.state.idx_pooled_fp8 = pool;
++                    f.state.idx_pooled = nullptr;
++                    f.state.idx_pooled_stride = (int64_t) rb;
++                    ConversationKv coded;
++                    check(conversation_kv_save(coded,f.state,f.g,upto,index,err),"save a coded-indexer image");
++                    check(coded.bytes()==conversation_kv_bytes(f.state,f.g,upto,index),"coded-indexer size estimate equals the payload");
++                    check(!conversation_kv_restore(a,f.state,f.g,upto,index,err),"an fp32 image into a coded-indexer state rejected");
++                    if (fi > 1) check(!conversation_kv_restore(previous,f.state,f.g,upto,index,err),"another coded format's image rejected");
++                    check(conversation_kv_restore(coded,f.state,f.g,upto,index,err),"the coded-indexer state restores its own image");
++                    ConversationKv read_back;
++                    check(conversation_kv_save(read_back,f.state,f.g,upto,index,err),"read back the coded-indexer restore");
++                    check(equal(coded,read_back),"coded-indexer A/B/A byte-exact");
++                    // A/B/A over other rows: B written, A restored, A read back
++                    cuda_check(cudaMemcpy(pool, p2.data(), p2.size(), cudaMemcpyHostToDevice));
++                    ConversationKv other;
++                    check(conversation_kv_save(other,f.state,f.g,upto,index,err),"save B in the coded-indexer state");
++                    check(conversation_kv_restore(coded,f.state,f.g,upto,index,err),"restore A over B (coded)");
++                    ConversationKv aba;
++                    check(conversation_kv_save(aba,f.state,f.g,upto,index,err),"A read back after B (coded)");
++                    check(equal(coded,aba) && (upto==0 || !index || !equal(coded,other)),"coded A/B/A distinguishes the rows");
++                    {   // a device copy into another session of the same coded layout
++                        Fixture h(fmt,mode);
++                        uint8_t* hpool = nullptr;
++                        cuda_check(cudaMalloc((void**) &hpool, rows_n * rb + 256));
++                        cuda_check(cudaMemcpy(hpool, p2.data(), p2.size(), cudaMemcpyHostToDevice));
++                        h.state.idx_fp8 = true; h.state.idx_pooled_fp8 = hpool; h.state.idx_pooled = nullptr;
++                        h.state.idx_pooled_stride = (int64_t) rb;
++                        h.fill(177);
++                        cuda_check(cudaMemcpy(hpool, p2.data(), p2.size(), cudaMemcpyHostToDevice));
++                        check(conversation_kv_copy(f.state,h.state,f.g,upto,index,err),"copy a coded A into another session");
++                        cuda_check(cudaDeviceSynchronize());
++                        ConversationKv copied;
++                        check(conversation_kv_save(copied,h.state,h.g,upto,index,err),"read back the coded copy");
++                        check(equal(coded,copied),"coded device copy byte-exact");
++                        h.state.idx_pooled_fp8 = nullptr;
++                        cuda_check(cudaFree(hpool));
++                    }
++                    if (index && upto >= 8) {   // a partial page rewrite: rows past the first 8 cells change, the incremental save equals a fresh one
++                        cuda_check(cudaMemcpy(pool, p1.data(), p1.size(), cudaMemcpyHostToDevice));
++                        ConversationKv base;
++                        check(conversation_kv_save(base,f.state,f.g,upto,index,err),"coded base image for the partial rewrite");
++                        const size_t keep_rows = 8 / 4;
++                        cuda_check(cudaMemcpy(pool + keep_rows * rb, p2.data() + keep_rows * rb, p2.size() - keep_rows * rb, cudaMemcpyHostToDevice));
++                        ConversationKv fresh = base, incremental = base;
++                        check(conversation_kv_save(fresh,f.state,f.g,upto,index,err),"coded fresh save after the rewrite");
++                        size_t reused = 0;
++                        check(conversation_kv_save(incremental,f.state,f.g,upto,index,err,8,&reused),"coded incremental save after the rewrite");
++                        check(equal(fresh,incremental),"coded incremental save equals the fresh one");
++                    }
++                    {   // the grouped stride: ten layers' rows interleaved, this state the fourth; a restore moves only its own rows
++                        const int ten = 10, tenant = 3;
++                        uint8_t* gpool = nullptr;
++                        cuda_check(cudaMalloc((void**) &gpool, rows_n * rb * ten + 256));
++                        const auto g1 = pattern(rows_n * rb * ten, 17), g2 = pattern(rows_n * rb * ten, 211);
++                        cuda_check(cudaMemcpy(gpool, g1.data(), g1.size(), cudaMemcpyHostToDevice));
++                        uint8_t* own = f.state.idx_pooled_fp8;
++                        f.state.idx_pooled_fp8 = gpool + (size_t) tenant * rb;
++                        f.state.idx_pooled_stride = (int64_t) rb * ten;
++                        ConversationKv gimg;
++                        check(conversation_kv_save(gimg,f.state,f.g,upto,index,err),"save a grouped-stride coded image");
++                        cuda_check(cudaMemcpy(gpool, g2.data(), g2.size(), cudaMemcpyHostToDevice));
++                        check(conversation_kv_restore(gimg,f.state,f.g,upto,index,err),"restore a grouped-stride coded image");
++                        std::vector<uint8_t> after(g2.size());
++                        cuda_check(cudaMemcpy(after.data(), gpool, after.size(), cudaMemcpyDeviceToHost));
++                        const size_t n_rows = index && upto > 0 ? (size_t) upto / 4 + 1 : 0;
++                        bool ok = true;
++                        for (size_t r = 0; r < rows_n && ok; ++r)
++                            for (int t = 0; t < ten && ok; ++t) {
++                                const uint8_t* want = (t == tenant && r < n_rows ? g1.data() : g2.data()) + (r * ten + t) * rb;
++                                ok = std::memcmp(after.data() + (r * ten + t) * rb, want, rb) == 0;
++                            }
++                        check(ok,"a grouped-stride restore rewrites this state's rows (codes and scales) and no neighbour's");
++                        f.state.idx_pooled_fp8 = own;
++                        f.state.idx_pooled_stride = (int64_t) rb;
++                        cuda_check(cudaFree(gpool));
++                    }
++                    previous = coded;
++                    f.state.idx_fp8 = false;
++                    f.state.idx_pooled_fp8 = nullptr;
++                    f.state.idx_pooled = fp32_pool;
++                    f.state.idx_pooled_stride = fp32_stride;
++                    check(!conversation_kv_restore(coded,f.state,f.g,upto,index,err),"a coded-indexer image into an fp32 state rejected");
++                    cuda_check(cudaFree(pool));
++                }
++                qsa_set_key_format(saved_fmt);
+             }
+-
+             if (!a.k.empty()) {
+                 bad=a; bad.k.pop_back();
+                 check(!conversation_kv_restore(bad,f.state,f.g,upto,index,err),"reject malformed payload");
+diff --git a/tests/core/conversation_validation_test.cpp b/tests/core/conversation_validation_test.cpp
+index ed5b19de7..3fad1078c 100644
+--- a/tests/core/conversation_validation_test.cpp
++++ b/tests/core/conversation_validation_test.cpp
+@@ -44,15 +44,19 @@ void check(bool ok, const char* label) {
+ }
+ struct Pools {
+     QsaState st;
++    size_t row_bytes = 0;
+     std::array<std::vector<uint8_t>, 8> data;
+-    Pools(const ModelGeometry& g, int format) {
++    // `coded`: the pooled keys of this state are rows of that CROWN CR-03 format (qsa_key_format.hpp), not FP32
++    Pools(const ModelGeometry& g, int format, basalt::kernels::QsaKeyFmt coded = basalt::kernels::QsaKeyFmt::F32) {
+         st.max_cells = 96; st.n_pages = st.n_slots = 24; st.idx_pooled_rows = 26;
+         st.kv_int8 = format == 1; st.kv_q4 = format == 2;
+         const size_t per = format == 2 ? basalt::kernels::kv_q4_bytes_per_head((int) g.head_dim)
+                                       : g.head_dim * (format == 1 ? 1 : 2);
+         data[0].resize(96 * g.n_head_kv * per, 0xa5); data[1] = data[0];
+         data[2].resize(format == 1 ? 96 * g.n_head_kv * (g.head_dim / 64) * 2 : 0, 0xa5); data[3] = data[2];
+-        data[4].resize(26 * g.idx_key_dim * 4, 0xa5);
++        row_bytes = coded == basalt::kernels::QsaKeyFmt::F32 ? (size_t) g.idx_key_dim * 4
++                                                             : basalt::kernels::qsa_key_row_bytes(coded, (int) g.idx_key_dim);
++        data[4].resize(26 * row_bytes, 0xa5);
+         data[5].resize(3 * g.idx_key_dim * 4, 0xa5);
+         data[6].resize(g.idx_key_dim * 4, 0xa5); data[7].assign(4, 0xa5);
+         if (format == 2) { st.k_q4 = data[0].data(); st.v_q4 = data[1].data(); }
+@@ -60,22 +64,26 @@ struct Pools {
+             st.k_q = (int8_t*) data[0].data(); st.v_q = (int8_t*) data[1].data();
+             st.k_scale = (uint16_t*) data[2].data(); st.v_scale = (uint16_t*) data[3].data();
+         } else { st.k_pool = (uint16_t*) data[0].data(); st.v_pool = (uint16_t*) data[1].data(); }
+-        st.idx_pooled = (float*) data[4].data(); st.idx_pooled_stride = g.idx_key_dim; st.idx_tail = (float*) data[5].data();
++        if (coded == basalt::kernels::QsaKeyFmt::F32) { st.idx_pooled = (float*) data[4].data(); st.idx_pooled_stride = g.idx_key_dim; }
++        else { st.idx_fp8 = true; st.idx_pooled_fp8 = data[4].data(); st.idx_pooled_stride = (int64_t) row_bytes; }
++        st.idx_tail = (float*) data[5].data();
+         st.idx_dead = (float*) data[6].data(); st.idx_block_pos = (int32_t*) data[7].data();
+     }
+     ConversationKv image(const ModelGeometry& g, bool index) const {
+         ConversationKv k;
+-        k.format = qsa_kv_format(st); k.cells = 12; k.page_size = 4;
++        k.format = qsa_kv_format(st) + (st.idx_fp8 ? basalt::kernels::qsa_key_snapshot_id(basalt::kernels::qsa_key_format()) : 0);
++        k.cells = 12; k.page_size = 4;
+         k.heads = g.n_head_kv; k.head_dim = g.head_dim; k.idx_dim = g.idx_key_dim;
+         k.pooled_rows = index ? 3 : 0;
+         k.k.resize(data[0].size() / 8, 13); k.v = k.k;
+         k.k_scale.resize(data[2].size() / 8, 13); k.v_scale = k.k_scale;
+-        k.pooled.resize(k.pooled_rows * g.idx_key_dim * 4, 13);
++        k.pooled.resize(k.pooled_rows * row_bytes, 13);
+         return k;
+     }
+ };
+ 
+-void fixture(int format, int experts, bool zero_qsa, bool ple) {
++void fixture(int format, int experts, bool zero_qsa, bool ple, basalt::kernels::QsaKeyFmt coded = basalt::kernels::QsaKeyFmt::F32) {
++    basalt::kernels::qsa_set_key_format(coded);
+     ModelGeometry g;
+     g.n_layers = zero_qsa ? 3 : 8; g.n_expert = experts;
+     g.ssm_state_size = 2; g.ssm_v_heads = 2; g.ssm_conv_channels = 8;
+@@ -83,7 +91,7 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
+     std::string error;
+     ConversationStateSizes z;
+     check(conversation_state_sizes(g, z, error), "checked canonical/pruned/zero-QSA sizing");
+-    Pools first(g, format), last(g, format), draft(g, format);
++    Pools first(g, format, coded), last(g, format, coded), draft(g, format, coded);
+     std::array<QsaState, 2> layers{first.st, last.st};
+     std::vector<uint8_t> gdn(z.gdn, 0xa5), history(ple ? z.ple : 0, 0xa5);
+     SessionState ss;
+@@ -242,5 +250,10 @@ void fixture(int format, int experts, bool zero_qsa, bool ple) {
+ int main() {
+     for (int format : {0,1,2}) for (int experts : {256,512})
+         for (bool zero_qsa : {false,true}) for (bool ple : {false,true}) fixture(format,experts,zero_qsa,ple);
++    // every coded pooled-key format (CROWN CR-03): the same validation over images whose pooled rows are qsa_key_row_bytes() long
++    for (int fi = 1; fi < basalt::kernels::kQsaKeyFmtCount; ++fi)
++        for (int format : {0,1,2}) for (bool zero_qsa : {false,true}) for (bool ple : {false,true})
++            fixture(format,256,zero_qsa,ple,(basalt::kernels::QsaKeyFmt) fi);
++    basalt::kernels::qsa_set_key_format(basalt::kernels::QsaKeyFmt::F32);
+     std::printf("conversation_validation_test: %d host-only checks passed\n", checks);
+ }
+diff --git a/tests/core/prompt_split_state_test.cpp b/tests/core/prompt_split_state_test.cpp
+index b23cd3e2d..ec797c7b3 100644
+--- a/tests/core/prompt_split_state_test.cpp
++++ b/tests/core/prompt_split_state_test.cpp
+@@ -79,10 +79,15 @@ std::vector<Arr> arrays(const QsaState& st, const ModelGeometry& g) {
+              {h ? st.host.k_scale : st.k_scale, scale, 0, 0}, {h ? st.host.v_scale : st.v_scale, scale, 0, 0}};
+     else v = {{h ? st.host.k_pool : st.k_pool, code * 2, 0, 0}, {h ? st.host.v_pool : st.v_pool, code * 2, 0, 0}};
+     for (Arr& a : v) { a.bytes = a.page * n; a.stride = a.page * mul; }
+-    const uint64_t row = (uint64_t) g.idx_key_dim * 4;
+-    v.push_back({st.idx_pooled, row, row * (uint64_t) st.idx_pooled_rows, (uint64_t) st.idx_pooled_stride * 4});   // "page": one pooled row
+-    v.push_back({st.idx_tail, 0, (uint64_t) (s.idx_block - 1) * row, 0});
+-    v.push_back({st.idx_dead, 0, row, 0});
++    // a coded state's pooled rows (CROWN CR-03) are qsa_key_row_bytes() bytes each, sitting idx_pooled_stride BYTES apart; an
++    // FP32 state's are idx_key_dim floats, idx_pooled_stride floats apart
++    const uint64_t row = st.idx_fp8 ? (uint64_t) basalt::kernels::qsa_key_row_bytes(basalt::kernels::qsa_key_format(), (int) g.idx_key_dim)
++                                    : (uint64_t) g.idx_key_dim * 4;
++    const uint64_t fp32_row = (uint64_t) g.idx_key_dim * 4;
++    v.push_back({st.idx_fp8 ? (void*) st.idx_pooled_fp8 : (void*) st.idx_pooled, row, row * (uint64_t) st.idx_pooled_rows,
++                 (uint64_t) st.idx_pooled_stride * (st.idx_fp8 ? 1 : 4)});   // "page": one pooled row
++    v.push_back({st.idx_tail, 0, (uint64_t) (s.idx_block - 1) * fp32_row, 0});
++    v.push_back({st.idx_dead, 0, fp32_row, 0});
+     v.push_back({st.idx_block_pos, 0, 4, 0});
+     return v;
+ }
+@@ -260,6 +265,19 @@ int main() {
+         std::printf("prompt_split_state_test: no GPU, skipped\n");
+         return 77;
+     }
++    // every coded pooled-key format (CROWN CR-03) through the real session carve: resident, streamed, elastic-grouped (rows of
++    // a session's layers interleaved, stride = layers whole rows) and the staged copies between the whole and the prompt session
++    for (int fi = 1; fi < basalt::kernels::kQsaKeyFmtCount; ++fi) {
++        const auto cf = (basalt::kernels::QsaKeyFmt) fi;
++        qsa_set_indexer_repr(cf);
++        std::printf("prompt_split_state_test: indexer-repr %s, %zu B per pooled row\n", basalt::kernels::qsa_key_name(cf),
++                    basalt::kernels::qsa_key_row_bytes(cf, (int) ModelGeometry().idx_key_dim));
++        run_format("int8", true, false, false, 0);
++        run_format("q4", false, true, false, 0, true);
++        run_format("int8", true, false, false, 0, false, true);
++        run_format("fp16", false, false, false, 0, false, true, false, false);
++    }
++    qsa_set_indexer_repr(basalt::kernels::QsaKeyFmt::F32);
+     for (int dev : {0, n > 1 ? 1 : 0}) {
+         run_format("fp16", false, false, false, dev);
+         run_format("int8", true, false, false, dev);
+diff --git a/tests/models/qwen4exp/kernels/qsa_key_format_parity.cpp b/tests/models/qwen4exp/kernels/qsa_key_format_parity.cpp
+new file mode 100644
+index 000000000..ab242397d
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/qsa_key_format_parity.cpp
+@@ -0,0 +1,293 @@
++// tests/models/qwen4exp/kernels/qsa_key_format_parity.cpp - the WRITERS of the QSA indexer's pooled-key row formats
++// (CROWN CR-03, qsa_key_format.hpp).  For every coded format, the real append paths - the single append, the batched prompt
++// append, the DEC_COMMIT layer commit (interleaved rows, one layer left FP32 as --indexer-fp32-layers does) and the fused
++// decode kernel - write rows whose bytes (codes AND scales, the spare row included) are, byte for byte, the host reference
++// encoder (qsa_key_ref.hpp) applied to the FP32 row the same path writes without a coded pointer; the restore paths'
++// spare-row recode and arbitrary adversarial keys (zeros, constants, huge, denormal, mixed magnitudes, infinities) go
++// through the same device encoder and must match the host reference; a rewound append sequence (the speculative rollback:
++// the rows' bytes saved, more rows appended, the bytes restored, the same rows appended again) ends byte-identical to the
++// straight run, because a row holds its scale in its own span.
++//   qsa_key_format_parity
++#include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
++#include "basalt/models/qwen4exp/kernels/rope_scaling.hpp"
++#include "qsa_key_ref.hpp"
++#include <cuda_runtime.h>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <random>
++#include <vector>
++namespace k = basalt::kernels;
++namespace {
++void ck(cudaError_t e, const char* w) {
++    if (e != cudaSuccess) { std::fprintf(stderr, "%s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
++}
++template <typename T> struct Dev {
++    T* p = nullptr;
++    size_t n = 0;
++    explicit Dev(size_t count) : n(count) { ck(cudaMalloc(&p, count * sizeof(T) + 64), "malloc"); ck(cudaMemset(p, 0, count * sizeof(T) + 64), "memset"); }
++    Dev(const Dev&) = delete;
++    ~Dev() { cudaFree(p); }
++    void put(const std::vector<T>& h) { ck(cudaMemcpy(p, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "put"); }
++    std::vector<T> get(size_t count) const {
++        std::vector<T> h(count);
++        ck(cudaMemcpy(h.data(), p, count * sizeof(T), cudaMemcpyDeviceToHost), "get");
++        return h;
++    }
++    void zero() { ck(cudaMemset(p, 0, n * sizeof(T) + 64), "zero"); }
++};
++const k::QsaShapes S = k::qsa_real_shapes();
++const int D = (int) S.idx_dim, R = (int) S.idx_block;
++const int MC = 96;   // cells of capacity: 24 blocks and the spare
++const float EPS = 1e-6f;
++int g_bad = 0;
++void report(const char* fmt, const char* what, bool ok) {
++    if (!ok) ++g_bad;
++    std::printf("  %-8s %-62s %s\n", fmt, what, ok ? "ok" : "FAIL");
++}
++// the bytes of the first `rows` rows of an FP32 pooled buffer in format f, back to back
++std::vector<uint8_t> expected_rows(k::QsaKeyFmt f, const std::vector<float>& pooled, size_t rows) {
++    const size_t rb = k::qsa_key_row_bytes(f, D);
++    std::vector<uint8_t> out(rb * rows, 0);
++    for (size_t r = 0; r < rows; ++r) {
++        const auto row = qref::encode(f, pooled.data() + r * D, D);
++        std::memcpy(out.data() + r * rb, row.data(), rb);
++    }
++    return out;
++}
++bool rows_equal(const std::vector<uint8_t>& got, const std::vector<uint8_t>& want) { return got.size() == want.size() && std::memcmp(got.data(), want.data(), got.size()) == 0; }
++}  // namespace
++int main() {
++    cudaStream_t cs = nullptr;
++    ck(cudaStreamCreate(&cs), "stream");
++    std::mt19937 rng(11);
++    std::normal_distribution<float> nd(0.0f, 1.0f);
++    const int NC = 90;   // cells appended: 22 completed blocks and a partial one
++    std::vector<float> raws((size_t) NC * D), gamma(D);
++    for (auto& x : raws) x = nd(rng) * 2.0f;
++    for (int t = 0; t < NC; ++t)   // a few cells of zeros and of constants in the stream
++        if (t % 17 == 5) for (int d = 0; d < D; ++d) raws[(size_t) t * D + d] = 0.0f;
++        else if (t % 19 == 7) for (int d = 0; d < D; ++d) raws[(size_t) t * D + d] = 0.25f;
++    for (auto& x : gamma) x = 0.5f + std::fabs(nd(rng));
++    Dev<float> d_raw((size_t) NC * D), d_gamma((size_t) D);
++    d_raw.put(raws);
++    d_gamma.put(gamma);
++    Dev<int32_t> d_pos(1);
++    const k::RopeScaling sc;
++    const size_t prows = (size_t) (MC / R + 2);   // blocks + the spare + one row of slack
++    // ---- one append sequence over NC cells: the single append (batch == false) or two batched calls, into FP32 or coded rows ----
++    struct Out { std::vector<float> pooled32, dead, tail; std::vector<uint8_t> coded; int32_t bpos = 0; };
++    auto run = [&](k::QsaKeyFmt f, bool batch, int cells_from, int cells_to, Out* resume) {
++        Dev<float> tail((size_t) (R - 1) * D), dead((size_t) D), pooled32(prows * D);
++        const size_t rb = f == k::QsaKeyFmt::F32 ? 0 : k::qsa_key_row_bytes(f, D);
++        Dev<uint8_t> coded(prows * (rb ? rb : 4));
++        Dev<int32_t> bpos(1);
++        if (resume) { tail.put(resume->tail); dead.put(resume->dead); pooled32.put(resume->pooled32); coded.put(resume->coded); bpos.put({resume->bpos}); }
++        k::QsaIndexerBuffers b{tail.p, dead.p, pooled32.p, f == k::QsaKeyFmt::F32 ? (int64_t) D : (int64_t) rb, bpos.p};
++        if (f != k::QsaKeyFmt::F32) { b.pooled_fp8 = coded.p; }
++        k::qsa_set_key_format(f);
++        if (batch) {
++            const int mid = cells_from + (cells_to - cells_from) * 2 / 5;   // two chunks, the second starting mid-block
++            k::native_qsa_indexer_append_batch(d_raw.p + (size_t) cells_from * D, mid - cells_from, cells_from, 0, d_gamma.p, EPS, b, S, MC, sc, cs);
++            k::native_qsa_indexer_append_batch(d_raw.p + (size_t) mid * D, cells_to - mid, mid, 0, d_gamma.p, EPS, b, S, MC, sc, cs);
++        } else {
++            for (int t = cells_from; t < cells_to; ++t) {
++                const std::vector<int32_t> tp = {t};
++                d_pos.put(tp);
++                k::native_qsa_indexer_append(d_raw.p + (size_t) t * D, d_pos.p, 0, d_gamma.p, EPS, b, S, MC, sc, cs);
++            }
++        }
++        ck(cudaStreamSynchronize(cs), "sync");
++        Out o;
++        o.pooled32 = pooled32.get(prows * D);
++        o.dead = dead.get((size_t) D);
++        o.tail = tail.get((size_t) (R - 1) * D);
++        o.coded = coded.get(prows * (rb ? rb : 4));
++        o.bpos = bpos.get(1)[0];
++        return o;
++    };
++    for (int fi = 1; fi < k::kQsaKeyFmtCount; ++fi) {
++        const auto f = (k::QsaKeyFmt) fi;
++        const char* nm = k::qsa_key_name(f);
++        const size_t rb = k::qsa_key_row_bytes(f, D);
++        std::printf("format %s: %zu B/row, %zu B/cell at 10 layers\n", nm, rb, (size_t) k::qsa_key_bytes_per_cell(f, D, 10));
++        // single append and batched append, each against the host reference over the FP32 row the same path writes
++        for (int batch = 0; batch < 2; ++batch) {
++            const Out ref = run(k::QsaKeyFmt::F32, batch != 0, 0, NC, nullptr), got = run(f, batch != 0, 0, NC, nullptr);
++            const auto want = expected_rows(f, ref.pooled32, prows);
++            const std::vector<uint8_t> have(got.coded.begin(), got.coded.begin() + (long) (prows * rb));
++            report(nm, batch ? "batched append: row bytes == host encoder over the FP32 rows (spare row included)"
++                             : "single append: row bytes == host encoder over the FP32 rows (spare row included)",
++                   rows_equal(have, want));
++            report(nm, batch ? "batched append: tail, spare key and block position unchanged by the format"
++                             : "single append: tail, spare key and block position unchanged by the format",
++                   std::memcmp(ref.dead.data(), got.dead.data(), D * 4) == 0 && ref.tail == got.tail && ref.bpos == got.bpos);
++        }
++        {   // the batched and the single append agree in this format too (one cache, either path)
++            const Out a = run(f, false, 0, NC, nullptr), b = run(f, true, 0, NC, nullptr);
++            report(nm, "single append and batched append write the same coded rows", a.coded == b.coded);
++        }
++        {   // the speculative rollback: the rows' bytes saved at cell 45 (the pair snapshot's span: the spare row and the three
++            // after it, the tail, the spare key, the block position), more cells appended, the span restored, the same cells
++            // appended again: byte-identical to the straight run, because a row holds its scale in its own span
++            const int N1 = 45, rows_snap = 4, b0 = N1 / R;
++            const Out straight = run(f, false, 0, NC, nullptr);
++            const Out mid = run(f, false, 0, N1, nullptr);
++            Out restored = run(f, false, N1, NC - 20, const_cast<Out*>(&mid));   // rows, tail, spare key and block position past the snapshot
++            const bool moved = restored.coded != mid.coded;
++            std::memcpy(restored.coded.data() + (size_t) b0 * rb, mid.coded.data() + (size_t) b0 * rb, (size_t) rows_snap * rb);
++            restored.tail = mid.tail; restored.dead = mid.dead; restored.bpos = mid.bpos; restored.pooled32 = mid.pooled32;
++            const Out again = run(f, false, N1, NC, &restored);
++            report(nm, "rollback: span restored, same cells appended again: same bytes as the straight run",
++                   moved && again.coded == straight.coded);
++        }
++    }
++    // ---- DEC_COMMIT: three layers' rows interleaved (stride = 3 rows), the middle one FP32 (--indexer-fp32-layers) ----
++    for (int fi = 1; fi < k::kQsaKeyFmtCount; ++fi) {
++        const auto f = (k::QsaKeyFmt) fi;
++        const char* nm = k::qsa_key_name(f);
++        const size_t rb = k::qsa_key_row_bytes(f, D);
++        const int L = 3, NT = 10;
++        for (int selective = 0; selective < 2; ++selective) {
++            auto commit = [&](bool coded_run, std::vector<std::vector<float>>& p32, std::vector<uint8_t>& bytes) {
++                k::QsaCommitLayers a;
++                std::vector<std::unique_ptr<Dev<float>>> tails, deads, tsnaps, p32s;
++                std::vector<std::unique_ptr<Dev<int32_t>>> bpos;
++                Dev<uint8_t> inter(prows * rb * L);
++                Dev<int32_t> pos(NT);
++                std::vector<int32_t> hp(NT);
++                for (int t = 0; t < NT; ++t) hp[t] = t;
++                pos.put(hp);
++                a.pos = pos.p; a.epsilon = EPS; a.n_layers = L; a.n_tok = NT;
++                a.pooled_fp8 = coded_run;
++                for (int l = 0; l < L; ++l) {
++                    tails.emplace_back(new Dev<float>((size_t) (R - 1) * D));
++                    deads.emplace_back(new Dev<float>((size_t) D));
++                    tsnaps.emplace_back(new Dev<float>((size_t) (R - 1) * D));
++                    p32s.emplace_back(new Dev<float>(prows * D));
++                    bpos.emplace_back(new Dev<int32_t>(1));
++                    k::QsaCommitLayer& q = a.layer[l];
++                    q.raw = d_raw.p + (size_t) l * NT * D;
++                    q.tail_snap = tsnaps[l]->p; q.gamma = d_gamma.p; q.tail = tails[l]->p; q.dead = deads[l]->p;
++                    q.pooled = p32s[l]->p; q.block_pos = bpos[l]->p; q.max_cells = MC;
++                    const bool layer_coded = coded_run && !(selective && l == 1);
++                    if (layer_coded) { q.pooled_fp8 = inter.p + (size_t) l * rb; q.pooled_stride = (int) (rb * L); }
++                    else q.pooled_stride = D;
++                }
++                k::qsa_set_key_format(coded_run ? f : k::QsaKeyFmt::F32);
++                k::native_qsa_indexer_commit_layers(a, S, sc, cs);
++                ck(cudaStreamSynchronize(cs), "sync");
++                p32.clear();
++                for (int l = 0; l < L; ++l) p32.push_back(p32s[l]->get(prows * D));
++                bytes = inter.get(prows * rb * L);
++            };
++            std::vector<std::vector<float>> ref32, got32;
++            std::vector<uint8_t> unused, bytes;
++            commit(false, ref32, unused);
++            commit(true, got32, bytes);
++            bool ok = true;
++            for (int l = 0; l < L; ++l) {
++                const bool layer_coded = !(selective && l == 1);
++                if (layer_coded) {
++                    for (size_t r = 0; r < prows && ok; ++r) {
++                        const auto row = qref::encode(f, ref32[l].data() + r * D, D);
++                        ok = std::memcmp(bytes.data() + (r * L + l) * rb, row.data(), rb) == 0;
++                    }
++                } else {   // the FP32 layer keeps its FP32 rows, bit for bit
++                    ok = ok && std::memcmp(got32[l].data(), ref32[l].data(), prows * D * 4) == 0;
++                }
++            }
++            report(nm, selective ? "layer commit, interleaved rows, middle layer FP32: bytes == host encoder"
++                                 : "layer commit, interleaved rows (stride = 3 rows): bytes == host encoder",
++                   ok);
++        }
++    }
++    // ---- the fused decode kernel's indexer half (part 2): its coded rows == the host encoder over its FP32 rows ----
++    for (int fi = 1; fi < k::kQsaKeyFmtCount; ++fi) {
++        const auto f = (k::QsaKeyFmt) fi;
++        const char* nm = k::qsa_key_name(f);
++        const size_t rb = k::qsa_key_row_bytes(f, D);
++        const int NT = 24;
++        auto fused = [&](bool coded_run, std::vector<float>& p32, std::vector<uint8_t>& bytes, std::vector<float>& dead_out) {
++            Dev<float> tail((size_t) (R - 1) * D), dead((size_t) D), pooled(prows * D);
++            Dev<uint8_t> coded(prows * rb);
++            Dev<int32_t> bpos(1), steps((size_t) NT * k::kStepCount);
++            std::vector<int32_t> hs((size_t) NT * k::kStepCount, 0);
++            for (int t = 0; t < NT; ++t) hs[(size_t) t * k::kStepCount + k::kStepPos] = t;
++            steps.put(hs);
++            k::QsaDecKvPost a;
++            a.idx_raw = d_raw.p; a.idx_k_norm = d_gamma.p; a.steps = steps.p;
++            a.tail = tail.p; a.dead = dead.p; a.pooled = pooled.p; a.block_pos = bpos.p; a.max_cells = MC; a.eps = EPS; a.part = 2;
++            if (coded_run) { a.pooled_fp8 = coded.p; a.pooled_stride = (int) rb; }
++            else a.pooled_stride = D;
++            k::qsa_set_key_format(coded_run ? f : k::QsaKeyFmt::F32);
++            k::qsa_dec_kv_post(a, NT, S, sc, cs);
++            ck(cudaStreamSynchronize(cs), "sync");
++            p32 = pooled.get(prows * D);
++            bytes = coded.get(prows * rb);
++            dead_out = dead.get((size_t) D);
++        };
++        std::vector<float> ref32, got32, dref, dgot;
++        std::vector<uint8_t> unused, bytes;
++        fused(false, ref32, unused, dref);
++        fused(true, got32, bytes, dgot);
++        const auto want = expected_rows(f, ref32, prows);
++        const std::vector<uint8_t> have(bytes.begin(), bytes.begin() + (long) (prows * rb));
++        report(nm, "fused decode kernel: row bytes == host encoder over its FP32 rows", rows_equal(have, want));
++        // and the fused rows are the single append's rows (the same cells appended by the other path)
++        const Out nat = run(f, false, 0, NT, nullptr);
++        report(nm, "fused decode kernel rows == single-append rows (same cells)",
++               std::memcmp(nat.coded.data(), bytes.data(), prows * rb) == 0 && std::memcmp(dref.data(), dgot.data(), D * 4) == 0);
++    }
++    // ---- the restore paths' spare-row recode (native_qsa_indexer_spare_codes) and adversarial keys through the same device encoder ----
++    {
++        std::vector<std::vector<float>> keys;
++        auto push = [&](std::vector<float> v) { keys.push_back(std::move(v)); };
++        std::vector<float> v(D);
++        for (int i = 0; i < 6; ++i) { for (auto& x : v) x = nd(rng); push(v); }                                      // ordinary
++        push(std::vector<float>(D, 0.0f));                                                                           // all zero
++        push(std::vector<float>(D, 0.37f));                                                                          // constant
++        for (int j = 0; j < D; ++j) v[j] = nd(rng) * 3e30f; push(v);                                                 // huge
++        for (int j = 0; j < D; ++j) v[j] = nd(rng) * 1e-39f; push(v);                                                // denormal
++        for (int j = 0; j < D; ++j) v[j] = nd(rng) * 1e-37f; push(v);                                                // just above the denormal-scale rule
++        for (int j = 0; j < D; ++j) v[j] = nd(rng) * std::pow(10.0f, (float) (j % 7 - 3)); push(v);                    // mixed magnitudes
++        for (int j = 0; j < D; ++j) v[j] = (j % 2 ? 1.0f : -1.0f) * 448.0f * (float) (1 + j % 3); push(v);          // the E4M3 edge
++        for (int j = 0; j < D; ++j) v[j] = (j % 2 ? 1.0f : -1.0f) * 127.0f * (float) (1 + j % 3); push(v);          // the INT8 edge
++        for (int j = 0; j < D; ++j) v[j] = (j & 1) ? -0.0f : 0.0f; push(v);                                          // signed zeros
++        for (int j = 0; j < D; ++j) v[j] = 65504.0f * (1 + j % 2) * ((j & 2) ? -1.0f : 1.0f); push(v);              // past the half range
++        for (int j = 0; j < D; ++j) v[j] = 3.4e38f * ((j & 1) ? -1.0f : 1.0f); push(v);                              // past the bfloat16 range
++        for (int j = 0; j < D; ++j) v[j] = (float) ((j % 3) - 1) * 0.5f; push(v);                                    // ties
++        for (int j = 0; j < D; ++j) v[j] = nd(rng); v[5] = INFINITY; push(v);                                         // a +inf
++        for (int j = 0; j < D; ++j) v[j] = nd(rng); v[70] = -INFINITY; push(v);                                       // a -inf
++        // ties-to-even and saturation: values on a code boundary of every group's scale
++        for (int j = 0; j < D; ++j) v[j] = 448.0f * (float) (j % 17) / 16.0f + (float) (j % 5) * 1e-3f; push(v);
++        Dev<float> dead((size_t) D);
++        Dev<uint8_t> row(2 * 512);
++        for (int fi = 1; fi < k::kQsaKeyFmtCount; ++fi) {
++            const auto f = (k::QsaKeyFmt) fi;
++            const size_t rb = k::qsa_key_row_bytes(f, D);
++            k::qsa_set_key_format(f);
++            bool ok = true;
++            size_t checked = 0;
++            for (const auto& key : keys) {
++                dead.put(key);
++                row.zero();
++                k::native_qsa_indexer_spare_codes(dead.p, row.p, D, cs);
++                ck(cudaStreamSynchronize(cs), "sync");
++                const auto got = row.get(rb + 64);
++                const auto want = qref::encode(f, key.data(), D);
++                ok = ok && std::memcmp(got.data(), want.data(), rb) == 0;
++                for (size_t i = rb; i < rb + 64; ++i) ok = ok && got[i] == 0;   // nothing written past the row
++                ++checked;
++            }
++            report(k::qsa_key_name(f), "spare-row recode + adversarial keys: device encoder bytes == host reference", ok && checked == keys.size());
++        }
++    }
++    k::qsa_set_key_format(k::QsaKeyFmt::F32);
++    std::printf("qsa_key_format_parity: %s\n", g_bad ? "FAIL" : "OK");
++    return g_bad ? 1 : 0;
++}
+diff --git a/tests/models/qwen4exp/kernels/qsa_key_ref.hpp b/tests/models/qwen4exp/kernels/qsa_key_ref.hpp
+new file mode 100644
+index 000000000..4198274e4
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/qsa_key_ref.hpp
+@@ -0,0 +1,104 @@
++// tests/models/qwen4exp/kernels/qsa_key_ref.hpp - the host reference of the QSA pooled-key row formats (CROWN CR-03,
++// include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp): encode one 128-value FP32 key into the row's bytes and decode
++// the bytes back, with the quantizer's rules written out independently of the device code (host E4M3 codec: nvfp4_oracle.hpp,
++// checked against the codebook search by kv_nvfp4_parity).  The writers' parity test compares the device bytes with these.
++#pragma once
++#include "basalt/models/qwen4exp/kernels/qsa_key_format.hpp"
++#include "nvfp4_oracle.hpp"
++#include <cuda_bf16.h>
++#include <cuda_fp16.h>
++#include <algorithm>
++#include <cfloat>
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <vector>
++namespace qref {
++namespace k = basalt::kernels;
++using Fmt = k::QsaKeyFmt;
++inline uint32_t e4m3_code(float v) {   // kv4_e4m3_code: nearest, ties to even, saturating, sign kept (also on a rounded-to-zero value)
++    return nvfp4::e4m3_magnitude_code(v) | (std::signbit(v) ? 0x80u : 0u);
++}
++inline float amax_of(const float* y, int n) {   // NaN-propagating max of magnitudes
++    float a = 0.0f;
++    for (int i = 0; i < n; ++i) {
++        const float m = std::fabs(y[i]);
++        if (std::isnan(m) || std::isnan(a)) a = std::numeric_limits<float>::quiet_NaN();
++        else a = std::max(a, m);
++    }
++    return a;
++}
++/// the row of `y` (`dim` values) in format `f`: qsa_key_row_bytes(f, dim) bytes
++inline std::vector<uint8_t> encode(Fmt f, const float* y, int dim) {
++    std::vector<uint8_t> row(k::qsa_key_row_bytes(f, dim), 0);
++    if (f == Fmt::F32) { std::memcpy(row.data(), y, row.size()); return row; }
++    if (f == Fmt::E4M3) {
++        for (int d = 0; d < dim; ++d) row[d] = (uint8_t) e4m3_code(y[d]);
++        return row;
++    }
++    if (f == Fmt::F16 || f == Fmt::BF16) {
++        for (int d = 0; d < dim; ++d) {
++            const bool fin = std::fabs(y[d]) <= FLT_MAX;
++            uint16_t bits;
++            if (f == Fmt::F16) {
++                const float c = fin ? std::min(std::max(y[d], -65504.0f), 65504.0f) : y[d];
++                bits = __half_as_ushort(__float2half_rn(c));
++            } else {
++                const float c = fin ? std::min(std::max(y[d], -3.3895313892515355e38f), 3.3895313892515355e38f) : y[d];
++                bits = __bfloat16_as_ushort(__float2bfloat16_rn(c));
++            }
++            std::memcpy(row.data() + 2 * d, &bits, 2);
++        }
++        return row;
++    }
++    const int G = k::qsa_key_groups(f), GL = dim / G;
++    const bool i8 = k::qsa_key_is_int8(f);
++    const float QMAX = i8 ? 127.0f : 448.0f;
++    for (int g = 0; g < G; ++g) {
++        const float a = amax_of(y + g * GL, GL);
++        const bool finite = a <= FLT_MAX;
++        const bool live = finite && a >= FLT_MIN * QMAX;
++        const float scale = live ? a / QMAX : (finite ? 0.0f : a);
++        for (int d = g * GL; d < (g + 1) * GL; ++d) {
++            if (!live) continue;
++            const float q = y[d] / scale;
++            if (i8) {
++                int v = (int) std::nearbyint(q);
++                v = std::min(std::max(v, -127), 127);
++                row[d] = (uint8_t) (v & 255);
++            } else {
++                row[d] = (uint8_t) e4m3_code(q);
++            }
++        }
++        std::memcpy(row.data() + dim + 4 * g, &scale, 4);
++    }
++    return row;
++}
++/// the FP32 values a reader decodes from `row`
++inline std::vector<float> decode(Fmt f, const uint8_t* row, int dim) {
++    std::vector<float> y((size_t) dim);
++    if (f == Fmt::F32) { std::memcpy(y.data(), row, (size_t) dim * 4); return y; }
++    if (f == Fmt::E4M3) {
++        for (int d = 0; d < dim; ++d) y[d] = nvfp4::e4m3_value(row[d]);
++        return y;
++    }
++    if (f == Fmt::F16 || f == Fmt::BF16) {
++        for (int d = 0; d < dim; ++d) {
++            uint16_t bits;
++            std::memcpy(&bits, row + 2 * d, 2);
++            if (f == Fmt::F16) y[d] = __half2float(__ushort_as_half(bits));
++            else { const uint32_t w = (uint32_t) bits << 16; std::memcpy(&y[d], &w, 4); }
++        }
++        return y;
++    }
++    const int G = k::qsa_key_groups(f), GL = dim / G;
++    const bool i8 = k::qsa_key_is_int8(f);
++    for (int d = 0; d < dim; ++d) {
++        float scale;
++        std::memcpy(&scale, row + dim + 4 * (d / GL), 4);
++        const float code = i8 ? (float) (int) (int8_t) row[d] : nvfp4::e4m3_value(row[d]);
++        y[d] = code * scale;
++    }
++    return y;
++}
++}  // namespace qref
+diff --git a/tests/models/qwen4exp/kernels/qsa_scores_parity.cpp b/tests/models/qwen4exp/kernels/qsa_scores_parity.cpp
+index f17cdcb20..83232698b 100644
+--- a/tests/models/qwen4exp/kernels/qsa_scores_parity.cpp
++++ b/tests/models/qwen4exp/kernels/qsa_scores_parity.cpp
+@@ -8,6 +8,8 @@
+ #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+ #include "nvfp4_oracle.hpp"   // the host E4M3 codec: e4m3_magnitude_code is kv4_e4m3_code's arithmetic (checked against the codebook search by kv_nvfp4_parity)
++#include "qsa_key_ref.hpp"     // the host reference of every pooled-key row format (CROWN CR-03)
++#include "basalt/models/qwen4exp/kernels/qsa_two_pass.hpp"
+ 
+ #include <cuda_runtime.h>
+ 
+@@ -60,6 +62,215 @@ double time_us(cudaStream_t st, int iters, char* flush, size_t flush_n, const st
+     }
+     return tot / iters * 1000.0;
+ }
++struct Case { const char* label; int nq; std::vector<int> nbid; std::vector<int> nkv; };
++// equal, a NaN equal to any NaN (a poisoned group decodes to NaN, whose payload differs between the host and the card)
++bool same_f(const std::vector<float>& a, const std::vector<float>& b) {
++    if (a.size() != b.size()) return false;
++    for (size_t i = 0; i < a.size(); ++i) {
++        if (std::isnan(a[i]) && std::isnan(b[i])) continue;
++        if (std::memcmp(&a[i], &b[i], 4) != 0) return false;
++    }
++    return true;
++}
++// the pooled keys of `rows` rows in format `f`: the coded rows back to back (`rb` bytes each), `tenants` of them interleaved
++// (row b of tenant t at (b * tenants + t) * rb) and the FP32 values a reader decodes
++struct Coded {
++    std::vector<uint8_t> bytes, grouped;
++    std::vector<float> deq;
++};
++Coded make_coded(k::QsaKeyFmt f, const std::vector<float>& keys, int64_t rows, int tenants, int tenant) {
++    const size_t rb = k::qsa_key_row_bytes(f, ID);
++    Coded c;
++    c.bytes.resize((size_t) rows * rb);
++    c.grouped.assign((size_t) rows * rb * tenants, 0);
++    c.deq.resize((size_t) rows * ID);
++    for (int64_t b = 0; b < rows; ++b) {
++        const auto row = qref::encode(f, keys.data() + (size_t) b * ID, ID);
++        std::memcpy(c.bytes.data() + b * rb, row.data(), rb);
++        std::memcpy(c.grouped.data() + ((size_t) b * tenants + tenant) * rb, row.data(), rb);
++        const auto v = qref::decode(f, row.data(), ID);
++        std::memcpy(c.deq.data() + (size_t) b * ID, v.data(), (size_t) ID * 4);
++    }
++    return c;
++}
++// Every coded pooled-key format (CROWN CR-03) at every score entry point: the scores over the coded rows are bitwise the FP32
++// kernels' scores over the host-dequantized rows (the same arithmetic in the same order on the same values), through the decode
++// entry, the generic kernel, a grouped (interleaved) stride, the tensor-core scorer, the two-pass scorer and the segment entry;
++// rows of zeros, constants, huge, denormal, mixed-magnitude and infinite values included; the error against the original FP32
++// keys is printed.
++void key_formats(const std::vector<Case>& cases, const std::vector<float>& pooled, const float* d_pooled_fp32, float* d_dead,
++                 cudaStream_t st, std::mt19937& rng) {
++    std::normal_distribution<float> nd(0.0f, 1.0f);
++    float* d_q = dalloc<float>((size_t) 16 * IQ * ID);
++    int32_t* d_steps = dalloc<int32_t>(16 * k::kStepCount);
++    float *d_a = dalloc<float>((size_t) 16 * MAXB), *d_b = dalloc<float>((size_t) 16 * MAXB);
++    const int TEN = 10, TENANT = 3;   // a session's ten QSA layers interleaved, this state the fourth
++    // the adversarial key set: the random rows with a few kinds of rows swapped in
++    std::vector<float> adv(pooled);
++    for (int64_t b = 0; b < MAXB; ++b) {
++        float* y = adv.data() + (size_t) b * ID;
++        if (b % 997 == 5) for (int j = 0; j < ID; ++j) y[j] = 0.0f;
++        else if (b % 1009 == 7) for (int j = 0; j < ID; ++j) y[j] = 0.37f;
++        else if (b % 1013 == 11) for (int j = 0; j < ID; ++j) y[j] *= 3e30f;
++        else if (b % 1019 == 13) for (int j = 0; j < ID; ++j) y[j] *= 1e-39f;                  // denormal inputs
++        else if (b % 1021 == 17) for (int j = 0; j < ID; ++j) y[j] *= std::pow(10.0f, (float) (j % 5 - 2)) * (j == 0 ? 1e4f : 1.0f);
++        else if (b % 1031 == 19) for (int j = 0; j < ID; ++j) y[j] = (j % 2 ? 1.0f : -1.0f) * 448.0f * (float) (1 + j % 3);   // the E4M3 edge
++        else if (b % 1033 == 23) y[3] = (b & 1) ? INFINITY : -INFINITY;                          // a non-finite input
++        else if (b % 1039 == 29) for (int j = 0; j < ID; ++j) y[j] = (j & 1) ? -0.0f : 0.0f;
++        else if (b % 1049 == 31) for (int j = 0; j < ID; ++j) y[j] = (float) ((j % 3) - 1) * 0.5f;   // few distinct values: tied scores
++    }
++    // a second slot's keys for the segment entry
++    std::vector<float> pooled2((size_t) MAXB * ID), dead2(ID);
++    for (auto& x : pooled2) x = nd(rng);
++    for (auto& x : dead2) x = nd(rng);
++    float* d_dead2 = dalloc<float>(ID);
++    up(d_dead2, dead2);
++    for (int fi = 1; fi < k::kQsaKeyFmtCount; ++fi) {
++        const auto f = (k::QsaKeyFmt) fi;
++        k::qsa_set_key_format(f);
++        const size_t rb = k::qsa_key_row_bytes(f, ID);
++        const Coded ca = make_coded(f, adv, MAXB, TEN, TENANT), cp = make_coded(f, pooled, MAXB, TEN, TENANT),
++                    c2 = make_coded(f, pooled2, MAXB, TEN, TENANT);
++        uint8_t *d_ca = dalloc<uint8_t>(ca.bytes.size()), *d_cp = dalloc<uint8_t>(cp.bytes.size()), *d_c2 = dalloc<uint8_t>(c2.bytes.size()),
++                *d_grp = dalloc<uint8_t>(ca.grouped.size());
++        float *d_deq_a = dalloc<float>(ca.deq.size()), *d_deq_p = dalloc<float>(cp.deq.size()), *d_deq_2 = dalloc<float>(c2.deq.size());
++        up(d_ca, ca.bytes); up(d_cp, cp.bytes); up(d_c2, c2.bytes); up(d_grp, ca.grouped);
++        up(d_deq_a, ca.deq); up(d_deq_p, cp.deq); up(d_deq_2, c2.deq);
++        int bad = 0, runs = 0;
++        double max_rel = 0, sum_rel = 0;
++        int64_t n_rel = 0;
++        for (const Case& c : cases) {
++            std::vector<float> q((size_t) c.nq * IQ * ID);
++            for (auto& x : q) x = nd(rng);
++            std::vector<int32_t> steps((size_t) c.nq * k::kStepCount, 0);
++            for (int i = 0; i < c.nq; ++i) {
++                steps[i * k::kStepCount + k::kStepNKv] = c.nkv[i];
++                steps[i * k::kStepCount + k::kStepNBid] = c.nbid[i];
++                steps[i * k::kStepCount + k::kStepWidth] = 1;
++            }
++            up(d_q, q);
++            up(d_steps, steps);
++            const int64_t active = *std::max_element(c.nbid.begin(), c.nbid.end()) + 1;
++            const size_t n = (size_t) c.nq * MAXB;
++            auto run = [&](const float* deq, const uint8_t* coded, int64_t stride, int64_t act, bool skip, float* out) {
++                ck(cudaMemset(out, 0, n * 4), "z");
++                k::qsa_block_scores(deq, stride, d_dead, d_q, d_steps, c.nq, MAXB, S_, out, st, act, skip, coded);
++                ck(cudaStreamSynchronize(st), "sync");
++                return down(out, n);
++            };
++            // the decode entry (register kernel, one to eight rows) and the generic kernel, over the coded rows and the decoded ones
++            const auto rg = run(d_deq_a, d_ca, (int64_t) rb, -1, true, d_a), rg_ref = run(d_deq_a, nullptr, ID, -1, true, d_b);
++            const auto ge = run(d_deq_a, d_ca, (int64_t) rb, active, false, d_a), ge_ref = run(d_deq_a, nullptr, ID, active, false, d_b);
++            // a grouped stride: the same rows, ten layers apart, this state's the fourth
++            const auto gr = run(d_deq_a, d_grp + (size_t) TENANT * rb, (int64_t) rb * TEN, active, false, d_a);
++            runs += 3;
++            bad += !same_f(rg, rg_ref) + !same_f(ge, ge_ref) + !same_f(gr, ge_ref) + !same_f(rg, ge);
++            // the pristine rows: the error against the original FP32 keys
++            const auto pe = run(d_deq_p, d_cp, (int64_t) rb, active, false, d_a);
++            const auto p32 = run(d_pooled_fp32, nullptr, ID, active, false, d_b);
++            for (int i = 0; i < c.nq; ++i)
++                for (int b = 0; b < c.nbid[i]; ++b) {
++                    const double a = pe[(size_t) i * MAXB + b], r = p32[(size_t) i * MAXB + b];
++                    const double rel = std::fabs(a - r) / std::max(1.0, std::fabs(r));
++                    max_rel = std::max(max_rel, rel);
++                    sum_rel += rel;
++                    ++n_rel;
++                }
++            bool tc_ran = false;
++            {   // the tensor-core scorer: the coded rows against the decoded ones through the same kernel
++                ck(cudaMemset(d_a, 0, n * 4), "z");
++                ck(cudaMemset(d_b, 0, n * 4), "z");
++                const bool r1 = k::qsa_block_scores_tc(d_deq_p, (int64_t) rb, d_dead, d_q, d_steps, c.nq, MAXB, S_, d_a, st, active, d_cp);
++                const bool r2 = k::qsa_block_scores_tc(d_deq_p, (int64_t) ID, d_dead, d_q, d_steps, c.nq, MAXB, S_, d_b, st, active, nullptr);
++                ck(cudaStreamSynchronize(st), "sync");
++                if (r1 != r2) ++bad;
++                else if (r1) { tc_ran = true; ++runs; bad += !same_f(down(d_a, n), down(d_b, n)); }
++            }
++            if (tc_ran && c.nq <= 8) {   // the two-pass scorer: its key norms and scores over the coded rows, then over the decoded
++                const int64_t nq_cap = 8;
++                const uint64_t sb = k::qsa_two_pass_scratch_bytes(nq_cap, MAXB);
++                void* scr = nullptr;
++                ck(cudaMalloc(&scr, sb + 256), "scratch");
++                std::vector<float> o[2];
++                bool both = true;
++                for (int w = 0; w < 2; ++w) {
++                    float* out = w ? d_b : d_a;
++                    ck(cudaMemset(out, 0, n * 4), "z");
++                    ck(cudaMemset(scr, 0, sb), "z");
++                    const uint8_t* pc = w ? nullptr : d_cp;
++                    const int64_t stride = w ? (int64_t) ID : (int64_t) rb;
++                    const bool r1 = k::qsa_two_pass_keys(d_deq_p, stride, active, nq_cap, MAXB, scr, sb, st, pc);
++                    const bool r2 = r1 && k::qsa_block_scores_two_pass(d_deq_p, stride, d_dead, d_q, d_steps, c.nq, nq_cap, MAXB, S_, out,
++                                                                       scr, sb, st, active, pc);
++                    ck(cudaStreamSynchronize(st), "sync");
++                    both = both && r2;
++                    if (r2) o[w] = down(out, n);
++                }
++                cudaFree(scr);
++                if (both) { ++runs; bad += !same_f(o[0], o[1]); }
++            }
++        }
++        {   // the segment entry: two slots, one format, each row bitwise the single-slot kernel's over the decoded keys
++            const int nq = 6;
++            k::QsaSegSlot slots[2];
++            slots[0].pooled = d_deq_a; slots[0].pooled_fp8 = d_ca; slots[0].dead = d_dead; slots[0].pooled_stride = (int32_t) rb;
++            slots[1].pooled = d_deq_2; slots[1].pooled_fp8 = d_c2; slots[1].dead = d_dead2; slots[1].pooled_stride = (int32_t) rb;
++            k::QsaSegSlot* d_slots = dalloc<k::QsaSegSlot>(2);
++            ck(cudaMemcpy(d_slots, slots, sizeof slots, cudaMemcpyHostToDevice), "slots");
++            std::vector<k::QsaSeg> rows(16);
++            for (int i = 0; i < 16; ++i) { rows[i].slot = i < 3 ? 0 : 1; rows[i].first = 0; rows[i].len = 16; }
++            k::QsaSeg* d_rows = dalloc<k::QsaSeg>(16);
++            up(d_rows, rows);
++            k::QsaSegTable tab;
++            tab.slots = d_slots; tab.rows = d_rows; tab.segs = d_rows; tab.n_rows = 16; tab.n_seg = 2;
++            const int nkv[nq] = {50003, 50004, 50005, 31001, 31002, 31003};
++            std::vector<int32_t> steps((size_t) nq * k::kStepCount, 0);
++            for (int i = 0; i < nq; ++i) {
++                steps[i * k::kStepCount + k::kStepNKv] = nkv[i];
++                steps[i * k::kStepCount + k::kStepNBid] = nkv[i] / R;
++                steps[i * k::kStepCount + k::kStepWidth] = 1;
++            }
++            std::vector<float> qq((size_t) nq * IQ * ID);
++            for (auto& x : qq) x = nd(rng);
++            up(d_q, qq);
++            up(d_steps, steps);
++            ck(cudaMemset(d_a, 0, (size_t) nq * MAXB * 4), "z");
++            k::qsa_block_scores_seg(tab, d_q, d_steps, nq, MAXB, S_, d_a, st, true, d_ca);
++            ck(cudaStreamSynchronize(st), "sync");
++            const auto got = down(d_a, (size_t) nq * MAXB);
++            bool seg_same = true;
++            for (int i = 0; i < nq; ++i) {
++                ck(cudaMemset(d_b, 0, (size_t) MAXB * 4), "z");
++                k::qsa_block_scores(slots[rows[i].slot].pooled, (int64_t) ID, slots[rows[i].slot].dead, d_q + (size_t) i * IQ * ID,
++                                    d_steps + i * k::kStepCount, 1, MAXB, S_, d_b, st, nkv[i] / R + 1, false);
++                ck(cudaStreamSynchronize(st), "sync");
++                const auto ref = down(d_b, (size_t) MAXB);
++                const std::vector<float> g(got.begin() + (size_t) i * MAXB, got.begin() + (size_t) (i + 1) * MAXB);
++                seg_same = seg_same && same_f(g, ref);
++            }
++            ++runs;
++            bad += !seg_same;
++            cudaFree(d_slots);
++            cudaFree(d_rows);
++        }
++        // the opt-in BF16 scorer takes the FP32 and plain E4M3 rows only; under any other key format it declines
++        const bool bf_ready = k::qsa_block_scores_bf16_ready(S_);
++        if (fi != (int) k::QsaKeyFmt::E4M3 && bf_ready) ++bad;
++        g_fail += bad != 0;
++        std::printf("key format %-7s %3zu B/row (%4zu B/cell at 10 layers): %2d entry runs bitwise vs the FP32 kernels over the decoded keys "
++                    "(decode, generic, grouped stride x10, tensor-core, two-pass, segment; zero/constant/huge/denormal/mixed/inf rows)  "
++                    "error vs FP32 keys: max rel %.3g, mean %.3g  %s\n",
++                    k::qsa_key_name(f), rb, (size_t) k::qsa_key_bytes_per_cell(f, ID, 10), runs, max_rel, n_rel ? sum_rel / (double) n_rel : 0.0,
++                    bad == 0 ? "ok" : "FAIL");
++        for (void* p : {(void*) d_ca, (void*) d_cp, (void*) d_c2, (void*) d_grp, (void*) d_deq_a, (void*) d_deq_p, (void*) d_deq_2}) cudaFree(p);
++    }
++    k::qsa_set_key_format(k::QsaKeyFmt::F32);
++    cudaFree(d_q);
++    cudaFree(d_steps);
++    cudaFree(d_a);
++    cudaFree(d_b);
++    cudaFree(d_dead2);
++}
+ }  // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -78,7 +289,6 @@ int main(int argc, char** argv) {
+     cudaStream_t st = nullptr;
+     ck(cudaStreamCreate(&st), "stream");
+ 
+-    struct Case { const char* label; int nq; std::vector<int> nbid; std::vector<int> nkv; };
+     const std::vector<Case> cases = {
+         {"1 row, 12.5k blocks, tail", 1, {12500}, {50003}},
+         {"3 rows, tail and none", 3, {12500, 12501, 12501}, {50003, 50004, 50006}},
+@@ -201,6 +411,7 @@ int main(int argc, char** argv) {
+         cudaFree(d_recoded);
+     }
+ 
++    key_formats(cases, pooled, d_pooled, d_dead, st, rng);   // every coded pooled-key format at every entry point (CROWN CR-03)
+     {   // the segment entry: rows on two slots with different keys and lengths, against the reference kernel per slot
+         const int nq = 6;
+         std::vector<float> pooled2((size_t) MAXB * ID), dead2(ID);

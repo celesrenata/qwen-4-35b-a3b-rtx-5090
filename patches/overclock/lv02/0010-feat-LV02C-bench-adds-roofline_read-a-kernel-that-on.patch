@@ -1,0 +1,85 @@
+From e7d42bac880b61f2fcbf41ab8180da72be57cfb1 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 09:30:21 -0800
+Subject: [PATCH] feat: LV02C bench adds roofline_read, a kernel that only
+ reads the plan's unique expert blobs (the memory floor of an expert call on
+ that plan). Compiled with nvcc 13.3 sm_120a on gremlin-2
+
+---
+ .../qwen4exp/kernels/lv02_expert_bench.cpp    |  5 +++++
+ .../qwen4exp/kernels/lv02_expert_kernels.cu   | 22 +++++++++++++++++++
+ .../qwen4exp/kernels/lv02_expert_kernels.hpp  |  2 ++
+ 3 files changed, 29 insertions(+)
+
+diff --git a/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp b/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
+index 95fc6a2c..01b31af5 100644
+--- a/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
++++ b/tests/models/qwen4exp/kernels/lv02_expert_bench.cpp
+@@ -574,6 +574,11 @@ int main(int argc, char** argv) {
+         };
+         line("control_tile", us_t, us_t, ec, ctl_sane);
+         line("control_dp4a", us_c, us_cp, ed, ctl_sane);
++        {   // the memory floor of this plan: its unique blobs read and nothing else
++            const double us_r = time_graph(plans, s, reps, [&](DevPlan& p) { lv02::roofline_read(vplan(p), p.scr_v, s); });
++            Err er;
++            line("roofline_read", us_r, us_r, er, true);
++        }
+         for (const auto& v : vars) {
+             ck(cudaMemset(p0.out, 0xFF, (size_t) p0.cap_entries * NE * 4), "poison");
+             lv02::run(v, vplan(p0), p0.x, R, p0.scr_v, p0.out, s, true);
+diff --git a/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu b/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
+index 4e138cbb..8bc4708f 100644
+--- a/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
++++ b/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
+@@ -497,6 +497,23 @@ __global__ void __launch_bounds__(kThreads) fused_kernel(KArgs a, unsigned* bar)
+     }
+ }
+ // ------------------------------------------------------------------------------------------------------------- host
++// The roofline of a plan: only the unique expert blobs of the groups read, as 16-byte coalesced loads at full occupancy, no
++// arithmetic.  Block (part, group) reads part of the group's blob; the xor of everything read is stored to `sink` (one word a
++// block) so the loads cannot be dropped.
++__global__ void __launch_bounds__(256) read_blobs_kernel(const unsigned long long* __restrict__ grp_ptr, const int32_t* __restrict__ n_groups,
++                                                         unsigned* __restrict__ sink) {
++    if ((int) blockIdx.y >= *n_groups) return;
++    const uint4* p = reinterpret_cast<const uint4*>(grp_ptr[blockIdx.y]);
++    constexpr int kParts = 64;
++    constexpr size_t kVec = (kBlobBytes - 16) / 16;
++    unsigned x = 0;
++    for (size_t i = (size_t) blockIdx.x * 256 + threadIdx.x; i < kVec; i += (size_t) kParts * 256) {
++        const uint4 v = __ldcs(p + i);
++        x ^= v.x ^ v.y ^ v.z ^ v.w;
++    }
++    for (int o = 16; o > 0; o >>= 1) x ^= __shfl_xor_sync(0xffffffffu, x, o);
++    if ((threadIdx.x & 31) == 0 && x == 0x9E3779B9u) sink[blockIdx.y * kParts + blockIdx.x] = x;
++}
+ void check(const char* what) {
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) throw std::runtime_error(std::string("lv02 ") + what + ": " + cudaGetErrorString(e));
+@@ -520,6 +537,11 @@ const std::vector<Variant>& variants() {
+ size_t scratch_bytes(int64_t n_tok, int64_t cap_entries) {
+     return kBarBytes + act_bytes(n_tok) + ((size_t) n_tok * 4 + 255) / 256 * 256 + (size_t) cap_entries * kFF * 4;
+ }
++void roofline_read(const Plan& p, void* scratch, cudaStream_t s) {
++    unsigned* sink = reinterpret_cast<unsigned*>(static_cast<uint8_t*>(scratch) + kBarBytes);
++    read_blobs_kernel<<<dim3(64, (unsigned) p.cap_groups), 256, 0, s>>>(p.grp_ptr, p.n_groups, sink);
++    check("roofline read");
++}
+ void prepare() {
+     int dev = 0;
+     cudaGetDevice(&dev);
+diff --git a/tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp b/tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp
+index 66085016..abbe49e6 100644
+--- a/tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp
++++ b/tests/models/qwen4exp/kernels/lv02_expert_kernels.hpp
+@@ -37,6 +37,8 @@ struct Plan {
+ };
+ /// Device bytes of scratch for `n_tok` token rows and `cap_entries` entries.
+ size_t scratch_bytes(int64_t n_tok, int64_t cap_entries);
++/// A kernel that only reads the plan's unique expert blobs (the memory floor of an expert call on this plan); `scratch` as run's.
++void roofline_read(const Plan& p, void* scratch, cudaStream_t s);
+ /// Occupancy of the persistent kernels (call once before any stream capture).
+ void prepare();
+ /// Activation preparation (the token rows' f16 / FP4 form), the gate/up + SwiGLU kernel and the down kernel (or the one
+-- 
+2.56.1
+

@@ -1,0 +1,79 @@
+From 6137e78c3377e290113b533b9dde8877755f7ae0 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 12:13:30 -0800
+Subject: [PATCH] fix: LV02 plan stats count unique experts, not plan groups:
+ the resident plan splits an expert with more than kGroupMaxEntries (8)
+ entries into consecutive groups sharing one weight pointer, so groups, the 9+
+ bin and the largest group were per chunk. Found by gpuq
+ 20261210-120631-lv02-parity (first run of lv02_stats_parity: 548 of 1000
+ windows mismatched, all with a group of 9+, max capped at 8). The kernel now
+ merges runs of equal pointers; the parity test compares plan entries and plan
+ groups >= unique. Rerun pending
+
+---
+ src/models/qwen4exp/kernels/native_router.cu  | 19 ++++++++++++++-----
+ .../qwen4exp/kernels/lv02_stats_parity.cpp    |  5 +++--
+ 2 files changed, 17 insertions(+), 7 deletions(-)
+
+diff --git a/src/models/qwen4exp/kernels/native_router.cu b/src/models/qwen4exp/kernels/native_router.cu
+index e13bacff..9eb69048 100644
+--- a/src/models/qwen4exp/kernels/native_router.cu
++++ b/src/models/qwen4exp/kernels/native_router.cu
+@@ -234,23 +234,32 @@ __global__ void route_plan_few(const float* __restrict__ logits, int32_t* __rest
+ // `out` is mapped host memory; nothing else reads or writes the plan, so the window's results do not change.
+ __launch_bounds__(256, 1)
+ __global__ void lv02_plan_stats_kernel(const int32_t* __restrict__ plan, long long capx, uint32_t* __restrict__ out) {
++    // The plan splits an expert with more than kGroupMaxEntries entries into consecutive groups that share the expert's
++    // weight pointer, so an expert is a run of groups with one pointer: count runs, and size each run by its groups' entries.
+     __shared__ uint32_t s_hist[5];
+-    __shared__ uint32_t s_max;
++    __shared__ uint32_t s_max, s_unique;
+     if (threadIdx.x < 5) s_hist[threadIdx.x] = 0;
+-    if (threadIdx.x == 0) s_max = 0;
++    if (threadIdx.x == 0) { s_max = 0; s_unique = 0; }
+     __syncthreads();
+     const int groups = plan[0];
+     const int entries = plan[1];
+     const int32_t* start = plan + 4;
+-    for (int g = (int) threadIdx.x; g < groups && g < capx; g += (int) blockDim.x) {
+-        const int n = start[g + 1] - start[g];
++    const long long ptr_off = ((4 + (capx + 1) + 2 * capx) + 1) & ~1ll;
++    const unsigned long long* ptr = reinterpret_cast<const unsigned long long*>(plan + ptr_off);
++    const int ng = (long long) groups < capx ? groups : (int) capx;
++    for (int g = (int) threadIdx.x; g < ng; g += (int) blockDim.x) {
++        if (g > 0 && ptr[g] == ptr[g - 1]) continue;   // not the first group of its expert
++        int h = g + 1;
++        while (h < ng && ptr[h] == ptr[g]) ++h;
++        const int n = start[h] - start[g];
+         const int bin = n <= 1 ? 0 : n == 2 ? 1 : n <= 4 ? 2 : n <= 8 ? 3 : 4;
+         atomicAdd(&s_hist[bin], 1u);
++        atomicAdd(&s_unique, 1u);
+         atomicMax(&s_max, (uint32_t) (n > 0 ? n : 0));
+     }
+     __syncthreads();
+     if (threadIdx.x == 0) {
+-        out[0] = (uint32_t) (groups > 0 ? groups : 0);
++        out[0] = s_unique;
+         out[1] = (uint32_t) (entries > 0 ? entries : 0);
+         out[7] = s_max;
+         out[8] = 1;
+diff --git a/tests/models/qwen4exp/kernels/lv02_stats_parity.cpp b/tests/models/qwen4exp/kernels/lv02_stats_parity.cpp
+index 2ea656b2..13e6921d 100644
+--- a/tests/models/qwen4exp/kernels/lv02_stats_parity.cpp
++++ b/tests/models/qwen4exp/kernels/lv02_stats_parity.cpp
+@@ -80,9 +80,10 @@ int main() {
+         wide += mx >= 9;
+         bool ok = h_out[0] == groups && h_out[1] == (uint32_t) (nt * K) && h_out[7] == mx && h_out[8] == 1;
+         for (int b = 0; b < 5; ++b) ok = ok && h_out[2 + b] == hist[b];
+-        // the plan the stats kernel read is the router's: counts agree with the reference
++        // the plan the stats kernel read is the router's: its entry count agrees with the reference
+         cudaMemcpy(plan_after.data(), d_p, plan_words * 4, cudaMemcpyDeviceToHost);
+-        ok = ok && plan_after[0] == (int32_t) groups && plan_after[1] == nt * K;
++        // (plan groups hold at most kGroupMaxEntries entries, so an expert with more spans several: groups <= plan groups)
++        ok = ok && plan_after[0] >= (int32_t) groups && plan_after[1] == nt * K;
+         ++windows;
+         if (!ok) {
+             ++bad;
+-- 
+2.56.1
+

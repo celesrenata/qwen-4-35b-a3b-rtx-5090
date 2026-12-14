@@ -1,0 +1,146 @@
+diff -ruN a/include/basalt/models/qwen4exp/decode/layout.hpp b/include/basalt/models/qwen4exp/decode/layout.hpp
+--- a/include/basalt/models/qwen4exp/decode/layout.hpp	2026-12-13 17:19:38
++++ b/include/basalt/models/qwen4exp/decode/layout.hpp	2026-12-13 17:20:36
+@@ -52,6 +52,7 @@
+     int64_t hc_lr = 320;
+     /// The forms the pack's weights are in (from its sections, not its metadata): the prompt path's readers follow them.
+     bool native_dense = false;   ///< the dense projections are native GGUF blocks (no int8 copy)
++    bool qsa_native = false;     ///< some QSA layers' attention projections are native Q8_0 beside int8 rows (mixed)
+     bool hc_bf16 = false;        ///< the hyper-connection matrices are BF16 (no int8 or FP8 copy)
+ 
+     // MoE, on every layer
+diff -ruN a/include/basalt/models/qwen4exp/options.hpp b/include/basalt/models/qwen4exp/options.hpp
+--- a/include/basalt/models/qwen4exp/options.hpp	2026-12-13 17:19:38
++++ b/include/basalt/models/qwen4exp/options.hpp	2026-12-13 17:20:36
+@@ -10,6 +10,7 @@
+ struct Options : CommonOptions {
+     /// The forms the pack's weights are in, from its sections (qfn_run): the prompt path's readers and buffers follow them.
+     bool native_dense = false;   ///< the dense projections are native GGUF blocks (no int8 copy)
++    bool qsa_native = false;     ///< some QSA layers' attention projections are native Q8_0 beside int8 rows (mixed)
+     bool hc_bf16 = false;        ///< the hyper-connection matrices are BF16 (no int8 or FP8 copy)
+     /// The verifier's window rows, decided when the expert cache is sized (cache_size): the batch slots' whole draft
+     /// windows (kernels::verify_window_rows) when that leaves every expert resident, else the most rows that do; 0
+diff -ruN a/src/models/qwen4exp/load/model.cpp b/src/models/qwen4exp/load/model.cpp
+--- a/src/models/qwen4exp/load/model.cpp	2026-12-13 17:19:38
++++ b/src/models/qwen4exp/load/model.cpp	2026-12-13 17:20:36
+@@ -34,6 +34,7 @@
+                 }
+                 select_shape(g);
+                 g.native_dense = o.native_dense;
++                g.qsa_native = o.qsa_native;
+                 g.hc_bf16 = o.hc_bf16;
+                 K = g.n_expert_used;
+                 keys = basalt::model::rope_keys(model_gguf, "qwen4exp");
+diff -ruN a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+--- a/src/models/qwen4exp/load/qfn_run.cpp	2026-12-13 17:19:38
++++ b/src/models/qwen4exp/load/qfn_run.cpp	2026-12-13 17:20:36
+@@ -158,6 +158,20 @@
+             return false;
+         };
+         o.native_dense = !holds("attn_output.weight") && !holds("ssm_out.weight");
++        // mixed: int8 rows for most projections, native Q8_0 blocks for some QSA layers' attention projections (a
++        // pack whose dense_i8 table leaves them out); the prompt path then chooses the form per layer (prefill/qsa.cpp)
++        {
++            size_t i8_qsa_o = 0, qsa_o = 0;
++            for (const std::string& n : i8_names)
++                if (n.ends_with("attn_output.weight")) ++i8_qsa_o;
++            if (const basalt::core::Json* mt = model_file.meta().get("tensors"))
++                for (const auto& kv : mt->members)
++                    if (kv.first.ends_with("attn_output.weight")) ++qsa_o;
++            o.qsa_native = !o.native_dense && qsa_o > 0;
++            if (o.qsa_native)
++                basalt::log::info("basalt generate", "mixed dense forms: %zu QSA output projections as native blocks, "
++                                  "%zu as int8 rows", qsa_o, i8_qsa_o);
++        }
+         o.hc_bf16 = !hc_fp8 && !holds("hc_attn_down.weight");
+         basalt::core::NativeDense::set_served_elsewhere(std::move(i8_names));
+     }
+diff -ruN a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill/layout.cpp
+--- a/src/models/qwen4exp/prefill/layout.cpp	2026-12-13 17:19:38
++++ b/src/models/qwen4exp/prefill/layout.cpp	2026-12-13 17:20:36
+@@ -389,8 +389,8 @@
+     m.mixed_h = o.take<uint16_t>(T * N, ok); m.bo = o.take<uint16_t>(T * N, ok);
+     m.steps_dev = o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
+     // the int8 image of a product's activations (prefill/i8_gemm.hpp), as wide as the widest product input
+-    m.act_i8 = o.take<uint8_t>(act_plane_bytes(T, m.g->native_dense), ok);
+-    m.gemm.bind_i8(m.act_i8, act_plane_bytes(T, m.g->native_dense));
++    m.act_i8 = o.take<uint8_t>(act_plane_bytes(T, m.g->native_dense || m.g->qsa_native), ok);
++    m.gemm.bind_i8(m.act_i8, act_plane_bytes(T, m.g->native_dense || m.g->qsa_native));
+     if (m.g->native_dense) {   // native GGUF blocks' FP32 products, rounded to BF16 rows
+         m.nat = o.take<float>(native_floats(), ok);
+         m.gemm.bind_native(m.nat, (int64_t) native_floats());
+@@ -563,7 +563,7 @@
+     f(T * D);
+     f(T * HC); f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok);
+     o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
+-    o.take<uint8_t>(act_plane_bytes(T, g.native_dense), ok);
++    o.take<uint8_t>(act_plane_bytes(T, g.native_dense || g.qsa_native), ok);
+     if (g.native_dense) f(native_floats());
+     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
+     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
+diff -ruN a/src/models/qwen4exp/prefill/qsa.cpp b/src/models/qwen4exp/prefill/qsa.cpp
+--- a/src/models/qwen4exp/prefill/qsa.cpp	2026-12-13 17:19:37
++++ b/src/models/qwen4exp/prefill/qsa.cpp	2026-12-13 17:20:45
+@@ -40,6 +40,18 @@
+     if (!wq || !wk || !wv || !wo || !wik || !wiq || !wqn || !wkn || !wiqn || !wikn) return false;
+     // the indexer's products read the int8 copies the first product's plane holds, or are BF16 matrices of their own
+     const bool idx_i8 = wiq->i8 != nullptr && wik->i8 != nullptr;
++    // the attention projections' form, per layer: native GGUF blocks on a native pack, and on a mixed pack (int8 rows for
++    // the rest) for the layers whose four projections the dense_i8 table leaves out; all four in one form or none run
++    const bool qn = g.native_dense || (g.qsa_native && wq->i8 == nullptr);
++    if (!g.native_dense && g.qsa_native) {
++        const bool qi8 = wq->i8 != nullptr;
++        const bool one_form = (wk->i8 != nullptr) == qi8 && (wv->i8 != nullptr) == qi8 && (wo->i8 != nullptr) == qi8;
++        const bool native_held = qi8 || (wq->native_data && wk->native_data && wv->native_data && wo->native_data);
++        if (!one_form || !native_held) {
++            err = "prefill: " + v.name("attn_q.weight") + ": the layer's q, k, v and output projections are not in one form";
++            return false;
++        }
++    }
+     auto indexer_bf16 = [&]() {
+         return bf16_proj(m.gemm, wik, m.mixed_bf, m.idx_raw, T, v.name("indexer.k_proj.weight"), err) &&
+                bf16_proj(m.gemm, wiq, m.mixed_bf, m.q_idx, T, v.name("indexer.q_proj.weight"), err);
+@@ -48,21 +60,21 @@
+         // q_full, K and V leave the product as BF16 rows; the indexer's two products reuse the plane the first one
+         // filled (a native first product fills none: they round the FP16 rows themselves) and stay FP32 (their rows
+         // are small)
+-        if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T, {{"attn_q.weight", wq, m.Qfb}, {"attn_k.weight", wk, m.Kb},
++        if (!dense_proj(m.gemm, qn, v, m.mixed_h, T, {{"attn_q.weight", wq, m.Qfb}, {"attn_k.weight", wk, m.Kb},
+                                                                   {"attn_v.weight", wv, m.Vb}}, err, i8::Epilogue::StoreBF16) ||
+-            !(idx_i8 ? dense_proj(m.gemm, false, v, g.native_dense ? m.mixed_h : nullptr, T, {{"indexer.q_proj.weight", wiq, m.q_idx},
++            !(idx_i8 ? dense_proj(m.gemm, false, v, qn ? m.mixed_h : nullptr, T, {{"indexer.q_proj.weight", wiq, m.q_idx},
+                                                                  {"indexer.k_proj.weight", wik, m.idx_raw}}, err)
+                      : indexer_bf16()))
+             return false;
+         norm_rope(m.Kb, 512, 256, m.Kb, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
+                   basalt::kernels::rope_scaling(), m.cs);
+     } else {
+-        if (idx_i8 && !g.native_dense) {
++        if (idx_i8 && !qn) {
+             if (!dense_proj(m.gemm, false, v, m.mixed_h, T,
+                             {{"attn_q.weight", wq, m.Qf}, {"attn_k.weight", wk, m.Kc}, {"attn_v.weight", wv, m.Vc},
+                              {"indexer.q_proj.weight", wiq, m.q_idx}, {"indexer.k_proj.weight", wik, m.idx_raw}}, err))
+                 return false;
+-        } else if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T,
++        } else if (!dense_proj(m.gemm, qn, v, m.mixed_h, T,
+                                {{"attn_q.weight", wq, m.Qf}, {"attn_k.weight", wk, m.Kc}, {"attn_v.weight", wv, m.Vc}}, err) ||
+                    !(idx_i8 ? dense_proj(m.gemm, false, v, m.mixed_h, T, {{"indexer.q_proj.weight", wiq, m.q_idx},
+                                                                           {"indexer.k_proj.weight", wik, m.idx_raw}}, err)
+@@ -263,7 +275,7 @@
+     // attention kernel's epilogue
+     // 16 query heads (Qwen4-35B-A3B, Qwen4-MoE): the block-union kernel, its unions in m.attn (free on the gated path)
+     // the union path's epilogue also writes the o-projection's int8 activations into the bound plane
+-    void* plane = !g.native_dense ? m.gemm.i8_plane() : nullptr;
++    void* plane = !qn ? m.gemm.i8_plane() : nullptr;
+     if (m.qsa_bf16 && (!basalt::kernels::qsa_prompt_attn_union_bf16(
+                                                m.qb, pools, m.sel_ids, m.steps_dev, m.cap, s, m.Qfb, m.attn_h, T, m.attn,
+                                                tp_bytes, m.cs, (int8_t*) plane,
+@@ -296,7 +308,7 @@
+         gate_attn(m.attn, m.Qf, m.attn_h, T, m.cs);
+     }
+     // the o-projection: from the plane the attention filled (rows_i8), else from its FP16 rows
+-    if (!dense_proj(m.gemm, g.native_dense, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,
++    if (!dense_proj(m.gemm, qn, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,
+                     i8::Epilogue::StoreBF16))
+         return false;
+     ++qsa_index;

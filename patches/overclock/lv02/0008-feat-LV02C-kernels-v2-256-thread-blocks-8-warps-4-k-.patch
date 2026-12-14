@@ -1,0 +1,256 @@
+From 8dd25098fd15958c1fa4917cb809c4393c4cf6c5 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 08:56:54 -0800
+Subject: [PATCH] feat: LV02C kernels v2: 256-thread blocks (8 warps, 4 k steps
+ each fully unrolled), programmatic dependent launch between prep, gate/up and
+ down, down weights loaded before the h-row preparation. Smoke job
+ 20261210-085257-lv02c-smoke on v1 (RTX 5090): control 9.8/48.1/126.1 us at
+ R=1/8/24, f16_m1 9.8/72.6/174.7 us, errors vs FP64 reference f16 3.7e-4, FP4
+ two terms 1.3e-2, control 1.7e-2. nvcc 13.3 sm_120a compile: no spills
+
+---
+ .../qwen4exp/kernels/lv02_expert_kernels.cu   | 116 +++++++++++++-----
+ 1 file changed, 83 insertions(+), 33 deletions(-)
+
+diff --git a/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu b/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
+index bd5a3ce5..4e138cbb 100644
+--- a/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
++++ b/tests/models/qwen4exp/kernels/lv02_expert_kernels.cu
+@@ -16,6 +16,7 @@
+ #include "lv02_expert_kernels.hpp"
+ #include <cuda_fp16.h>
+ #include <cuda_fp8.h>
++#include <algorithm>
+ #include <cmath>
+ #include <stdexcept>
+ #include <string>
+@@ -25,8 +26,11 @@ using u32 = uint32_t;
+ constexpr int kActStride = 4096;   // bytes of one token's prepared activation (f16: 2048 halves; FP4 T2: 2 x (1024 codes + 128 scales))
+ constexpr int kSteps = kNE / 64;   // k steps of gate/up
+ constexpr int kDSteps = kFF / 64;  // k steps of down
+-constexpr int kTiles = kFF / 16;   // 16-row tiles of the gate (and of the up) rows
+ constexpr int kBarBytes = 256;
++constexpr int kThreads = 256;       // the expert kernels' block: 8 warps
++constexpr int kWarps = kThreads / 32;
++constexpr int kGuTiles = kFF / 16;  // = 32, 16-row tiles of the gate (and the up) rows
++constexpr int kDownTiles = kNE / 16 / kWarps;   // = 16, blocks of 8 warps (a 16-row tile each) over the down rows, MD tiles a warp
+ 
+ struct KArgs {
+     const unsigned long long* grp_ptr;
+@@ -38,6 +42,11 @@ struct KArgs {
+ };
+ 
+ __device__ __forceinline__ u32 ldw(const uint8_t* p) { return *reinterpret_cast<const u32*>(p); }
++// programmatic dependent launch: a kernel launched with the attribute may start before its predecessor ends; `wait` blocks until
++// the predecessor has finished and its writes are visible (a no-op when launched without the attribute), `trigger` lets the
++// successor's blocks launch once every block of this grid has run it
++__device__ __forceinline__ void pdl_wait() { asm volatile("griddepcontrol.wait;" ::: "memory"); }
++__device__ __forceinline__ void pdl_trigger() { asm volatile("griddepcontrol.launch_dependents;" ::: "memory"); }
+ // scale bytes: bit 7 ignored, 0x7F (NaN in the hardware format) as 0, as the engine's decode does
+ __device__ __forceinline__ u32 scale_mask(u32 v) {
+     v &= 0x7f7f7f7fu;
+@@ -182,6 +191,7 @@ __device__ __forceinline__ float pow2_scale(float amax) {   // 2^(ceil(log2 amax
+ template<int MODE>
+ __global__ void __launch_bounds__(128) prep_kernel(const float* __restrict__ x, uint8_t* __restrict__ act, float* __restrict__ gs,
+                                                    int n_tok) {
++    pdl_trigger();
+     const int lane = threadIdx.x & 31, tok = blockIdx.x * 4 + (threadIdx.x >> 5);
+     if (tok >= n_tok) return;
+     const float* xr = x + (size_t) tok * kNE;
+@@ -234,8 +244,9 @@ __device__ __forceinline__ void gu_phase(int tile, int g, const KArgs& a, float*
+         for (int m = 0; m < MT; ++m)
+ #pragma unroll
+             for (int j = 0; j < 4; ++j) accg[m][j] = accu[m][j] = 0.0f;
+-#pragma unroll 2
+-        for (int kk = warp; kk < kSteps; kk += 4) {
++#pragma unroll
++        for (int i = 0; i < kSteps / kWarps; ++i) {   // warp w takes k steps w, w + 8, w + 16, w + 24
++            const int kk = warp + kWarps * i;
+             u32 b0[2] = {0, 0}, b1[2] = {0, 0}, sb[2] = {0, 0};
+             uint4 q0 = make_uint4(0, 0, 0, 0), q1 = q0;
+             if (MODE == 0) {
+@@ -293,13 +304,13 @@ __device__ __forceinline__ void gu_phase(int tile, int g, const KArgs& a, float*
+             ru[(gq + 8) * 8 + 2 * tig + 1] = accu[m][3];
+         }
+         __syncthreads();
+-        for (int it = tid; it < MT * 128; it += 128) {
++        for (int it = tid; it < MT * 128; it += kThreads) {
+             const int m = it >> 7, rem = it & 127, row = rem & 15, col = rem >> 4;
+             const int ent = c * 8 + col;
+             if (ent >= cnt) continue;
+             float sg = 0.0f, su = 0.0f;
+ #pragma unroll
+-            for (int w = 0; w < 4; ++w) {
++            for (int w = 0; w < kWarps; ++w) {
+                 sg += red[((w * MT + m) * 2) * 128 + row * 8 + col];
+                 su += red[((w * MT + m) * 2 + 1) * 128 + row * 8 + col];
+             }
+@@ -332,10 +343,33 @@ __device__ __forceinline__ void down_phase(int blk, int g, const KArgs& a, uint8
+     uint8_t* scl = sm + S::kCodes;
+     float* gxs = reinterpret_cast<float*>(sm + S::kCodes + S::kScl);
+     for (int c = 0; c * 8 < cnt; ++c) {
++        // the weights first (they do not depend on the entries): every k step's words of this warp's MD row tiles into registers,
++        // in flight while the block prepares the h rows below
++        constexpr int kW = MODE == 0 ? 6 : 5;
++        u32 wr[MD][kDSteps][kW];
++#pragma unroll
++        for (int m = 0; m < MD; ++m) {
++            const size_t r0 = (size_t) ((blk * kWarps + warp) * MD + m) * 16;
++#pragma unroll
++            for (int kk = 0; kk < kDSteps; ++kk) {
++                const uint8_t* wd = blob + kDownOff + (r0 + gq) * kDRow + 36 * kk;
++                const uint8_t* wd8 = wd + 8 * kDRow;
++                wr[m][kk][0] = ldw(wd + 4 + 4 * tig);
++                wr[m][kk][1] = ldw(wd8 + 4 + 4 * tig);
++                wr[m][kk][2] = ldw(wd + 20 + 4 * tig);
++                wr[m][kk][3] = ldw(wd8 + 20 + 4 * tig);
++                if (MODE == 0) {
++                    wr[m][kk][4] = scale_mask(ldw(wd));
++                    wr[m][kk][5] = scale_mask(ldw(wd8));
++                } else {
++                    wr[m][kk][4] = scale_mask(ldw(blob + kDownOff + (r0 + sfa_row) * kDRow + 36 * kk));
++                }
++            }
++        }
+         __syncthreads();
+-        // the entries' h rows: warp w takes entries w and w + 4, lane the 16 values of sub-block lane
+-        for (int ei = warp; ei < 8; ei += 4) {
+-            const int ent = c * 8 + ei;
++        // the entries' h rows: warp w takes entry w, lane the 16 values of sub-block lane
++        {
++            const int ei = warp, ent = c * 8 + ei;
+             float v[16];
+             if (ent < cnt) load16(a.h + (size_t) (e0 + ent) * kFF + 16 * lane, v);
+             else
+@@ -383,24 +417,19 @@ __device__ __forceinline__ void down_phase(int blk, int g, const KArgs& a, uint8
+             }
+ #pragma unroll
+             for (int m = 0; m < MD; ++m) {
+-                const size_t r0 = (size_t) ((blk * 4 + warp) * MD + m) * 16;
+-                const uint8_t* wd = blob + kDownOff + (r0 + gq) * kDRow + 36 * kk;
+-                const uint8_t* wd8 = wd + 8 * kDRow;
+                 if (MODE == 0) {
+-                    f16_block(acc[m], ldw(wd + 4 + 4 * tig), ldw(wd + 20 + 4 * tig), ldw(wd8 + 4 + 4 * tig),
+-                              ldw(wd8 + 20 + 4 * tig), scale_mask(ldw(wd)), scale_mask(ldw(wd8)), tig, q0, q1);
++                    // f16_block's words: row g (word 1 + t, word 5 + t), row g + 8 (the same), then the two scale words
++                    f16_block(acc[m], wr[m][kk][0], wr[m][kk][2], wr[m][kk][1], wr[m][kk][3], wr[m][kk][4], wr[m][kk][5], tig, q0, q1);
+                 } else {
+-                    const u32 sa = scale_mask(ldw(blob + kDownOff + (r0 + sfa_row) * kDRow + 36 * kk));
+-                    const u32 a0 = ldw(wd + 4 + 4 * tig), a1 = ldw(wd8 + 4 + 4 * tig), a2 = ldw(wd + 20 + 4 * tig),
+-                              a3 = ldw(wd8 + 20 + 4 * tig);
+ #pragma unroll
+-                    for (int t = 0; t < MODE; ++t) mma_fp4(acc[m], a0, a1, a2, a3, b0[t], b1[t], sa, sb[t]);
++                    for (int t = 0; t < MODE; ++t)
++                        mma_fp4(acc[m], wr[m][kk][0], wr[m][kk][1], wr[m][kk][2], wr[m][kk][3], b0[t], b1[t], wr[m][kk][4], sb[t]);
+                 }
+             }
+         }
+ #pragma unroll
+         for (int m = 0; m < MD; ++m) {
+-            const size_t r0 = (size_t) ((blk * 4 + warp) * MD + m) * 16;
++            const size_t r0 = (size_t) ((blk * kWarps + warp) * MD + m) * 16;
+ #pragma unroll
+             for (int j = 0; j < 2; ++j) {
+                 const int ei = 2 * tig + j, ent = c * 8 + ei;
+@@ -413,13 +442,17 @@ __device__ __forceinline__ void down_phase(int blk, int g, const KArgs& a, uint8
+     }
+ }
+ template<int MODE, int MT>
+-__global__ void __launch_bounds__(128) gu_kernel(KArgs a) {
++__global__ void __launch_bounds__(kThreads) gu_kernel(KArgs a) {
++    pdl_trigger();
++    pdl_wait();
+     if ((int) blockIdx.y >= *a.n_groups) return;
+-    __shared__ __align__(16) float red[4 * MT * 2 * 128];
++    __shared__ __align__(16) float red[kWarps * MT * 2 * 128];
+     gu_phase<MODE, MT>(blockIdx.x, blockIdx.y, a, red);
+ }
+ template<int MODE, int MD>
+-__global__ void __launch_bounds__(128) down_kernel(KArgs a) {
++__global__ void __launch_bounds__(kThreads) down_kernel(KArgs a) {
++    pdl_trigger();
++    pdl_wait();
+     if ((int) blockIdx.y >= *a.n_groups) return;
+     __shared__ __align__(16) uint8_t sm[DownSm<MODE>::kBytes];
+     down_phase<MODE, MD>(blockIdx.x, blockIdx.y, a, sm);
+@@ -444,20 +477,23 @@ __device__ __forceinline__ void grid_barrier(unsigned* bar) {
+     __syncthreads();
+ }
+ template<int MODE, int M> struct FusedSm {
+-    static constexpr int kBytes = (4 * M * 2 * 128 * 4 > DownSm<MODE>::kBytes) ? 4 * M * 2 * 128 * 4 : DownSm<MODE>::kBytes;
++    static constexpr int kRed = kWarps * M * 2 * 128 * 4;
++    static constexpr int kBytes = kRed > DownSm<MODE>::kBytes ? kRed : DownSm<MODE>::kBytes;
+ };
+ template<int MODE, int M>
+-__global__ void __launch_bounds__(128) fused_kernel(KArgs a, unsigned* bar) {
++__global__ void __launch_bounds__(kThreads) fused_kernel(KArgs a, unsigned* bar) {
++    pdl_trigger();
++    pdl_wait();
+     __shared__ __align__(16) uint8_t sm[FusedSm<MODE, M>::kBytes];
+-    const int nt = kTiles / M, ng = *a.n_groups;
+-    for (int w = blockIdx.x; w < ng * nt; w += gridDim.x) {
++    const int ng = *a.n_groups, nt1 = kGuTiles / M, nt2 = kDownTiles / M;
++    for (int w = blockIdx.x; w < ng * nt1; w += gridDim.x) {
+         __syncthreads();
+-        gu_phase<MODE, M>(w % nt, w / nt, a, reinterpret_cast<float*>(sm));
++        gu_phase<MODE, M>(w % nt1, w / nt1, a, reinterpret_cast<float*>(sm));
+     }
+     grid_barrier(bar);
+-    for (int w = blockIdx.x; w < ng * nt; w += gridDim.x) {
++    for (int w = blockIdx.x; w < ng * nt2; w += gridDim.x) {
+         __syncthreads();
+-        down_phase<MODE, M>(w % nt, w / nt, a, sm);
++        down_phase<MODE, M>(w % nt2, w / nt2, a, sm);
+     }
+ }
+ // ------------------------------------------------------------------------------------------------------------- host
+@@ -469,7 +505,7 @@ int g_sms = 0;
+ int g_bpsm[3][3] = {};   // fused kernel blocks an SM, [mode][mt]
+ template<int MODE, int M> int fused_bpsm() {
+     int n = 0;
+-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&n, fused_kernel<MODE, M>, 128, 0);
++    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&n, fused_kernel<MODE, M>, kThreads, 0);
+     return n;
+ }
+ size_t act_bytes(int64_t n_tok) { return (size_t) n_tok * kActStride; }
+@@ -495,19 +531,33 @@ void prepare() {
+     g_bpsm[1][1] = fused_bpsm<1, 1>();
+     g_bpsm[1][2] = fused_bpsm<1, 2>();
+ }
++// launch with programmatic dependent launch: the kernel may start while its predecessor drains
++template<class... Args>
++static void launch_pdl(void (*k)(Args...), dim3 grid, dim3 block, cudaStream_t s, Args... args) {
++    cudaLaunchConfig_t cfg = {};
++    cfg.gridDim = grid;
++    cfg.blockDim = block;
++    cfg.stream = s;
++    cudaLaunchAttribute at[1];
++    at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
++    at[0].val.programmaticStreamSerializationAllowed = 1;
++    cfg.attrs = at;
++    cfg.numAttrs = 1;
++    cudaLaunchKernelEx(&cfg, k, args...);
++}
+ template<int MODE, int MT>
+ static void launch(const Variant& v, const Plan& p, const KArgs& a, unsigned* bar, cudaStream_t s) {
+     if (v.fused) {
+         const int bpsm = g_bpsm[MODE][MT];
+         if (bpsm < 1 || g_sms < 1) throw std::runtime_error("lv02: prepare() was not called");
+-        const int work = (int) p.cap_groups * (kTiles / MT);
++        const int work = (int) p.cap_groups * (kGuTiles / MT);
+         const int grid = std::min(work, g_sms * bpsm);
+-        fused_kernel<MODE, MT><<<grid, 128, 0, s>>>(a, bar);
++        launch_pdl(fused_kernel<MODE, MT>, dim3(grid), dim3(kThreads), s, a, bar);
+         check("fused kernel");
+     } else {
+-        gu_kernel<MODE, MT><<<dim3(kTiles / MT, (unsigned) p.cap_groups), 128, 0, s>>>(a);
++        launch_pdl(gu_kernel<MODE, MT>, dim3(kGuTiles / MT, (unsigned) p.cap_groups), dim3(kThreads), s, a);
+         check("gate/up kernel");
+-        down_kernel<MODE, MT><<<dim3(kTiles / MT, (unsigned) p.cap_groups), 128, 0, s>>>(a);
++        launch_pdl(down_kernel<MODE, MT>, dim3(kDownTiles / MT, (unsigned) p.cap_groups), dim3(kThreads), s, a);
+         check("down kernel");
+     }
+ }
+-- 
+2.56.1
+

@@ -1,0 +1,247 @@
+From f65515281050c01470557f1f4860500a46a651a5 Mon Sep 17 00:00:00 2001
+From: yehya <yehya.karout@gmail.com>
+Date: Thu, 10 Dec 2026 13:07:48 +0200
+Subject: [PATCH 06/10] qwen4exp: --draft-vocab is read and checked once at
+ start
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                                |  5 ++
+ .../models/qwen4exp/decode/dflash2_vocab.hpp  | 43 ++++++++-
+ src/models/qwen4exp/load/qfn_run.cpp          | 25 +++---
+ tests/models/qwen4exp/draft_list_test.cpp     | 88 +++++++++++++++++++
+ 4 files changed, 149 insertions(+), 12 deletions(-)
+ create mode 100644 tests/models/qwen4exp/draft_list_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5d40360f8..893488b52 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -289,6 +289,11 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_dflash2_checks_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   target_link_libraries(qwen4exp_dflash2_checks_test PRIVATE model_file artifact warnings)
+   basalt_cpu_test(NAME qwen4exp_dflash2_checks_test COMMAND qwen4exp_dflash2_checks_test)
++  # a draft vocabulary given on its own (--draft-vocab): the lists accepted and refused, read once (host only)
++  add_executable(qwen4exp_draft_list_test tests/models/qwen4exp/draft_list_test.cpp)
++  target_include_directories(qwen4exp_draft_list_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_draft_list_test PRIVATE model_file artifact warnings)
++  basalt_cpu_test(NAME qwen4exp_draft_list_test COMMAND qwen4exp_draft_list_test)
+   # the host bytes a server locks after the expert cache is sized: the experts' RAM copy and the checkpoint pool (host only)
+   add_executable(qwen4exp_pin_plan_test tests/models/qwen4exp/pin_plan_test.cpp)
+   target_include_directories(qwen4exp_pin_plan_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+diff --git a/include/basalt/models/qwen4exp/decode/dflash2_vocab.hpp b/include/basalt/models/qwen4exp/decode/dflash2_vocab.hpp
+index 7fafd3986..b81db93ca 100644
+--- a/include/basalt/models/qwen4exp/decode/dflash2_vocab.hpp
++++ b/include/basalt/models/qwen4exp/decode/dflash2_vocab.hpp
+@@ -1,11 +1,14 @@
+ // include/basalt/models/qwen4exp/decode/dflash2_vocab.hpp - the DFlash 2 head's draft vocabulary (host only): which rows
+-// the head scores, the pack's list as bind accepts it, and the context rows a conversation adds to it.
++// the head scores, the pack's list as bind accepts it, the context rows a conversation adds to it, and a list given
++// on its own (--draft-vocab) read and checked once for every drafter.
+ #pragma once
+ 
+ #include "basalt/core/model_file.hpp"
+ 
+ #include <algorithm>
+ #include <cstdint>
++#include <cstring>
++#include <memory>
+ #include <string>
+ #include <vector>
+ 
+@@ -145,4 +148,42 @@ private:
+     bool busy_ = false;
+ };
+ 
++/// What a draft vocabulary given on its own must be: int32 token ids (the converter's --draft-vocab form), a base tier in
++/// strictly ascending order, then optionally an added tier in strictly ascending order (the tiers part at the one
++/// descent), no id twice, every id inside the vocabulary of `n_vocab`, and at most n_vocab - Dflash2CtxRows::kRows ids,
++/// so any drafter's context rows fit beside them in a row per vocabulary token.  Empty when `bytes` is such a list,
++/// else what is wrong.
++inline std::string draft_list_check(const std::vector<uint8_t>& bytes, int64_t n_vocab) {
++    if (bytes.empty() || bytes.size() % 4 != 0) return "not a file of int32 token ids";
++    const int64_t n = (int64_t) (bytes.size() / 4);
++    if (n > n_vocab - Dflash2CtxRows::kRows)
++        return std::to_string(n) + " ids: more than the " + std::to_string(n_vocab - Dflash2CtxRows::kRows) +
++               " a vocabulary of " + std::to_string(n_vocab) + " leaves beside the context rows";
++    std::vector<int32_t> ids((size_t) n);
++    std::memcpy(ids.data(), bytes.data(), bytes.size());
++    std::vector<uint8_t> seen((size_t) n_vocab, 0);
++    int descents = 0;
++    for (int64_t i = 0; i < n; ++i) {
++        const int32_t t = ids[(size_t) i];
++        if (t < 0 || t >= n_vocab) return "token id " + std::to_string(t) + " is outside the vocabulary";
++        if (seen[(size_t) t] != 0) return "token id " + std::to_string(t) + " is listed twice";
++        seen[(size_t) t] = 1;
++        if (i > 0 && t < ids[(size_t) i - 1] && ++descents > 1) return "the ids are not one or two ascending runs";
++    }
++    return "";
++}
++
++/// Reads the draft vocabulary file `path` once and checks it (draft_list_check): `out` is a range over the bytes read,
++/// which every drafter then reads in place of the pack's section.  False with `err` otherwise.
++inline bool draft_list_read(const std::string& path, int64_t n_vocab, FileRange& out, std::string& err) {
++    FileRange file(path);
++    auto bytes = std::make_shared<std::vector<uint8_t>>();
++    if (!read_range(file, *bytes, err)) return false;
++    err = draft_list_check(*bytes, n_vocab);
++    if (!err.empty()) return false;
++    file.held = std::move(bytes);
++    out = std::move(file);
++    return true;
++}
++
+ }  // namespace basalt::core
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index b4086d693..7b427968b 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -14,6 +14,7 @@
+ #include "basalt/platform/compiler.hpp"
+ #include "basalt/platform/file.hpp"
+ #include "context.hpp"
++#include "basalt/models/qwen4exp/decode/dflash2_vocab.hpp"
+ #include "basalt/models/qwen4exp/decode/native_dense.hpp"
+ #include "dense_i8.hpp"
+ #include "../../../program/generate/run.hpp"
+@@ -36,30 +37,32 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+             return fatal_start_error("--model: " + merr);
+         }
+         basalt::core::model_sources(model_file, srcs);
+-        // --draft-vocab FILE: the drafters read FILE's int32 token ids (the converter's --draft-vocab form) where they
+-        // would read the pack's mtp/draft_vocab section; each drafter checks the ids as it binds them
+-        if (!o.draft_vocab.empty()) {
+-            const basalt::core::FileRange list(o.draft_vocab);
+-            const uint64_t bytes = list.size();
+-            if (bytes == 0 || bytes % 4 != 0)
+-                return fatal_start_error("--draft-vocab " + o.draft_vocab + ": not a file of int32 token ids");
+-            srcs.mtp_draft_vocab = list;
+-            basalt::log::info("basalt generate", "draft vocabulary: %llu tokens from %s", (unsigned long long) (bytes / 4),
+-                              o.draft_vocab.c_str());
+-        }
+         // the source tensors (embedding, PLE table, native projections, head) are served through the GGUF view of the file
+         o.native_shards = {o.model};
+         // a dense model (no qwen4exp.expert_count) has no experts section; the pack's metadata says which it is
+         {
+             basalt::core::ModelGeometry gm;
++            int64_t n_vocab = 0;   // the head's rows
+             try {
+                 const basalt::GgufFile pack_meta(o.native_shards.front());
+                 if (const std::string refused = geometry_from_meta(pack_meta, gm); !refused.empty())
+                     return fatal_start_error(o.model + ": " + refused);
++                const basalt::TensorInfo* head = pack_meta.find("output.weight");
++                if (head != nullptr && head->shape.size() == 2) n_vocab = (int64_t) head->shape[1];
+             } catch (const std::exception& e) {
+                 return fatal_start_error(o.model + ": " + e.what());
+             }
+             dense_pack = gm.dense();
++            // --draft-vocab FILE: read and checked once, whether or not a drafter runs; the drafters read these bytes
++            // where they would read the pack's mtp/draft_vocab section
++            if (!o.draft_vocab.empty()) {
++                std::string verr = n_vocab > 0 ? "" : "the pack has no output.weight to size the vocabulary";
++                if (verr.empty() && !basalt::core::draft_list_read(o.draft_vocab, n_vocab, srcs.mtp_draft_vocab, verr))
++                    verr = verr.empty() ? "cannot be read" : verr;
++                if (!verr.empty()) return fatal_start_error("--draft-vocab " + o.draft_vocab + ": " + verr);
++                basalt::log::info("basalt generate", "draft vocabulary: %llu tokens from %s",
++                                  (unsigned long long) (srcs.mtp_draft_vocab.size() / 4), o.draft_vocab.c_str());
++            }
+             if (dense_pack) {   // nothing of the expert machinery exists: its options mean nothing
+                 o.expert_cache = 0;
+                 o.no_pool = true;
+diff --git a/tests/models/qwen4exp/draft_list_test.cpp b/tests/models/qwen4exp/draft_list_test.cpp
+new file mode 100644
+index 000000000..97777c071
+--- /dev/null
++++ b/tests/models/qwen4exp/draft_list_test.cpp
+@@ -0,0 +1,88 @@
++// tests/models/qwen4exp/draft_list_test.cpp - a draft vocabulary given on its own (--draft-vocab): the lists the check
++// accepts and refuses (order, repeats, range, size, the room the context rows need), and the bytes read once at start,
++// which every reader then sees whatever the file holds later - host only.
++#include "basalt/models/qwen4exp/decode/dflash2_vocab.hpp"
++
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <vector>
++
++using namespace basalt::core;
++
++static int failures = 0;
++static void check(bool ok, const char* what) {
++    std::printf("%s   %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) ++failures;
++}
++
++static std::vector<uint8_t> bytes_of(const std::vector<int32_t>& ids) {
++    std::vector<uint8_t> b(ids.size() * 4);
++    if (!ids.empty()) std::memcpy(b.data(), ids.data(), b.size());
++    return b;
++}
++
++static bool accepted(const std::vector<int32_t>& ids, int64_t n_vocab) { return draft_list_check(bytes_of(ids), n_vocab).empty(); }
++
++static std::string write_file(const std::string& name, const std::vector<uint8_t>& b) {
++    const std::string path = "draft_list_test_" + name + ".bin";
++    FILE* f = std::fopen(path.c_str(), "wb");
++    if (f == nullptr) {
++        std::printf("FAIL   cannot write the fixture %s\n", path.c_str());
++        ++failures;
++        return path;
++    }
++    if (!b.empty()) std::fwrite(b.data(), 1, b.size(), f);
++    std::fclose(f);
++    return path;
++}
++
++int main() {
++    std::printf("qwen4exp_draft_list_test:\n");
++    const int64_t V = 4096;   // a vocabulary with room for 4096 - 1024 listed ids beside the context rows
++    // the lists the converter's form allows and the tiers the drafters read
++    check(accepted({0, 5, 9, 4000}, V), "one ascending tier");
++    check(accepted({3, 7, 11, 1, 2, 9}, V), "a base tier then an added tier");
++    std::vector<int32_t> most;
++    for (int32_t i = 0; i < V - Dflash2CtxRows::kRows; ++i) most.push_back(i);
++    check(accepted(most, V), "as many ids as leave room for the context rows");
++    // refused
++    check(!accepted({}, V), "empty: refused");
++    check(draft_list_check({1, 0, 0, 0, 2}, V) == "not a file of int32 token ids", "not whole int32 ids: refused");
++    check(!accepted({1, 5, 5, 9}, V), "a repeat inside a tier: refused");
++    check(!accepted({1, 5, 9, 2, 5}, V), "an id in both tiers: refused");
++    check(!accepted({5, 3, 4, 1, 2}, V), "three ascending runs: refused");
++    check(!accepted({9, 8, 7}, V), "descending: refused");
++    check(!accepted({0, 4096}, V), "an id past the vocabulary: refused");
++    check(!accepted({-1, 0, 1}, V), "a negative id: refused");
++    check(!accepted({0, 1, 2, -1}, V), "a trailing -1 after a valid base: refused");
++    most.push_back(V - Dflash2CtxRows::kRows);
++    check(!accepted(most, V), "too many ids for the context rows: refused");
++    std::vector<int32_t> all;
++    for (int32_t i = 0; i < V; ++i) all.push_back(i);
++    check(!accepted(all, V), "every id of the vocabulary: refused");
++
++    // read once: the range answers from the bytes read, not from the file
++    FileRange r;
++    std::string err;
++    check(!draft_list_read("draft_list_test_absent.bin", V, r, err) && !err.empty(), "a missing file: refused");
++    const std::string bad = write_file("bad", bytes_of({4, 2, 3, 1}));
++    check(!draft_list_read(bad, V, r, err) && err == "the ids are not one or two ascending runs", "a malformed file: refused with why");
++    const std::vector<int32_t> ids = {2, 6, 30, 1, 4};
++    const std::string good = write_file("good", bytes_of(ids));
++    err.clear();
++    const bool read = draft_list_read(good, V, r, err);
++    check(read && err.empty() && r.held != nullptr && r.size() == ids.size() * 4 && r.exists(), "a valid file: held");
++    write_file("good", bytes_of({7, 8}));   // the file changes after the read
++    std::vector<uint8_t> back;
++    check(read_range(r, back, err) && back == bytes_of(ids), "the held bytes, not the file's new ones");
++    int32_t third = 0;
++    check(read_range_at(r, 8, &third, 4, err) && third == 30, "a read inside the held bytes");
++    check(!read_range_at(r, 16, &third, 8, err), "a read past the held bytes: refused");
++    std::vector<int32_t> base;
++    check(dflash2_read_list(r, V, 2, base, err) && base == std::vector<int32_t>({2, 6, 30}), "a block drafter reads its base tier");
++    std::remove(bad.c_str());
++    std::remove(good.c_str());
++    std::printf("qwen4exp_draft_list_test: %d failures\n", failures);
++    return failures == 0 ? 0 : 1;
++}
+-- 
+2.56.1
+

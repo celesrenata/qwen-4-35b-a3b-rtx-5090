@@ -1,0 +1,101 @@
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body_chunk.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body_chunk.inc
+index 977a41a15..d8ada12dc 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn_body_chunk.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body_chunk.inc
+@@ -85,6 +85,7 @@ struct AttnArgs {
+     void* xq;                  // non-null (with the gated output): the gated rows' q8_1 blocks
+     int n_rows = 0;            // verify_attn without SEG: the rows (all of one sequence)
+     bool rot = false;          // the pools hold rotated K/V: un-turn each head's output before the gate
++    int fix = 0;               // PHOENIX III verify_attn corrections (bit 1: q high/low, 2: P high/low, 4: l from the rounded P)
+ };
+ 
+ // k8 of the row's dimensions [d0, d0+8) as the reference's load8 computes them
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
+index 6ea11a6e1..6c9fd166e 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
+@@ -175,14 +175,19 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+         const int n_ids = __ldg(a.steps + (size_t) row * kStepCount + kStepWidth);
+         // the query heads as the B operand (dimensions x heads), fp16
+         uint32_t qf[HD / 16][2];
++        uint32_t ql[HD / 16][2];   // fix bit 1: the residual q - fp16(q), the second half of a high/low pair
++        const bool fq = (a.fix & 1) != 0, fp = (a.fix & 2) != 0, fl = (a.fix & 4) != 0;
+         {
+             const float* q = a.q + ((size_t) row * (a.n_kv_heads * G) + kvh * G + gid) * HD + 2 * lid;
++            auto lo = [](float x) { return x - __half2float(__float2half_rn(x)); };
+ #pragma unroll
+             for (int k = 0; k < HD / 16; ++k) {
+                 const float2 x0 = __ldg(reinterpret_cast<const float2*>(q + 16 * k));
+                 const float2 x1 = __ldg(reinterpret_cast<const float2*>(q + 16 * k + 8));
+                 qf[k][0] = pack_h2(x0.x, x0.y);
+                 qf[k][1] = pack_h2(x1.x, x1.y);
++                ql[k][0] = pack_h2(lo(x0.x), lo(x0.y));
++                ql[k][1] = pack_h2(lo(x1.x), lo(x1.y));
+             }
+         }
+         for (int j = t; j < ntiles * VT; j += NT) {
+@@ -271,6 +276,7 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                 cp_async_commit();
+             }
+             uint32_t pb[2] = {0u, 0u};
++            uint32_t pl[2] = {0u, 0u};
+             float al[2] = {1.0f, 1.0f};
+             if (live) {
+                 // four independent accumulators over the dimensions (k mod 4), added pairwise
+@@ -280,6 +286,7 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                     uint32_t af[4];
+                     ldsm_x4(af, &sm.tile[w * 16 + (lane & 7) + ((lane >> 3) & 1) * 8][k * 16 + (lane >> 4) * 8]);
+                     mma_16816(sq[k & 3], af, qf[k][0], qf[k][1]);
++                    if (fq) mma_16816(sq[k & 3], af, ql[k][0], ql[k][1]);
+                 }
+                 float sc[4];
+ #pragma unroll
+@@ -304,14 +311,29 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                 m_run[0] = mn0;
+                 m_run[1] = mn1;
+                 const float p0 = v_ex2(x0 - b0), p1 = v_ex2(x1 - b1), p2 = v_ex2(x2 - b0), p3 = v_ex2(x3 - b1);
+-                l_run[0] = fmaf(l_run[0], al[0], p0 + p2);
+-                l_run[1] = fmaf(l_run[1], al[1], p1 + p3);
+                 // the probabilities as the B operand (entries x heads), NInfer's compact_probabilities exchange
+                 const uint32_t pk0 = pack_h2(p0, p1), pk1 = pack_h2(p2, p3);
++                if (fl) {   // fix bit 4: the sum of the probabilities the product multiplies (fp16, plus the residual with bit 2)
++                    const float2 r0 = __half22float2(*reinterpret_cast<const __half2*>(&pk0));
++                    const float2 r1 = __half22float2(*reinterpret_cast<const __half2*>(&pk1));
++                    const float s0 = fp ? p0 + p2 : r0.x + r1.x, s1 = fp ? p1 + p3 : r0.y + r1.y;
++                    l_run[0] = fmaf(l_run[0], al[0], s0);
++                    l_run[1] = fmaf(l_run[1], al[1], s1);
++                } else {
++                    l_run[0] = fmaf(l_run[0], al[0], p0 + p2);
++                    l_run[1] = fmaf(l_run[1], al[1], p1 + p3);
++                }
+                 const int src = lid * 8 + gid / 2;
+                 const unsigned sel = (gid & 1) ? 0x7632 : 0x5410;
+                 pb[0] = __byte_perm(__shfl_sync(0xffffffffu, pk0, src), __shfl_sync(0xffffffffu, pk0, src + 4), sel);
+                 pb[1] = __byte_perm(__shfl_sync(0xffffffffu, pk1, src), __shfl_sync(0xffffffffu, pk1, src + 4), sel);
++                if (fp) {   // fix bit 2: the residual p - fp16(p) as a second B operand
++                    const float2 r0 = __half22float2(*reinterpret_cast<const __half2*>(&pk0));
++                    const float2 r1 = __half22float2(*reinterpret_cast<const __half2*>(&pk1));
++                    const uint32_t lk0 = pack_h2(p0 - r0.x, p1 - r0.y), lk1 = pack_h2(p2 - r1.x, p3 - r1.y);
++                    pl[0] = __byte_perm(__shfl_sync(0xffffffffu, lk0, src), __shfl_sync(0xffffffffu, lk0, src + 4), sel);
++                    pl[1] = __byte_perm(__shfl_sync(0xffffffffu, lk1, src), __shfl_sync(0xffffffffu, lk1, src + 4), sel);
++                }
+             }
+             v_wait(issued + (more ? 1 : 0) - (2 * i + 2));
+             __syncthreads();   // the K tile read, V's codes here
+@@ -331,6 +353,7 @@ __global__ void __launch_bounds__(32 * NW) verify_attn(AttnArgs a) {
+                     uint32_t af[4];
+                     ldsm_x4_t(af, &sm.tile[w * 16 + (lane & 7) + (lane >> 4) * 8][n * 16 + ((lane >> 3) & 1) * 8]);
+                     mma_16816(acc[n], af, pb[0], pb[1]);
++                    if (fp) mma_16816(acc[n], af, pl[0], pl[1]);
+                 }
+             }
+         }
+@@ -505,6 +528,8 @@ constexpr int VNW_ONE = 8, VSTG_ONE = 4;
+ constexpr int VRP_WIDE = 2, VNW_WIDE = 2 * VRP_WIDE, VSTG_WIDE = 1;
+ template <bool SEG, bool FP4 = false> void verify_attn_launch(AttnArgs a, int n_rows, cudaStream_t st, void* merge_after) {
+     a.n_chunks = v_spans(a.cap);
++    static const int fix = [] { const char* e = std::getenv("BASALT_PHX_ATTN_FIX"); return e ? std::atoi(e) : 0; }();
++    a.fix = FP4 ? fix : 0;   // the corrections are screened on the NVFP4 pools only
+     const dim3 grid((unsigned) v_spans(a.cap), (unsigned) a.n_kv_heads, (unsigned) n_rows);
+     if (n_rows == 1) {
+         constexpr auto k = verify_attn<1, VNW_ONE, VSTG_ONE, SEG, FP4>;

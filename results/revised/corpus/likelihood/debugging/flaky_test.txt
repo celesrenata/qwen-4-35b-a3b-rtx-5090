@@ -1,0 +1,9 @@
+test_scheduler_runs_jobs_in_order failed on CI 3 times out of the last 40 runs and never locally.
+
+What the test does: it submits five jobs with priorities 5, 3, 3, 1, 2 and asserts that they run in the order 1, 2, 3, 3, 5, and that the two priority-3 jobs keep their submission order.
+
+First guess was timing, but the test uses a fake clock. Second guess was the heap: Python's heapq is not stable, so two entries with equal priority may come out in either order if the tie is broken by comparing the job objects. On CI that comparison would raise TypeError, not reorder, so I checked the code. The entries are (priority, job) tuples and Job defines __lt__ by name. The two priority-3 jobs are named "b" and "a" in the test data, so they swap whenever the comparison is used.
+
+It is deterministic given the same heap layout, but the layout depends on insertion order, and the test builds the job list from a set. Set order varies with hash randomisation, which CI enables and my machine does not.
+
+Fix: add a monotonically increasing sequence number as the second element of the tuple, so ties are broken by submission order, and build the test list from a list.

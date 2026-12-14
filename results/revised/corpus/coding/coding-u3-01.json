@@ -1,0 +1,17 @@
+{
+ "category": "tooluse",
+ "family": "u3",
+ "files": {
+  "retry.py": "import time\n\nclass TransientError(Exception):\n    pass\n\ndef call_with_retry(fn, retries=3, base=0.25, sleep=time.sleep):\n    return fn()\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_u3.py": "import unittest\nfrom retry import call_with_retry, TransientError\n\nclass Hidden(unittest.TestCase):\n    def test_succeeds_after_failures(self):\n        calls, delays = [], []\n        def fn():\n            calls.append(1)\n            if len(calls) <= 3:\n                raise TransientError()\n            return 'ok'\n        self.assertEqual(call_with_retry(fn, sleep=delays.append), 'ok')\n        self.assertEqual(delays, [0.25, 0.5, 1.0])\n    def test_gives_up(self):\n        calls, delays = [], []\n        def fn():\n            calls.append(1)\n            raise TransientError()\n        with self.assertRaises(TransientError):\n            call_with_retry(fn, sleep=delays.append)\n        self.assertEqual(len(calls), 4)\n    def test_other_errors_not_retried(self):\n        calls = []\n        def fn():\n            calls.append(1)\n            raise KeyError('x')\n        with self.assertRaises(KeyError):\n            call_with_retry(fn, sleep=lambda d: None)\n        self.assertEqual(calls, [1])\n"
+ },
+ "id": "coding-u3-01",
+ "prompt": "retry.call_with_retry(fn) should run a tool call and retry up to 3 times (so 4 attempts) when it raises TransientError, sleeping base*2**attempt seconds between attempts (attempt counted from 0, base 0.25, capped at 1.0 seconds) via the injected `sleep`. Other exceptions must propagate immediately; after the last failed attempt re-raise the TransientError.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "retry.py": "import time\n\nclass TransientError(Exception):\n    pass\n\ndef call_with_retry(fn, retries=3, base=0.25, sleep=time.sleep):\n    for i in range(retries + 1):\n        try:\n            return fn()\n        except TransientError:\n            if i == retries:\n                raise\n            sleep(min(1.0, base * 2 ** i))\n"
+ }
+}

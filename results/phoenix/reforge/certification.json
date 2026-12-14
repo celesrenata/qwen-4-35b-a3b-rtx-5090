@@ -1,0 +1,837 @@
+{
+ "admission_at_start": [
+  {
+   "admitted": true,
+   "available_s": 5890.0,
+   "cap_s": 6100,
+   "estimate_s": 5660,
+   "lag_s": 0.0,
+   "restoration_reserve_s": 210,
+   "slack_s": 62.0,
+   "total_s": 5828.0,
+   "window": 1
+  },
+  {
+   "admitted": true,
+   "available_s": 5883.0,
+   "cap_s": 6100,
+   "estimate_s": 5660,
+   "lag_s": 7.0,
+   "restoration_reserve_s": 210,
+   "slack_s": 55.0,
+   "total_s": 5828.0,
+   "window": 1
+  },
+  {
+   "admitted": true,
+   "available_s": 4690.0,
+   "cap_s": 4900,
+   "estimate_s": 4420,
+   "lag_s": 0.0,
+   "restoration_reserve_s": 210,
+   "slack_s": 102.0,
+   "total_s": 4588.0,
+   "window": 2
+  },
+  {
+   "admitted": true,
+   "available_s": 4683.0,
+   "cap_s": 4900,
+   "estimate_s": 4420,
+   "lag_s": 7.0,
+   "restoration_reserve_s": 210,
+   "slack_s": 95.0,
+   "total_s": 4588.0,
+   "window": 2
+  },
+  {
+   "admitted": true,
+   "available_s": 5490.0,
+   "cap_s": 5700,
+   "estimate_s": 5270,
+   "lag_s": 0.0,
+   "restoration_reserve_s": 210,
+   "slack_s": 52.0,
+   "total_s": 5438.0,
+   "window": 3
+  },
+  {
+   "admitted": true,
+   "available_s": 5483.0,
+   "cap_s": 5700,
+   "estimate_s": 5270,
+   "lag_s": 7.0,
+   "restoration_reserve_s": 210,
+   "slack_s": 45.0,
+   "total_s": 5438.0,
+   "window": 3
+  }
+ ],
+ "admission_ok": true,
+ "all_ok": true,
+ "census": {
+  "blocked": [
+   "S1-15",
+   "S1-20"
+  ],
+  "executed": 30,
+  "executed_ids": [
+   "S1-01",
+   "S1-03",
+   "S1-04",
+   "S1-05",
+   "S1-06",
+   "S1-09",
+   "S1-14",
+   "S1-17-8K",
+   "S1-12",
+   "S1-13",
+   "S1-07",
+   "S1-02",
+   "S1-16",
+   "S1-08",
+   "S1-17-16K",
+   "S1-18",
+   "S1-10",
+   "S1-17-32K",
+   "S1-19",
+   "S1-11",
+   "S1-17-64K",
+   "S1-17-128K",
+   "S1-17-256K",
+   "P-01",
+   "P-02",
+   "P-04",
+   "P-05",
+   "P-06",
+   "P-08",
+   "P-03"
+  ],
+  "expected": 30
+ },
+ "manifest": "results/phoenix/reforge/frozen/phoenix-stage1-frozen-plans.json",
+ "manifest_sha256": "b78baf24c43f93af60438cfac91e7c9bef129801f7fca457d9dd7e046ef06d7d",
+ "negatives": {
+  "authorization": [
+   {
+    "case": "no authorization in the ledger",
+    "expect": "status refused, nothing ran",
+    "observed": {
+     "status": "refused",
+     "steps_run": 0
+    },
+    "ok": true
+   },
+   {
+    "case": "authorization for another plan hash",
+    "expect": "status refused, nothing ran",
+    "observed": {
+     "status": "refused",
+     "steps_run": 0
+    },
+    "ok": true
+   },
+   {
+    "case": "authorization already consumed by a completed run",
+    "expect": "second run refused",
+    "observed": {
+     "first": "evidence_complete",
+     "second": "refused"
+    },
+    "ok": true
+   }
+  ],
+  "free_vram": [
+   {
+    "case": "S1-01 GPU samples with 900 MiB free (validator)",
+    "expect": "fails (minimum free VRAM below 1,024 MiB)",
+    "observed": {
+     "rc": 1
+    },
+    "ok": true
+   }
+  ],
+  "identity": [
+   {
+    "case": "engine identity: the stub binary against the frozen 8ca94396 hash",
+    "expect": "fails (engine sha256 is not the frozen one)",
+    "observed": {
+     "rc": 1
+    },
+    "ok": true
+   },
+   {
+    "case": "evidence of another cell: S1-03 runs.json under S1-01",
+    "expect": "fails (runs.json belongs to cell S1-03)",
+    "observed": {
+     "rc": 1
+    },
+    "ok": true
+   },
+   {
+    "case": "pack identity: S1-01's effective argv names the R0D pack",
+    "expect": "fails (effective argv does not name pack R0)",
+    "observed": {
+     "rc": 1
+    },
+    "ok": true
+   },
+   {
+    "case": "plan identity: window 1 evidence validated as plan phoenix-stage1-w2-v4",
+    "expect": "fails (no evidence of that plan)",
+    "observed": {
+     "rc": 1
+    },
+    "ok": true
+   },
+   {
+    "case": "other-cell evidence through a symlinked cell directory",
+    "expect": "fails (path leaves the cell: verify_same_cell or runs.json cell)",
+    "observed": {
+     "rc": 1
+    },
+    "ok": true
+   }
+  ],
+  "memory": [
+   {
+    "case": "GPU whole-device usage 31,600 MiB (above 31,583, below FLIGHTCHECK's 31,744)",
+    "expect": "status memory_limit, SIGINT to the plan group, release verified",
+    "observed": {
+     "detail": "GPU 31600 MiB over 31583 MiB",
+     "release_ok": true,
+     "status": "memory_limit"
+    },
+    "ok": true
+   },
+   {
+    "case": "host process-group RSS 49,153 MiB",
+    "expect": "status memory_limit, SIGINT to the plan group, release verified",
+    "observed": {
+     "detail": "host RSS 49153 MiB over 49152 MiB",
+     "release_ok": true,
+     "status": "memory_limit"
+    },
+    "ok": true
+   },
+   {
+    "case": "nvidia-smi memory query fails",
+    "expect": "status monitor_failed, SIGINT to the plan group, release verified",
+    "observed": {
+     "detail": "GPU memory query failed or malformed: GPU memory is not monitored",
+     "release_ok": true,
+     "status": "monitor_failed"
+    },
+    "ok": true
+   },
+   {
+    "case": "runtime GPU capacity 32,000 MiB (32,000 - 1,024 < 31,583)",
+    "expect": "pre-w1 exits 5, S1-01 never runs",
+    "observed": {
+     "S1-01_ran": false,
+     "pre-w1_rc": 5
+    },
+    "ok": true
+   },
+   {
+    "case": "the stub engine itself holds 31,000 MiB (31,600 MiB whole-device, through the nvidia-smi shim)",
+    "expect": "status memory_limit from the real monitor, release verified, gate-L0 never runs",
+    "observed": {
+     "detail": "GPU 31600 MiB over 31583 MiB",
+     "gate-L0_ran": false,
+     "release_ok": true,
+     "status": "memory_limit"
+    },
+    "ok": true
+   }
+  ],
+  "missing_evidence": [
+   {
+    "case": "missing FOXFIRE_MEASURE line of S1-01 (certified classify on the real result.json)",
+    "expect": "missing_evidence",
+    "observed": "missing_evidence",
+    "ok": true
+   },
+   {
+    "case": "deleted S1-01 harness stdout",
+    "expect": "gate-L0 exits 1 with a missing-evidence problem",
+    "observed": {
+     "out": "{\"cell\": \"S1-01\", \"problems\": [\"missing evidence file /var/folders/jn/8x91690n3dd5qmnvl86v2mq80000gn/T/ph-cert-sf3fhkqh/neg/neg-missing_evidence/me-w1/phoenix-stage1-w1-v4/S1-01.stdout: No such file or directory\"], \"verdict\": \"fail\"}\n",
+     "rc": 1
+    },
+    "ok": true
+   },
+   {
+    "case": "malformed S1-06 runs.json (truncated JSON)",
+    "expect": "validator exits 1 (malformed JSON)",
+    "observed": {
+     "out": "ON /var/folders/jn/8x91690n3dd5qmnvl86v2mq80000gn/T/ph-cert-sf3fhkqh/neg/neg-missing_evidence/me-w1b/S1-06/runs.json: Unterminated string starting at: line 1 column 46 (char 45)\"], \"verdict\": \"fail\"}\n",
+     "rc": 1
+    },
+    "ok": true
+   },
+   {
+    "case": "controller: S1-01 exits 0 without its FOXFIRE_MEASURE line",
+    "expect": "status missing_evidence",
+    "observed": {
+     "missing": [
+      {
+       "command": "S1-01",
+       "measure": "S1-01"
+      }
+     ],
+     "status": "missing_evidence"
+    },
+    "ok": true
+   }
+  ],
+  "no_evidence_contract": [
+   {
+    "case": "qualification cell without an evidence contract: S1-06 as a bare engine command",
+    "expect": "stage1_contracts violation: S1-06 has no required FOXFIRE_MEASURE evidence",
+    "observed": [
+     "plan phoenix-stage1-w1-v4: qualification cell S1-06 has no required FOXFIRE_MEASURE evidence (a bare command proves only that it exited)"
+    ],
+    "ok": true
+   },
+   {
+    "case": "qualification plan with an empty required_evidence list",
+    "expect": "stage1_contracts violation",
+    "observed": [
+     "plan phoenix-stage1-w1-v4: required_evidence differs from campaign.required_evidence of its spec (0 vs 22)"
+    ],
+    "ok": true
+   }
+  ],
+  "numerical": [
+   {
+    "case": "S1-05 generated ids diverge between its two runs",
+    "expect": "gate-L2 exits non-zero, the executor stops: S1-06 and every later step never run",
+    "observed": {
+     "gate-L2_rc": 1,
+     "last_step": "gate-L2",
+     "status": "failed"
+    },
+    "ok": true
+   },
+   {
+    "case": "S1-05 verdict file",
+    "expect": "verdict fail with token_identity problem",
+    "observed": {
+     "problems": [
+      "greedy_short.base.r1 and greedy_short.base.r2: generated ids differ (token_identity)"
+     ],
+     "verdict": "fail"
+    },
+    "ok": true
+   },
+   {
+    "case": "window 2 after the failed window 1",
+    "expect": "pre-w2 exits 5, S1-08 never runs",
+    "observed": {
+     "S1-08_ran": false,
+     "pre-w2_rc": 5
+    },
+    "ok": true
+   },
+   {
+    "case": "S1-06 second run with top logit shifted by 0.3",
+    "expect": "fails (|dNLL| not below 0.05)",
+    "observed": {
+     "max_abs_dnll": 0.20724499292671084,
+     "plan_status": "evidence_complete",
+     "rc": 1,
+     "verdict": "fail"
+    },
+    "ok": true
+   },
+   {
+    "case": "S1-06 second run with top logit shifted by 0.04",
+    "expect": "passes (counter-check below the 0.05 noise bound)",
+    "observed": {
+     "max_abs_dnll": 0.028726263934586882,
+     "plan_status": "evidence_complete",
+     "rc": 0,
+     "verdict": "pass"
+    },
+    "ok": true
+   }
+  ],
+  "over_budget": [
+   {
+    "case": "over-budget window: cap_s below admission + 210 s reserve + 30 s margin",
+    "expect": "stage1_contracts violation (the certifier refuses the manifest)",
+    "observed": [
+     "window 1: admission 5828 s + restoration reserve 210 s needs 6038 s of a 6067 s window (slack 29 s, start margin 30 s required)"
+    ],
+    "ok": true
+   },
+   {
+    "case": "over-budget window: an admission that needs more than 7,200 s",
+    "expect": "certified cap_for raises ValueError (the generator refuses)",
+    "observed": "window needs 7201 s, over MAX_WINDOW 7200",
+    "ok": true
+   },
+   {
+    "case": "over-budget partition: every 2-window cut",
+    "expect": "no feasible candidate (each needs > 7,200 s)",
+    "observed": {
+     "candidates": 13,
+     "feasible": 0
+    },
+    "ok": true
+   },
+   {
+    "case": "over-budget window at the controller: deadline = total_s + 210 - 1 s",
+    "expect": "not_started, `insufficient time`, controller exit EXIT_NO_TIME, authorization unconsumed, nothing ran",
+    "observed": {
+     "authorization_unconsumed": true,
+     "code": 3,
+     "reason": "insufficient time: 5825 s left before the 210 s reserve, plan needs 5826 s",
+     "status": "not_started",
+     "steps_run": 0
+    },
+    "ok": true
+   },
+   {
+    "case": "old package (7909b9ea): schema and admission",
+    "expect": "stage1_contracts rejects it (no estimate_s, memory, required_evidence, window plans/total_s)",
+    "observed": [
+     "plan phoenix-stage1-w1-v1: missing ['estimate_s', 'memory', 'ports', 'required_evidence']",
+     "plan phoenix-stage1-w1-v1: memory None is not {'host_mib_max': 49152, 'gpu_mib_max': 31583}",
+     "plan phoenix-stage1-w1-v1: holds qualification cells ['S1-01', 'S1-02', 'S1-03'] but its required-evidence list is empty",
+     "plan phoenix-stage1-w1-v1: qualification cell S1-01 has no required FOXFIRE_MEASURE evidence (a bare command proves only that it exited)"
+    ],
+    "ok": true
+   }
+  ],
+  "prerequisite": [
+   {
+    "case": "window 2 started without window 1 verdicts",
+    "expect": "pre-w2 exits 5 before any engine step",
+    "observed": {
+     "S1-08_ran": false,
+     "pre-w2_rc": 5
+    },
+    "ok": true
+   },
+   {
+    "case": "control: window 1 verdicts copied with their run root",
+    "expect": "pre-w2 passes",
+    "observed": {
+     "rc": 0
+    },
+    "ok": true
+   },
+   {
+    "case": "a window 1 verdict is fail (S1-05)",
+    "expect": "pre-w2 exits 5",
+    "observed": {
+     "out": "{\"cell\": \"pre-w2\", \"problems\": [\"S1-05: verdict fail\"], \"verdict\": \"fail\"}\n",
+     "rc": 5
+    },
+    "ok": true
+   },
+   {
+    "case": "window 1 verdicts bearing another plan id",
+    "expect": "pre-w2 exits 5",
+    "observed": {
+     "rc": 5
+    },
+    "ok": true
+   },
+   {
+    "case": "P-03 (window 3) without the S1-02 and S1-16 DFlash2 verdicts",
+    "expect": "pre-w3 exits 5",
+    "observed": {
+     "rc": 5
+    },
+    "ok": true
+   }
+  ],
+  "restoration": [
+   {
+    "case": "a detached process keeps 2,000 MiB of GPU memory after the plan exits",
+    "expect": "release_failed (FATAL), controller exit EXIT_FATAL",
+    "observed": {
+     "code": 2,
+     "fatal": "phoenix-stage1-w1-v4: release_failed",
+     "release": {
+      "detail": "process group gone; ports still busy []; GPU compute apps [68458]",
+      "ok": false
+     },
+     "status": "release_failed"
+    },
+    "ok": true
+   }
+  ],
+  "restoration_reserve": [
+   {
+    "case": "restoration reserve would be spent: window 1 opened cap - total_s - 210 + 1 s ago",
+    "expect": "Controller.admission refuses (remaining - 210 < total_s)",
+    "observed": {
+     "admitted": false,
+     "available_s": 5827.0,
+     "reserve_s": 210,
+     "total_s": 5828.0
+    },
+    "ok": true
+   },
+   {
+    "case": "manifest with restoration_reserve_s 180 and start_margin_s 20",
+    "expect": "stage1_contracts refuses both",
+    "observed": [
+     "window 2: restoration_reserve_s 180 is below 210 s",
+     "window 3: start_margin_s 20 is below 30 s"
+    ],
+    "ok": true
+   }
+  ]
+ },
+ "negatives_all_caught": true,
+ "note": "CPU stub certification of orchestration and of the validation path. It is not a model qualification: every engine output here is synthetic.",
+ "plans": {
+  "phoenix-stage1-w1-v4": {
+   "admission_total_s": 5828.0,
+   "cap_s": 6100,
+   "estimate_s": 5660,
+   "plan_sha256_precomputed": "693f910bbad62e4715ef01fbfa61d4d309cd0492ed9b0cd674837bf47e36cd64",
+   "spec_sha256": "053a8261ffd550f9aa54fe89b4031dd4104ac949ee7826a413a5d4dec6c7c669"
+  },
+  "phoenix-stage1-w2-v4": {
+   "admission_total_s": 4588.0,
+   "cap_s": 4900,
+   "estimate_s": 4420,
+   "plan_sha256_precomputed": "bb82523d1da7d5c8640b62b66e73c62a00bfc1d7dd8c091a024ce660d2e2047f",
+   "spec_sha256": "e7534f5e3144d7418caea91525a2c665d7d36ce7e15da8fe4cde0572c0956320"
+  },
+  "phoenix-stage1-w3-v4": {
+   "admission_total_s": 5438.0,
+   "cap_s": 5700,
+   "estimate_s": 5270,
+   "plan_sha256_precomputed": "ed955a26fe4be7a1c21cf0e24baceafcca1138fdb9baf90779660711a7ed2533",
+   "spec_sha256": "f4bb7ef4cfa27278edd1784d9d6fd2a5ee6fb8870fc6fcfc2a7be888a21f2d3c"
+  }
+ },
+ "positive_ok": true,
+ "schema": "phoenix-stage1-certification-v2",
+ "static_contracts": [],
+ "substitutions": [
+  {
+   "id": "engine-binaries",
+   "real": "${FOXFIRE_ENGINE_BIN*}: Basalt engine binaries from the Nix store (CUDA)",
+   "stub": "tests/wildfire/flightcheck/stub_engine.py behind a wrapper script per engine key",
+   "why": "needs the GPU and the multi-GB pack"
+  },
+  {
+   "id": "packs",
+   "real": "${FOXFIRE_PACK}, ${FOXFIRE_PACK_DFLASH2}: 44-45 GB packs",
+   "stub": "small files in the sandbox",
+   "why": "weights are not read by the stub"
+  },
+  {
+   "id": "nvidia-smi",
+   "real": "FL_NVIDIA_SMI=/run/current-system/sw/bin/nvidia-smi",
+   "stub": "shims/nvidia_smi.py reading a synthetic GPU state file (engine child holds ~24 GB while alive; a dead pid holds nothing)",
+   "why": "no GPU on this host"
+  },
+  {
+   "id": "nsys",
+   "real": "${FOXFIRE_NSYS_BIN} (Nsight Systems 2026.1.3)",
+   "stub": "shims/nsys.py: honours --delay/--duration/--kill, writes .nsys-rep and .sqlite after the target exits",
+   "why": "needs the GPU"
+  },
+  {
+   "id": "path",
+   "real": "PATH=/run/current-system/sw/bin in every step env",
+   "stub": "<sandbox>/bin:/usr/bin:/bin",
+   "why": "NixOS system profile does not exist on this host"
+  },
+  {
+   "id": "port",
+   "real": "loopback port 18190 in every argv and in the manifest ports",
+   "stub": "a free loopback port chosen by bind(0), substituted textually",
+   "why": "isolation from anything else on this host"
+  },
+  {
+   "id": "smi-interval",
+   "real": "--smi-interval 0.5 (GPU sample period of the harness)",
+   "stub": "0.05 (ten times faster)",
+   "why": "keeps the CPU run short; the sample-count thresholds are unchanged"
+  },
+  {
+   "id": "expected-sha256",
+   "real": "--expected-sha256 <frozen engine binary hash>",
+   "stub": "the hash of the sandbox engine wrapper",
+   "why": "the stub binary cannot have the frozen hash; the check itself is unchanged"
+  },
+  {
+   "id": "run-root",
+   "real": "FOXFIRE_RUN_ROOT=/var/lib/foxfire/runs/<id>",
+   "stub": "<sandbox>/runs/w1",
+   "why": "isolated temporary directory"
+  },
+  {
+   "id": "stage-dir",
+   "real": "/var/lib/foxfire/stage (host staging directory; holds the Plan C verdict the D1-A precondition reads)",
+   "stub": "<sandbox>/stage, substituted textually in argv",
+   "why": "isolation: the host staging directory is never read or written"
+  },
+  {
+   "id": "signal-mask",
+   "real": "processes of the window start from systemd with an empty signal mask",
+   "stub": "the sandbox unblocks SIGINT and SIGTERM in the runner before it starts anything",
+   "why": "a runner started in the background of a shell inherits SIGINT blocked; the graceful-stop path would not be the one esnixi runs"
+  },
+  {
+   "id": "ledger",
+   "real": "docs/QUANTIZATION_EXECUTION_LEDGER.md of the repository",
+   "stub": "a temporary ledger in the sandbox with a rehearsal authorization",
+   "why": "the real ledger is never written"
+  },
+  {
+   "id": "production-stop",
+   "real": "systemctl/sudo/qwen4-window.sh production stop and start",
+   "stub": "shims/prod_guard.py: records the call, does nothing",
+   "why": "production is never touched"
+  },
+  {
+   "id": "engine-key-U7",
+   "real": "${FOXFIRE_ENGINE_BIN_U7}: the accepted rebuilt UP07-R0D engine (bin/basalt 8ca94396, CUDA 13.3)",
+   "stub": "stub_engine.py behind a wrapper (serve and generate mode)",
+   "why": "needs the GPU and the 44-45 GB packs"
+  },
+  {
+   "id": "engine-sha256",
+   "real": "--engine-sha256 8ca943963fa9... in every gate step",
+   "stub": "the sha256 of the sandbox engine wrapper, substituted textually",
+   "why": "the stub cannot have the frozen hash; the validators' comparison is unchanged"
+  },
+  {
+   "id": "packs",
+   "real": "R0 qwen4-radixark-nvfp4-text.basalt, R0D ...-dflash2.basalt",
+   "stub": "small files with the same names in the sandbox",
+   "why": "the validators check the pack name in the effective command line"
+  },
+  {
+   "id": "stub-thinking",
+   "real": "Qwen4 thinking and answer-room handling of the real server",
+   "stub": "stub-config think_budget 0: the canned task answer follows the wrap-up tokens directly",
+   "why": "the stub's synthetic 120-360 token thinking phase would exhaust task_eval's 64-256 token budgets; task grading itself (task_eval.grade) is unchanged and is shown to fail on wrong answers"
+  },
+  {
+   "id": "stub-prefix-cache",
+   "real": "the server's conversation cache (usage.prompt_tokens_details.cached_tokens)",
+   "stub": "stub-config prefix_cache: common character prefix with an earlier prompt / 4",
+   "why": "S1-11 cache-reuse asserts a cache hit; the stub has no KV cache"
+  },
+  {
+   "id": "run-roots",
+   "real": "/var/lib/foxfire/runs/phoenix-s1-w<N>-r4",
+   "stub": "<sandbox>/runs/w<N>, substituted textually (also in --prior-run-root)",
+   "why": "isolation"
+  }
+ ],
+ "wall_s": 211.5,
+ "windows": [
+  {
+   "admitted_with_s": 5890.0,
+   "all_steps_rc0": true,
+   "budget_total_s": 5826.1,
+   "controller_code": 0,
+   "executed_rc0": [
+    "S1-01",
+    "S1-03",
+    "S1-04",
+    "S1-05",
+    "S1-06",
+    "S1-09",
+    "S1-14",
+    "S1-17-8K",
+    "S1-12",
+    "S1-13",
+    "S1-07",
+    "S1-02",
+    "S1-16"
+   ],
+   "expected": [
+    "S1-01",
+    "S1-03",
+    "S1-04",
+    "S1-05",
+    "S1-06",
+    "S1-09",
+    "S1-14",
+    "S1-17-8K",
+    "S1-12",
+    "S1-13",
+    "S1-07",
+    "S1-02",
+    "S1-16"
+   ],
+   "gate_steps": [
+    "gate-L0",
+    "gate-L1",
+    "gate-L2",
+    "gate-L3",
+    "gate-L1D",
+    "gate-L3D"
+   ],
+   "gate_steps_rc0": [
+    "gate-L0",
+    "gate-L1",
+    "gate-L2",
+    "gate-L3",
+    "gate-L1D",
+    "gate-L3D"
+   ],
+   "measured": [
+    "S1-01",
+    "S1-03",
+    "S1-04",
+    "S1-05",
+    "S1-06",
+    "S1-09",
+    "S1-14",
+    "S1-17-8K",
+    "S1-12",
+    "S1-13",
+    "S1-07",
+    "S1-02",
+    "S1-16"
+   ],
+   "missing": [],
+   "outcome": "completed",
+   "plan_id": "phoenix-stage1-w1-v4",
+   "production_calls": [],
+   "release_ok": true,
+   "status": "evidence_complete",
+   "steps_planned": 23,
+   "steps_run": 23,
+   "verdict_files": 23,
+   "wall_s": 53.1,
+   "window": 1
+  },
+  {
+   "admitted_with_s": 4690.0,
+   "all_steps_rc0": true,
+   "budget_total_s": 4586.1,
+   "controller_code": 0,
+   "executed_rc0": [
+    "S1-08",
+    "S1-17-16K",
+    "S1-18",
+    "S1-10",
+    "S1-17-32K",
+    "S1-19",
+    "S1-11",
+    "S1-17-64K",
+    "S1-17-128K"
+   ],
+   "expected": [
+    "S1-08",
+    "S1-17-16K",
+    "S1-18",
+    "S1-10",
+    "S1-17-32K",
+    "S1-19",
+    "S1-11",
+    "S1-17-64K",
+    "S1-17-128K"
+   ],
+   "gate_steps": [
+    "gate-L4",
+    "gate-L5",
+    "gate-L6",
+    "gate-L7"
+   ],
+   "gate_steps_rc0": [
+    "gate-L4",
+    "gate-L5",
+    "gate-L6",
+    "gate-L7"
+   ],
+   "measured": [
+    "S1-08",
+    "S1-17-16K",
+    "S1-18",
+    "S1-10",
+    "S1-17-32K",
+    "S1-19",
+    "S1-11",
+    "S1-17-64K",
+    "S1-17-128K"
+   ],
+   "missing": [],
+   "outcome": "completed",
+   "plan_id": "phoenix-stage1-w2-v4",
+   "production_calls": [],
+   "release_ok": true,
+   "status": "evidence_complete",
+   "steps_planned": 15,
+   "steps_run": 15,
+   "verdict_files": 12,
+   "wall_s": 26.9,
+   "window": 2
+  },
+  {
+   "admitted_with_s": 5490.0,
+   "all_steps_rc0": true,
+   "budget_total_s": 5436.1,
+   "controller_code": 0,
+   "executed_rc0": [
+    "S1-17-256K",
+    "P-01",
+    "P-02",
+    "P-04",
+    "P-05",
+    "P-06",
+    "P-08",
+    "P-03"
+   ],
+   "expected": [
+    "S1-17-256K",
+    "P-01",
+    "P-02",
+    "P-04",
+    "P-05",
+    "P-06",
+    "P-08",
+    "P-03"
+   ],
+   "gate_steps": [
+    "gate-L8",
+    "gate-L9",
+    "gate-L10",
+    "gate-L9D"
+   ],
+   "gate_steps_rc0": [
+    "gate-L8",
+    "gate-L9",
+    "gate-L10",
+    "gate-L9D"
+   ],
+   "measured": [
+    "S1-17-256K",
+    "P-01",
+    "P-02",
+    "P-04",
+    "P-05",
+    "P-06",
+    "P-08",
+    "P-03"
+   ],
+   "missing": [],
+   "outcome": "completed",
+   "plan_id": "phoenix-stage1-w3-v4",
+   "production_calls": [],
+   "release_ok": true,
+   "status": "evidence_complete",
+   "steps_planned": 15,
+   "steps_run": 15,
+   "verdict_files": 10,
+   "wall_s": 21.3,
+   "window": 3
+  }
+ ]
+}

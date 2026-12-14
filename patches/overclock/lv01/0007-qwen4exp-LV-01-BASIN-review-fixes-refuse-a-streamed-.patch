@@ -1,0 +1,353 @@
+From 0b290b1e00923e02175d18f5911bcdccfe407b13 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 00:23:03 -0800
+Subject: [PATCH] qwen4exp: LV-01 BASIN review fixes: refuse a streamed pool
+ that cannot hold the widest window (init/init_slots), always-on mapped
+ overflow flag fails the window/token, overflow check at state release without
+ BASIN_STATS; host test kv_stream_refusal_test (g++ host run: all 11 checks
+ ok; engine build/GPU not yet run)
+
+---
+ CMakeLists.txt                                |  5 +++
+ .../basalt/models/qwen4exp/decode/layer.hpp   |  3 ++
+ .../models/qwen4exp/kernels/kv_stream.hpp     | 20 ++++++++++
+ src/models/qwen4exp/decode/layer.cpp          | 37 ++++++++++++-------
+ src/models/qwen4exp/decode/session.cpp        |  5 +++
+ .../decode/verify/batch_execution.cpp         |  5 +++
+ .../qwen4exp/decode/verify/batch_sessions.cpp |  4 ++
+ .../qwen4exp/decode/verify/execution.cpp      |  5 +++
+ .../qwen4exp/decode/verify/lifecycle.cpp      |  4 ++
+ src/models/qwen4exp/kernels/kv_stream.cu      | 25 ++++++++++++-
+ .../kernels/kv_stream_refusal_test.cpp        | 29 +++++++++++++++
+ 11 files changed, 128 insertions(+), 14 deletions(-)
+ create mode 100644 tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 286ac98b..5d40360f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -264,6 +264,11 @@ if(BUILD_TESTING)
+   target_include_directories(qwen4exp_kv_batch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+   target_link_libraries(qwen4exp_kv_batch_test PRIVATE warnings)
+   basalt_cpu_test(NAME qwen4exp_kv_batch_test COMMAND qwen4exp_kv_batch_test)
++  # LV-01 BASIN: a streamed pool too small for the widest window is refused at init (host only)
++  add_executable(qwen4exp_kv_stream_refusal_test tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp)
++  target_include_directories(qwen4exp_kv_stream_refusal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  target_link_libraries(qwen4exp_kv_stream_refusal_test PRIVATE warnings)
++  basalt_cpu_test(NAME qwen4exp_kv_stream_refusal_test COMMAND qwen4exp_kv_stream_refusal_test)
+   # auto-sized batch window row bounds (full-resident vs partial-resident cards, host only)
+   add_executable(qwen4exp_window_rows_test tests/models/qwen4exp/load/window_rows_test.cpp)
+   target_include_directories(qwen4exp_window_rows_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index efc2534d..f515f114 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -380,6 +380,9 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+ basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st);
+ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
+                     int64_t cap, void* stream);
++/// LV-01 BASIN: empty when the streamed state's slot pool holds the blocks of a `rows`-row window (rows * (cap / page + 2)),
++/// else the refusal text naming --kv-resident, the window width and the smallest sufficient --kv-resident. Resident: empty.
++std::string qsa_kv_stream_refusal(const QsaState& st, const ModelGeometry& g, int64_t rows);
+ /// Zeroes the pools AND the indexer, so a fresh sequence matches the reference's own `zeros()`.  The KV pool
+ /// matters even for cells that are never attended, because `kv_gather` reads whatever the selection names.
+ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream);
+diff --git a/include/basalt/models/qwen4exp/kernels/kv_stream.hpp b/include/basalt/models/qwen4exp/kernels/kv_stream.hpp
+index 227d77aa..d39ce3aa 100644
+--- a/include/basalt/models/qwen4exp/kernels/kv_stream.hpp
++++ b/include/basalt/models/qwen4exp/kernels/kv_stream.hpp
+@@ -22,6 +22,7 @@
+ 
+ #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
++#include <string>
+ 
+ #include <cstdint>
+ 
+@@ -66,6 +67,19 @@ inline constexpr int64_t kKvStreamMinSlots = 1024;
+ /// Bytes of the map's arrays besides the page table (which the state already has): 5 per-slot ints + ctl.
+ inline uint64_t kv_stream_map_bytes(int64_t n_slots) { return (uint64_t) n_slots * 4 * 5 + kKvCtlInts * 4; }
+ 
++/// LV-01 BASIN: slots one `rows`-row window can need at once, and the text refusing a pool of `n_slots` that is too small
++/// (empty when it holds them). Host only; names --kv-resident, the window width and the smallest sufficient --kv-resident.
++inline int64_t kv_stream_window_slots(int64_t rows, int64_t selection_cells, int64_t page_size) {
++    return rows * (selection_cells / page_size + 2);
++}
++inline std::string kv_stream_refusal(int64_t n_slots, int64_t rows, int64_t selection_cells, int64_t page_size) {
++    const int64_t need = kv_stream_window_slots(rows, selection_cells, page_size);
++    if (rows < 1 || need <= n_slots) return std::string();
++    return "basin: --kv-resident " + std::to_string(n_slots * page_size) + " (" + std::to_string(n_slots) + " slots of " +
++           std::to_string(page_size) + " cells per layer) cannot hold a " + std::to_string(rows) +
++           "-row window, which can select " + std::to_string(need) + " blocks at once; raise --kv-resident to at least " +
++           std::to_string(need * page_size) + " cells or use a narrower window (smaller draft depth)";
++}
+ /// Every block evicted: page table all -1, slots free, counters zero.
+ void kv_stream_reset(const KvStreamMap& m, void* stream);
+ 
+@@ -111,6 +125,12 @@ struct KvStreamCounters {
+ };
+ /// Synchronous read of the counters (debug and the end-of-request summary).
+ KvStreamCounters kv_stream_counters(const KvStreamMap& m);
++/// LV-01 BASIN: always-on overflow flag. `arm` allocates the process-wide mapped flag the resolve kernels set when a window
++/// selects more blocks than a map holds (call once before the first streamed resolve is recorded; false: allocation failed).
++/// `take` reads and clears it with no device call; call it after the stream sync that ends a window: true = the window's
++/// attention read stale slots and must be failed, not returned.
++bool kv_stream_overflow_arm();
++bool kv_stream_overflow_take();
+ 
+ /// Bytes of one block (page) of K and V together.
+ uint64_t kv_block_bytes(const QsaShapes& s, int fmt);
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 6e118777..1b60b89b 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -466,10 +466,19 @@ bool basin_stats() {
+     return on;
+ }
+ void basin_report(const QsaState& st, const char* when) {
+-    if (!basin_stats() || st.kv_mode != 1 || st.map.ctl == nullptr) return;
++    // LV-01: the overflow check is always on at release (the counters are read once per state, after a drain); the per-state
++    // and running summary lines stay under BASALT_QWEN4_BASIN_STATS.
++    const bool full = basin_stats();
++    if (st.kv_mode != 1 || st.map.ctl == nullptr || (!full && std::strcmp(when, "release") != 0)) return;
+     cudaDeviceSynchronize();
+     const basalt::kernels::KvStreamCounters c = basalt::kernels::kv_stream_counters(st.map);
+     if (c.calls == 0) return;
++    if (!full) {
++        if (c.overflow)
++            basalt::log::error("basalt", "basin: a KV stream resolve overflowed its slot pool during this state's life (%llu calls); "
++                               "the affected windows were failed - raise --kv-resident", (unsigned long long) c.calls);
++        return;
++    }
+     basalt::log::info("basalt", "basin: kv stream (%s) fmt=%s slots=%lld calls=%llu lookups=%llu misses=%llu hits=%llu overflow=%d",
+                       when, st.kv_fp4 ? "nvfp4" : (st.kv_q4 ? "q4_0" : (st.kv_int8 ? "int8" : "other")), (long long) st.n_slots,
+                       (unsigned long long) c.calls, (unsigned long long) c.lookups, (unsigned long long) c.misses,
+@@ -486,7 +495,7 @@ void basin_report(const QsaState& st, const char* when) {
+                       tc ? (double) tm / (double) tc : 0.0, t_over.load());
+     if (c.overflow)
+         basalt::log::error("basalt", "basin: a KV stream resolve overflowed its slot pool (a window selected more blocks than "
+-                           "--kv-resident holds); attention read stale slots - raise --kv-resident");
++                           "--kv-resident holds); the affected windows were failed - raise --kv-resident");
+ }
+ // the elastic KV's floor (0: off)
+ int64_t g_kv_elastic = 0;
+@@ -816,6 +825,11 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+     st.map.n_blocks = pages;
+     st.map.n_slots = p.slots;
+     if (p.mode == 1) {
++        if (!basalt::kernels::kv_stream_overflow_arm()) {
++            basalt::log::error("basalt", "QSA state: the always-on KV stream overflow flag could not be allocated");
++            qsa_state_release(st);
++            return 0;
++        }
+         st.map.slot_block = c.take<int32_t>((uint64_t) p.slots);
+         st.map.slot_stamp = c.take<int32_t>((uint64_t) p.slots);
+         st.map.slot_ref = c.take<int32_t>((uint64_t) p.slots);
+@@ -1161,20 +1175,17 @@ basalt::kernels::QsaAttnPools qsa_attn_pools(const QsaState& st) {
+     return pools;
+ }
+ 
++std::string qsa_kv_stream_refusal(const QsaState& st, const ModelGeometry& g, int64_t rows) {
++    if (st.kv_mode != 1) return std::string();
++    const QsaShapes s = qsa_shapes(g);
++    return basalt::kernels::kv_stream_refusal(st.n_slots, rows, basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s),
++                                              s.page_size);
++}
+ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
+                     int64_t cap, void* stream) {
+     if (st.kv_mode != 1) return;
+-    // LV-01 BASIN: a round's n_q rows may select up to n_q * (cap / page_size + 2) distinct blocks, all of which must hold a
+-    // slot at once (a row's block is never another row's victim). A pool smaller than that can overflow (ctl[3], reported
+-    // by BASALT_QWEN4_BASIN_STATS); say so once, at record time, instead of letting it pass silently.
+-    {
+-        const int64_t need = n_q * (cap / qsa_shapes(g).page_size + 2);
+-        static std::atomic<bool> warned{false};
+-        if (need > st.n_slots && !warned.exchange(true))
+-            basalt::log::warn("basalt", "basin: a %lld-row window may select %lld blocks but a streamed layer holds %lld slots; "
+-                              "an overflowing resolve is flagged in the counters - raise --kv-resident",
+-                              (long long) n_q, (long long) need, (long long) st.n_slots);
+-    }
++    // LV-01 BASIN: an n_q-row window needs n_q * (cap / page_size + 2) slots at once; qsa_kv_stream_refusal() refuses a
++    // state that cannot hold the widest window at init, and the device flags any overflow that still happens (always on).
+     basalt::kernels::kv_stream_resolve(st.map, qsa_attn_pools(st), st.host, qsa_kv_format(st), ids, steps, n_q, cap,
+                                        qsa_shapes(g), stream);
+ }
+diff --git a/src/models/qwen4exp/decode/session.cpp b/src/models/qwen4exp/decode/session.cpp
+index 3e3fc05e..7485d5be 100644
+--- a/src/models/qwen4exp/decode/session.cpp
++++ b/src/models/qwen4exp/decode/session.cpp
+@@ -1,4 +1,5 @@
+ // src/models/qwen4exp/decode/session.cpp - one token through all 48 layers.  See the header for why the graphs are per-layer.
++#include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
+ #include "basalt/models/qwen4exp/decode/session.hpp"
+ #include "basalt/models/qwen4exp/kernels/mrope.hpp"
+ #include "basalt/core/progress.hpp"
+@@ -1171,6 +1172,10 @@ bool session_run_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, Se
+     progress_at("token: waiting for the GPU to finish the token");
+     const cudaError_t se = cudaStreamSynchronize(cs);
+     if (se != cudaSuccess) { err = std::string("session_run_token: ") + cudaGetErrorString(se); return false; }
++    if (basalt::kernels::kv_stream_overflow_take()) {   // LV-01: always on; the token's attention read stale slots
++        err = "session_run_token: a KV stream resolve overflowed its slot pool; the token is discarded, raise --kv-resident";
++        return false;
++    }
+     progress_at("decode");
+     progress_beat();
+     return true;
+diff --git a/src/models/qwen4exp/decode/verify/batch_execution.cpp b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+index 1dd8cf21..f21b4c8a 100644
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -1,3 +1,4 @@
++#include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
+ #include "common.hpp"
+ #include "expert_plan.hpp"
+ #include "diagnostics.hpp"
+@@ -241,6 +242,10 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
+         return false;
+     }
+     if (!ar_plan_intact(err)) return false;
++    if (basalt::kernels::kv_stream_overflow_take()) {   // LV-01: always on; the window's attention read stale slots
++        err = "verify batch: a KV stream resolve overflowed its slot pool (a window selected more blocks than --kv-resident holds); the window is discarded, raise --kv-resident";
++        return false;
++    }
+     if (prof_on_) collect_profile();
+     ++windows;
+     if (le_ < g.n_layers) return next_ == nullptr || next_->run_slot_segs(rows, lens, S, tokens, pos, pool, next_user_, out, err);
+diff --git a/src/models/qwen4exp/decode/verify/batch_sessions.cpp b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+index e90b6447..5e203e76 100644
+--- a/src/models/qwen4exp/decode/verify/batch_sessions.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_sessions.cpp
+@@ -122,6 +122,10 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string&
+                 err = "verify: a streamed slot holds too few pages for the resolve; raise --kv-resident";
+                 return false;
+             }
++            {
++                const std::string why_kv = qsa_kv_stream_refusal(st, *g_, max_t_);   // LV-01: the widest window one slot can run
++                if (!why_kv.empty()) { err = "verify: " + why_kv; return false; }
++            }
+             batch_stream_ = batch_stream_ || ((st.kv_int8 || st.kv_k8v5 || st.kv_q4) && st.kv_mode == 1);
+         }
+     }
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 8c216480..098d8df7 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -1,3 +1,4 @@
++#include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/core/diag.hpp"
+ #include "common.hpp"
+@@ -424,6 +425,10 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+         return false;
+     }
+     if (!ar_plan_intact(err)) return false;
++    if (basalt::kernels::kv_stream_overflow_take()) {   // LV-01: always on; the window's attention read stale slots
++        err = "verify: a KV stream resolve overflowed its slot pool (a window selected more blocks than --kv-resident holds); the window is discarded, raise --kv-resident";
++        return false;
++    }
+     if (fl_.do_ple && ple_dev_ != nullptr) {   // --exp ple_dev=2: the device's rows against the host's
+         const size_t nf = (size_t) T * (size_t) g.n_embd;
+         std::vector<float> dv(nf);
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index f2ab22df..14da3490 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -258,6 +258,10 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+         err = "verify: " + why + " (the verify window reproduces the default native decode path)";
+         return false;
+     }
++    if (ss.qsa_states != nullptr) {   // LV-01: refuse a streamed pool the widest window can overflow (all layers share one pool size)
++        const std::string why_kv = qsa_kv_stream_refusal(ss.qsa_states[ss.qsa_primary()], g, max_t_);
++        if (!why_kv.empty()) { err = "verify: " + why_kv; return false; }
++    }
+     if (!basalt::kernels::fused_gr_supported(g.n_embd, g.hc, g.hc_lr) || ss.k != g.n_expert_used || g.ssm_state_size != 128 ||
+         g.ssm_d_conv != 4) {
+         err = "verify: geometry differs from the artifact's";
+diff --git a/src/models/qwen4exp/kernels/kv_stream.cu b/src/models/qwen4exp/kernels/kv_stream.cu
+index 66e45d35..703903fd 100644
+--- a/src/models/qwen4exp/kernels/kv_stream.cu
++++ b/src/models/qwen4exp/kernels/kv_stream.cu
+@@ -110,6 +110,9 @@ __device__ int block_scan(int v, int* warp_sums, int& total) {
+     return excl;
+ }
+ 
++// LV-01 BASIN: a resolve that cannot place every selected block raises this flag in mapped host memory (no stream sync, no
++// copy), so the host can fail the window at the sync it already does (kv_stream_overflow_take).
++__device__ volatile int* g_ovf_flag = nullptr;
+ // One map's resolve by the whole block (RT threads): resolve_kernel's body, and each block's of resolve_seg_kernel.
+ __device__ void resolve_block(const KvStreamMap& m, const int32_t* __restrict__ ids, const int32_t* __restrict__ steps,
+                               int n_q, int cap, int page_size) {
+@@ -184,7 +187,10 @@ __device__ void resolve_block(const KvStreamMap& m, const int32_t* __restrict__
+         m.ctl[0] = epoch;
+         m.ctl[1] = hand;
+         m.ctl[2] = placed;
+-        if (placed < raw_need) m.ctl[3] = 1;
++        if (placed < raw_need) {
++            m.ctl[3] = 1;
++            if (g_ovf_flag != nullptr) *g_ovf_flag = 1;   // LV-01: the always-on, process-wide overflow flag (mapped host int)
++        }
+         unsigned long long* c = reinterpret_cast<unsigned long long*>(m.ctl + 4);
+         c[0] += (unsigned long long) placed;
+         c[1] += (unsigned long long) s_lookups;
+@@ -352,6 +358,23 @@ void kv_stage_from_host(const QsaAttnPools& stage, const KvHostPools& host, int
+             check("stage");
+ }
+ 
++static volatile int* g_ovf_host = nullptr;
++bool kv_stream_overflow_arm() {
++    if (g_ovf_host != nullptr) return true;
++    void* h = nullptr;
++    if (cudaHostAlloc(&h, 64, cudaHostAllocMapped) != cudaSuccess) return false;
++    void* d = nullptr;
++    if (cudaHostGetDevicePointer(&d, h, 0) != cudaSuccess) { cudaFreeHost(h); return false; }
++    *(volatile int*) h = 0;
++    if (cudaMemcpyToSymbol(g_ovf_flag, &d, sizeof(d)) != cudaSuccess) { cudaFreeHost(h); return false; }
++    g_ovf_host = (volatile int*) h;   // lives for the process: graphs bake the device pointer in
++    return true;
++}
++bool kv_stream_overflow_take() {
++    if (g_ovf_host == nullptr || *g_ovf_host == 0) return false;
++    *g_ovf_host = 0;
++    return true;
++}
+ KvStreamCounters kv_stream_counters(const KvStreamMap& m) {
+     int32_t c[kKvCtlInts] = {};
+     KvStreamCounters r;
+diff --git a/tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp b/tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp
+new file mode 100644
+index 00000000..3721f92e
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp
+@@ -0,0 +1,29 @@
++// tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp - LV-01 BASIN: a streamed pool that cannot hold the widest window's
++// blocks is refused, naming --kv-resident, the window width and the smallest sufficient value; the tested configurations
++// (--kv-resident >= 20,480 cells, 9-row windows) are accepted. Host only.
++#include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
++#include <cstdio>
++static int failures = 0;
++static void check(bool ok, const char* what) {
++    std::printf("%s   %s\n", ok ? "ok" : "FAIL", what);
++    if (!ok) ++failures;
++}
++int main() {
++    namespace k = basalt::kernels;
++    const k::QsaShapes s = k::qsa_real_shapes();
++    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), page = s.page_size;
++    const int64_t per_row = cap / page + 2;
++    for (int64_t cells : {20480LL, 40960LL, 81920LL})
++        check(k::kv_stream_refusal(cells / page, 9, cap, page).empty(), "a tested pool (>= 20,480 cells) accepts a 9-row window");
++    const std::string why = k::kv_stream_refusal(1024, 9, cap, page);
++    check(!why.empty(), "a 4,096-cell pool refuses a 9-row window");
++    check(why.find("--kv-resident 4096") != std::string::npos, "the refusal names N");
++    check(why.find("9-row window") != std::string::npos, "the refusal names the window width");
++    check(why.find("at least " + std::to_string(9 * per_row * page) + " cells") != std::string::npos, "the refusal names the minimum N");
++    check(k::kv_stream_refusal(9 * per_row, 9, cap, page).empty(), "the minimum N it names fits exactly");
++    check(!k::kv_stream_refusal(9 * per_row - 1, 9, cap, page).empty(), "one slot fewer is refused");
++    check(!k::kv_stream_refusal(5120, 10, cap, page).empty(), "a 10-row window overflows 20,480 cells and is refused");
++    check(k::kv_stream_refusal(1024, 1, cap, page).empty(), "a native one-row window fits the 1,024-slot floor");
++    std::printf("%s\n", failures ? "FAILED" : "all passed");
++    return failures ? 1 : 0;
++}
+-- 
+2.56.1
+

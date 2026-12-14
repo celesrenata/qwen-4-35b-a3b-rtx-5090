@@ -1,0 +1,26 @@
+From 05b28adc4d546f20e7c0bc7fba61e0bcd1906fda Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 15:57:21 -0800
+Subject: [PATCH 11/11] fix: host_kv_pool.hpp: share() drops an unused local
+ (-Wunused-variable in the tests attr); host_kv_pool_test re-run on the Mac:
+ PASS
+
+---
+ include/basalt/models/qwen4exp/decode/host_kv_pool.hpp | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp b/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+index 625acdba2..abcab64f3 100644
+--- a/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
++++ b/include/basalt/models/qwen4exp/decode/host_kv_pool.hpp
+@@ -250,7 +250,6 @@ public:
+         for (size_t i = 0; i < s.arrays.size(); ++i) {
+             Array& sa = s.arrays[i];
+             Array& da = d.arrays[i];
+-            const uint64_t pre = (uint64_t) prefix_blocks * sa.block_bytes;
+             const size_t whole_chunks = std::min<size_t>((size_t) ((uint64_t) final_blocks * sa.block_bytes / cb), sa.chunks.size());
+             for (size_t c = 0; c < whole_chunks; ++c) {
+                 if (c < da.chunks.size() && da.chunks[c] == sa.chunks[c]) continue;
+-- 
+2.56.1
+

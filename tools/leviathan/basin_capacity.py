@@ -5,15 +5,24 @@ Derived from tools/ascend/capacity_exact.py (left unchanged) with: any session c
 peak VRAM, host RSS / MemAvailable / Mlocked, PCIe rx/tx (nvidia-smi dmon), decode tok/s inside the all-sessions overlap window and the
 engine's basin counters (misses, lookups, h2d bytes). Verdict 'pass' only from measured fields: every session exact (prompt + completion ==
 total, finish length), max_sessions_decoding_at_once == sessions, min_expert_slots == 10240, and for tiered runs counters from the engine's
-own lines (states reported, lookups > misses > 0, overflow 0, 'KV streaming: N of M cells' with N < M). Exit codes: 0 done, 3 infeasible
+own lines (states reported, lookups > misses > 0, overflow 0, 'KV streaming: N of M cells' with N < M). CROWN CR-07 additions: the pre-flight
+uses the representation-parameterized model (basin_model.py: free VRAM at expert sizing, later/first allocations with the window-row graph term, expert
+slots predicted from the engine's own rule), host K/V from committed tokens when --kv-ram-pool-mib is on (from the ceilings when not), --slot-contexts
+(mixed ceilings), --kv-resident auto, and the engine's ledger line (admitted/active/logical/committed/physical/hot/workspace) recorded in result.json. Exit codes: 0 done, 3 infeasible
 by accounting (nothing allocated), 4 boot gate failed (engine accounting refused the configuration)."""
 import argparse, concurrent.futures as cf, json, os, pathlib, re, signal, subprocess, sys, threading, time, urllib.error, urllib.request, uuid
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import basin_model as bm
 ap = argparse.ArgumentParser()
 ap.add_argument("--engine", required=True); ap.add_argument("--serve-py", required=True); ap.add_argument("--pack", required=True); ap.add_argument("--prof", required=True)
 ap.add_argument("--out", required=True); ap.add_argument("--port", type=int, default=18461)
-ap.add_argument("--sessions", type=int, required=True); ap.add_argument("--ctx", type=int, required=True); ap.add_argument("--total", type=int, default=0, help="default ctx - 8")
+ap.add_argument("--sessions", type=int, default=0); ap.add_argument("--ctx", type=int, default=0); ap.add_argument("--total", type=int, default=0, help="default ctx - 8")
 ap.add_argument("--spec", default="native", choices=["native", "dflash8", "dflash4"]); ap.add_argument("--indexer", default="fp8", choices=["fp32", "fp8"])
-ap.add_argument("--kv-resident", type=int, default=0, help="hot cells per QSA layer per slot (>= 20480); 0 = the resident reference (arm F behaviour)")
+ap.add_argument("--kv", default="nvfp4", choices=["nvfp4", "k8v5", "int8"], help="CROWN K8V5: the KV format (the engine's fmt= name; its bytes come from data_gpu_model.json)")
+ap.add_argument("--kv-resident", default="0", help="hot cells per QSA layer per slot (>= 20480); 0 = the resident reference (arm F behaviour); auto = the engine picks (serve/kv_auto.hpp)")
+ap.add_argument("--kv-ram-pool-mib", type=int, default=0, help="CROWN CR-07: the host K/V from one shared pool of this many MiB, backed on demand (0: LV-01 whole pinning)")
+ap.add_argument("--slot-contexts", default="", help="CROWN CR-07: per-slot ceilings CxN[,CxN...]; sessions = the sum of the N and --ctx the largest C (--sessions/--ctx are then derived)")
+ap.add_argument("--committed-tokens", type=int, default=0, help="pre-flight: tokens each session is expected to commit on the host (0: its whole total)")
 ap.add_argument("--reserve", type=int, default=128); ap.add_argument("--prefill", type=int, default=16384); ap.add_argument("--gen", type=int, default=12000)
 ap.add_argument("--tok-per-line", type=float, default=22.0); ap.add_argument("--eos-ids", default="248319")
 ap.add_argument("--stats", type=int, default=1, choices=[0, 1], help="BASALT_QWEN4_BASIN_STATS (per-window log lines in DFlash2 + per-state counters); 0 = the production setting, throughput without the logging cost (tiered runs are then graded on the engine's always-on overflow line, not counters)")
@@ -24,8 +33,26 @@ ap.add_argument("--model", default="", help="gpu model json (fitted from probes)
 ap.add_argument("--instr", default="ok", choices=["ok", "count"]); ap.add_argument("--api", default="raw", choices=["raw", "chat"]); ap.add_argument("--no-preflight", action="store_true"); ap.add_argument("--tag", default="")
 a = ap.parse_args()
 OUT = pathlib.Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
-TOTAL = a.total or a.ctx - 8; P = TOTAL - a.gen; S = a.sessions
+def parse_slot_contexts(txt):
+    out = []
+    for part in [x for x in txt.split(",") if x]:
+        c, _, n = part.partition("x"); out += [int(c)] * int(n or 1)
+    return out
+CTXS = parse_slot_contexts(a.slot_contexts) if a.slot_contexts else [a.ctx] * a.sessions   # each session's ceiling (the engine's slot order)
+if not CTXS: ap.error("--sessions and --ctx, or --slot-contexts")
+S = len(CTXS); a.sessions = S; a.ctx = max(CTXS)
+if a.slot_contexts and a.total: ap.error("--total is one value: mixed ceilings use each ceiling - 8")
+TOTALS = [a.total or c - 8 for c in CTXS]; PS = [t - a.gen for t in TOTALS]; TOTAL = TOTALS[0]; P = PS[0]
+MIXED = len(set(CTXS)) > 1
+KV_AUTO = a.kv_resident == "auto"
+if KV_AUTO:   # the engine's own pick (serve/kv_auto.hpp), ported in basin_model.kv_auto_pick: the pre-flight and the report use the number the engine will choose
+    rows_ = 8 if a.spec != "native" else 1
+    pick, floor_ = bm.kv_auto_pick(S, rows_)
+    a.kv_resident = pick if pick is not None else floor_
+    KV_AUTO_REFUSED = pick is None
+else: a.kv_resident = int(a.kv_resident); KV_AUTO_REFUSED = False
 URL = f"http://127.0.0.1:{a.port}"; GIB = 1 << 30
+MODEL_DEFAULT = bm.load()
 QSA_LAYERS = 10; HOST_B_PER_CELL_LAYER = 576   # NVFP4: 2 KV heads x (K + V) x 144 B, measured (FEAT-001)
 EXPERTS = 10240
 
@@ -41,10 +68,12 @@ def smi_free_mib():
 # ------------------------------------------------------------------ pre-flight
 def preflight():
     m = meminfo(); tiered = a.kv_resident > 0 and not a.expect_bypass
-    pinned_kv = S * QSA_LAYERS * a.ctx * HOST_B_PER_CELL_LAYER if tiered else 0
-    r = {"sessions": S, "ctx": a.ctx, "kv_resident": a.kv_resident, "indexer": a.indexer, "spec": a.spec, "reserve_mib": a.reserve,
-         "host_pinned_kv_bytes": pinned_kv, "host_pinned_kv_gib": round(pinned_kv / GIB, 2),
-         "host_complete_kv_bytes": S * QSA_LAYERS * a.ctx * HOST_B_PER_CELL_LAYER}
+    hst = bm.host(json.load(open(a.model)) if a.model and pathlib.Path(a.model).exists() else MODEL_DEFAULT, CTXS, [a.committed_tokens or t for t in TOTALS] if a.kv_ram_pool_mib else None, a.kv_ram_pool_mib, kv=a.kv) \
+        if tiered else {"pinned_kv_bytes": 0, "pool_budget_bytes": 0, "pool_fits": True, "committed_tokens": 0}
+    pinned_kv = hst["pinned_kv_bytes"]
+    r = {"sessions": S, "ctx": a.ctx, "ctxs": CTXS, "kv_resident": a.kv_resident, "kv_resident_auto": KV_AUTO, "indexer": a.indexer, "spec": a.spec, "reserve_mib": a.reserve,
+         "kv_ram_pool_mib": a.kv_ram_pool_mib, "host_pinned_kv_bytes": pinned_kv, "host_pinned_kv_gib": round(pinned_kv / GIB, 2), "host_committed_tokens": hst["committed_tokens"],
+         "host_pool_fits": hst["pool_fits"], "host_complete_kv_bytes": sum(CTXS) * QSA_LAYERS * HOST_B_PER_CELL_LAYER}
     # host: pinned memory cannot be paged; page cache (the pack, ~97 GiB) is clean and the kernel drops it on demand (the pack is then re-read on the next boot)
     experts_pinned_min, experts_pinned_max = 3.82 * GIB, 12.51 * GIB   # measured: RAM complement of the expert cache (lv01 boot / a06 boot)
     codebook = 0.25 * GIB if a.spec != "native" else 0.0; embed = 0.55 * GIB; python_server = 3.0 * GIB; os_margin = 6.0 * GIB
@@ -53,16 +82,13 @@ def preflight():
                  "pinned_experts_gib_range": [3.82, 12.51], "dflash_codebook_gib": round(codebook / GIB, 2), "embedding_gib": round(embed / GIB, 2),
                  "python_server_gib": round(python_server / GIB, 2), "os_margin_gib": round(os_margin / GIB, 2), "need_min_gib": round(need_min / GIB, 2),
                  "need_max_gib": round((need_min - experts_pinned_min + experts_pinned_max) / GIB, 2)}
-    r["host_fits"] = need_min < m["MemTotal"]   # available counts the droppable page cache; MemTotal bounds what can be pinned at all
+    r["host_fits"] = need_min < m["MemTotal"] and hst["pool_fits"] and not KV_AUTO_REFUSED   # available counts the droppable page cache; MemTotal bounds what can be pinned at all
     r["host_fits_without_dropping_cache_gib"] = round((m["MemAvailable"] - need_min) / GIB, 2)
     if a.model and pathlib.Path(a.model).exists() and tiered:
-        g = json.load(open(a.model)); idx = g["indexer_bytes_per_cell"][a.indexer]
-        slot = g["slot_fixed_bytes"] + idx * a.ctx + a.kv_resident * g["hot_bytes_per_cell"]
-        fx, per = g["spec_overhead_mib"][a.spec]; need_mib = S * slot / 2**20 + fx + per * S
-        free_pred = g["free_zero_slots_mib"] - need_mib
-        r["gpu"] = {"model": a.model, "slot_bytes_pred": int(slot), "slots_total_mib_pred": round(S * slot / 2**20), "spec_overhead_mib_pred": fx + per * S,
-                    "free_after_load_mib_pred": round(free_pred), "margin_mib": g["margin_mib"]}
-        r["gpu_fits"] = free_pred >= g["margin_mib"]
+        g = json.load(open(a.model))
+        p = bm.predict(g, [(c, a.kv_resident) for c in CTXS], a.spec, a.indexer, a.reserve, kv=a.kv)
+        r["gpu"] = {"model": a.model, "model_version": g.get("version"), **p}
+        r["gpu_fits"] = p["feasible"]
     else: r["gpu_fits"] = None
     r["feasible"] = bool(r["host_fits"] and r["gpu_fits"] is not False)
     return r
@@ -191,7 +217,7 @@ class Samplers:
         return r
 
 # ------------------------------------------------------------------ engine log parsing
-STATE = re.compile(r"basin: kv stream \((new sequence|release)\) fmt=nvfp4 slots=(\d+) calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)")
+STATE = re.compile(r"basin: kv stream \((new sequence|release)\) fmt=" + re.escape(a.kv) + r" slots=(\d+) calls=(\d+) lookups=(\d+) misses=(\d+) hits=(\d+) overflow=(\d+)")
 CRASH = re.compile(r"Segmentation fault|core dumped|SIGSEGV|SIGABRT|illegal memory access|CUDA error|terminate called|out of memory|cudaErrorMemoryAllocation")
 def parse_boot(txt):
     g = lambda pat, cast=str: (lambda m: cast(m.group(1 if m.re.groups else 0)) if m else None)(re.search(pat, txt))
@@ -204,15 +230,19 @@ def parse_boot(txt):
          "experts_ram_pinned_gib": g(r"mapped pinned cache complement ready: resident ([\d.]+) GiB", float), "prompt_path_lent": g(r"the prompt path borrows (\d+) CUDA\d+ cache slots", int),
          "batch_stream_line": re.search(r"batch windows of up to \d+ sequences [^\n]*the slots' K/V streamed from RAM", txt) is not None, "take_turns": "take turns" in txt,
          "elastic_line": g(r"basalt generate: elastic KV: [^\n]*"), "window_line": g(r"basalt verify: window up to [^\n]*")}
+    m = re.search(r"expert cache auto: ([\d.]+) GiB free, (\d+) MiB reserved \(\+(\d+) MiB for the draft head, \+(\d+) MiB for what the start loads after, \+(\d+) MiB for the first requests\) -> (\d+) slots", txt)
+    b["expert_auto"] = ({"free_gib": float(m.group(1)), "reserve_mib": int(m.group(2)), "draft_mib": int(m.group(3)), "late_mib": int(m.group(4)), "first_mib": int(m.group(5)), "expert_slots": int(m.group(6))} if m else None)
     b["problem_lines"] = [l[:300] for l in txt.splitlines() if re.search(r"cannot|failed|refus|not enough|too (large|big)|does not fit|out of memory|error:|Error", l)][:12]
     return b
+LEDGER = re.compile(r"KV ledger: admitted (\d+) of (\d+) slots, active (\d+), logical (\d+) tokens, committed (\d+) tokens, host ([\d.]+) MiB (committed|pinned) "
+                    r"\(budget ([\d.]+) MiB, fragmentation ([\d.]+) MiB\), hot (\d+) cells per layer = ([\d.]+) MiB, workspace ([\d.]+) MiB")
 def read_log(home):
     logs = sorted(home.glob(".cache/basalt/*/engine.log"), key=lambda x: x.stat().st_mtime)
     return logs[-1].read_text(errors="replace") if logs else ""
 
 # ------------------------------------------------------------------ main
 name = a.tag or f"{S}x{a.ctx}-{a.spec}-{a.indexer}-r{a.kv_resident}"
-res = {"name": name, "engine": a.engine, "args": vars(a), "total": TOTAL, "prompt_tokens_target": P, "gen": a.gen}
+res = {"name": name, "engine": a.engine, "args": vars(a), "total": TOTAL if not MIXED else TOTALS, "prompt_tokens_target": P if not MIXED else PS, "gen": a.gen, "ctxs": CTXS}
 pre = preflight(); res["preflight"] = pre
 def finish(code, status, why=None):
     res["status"] = status
@@ -222,10 +252,12 @@ if not a.no_preflight and not pre["feasible"]:
     finish(3, "infeasible_by_accounting", {"host_fits": pre["host_fits"], "gpu_fits": pre.get("gpu_fits"), "host": pre["host"], "gpu": pre.get("gpu")})
 home = OUT / "home"; home.mkdir(exist_ok=True)
 cmd = [a.engine + "/bin/basalt", "serve", a.pack, "--python", a.serve_py + "/bin/python3", "--port", str(a.port), "--max-context", str(a.ctx), "--greedy", "--gpu", "0",
-       "--eos-ids", a.eos_ids, "--kv", "nvfp4", "--expert-profile", a.prof, "--max-running", str(S), "--prefill", str(a.prefill), "--vram-reserve-mib", str(a.reserve)]
+       "--eos-ids", a.eos_ids, "--kv", a.kv, "--expert-profile", a.prof, "--max-running", str(S), "--prefill", str(a.prefill), "--vram-reserve-mib", str(a.reserve)]
 cmd += {"native": ["--spec", "0"], "dflash8": ["--spec", "8", "--drafter", "dflash2"], "dflash4": ["--spec", "4", "--drafter", "dflash2"]}[a.spec]
 if a.indexer == "fp8": cmd += ["--indexer-fp8"]
-if a.kv_resident > 0: cmd += ["--kv-resident", str(a.kv_resident)]
+if a.kv_resident > 0: cmd += ["--kv-resident", "auto" if KV_AUTO else str(a.kv_resident)]
+if a.kv_ram_pool_mib > 0: cmd += ["--kv-ram-pool-mib", str(a.kv_ram_pool_mib)]
+if a.slot_contexts: cmd += ["--slot-contexts", a.slot_contexts]
 env = dict(os.environ, HOME=str(home))
 if a.stats: env["BASALT_QWEN4_BASIN_STATS"] = "1"
 else: env.pop("BASALT_QWEN4_BASIN_STATS", None)
@@ -268,10 +300,38 @@ try:
             tags = [f"s{i}-{uuid.uuid4().hex[:8]}" for i in range(S)]; lines = []
             n0 = None
             for tg in tags:
-                n, pd, c = calibrate(tg, off, P, n0); n0 = n; lines.append((n, pd, c))
+                i_ = len(lines); n, pd, c = calibrate(tg, off, PS[i_], n0 if i_ and PS[i_] == PS[i_ - 1] else None); n0 = n; lines.append((n, pd, c))
             res["calibration"] = [{"lines": n, "pad": pd, "counted": c} for n, pd, c in lines]
             t1 = time.time(); rl = ReqLog()
-            with cf.ThreadPoolExecutor(S) as ex: sessions_out = list(ex.map(lambda i: session(i, tags[i], lines[i][0], lines[i][1]), range(S)))
+            # mixed ceilings: the serve layer's best fit prefers an empty slot over one holding an idle conversation (the offset probe's), so a
+            # short prompt arriving early can take an empty long slot and leave a long prompt waiting (gpuq 20261211-200629-crown-mem-r11-cap-m8m-dflash a1:
+            # 19 of 20 decoding at once). Send the longest ceilings first, 1 s apart, so each long prompt lands in a long slot before the short ones arrive.
+            # The 1 s stagger alone was not enough (gpuq 20261211-200629-crown-mem-r11-cap-m8m-native a1: the serve layer tokenizes a 1M prompt for longer
+            # than the stagger, so 256K prompts reached the slot picker first, and the 16th took an empty 1M slot). With mixed ceilings the short
+            # prompts are therefore held until the engine shows every longer prompt admitted (timeout 900 s, recorded).
+            rank = {i: r for r, i in enumerate(sorted(range(S), key=lambda i: -CTXS[i]))} if MIXED else {i: 0 for i in range(S)}
+            n_long = sum(1 for c in CTXS if c > min(CTXS)) if MIXED else 0
+            # the evidence is the engine's own 'host K/V: slot N backs C cells' line, printed when a slot is admitted and backs its prompt: the
+            # distinct slots backing more cells than the shortest ceiling, counted from the burst on (the ledger's admitted count is not monotonic:
+            # it falls when slots release, gpuq 20261211-200630-crown-mem-r11-cap-mix-8x1m-8x256k-dflash a1)
+            log0 = len(read_log(home)) if MIXED else 0
+            gate = threading.Event()
+            if not MIXED: gate.set()
+            BACKS = re.compile(r"host K/V: slot (\d+) backs (\d+) cells")
+            def admitted_now(): return len({m[0] for m in BACKS.findall(read_log(home)[log0:]) if int(m[1]) > min(CTXS)})
+            def staggered(i):
+                if CTXS[i] > min(CTXS) or not MIXED: time.sleep(rank[i] * 1.0)
+                else: gate.wait()
+                return session(i, tags[i], lines[i][0], lines[i][1])
+            res["submit_order"] = sorted(range(S), key=lambda i: rank[i]); res["long_admitted_gate"] = None
+            with cf.ThreadPoolExecutor(S) as ex:
+                futs = [ex.submit(staggered, i) for i in range(S)]
+                if MIXED:
+                    tg0 = time.monotonic()
+                    while time.monotonic() - tg0 < 900 and admitted_now() < n_long: time.sleep(1.0)
+                    res["long_admitted_gate"] = {"long": n_long, "long_slots_backed": admitted_now(), "waited_s": round(time.monotonic() - tg0, 1)}
+                    gate.set()
+                sessions_out = [f.result() for f in futs]
             res["wall_s"] = round(time.time() - t1, 1)
             ok = [s for s in sessions_out if s["ok"] and s["stamps"]]
             seen = rl.done()
@@ -288,7 +348,7 @@ try:
                     if k in byp and byp[k]: s_["serve_finish"] = byp[k].pop()
                 if any(v for v in byp.values()) and len(recs) <= S: mism.append(f"serve records with no matching stream usage: {[k for k, v in byp.items() if v]}")
                 if mism: res["session_errors"] = (res.get("session_errors") or []) + mism
-            res["exact"] = [bool(s["usage"] and s["usage"]["prompt_tokens"] + s["usage"]["completion_tokens"] == TOTAL and s["finish_reason"] == "length" and s.get("serve_finish", "length") in ("length",)) for s in sessions_out]
+            res["exact"] = [bool(s["usage"] and s["usage"]["prompt_tokens"] + s["usage"]["completion_tokens"] == TOTALS[i_] and s["finish_reason"] == "length" and s.get("serve_finish", "length") in ("length",)) for i_, s in enumerate(sessions_out)]
             res["occupancy"] = [(s["usage"]["prompt_tokens"], s["usage"]["completion_tokens"]) if s["usage"] else None for s in sessions_out]
             res["session_errors"] = (res.get("session_errors") or []) + [s["error"] for s in sessions_out if s["error"]]
             ev = sorted([(x["stamps"][0], 1) for x in ok] + [(x["stamps"][-1], -1) for x in ok], key=lambda e: (e[0], e[1])); cur = mx = 0
@@ -322,6 +382,12 @@ cn["h2d_bytes"] = cn["misses"] * BLOCK_B; cn["blocks_per_round"] = round(cn["mis
 bs = re.findall(r"basin: layers=(\d+) misses=(\d+) lookups=(\d+) hit=([\d.]+)% h2d_bytes=(\d+) blocks/round=([\d.]+)", txt)
 cn["engine_summary_last"] = bs[-1] if bs else None
 res["counters"] = cn
+def ledger_rec(g): return {"admitted": int(g[0]), "slots": int(g[1]), "active": int(g[2]), "logical_tokens": int(g[3]), "committed_tokens": int(g[4]), "host_mib": float(g[5]), "host_kind": g[6],
+                           "host_budget_mib": float(g[7]), "host_fragmentation_mib": float(g[8]), "hot_cells": int(g[9]), "hot_mib": float(g[10]), "workspace_mib": float(g[11])}
+led = [ledger_rec(g) for g in LEDGER.findall(txt)]
+res["ledger"] = {"lines": len(led), "first": led[0] if led else None, "last": led[-1] if led else None,
+                 "max_committed_tokens": max([x["committed_tokens"] for x in led] or [0]), "max_admitted": max([x["admitted"] for x in led] or [0]), "max_active": max([x["active"] for x in led] or [0]),
+                 "max_host_mib": max([x["host_mib"] for x in led] or [0])}
 tr = [l for l in txt.splitlines() if "expert cache" in l and "->" in l]
 res["slot_transitions"] = sorted(set(re.findall(r"expert cache (\d+) -> (\d+) slots", txt)))
 res["pool_waits"] = [l[:260] for l in txt.splitlines() if "waits for slot" in l]
@@ -340,12 +406,19 @@ checks = {"all_exact": res.get("exact") == [True] * S, "overlap_all_sessions": r
           "experts_10240": res["min_expert_slots"] == EXPERTS, "no_pool_waits": res["pool_waits"] == [], "no_crash": not res["crash"], "no_session_errors": not res.get("session_errors")}
 if tiered and not a.stats:   # production setting: no counters are logged; the engine's always-on overflow line must be absent
     checks.update({"no_overflow_line": "resolve overflowed" not in txt and "resolve overflow" not in txt, "no_basin_window_lines": "basin: window:" not in txt and "basin window:" not in txt,
-                   "streaming_line_hot_lt_total": bool(res["boot"]["hot_cells"] and res["boot"]["hot_cells"] < res["boot"]["total_cells"]),
-                   "host_pinned_engine_matches_formula": res["boot"]["host_pinned_kv_gib_engine"] is not None and abs(res["boot"]["host_pinned_kv_gib_engine"] * S - pre["host_pinned_kv_gib"]) <= 0.02 * S + 0.02})
+                   "streaming_line_hot_lt_total": bool(res["boot"]["hot_cells"] and res["boot"]["hot_cells"] < res["boot"]["total_cells"])})
+    if a.kv_ram_pool_mib > 0 or MIXED:
+        checks.update({"ledger_reported": res["ledger"]["lines"] > 0, "ledger_committed_tokens": res["ledger"]["max_committed_tokens"] > 0, "ledger_admitted_all": res["ledger"]["max_admitted"] >= S})
+    else:
+        checks["host_pinned_engine_matches_formula"] = res["boot"]["host_pinned_kv_gib_engine"] is not None and abs(res["boot"]["host_pinned_kv_gib_engine"] * S - pre["host_pinned_kv_gib"]) <= 0.02 * S + 0.02
 elif tiered:
     checks.update({"counters_reported": cn["states_reported"] >= S and cn["lookups"] > cn["misses"] > 0, "overflow_zero": cn["overflow_states"] == 0,
-                   "streaming_line_hot_lt_total": bool(res["boot"]["hot_cells"] and res["boot"]["hot_cells"] < res["boot"]["total_cells"]),
-                   "host_pinned_engine_matches_formula": res["boot"]["host_pinned_kv_gib_engine"] is not None and abs(res["boot"]["host_pinned_kv_gib_engine"] * S - pre["host_pinned_kv_gib"]) <= 0.02 * S + 0.02})
+                   "streaming_line_hot_lt_total": bool(res["boot"]["hot_cells"] and res["boot"]["hot_cells"] < res["boot"]["total_cells"])})
+    if a.kv_ram_pool_mib > 0 or MIXED:   # the pool backs on demand and ceilings differ: the engine's own ledger is the evidence, not the pinned-GiB line
+        checks.update({"ledger_reported": res["ledger"]["lines"] > 0, "ledger_committed_tokens": res["ledger"]["max_committed_tokens"] > 0,
+                       "ledger_admitted_all": res["ledger"]["max_admitted"] >= S})
+    else:
+        checks["host_pinned_engine_matches_formula"] = res["boot"]["host_pinned_kv_gib_engine"] is not None and abs(res["boot"]["host_pinned_kv_gib_engine"] * S - pre["host_pinned_kv_gib"]) <= 0.02 * S + 0.02
 if a.expect_bypass:   # the engine's own decision line said it fits and the resident start says it is the bypass; nothing streamed
     checks.update({"bypass_line": bm is not None and int(bm.group(3)) >= int(bm.group(4)),
                    "nothing_streamed_after_bypass": bm is not None and "KV streaming:" not in after and STATE.search(after) is None,

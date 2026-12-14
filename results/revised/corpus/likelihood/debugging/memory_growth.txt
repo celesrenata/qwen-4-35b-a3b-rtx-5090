@@ -1,0 +1,7 @@
+The ingest service grows from 400 MB to about 6 GB over three days and is then killed by the container limit. A heap profile taken at the 2 GB mark shows 71% of live bytes in a map called `pendingAcks`.
+
+Entries are added when a message is read from the queue and removed when the downstream confirms it. If the downstream times out, the confirmation never arrives, and nothing removes the entry. The timeout path logs a warning and returns; I count roughly 40 such warnings per hour, which at about 1.5 KB per message and 24 hours matches the growth rate within a few percent.
+
+Why did this start recently? The downstream timeout was lowered from 30 s to 5 s two weeks ago, and slow confirmations that used to arrive in time now exceed it.
+
+The fix has two parts. On timeout, delete the entry and put the message back on the retry queue. And bound the map: if it passes 10,000 entries, stop reading from the queue until it drains, so a downstream outage causes backpressure instead of an out-of-memory kill.

@@ -1,0 +1,59 @@
+From 06e50f21c1cd7b7cf9a26e36f08c22781161b6bc Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 19:04:15 -0800
+Subject: [PATCH 5/7] qwen4exp verify: launch-ahead gathers PLE rows on the
+ device and stages their previous tokens at the release (FOXFIRE AS-02)
+
+---
+ src/models/qwen4exp/decode/verify/capture.cpp | 3 ++-
+ src/models/qwen4exp/decode/verify/la.cpp      | 8 +++++++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/qwen4exp/decode/verify/capture.cpp b/src/models/qwen4exp/decode/verify/capture.cpp
+index 7ccbbdfb..18a8bbea 100644
+--- a/src/models/qwen4exp/decode/verify/capture.cpp
++++ b/src/models/qwen4exp/decode/verify/capture.cpp
+@@ -36,7 +36,8 @@ bool Verifier::refresh_ar(std::string& err) {
+ void Verifier::pick_ple_dev() {
+     if (ple_dev_tried_ || ss_ == nullptr || !ss_->ple.ready() || !ple_stage()) return;
+     ple_dev_tried_ = true;
+-    if (basalt::core::exp_flag("ple_dev", 0) == 0) return;
++    // AS-02: launch-ahead needs the rows gathered on the device (its window starts before the host knows the token)
++    if (basalt::core::exp_flag("ple_dev", 0) == 0 && !la_on_) return;
+     std::string why;
+     ple_dev_ = basalt::kernels::ple_dev_get(*ss_->ple.table, ss_->ple.consts, why);
+     if (ple_dev_ == nullptr) basalt::log::warn("basalt ple", "device gather off: %s", why.c_str());
+diff --git a/src/models/qwen4exp/decode/verify/la.cpp b/src/models/qwen4exp/decode/verify/la.cpp
+index 72035485..2da9510a 100644
+--- a/src/models/qwen4exp/decode/verify/la.cpp
++++ b/src/models/qwen4exp/decode/verify/la.cpp
+@@ -1,4 +1,5 @@
+ #include "common.hpp"
++#include "basalt/core/diag.hpp"
+ #include "basalt/core/on_device.hpp"
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/log.hpp"
+@@ -157,7 +158,8 @@ bool Verifier::la_can(int T, int64_t pos_next) const {
+     if (next_ != nullptr) return no(3, "next_ set");
+     if (!ar_on()) return no(4, "not the zero-doorbell graph");
+     if (tail_on() || gs_split_ || prof_on_ || lazy_on() || hs_two_ || hs_rows_ > 0 || last_batch_) return no(5, "tail/gs_split/prof/lazy/two-stage head/head split/batch");
+-    if (ss_->ple.ready() && ple_stage()) return no(6, "PLE host gather");
++    static const bool ple_check = basalt::core::exp_flag("ple_dev", 0) == 2;
++    if (ss_->ple.ready() && ple_stage() && (ple_dev_ == nullptr || ple_check)) return no(6, "PLE host gather");
+     // greedy only: a sampled, biased or penalized request draws on the host after the window
+     if ((!sampling_.greedy && sampling_.temperature > 0.0f) || sampling_.logit_bias != nullptr || hist_d_ != nullptr) return no(7, "sampling, bias or penalties");
+     if (commit_deferred_ != 0) return no(8, "deferred commit");
+@@ -247,6 +249,10 @@ int Verifier::la_adopt(int T, const int32_t* tokens, int64_t pos0, std::string&
+     fl_.la_s = la_s_;
+     fl_.la_e = la_e_;
+     top_valid_ = false;
++    if (ss_->ple.ready() && ple_stage()) {   // the device gather's previous two tokens (the predecessor has finished reading them)
++        h_pprev_[0] = ss_->ple_prev[0];
++        h_pprev_[1] = ss_->ple_prev[1];
++    }
+     const int s = la_s_;
+     la_pending_ = false;
+     std::atomic_thread_fence(std::memory_order_seq_cst);
+-- 
+2.56.1
+

@@ -1,0 +1,1704 @@
+{
+ "base_campaign": "foxfire-gridlock-h-v1",
+ "breakout": {
+  "campaign": "FOXFIRE CUDA 13.5 consolidation: one matched comparison of UP07-R0D, CUDA 13.3 (U7) against CUDA 13.5 (C5), ABBA; the pre-registered pass rule is cuda135_cells.PASS_RULE",
+  "classification": "every cell is DIAGNOSTIC and UNQUALIFIED; CX-compare records the pass rule result and never edits a default",
+  "engines": {
+   "C5": {
+    "bin_sha256": "efc2e9a2461cf67a6178f825f1c892fdff8bdb7b665aa52c706eda27851bccd0",
+    "closure_manifest": "results/phoenix/cuda135/c5-closure-manifest.txt",
+    "closure_manifest_sha256": "7064733171a9028d5ef00bd0313b83a88743ec60270ecee9782b26e9429b47e1",
+    "drv": "/nix/store/zq6361fp8rb5jgpi16pf6zk39qgy12pd-basalt-qwen4-up07-r0d-cuda135-0.7.0.drv",
+    "store_path": "/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0"
+   },
+   "U7": {
+    "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+    "closure_manifest": "results/phoenix/ignition/u7-closure-manifest.txt",
+    "closure_manifest_sha256": "18a8266301b55f1b541b23f7f16e80d737deb4626f24a7a56d33c2f22d59f405",
+    "drv": "/nix/store/lbvaxwpghgd212hlfw8pmas4viiy2a4p-basalt-qwen4-up07-r0d-0.7.0.drv",
+    "store_path": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0"
+   }
+  },
+  "failure_tolerance": "every launching step under stage1_validate.py guard (skips on a not-passed in-plan dependency, kills at step timeout - 15 s, exit 0); gate steps --record-only; gate-final exits 1 only on a fail verdict",
+  "pass_rule": {
+   "decode": "median decode tok/s of 13.5 >= 0.98 x 13.3 (native decode and MTP separately), over the ABBA cells; the ABBA order effect is reported",
+   "ids": "greedy generated ids identical between toolchains for every paired run of the native-decode, MTP and prefill cells (a difference is a numerical finding, never averaged away)",
+   "memory": "13.5 peak used VRAM <= 13.3 + 256 MiB, minimum free VRAM >= 1,024 MiB in every cell, allocation-report bytes (kv, workspace) within 1% of 13.3",
+   "pdl": "the PDL-affected kernel families (gr_down_staged*, hc_fused) summed kernel time in the decode trace: 13.5 <= 1.05 x 13.3; reported per family, a larger value is a finding that blocks the default switch until explained",
+   "prefill": "median prefill tok/s of 13.5 >= 0.98 x 13.3 at the chunk read from BREAKOUT",
+   "teacher_forced": "forced-stream scores 13.5 vs 13.3 at the same chunk and width: max |dNLL| <= 0.05 nats, mean |dNLL| <= 0.005 nats, and every top-1 flip has a 13.3 top1-top2 margin below 0.05 nats; the 13.3 repeat (bitwise expected) is the noise floor",
+   "verdict": "13.5 passes when every line above holds; otherwise the 13.3 defaults stay and the failing line is the finding"
+  },
+  "windows": [
+   {
+    "first_step": "pre-w1",
+    "gate_steps": [
+     "gate-A",
+     "gate-B",
+     "gate-C",
+     "gate-E",
+     "gate-D",
+     "gate-final"
+    ],
+    "launching_cells": [
+     "CX-TF-33-w1-a",
+     "CX-TF-35-w1-a",
+     "CX-TF-33-w1-b",
+     "CX-TF-33-w3-a",
+     "CX-TF-35-w3-a",
+     "CX-DM-33-a",
+     "CX-DM-35-a",
+     "CX-DM-35-b",
+     "CX-DM-33-b",
+     "CX-PF-33-a",
+     "CX-PF-35-a",
+     "CX-PF-35-b",
+     "CX-PF-33-b",
+     "CX-NSYS-DEC-33",
+     "CX-NSYS-PF-33",
+     "CX-NSYS-DEC-35",
+     "CX-NSYS-PF-35",
+     "CX-MEM-33",
+     "CX-MEM-35"
+    ],
+    "window": 1
+   }
+  ]
+ },
+ "budgets": {
+  "admission_s": 2430,
+  "estimate": "step timeout = the cell's worst_s (admission); expected_s = sum of the cells' est_s (Campaign H-calibrated) + freeze; neither is a measurement of this plan",
+  "exec_allowance_s": 60,
+  "freeze_s": 60,
+  "gpu_free_s": 60,
+  "kill_grace_s": 30,
+  "max_window_s": 7200,
+  "overhead_s": 330,
+  "plan_release_s": 30,
+  "reserve_s": 210,
+  "restore_s": 180,
+  "stop_s": 60
+ },
+ "campaign_h_measured": {
+  "durations_s": {
+   "H-01": 78.4,
+   "H-02": 85.6,
+   "H-03": 80.5,
+   "H-04": 227.9,
+   "H-05": 221.8,
+   "H-06": 124.3,
+   "H-07": 158.6,
+   "H-08": 88.1
+  },
+  "total_admitted_s": 10814,
+  "total_used_s": 1065,
+  "used_over_admitted": 0.0985
+ },
+ "campaign_id": "foxfire-cuda135-v1",
+ "cap": {
+  "basis": "one plan per window; each cap_s explicit, validated against MAX_WINDOW 7,200 s",
+  "combined_cap_s": 2900,
+  "default_s": 7200,
+  "owner_may_change": false,
+  "used_s": 2900
+ },
+ "decisions": [
+  {
+   "decision": "every plan has its own window and its own single-use authorization",
+   "evidence": "plan.md Decision 4: each is short; a combined window gains nothing but a larger blast radius; the owner may batch consecutive authorizations",
+   "id": "one-plan-one-window"
+  },
+  {
+   "decision": "cap_s is explicit per window, validated 300 <= cap_s <= 7,200 and equal to the launcher's --max-window",
+   "evidence": "Campaign H needed an undocumented MAX_WINDOW=11200 override; qwen4-campaign-v2.sh refuses a mismatch before anything is stopped",
+   "id": "explicit-max-window"
+  },
+  {
+   "decision": "the plans of one group share the group run root",
+   "evidence": "D3 reads the D-A equivalence and bench outputs; plan ids and cell ids are unique, so no output collides",
+   "id": "shared-run-root-per-group"
+  },
+  {
+   "decision": "wf2e-select (chunk selection across the 32K and 128K windows) is not a frozen step",
+   "evidence": "it is a CPU join of summaries from two windows; running it offline on pulled evidence needs no outage",
+   "id": "select-offline"
+  },
+  {
+   "decision": "F-03, F-04, Q and every old authorization are neither referenced nor consumed",
+   "evidence": "new plan ids, new campaign ids, new run roots; the host ledger is not written",
+   "id": "no-held-plan-touched"
+  }
+ ],
+ "dflash2_performance_window": "plans D1 and D2 only; the held Campaign F plans F-03/F-04 are neither referenced nor consumed",
+ "gpu_only_contracts": [
+  {
+   "contract": "a serve-mode UPDF engine writes `dflash2: weights requested=...` and `dflash2: dispatch ...` to HOME/.cache/basalt/<id>/engine.log and names that file on stdout",
+   "cpu_evidence": "Campaign F window 1 engine log (tests/wildfire/fixtures/dflash2_serve); the format can change only with a new engine identity",
+   "gate_cell": "g01-bf16-updf-repr (serve-check) runs right after the first server cell; its failure stops the plan before any other DFlash2 cell",
+   "id": "engine-log-lines"
+  },
+  {
+   "contract": "BASALT_QWEN4_PROPOSAL_LOG is written by the serve engine for dflash2 windows (patch 0013)",
+   "cpu_evidence": "patch source only; Campaign F's F-02 never reached a draft",
+   "gate_cell": "g01-bf16-updf-repr demands >= 3 consumed dflash2 windows",
+   "id": "proposal-log-in-serve"
+  },
+  {
+   "contract": "--no-capture --no-pool runs with every expert resident and no CPU pool (diagnostic numerics, not production)",
+   "cpu_evidence": "token_path.cpp comment and refusal",
+   "gate_cell": "g02-dump-short-updf: the server log must show `every expert is resident`; the cell is diagnostic_only",
+   "id": "no-pool-residency"
+  },
+  {
+   "contract": "`[server] sN done pp=P/Cc ... tg=N R t/s` appears once per request with the delivered token count",
+   "cpu_evidence": "Campaign F raw stdout of every F-05 cell",
+   "gate_cell": "the first request of each GRIDLOCK cell; agent_load server_rates() refuses a request without its done line",
+   "id": "server-done-line"
+  },
+  {
+   "contract": "the KV and state allocation of the configured context succeeds on the 5090 next to the expert cache",
+   "cpu_evidence": "Campaign F 128K NVFP4 KV ran; KV model 73.6 MB + 7,310 B/position",
+   "gate_cell": "the s0 arm of each context runs first and stops the plan on failure",
+   "id": "ctx-allocation"
+  },
+  {
+   "contract": "Nsight Systems tracing keeps inter-token time within 10 % of the untraced cell",
+   "cpu_evidence": "none",
+   "gate_cell": "gl-trace-*: the untraced gl-a cell of the same concurrency is the reference",
+   "id": "nsys-overhead"
+  }
+ ],
+ "host": {
+  "booted_nixos_generation": 487,
+  "booted_system": "/nix/store/5456gnsknnsmda803sbymkzn0mzvb2ij-nixos-system-esnixi-27.05.20261201.c555305",
+  "gpu": "NVIDIA GeForce RTX 5090 GPU-e01f787f-ca21-d5f8-9c7a-be4a6d531f62 (the only NVIDIA GPU)",
+  "hostname": "esnixi",
+  "kernel": "7.3.7",
+  "nvidia_driver": "620.85.02",
+  "recorded": "2026-12-04: owner rebooted into generation 485 at 13:02 (confirmed as the WILDFIRE baseline: driver 620.85.02), then into 487 at 13:40 (same driver and kernel); plan hashes do not depend on the generation, the window records production identity at T0"
+ },
+ "host_frozen": true,
+ "host_python": "3.14.10",
+ "host_vars": {
+  "FOXFIRE_BREAKOUT_W1_ROOT": "/var/lib/foxfire/runs/breakout-w1-r1",
+  "FOXFIRE_CLOSURE_MANIFEST_135": "/var/lib/foxfire/repo/results/wildfire/closure/cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_C5": "/var/lib/foxfire/repo/results/phoenix/cuda135/c5-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_GW": "/var/lib/foxfire/repo/results/wildfire/closure/ghostwire-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_U7": "/var/lib/foxfire/repo/results/phoenix/ignition/u7-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-assimilation-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UP135": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-cuda135-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDF": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-dflash2-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPDIAG": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-diag-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPGL": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-gridlock-closure-manifest.txt",
+  "FOXFIRE_CLOSURE_MANIFEST_UPW2": "/var/lib/foxfire/repo/results/wildfire/closure/upstream-wildfire2-closure-manifest.txt",
+  "FOXFIRE_ENCODER_DIR": "/var/lib/foxfire/checkpoint/qwen4",
+  "FOXFIRE_ENGINE_BIN_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_C5": "/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_U7": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPGL": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_BIN_UPW2": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2/bin/basalt",
+  "FOXFIRE_ENGINE_ROOT_135": "/nix/store/5c5m225dhrflyzigmwx4l4if8kmm7m33-basalt-qwen4-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_C5": "/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0",
+  "FOXFIRE_ENGINE_ROOT_GW": "/nix/store/z25giglsyc3ylz4v1rdc5f7akk3p6hmk-basalt-qwen4-ghostwire-candidate-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_U7": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0",
+  "FOXFIRE_ENGINE_ROOT_UP": "/nix/store/3wvf43i6l1j0qi4wxds6wc2hlydy0aik-basalt-qwen4-upstream-assimilation-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UP135": "/nix/store/75np072xir82yxc096nkr86yiqi6wpa4-basalt-qwen4-upstream-assimilation-cuda135-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDF": "/nix/store/n16jakycdq8khp5x42zw68j25r4cql7c-basalt-qwen4-upstream-dflash2-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPDIAG": "/nix/store/ysbdnjbczs17ym7d8ndfp4hv73dcn07f-basalt-qwen4-upstream-diag-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPGL": "/nix/store/zaykqkfp31vh6q4hk0mi6fgpqh9clfhq-basalt-qwen4-upstream-gridlock-0.6.2",
+  "FOXFIRE_ENGINE_ROOT_UPW2": "/nix/store/6b5g6im8xwdcahpg874rd6kf04dgd11a-basalt-qwen4-upstream-wildfire2-0.6.2",
+  "FOXFIRE_NCU_BIN": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5/bin/ncu",
+  "FOXFIRE_NCU_ROOT": "/nix/store/z84w409g6h741fy2d0r7jsp1fnnkw4zn-cuda13.3-nsight_compute-2026.2.1.5",
+  "FOXFIRE_NSYS_BIN": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425/bin/nsys",
+  "FOXFIRE_NSYS_ROOT": "/nix/store/3zhw2mh5w7jdfxsbrm12jk9ldwry6jlm-cuda13.3-nsight_systems-2026.1.3.425",
+  "FOXFIRE_PACK": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text.basalt",
+  "FOXFIRE_PACK_DFLASH2": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "FOXFIRE_PY": "/nix/store/lrbl9zw21sx5x1pgnbm4ll8nnrkls1z9-python3-3.14.10-env/bin/python3",
+  "FOXFIRE_REPO_ROOT": "/var/lib/foxfire/repo",
+  "FOXFIRE_SERVE_PY": "/nix/store/mq61277ykd8r0ch4xd4y2bwz15kkr4sr-python3-3.14.10-env"
+ },
+ "identity": {
+  "engines": {
+   "C5": {
+    "bin_sha256": "efc2e9a2461cf67a6178f825f1c892fdff8bdb7b665aa52c706eda27851bccd0",
+    "closure_manifest": "results/phoenix/cuda135/c5-closure-manifest.txt",
+    "new_identity": false,
+    "out": "/nix/store/srg316fy5xkj8ydvpnqjmya4hhjmi14y-basalt-qwen4-up07-r0d-cuda135-0.7.0",
+    "requested": true,
+    "variable_suffix": "_C5",
+    "what": "UP07-R0D, CUDA 13.5.37 (flake output basalt-up07-r0d-cuda135): same source, patches and mk arguments as U7, only the cudaPackages set differs; rebuilt once on gremlin-1 from its recorded drv (the 845175a0 build was garbage collected)"
+   },
+   "U7": {
+    "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+    "closure_manifest": "results/phoenix/ignition/u7-closure-manifest.txt",
+    "new_identity": false,
+    "out": "/nix/store/fhkrmwkxf1kj0zshy147xvfixynvvmg5-basalt-qwen4-up07-r0d-0.7.0",
+    "requested": true,
+    "variable_suffix": "_U7",
+    "what": "UP07-R0D (upstream a8c99e07 + series.up07-r0d), CUDA 13.3.73, B6 rebuild: the unchanged BREAKOUT baseline and the immutable rollback reference"
+   }
+  },
+  "new_pack": null,
+  "pack_bytes": 44442523556,
+  "pack_dflash2_bytes": 45241546237,
+  "pack_dflash2_host_path": "/var/lib/foxfire/packs/qwen4-radixark-nvfp4-text-dflash2.basalt",
+  "pack_dflash2_sha256": "7782d445f57e83cc30bf918ac26b823394cfed8b81aae50e16941c35a0952141",
+  "pack_sha256": "6dd4272abd94d718be6436c9ebd5400fd3cc23f45afe9d4b64b940a0303f45aa",
+  "production_execstart_identity": "d1d79869788401f4"
+ },
+ "ledger_untouched": {
+  "base_commit": "ba19013",
+  "bytes": 553901,
+  "host_ledger_sha256_at_staging": "75eaf7e04919bb4bcdb0c9430265486f465b0dcce5b200f7fed75b34785c5282",
+  "note": "append-only and never written by this workflow: the generator and the host staging read it and write nothing; the host ledger is carried by copy into a new tree, the original stays in repo.prev-*",
+  "sha256": "e1896dcbb5de961be31d30a42c07a51355791998ba34d1c8a7b19c2781c3d577"
+ },
+ "plans": [
+  {
+   "acceptance": [
+    "every gate step exits 0; gate-final exits 1 only if a verdict is fail (missing or malformed evidence), never for a measurement"
+   ],
+   "admission_total_s": 2577.0,
+   "also_uses_engines": [
+    "C5",
+    "U7"
+   ],
+   "authorization_step": "gpu:foxfire-cuda135-w1-v1",
+   "cells": [
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "U7",
+     "kind": "version",
+     "step": "version_U7",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "assertions": [
+      "exit 0, prints the engine version line"
+     ],
+     "engine": "C5",
+     "kind": "version",
+     "step": "version_C5",
+     "timeout_s": 20,
+     "workload": {}
+    },
+    {
+     "acceptance": [
+      "exit 0 writes gates/pre-wN.verdict.json; exit 5 refuses the plan"
+     ],
+     "assertions": [
+      "exit 5 (refused) unless runtime GPU capacity total - 1,024 >= 31,583 MiB and every earlier window's gate verdict exists for the same campaign and none is fail"
+     ],
+     "cell": "pre-w1",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "PHOENIX-STAGE1",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "pre-w1",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "exit 0 writes chunk.json and the verdict"
+     ],
+     "assertions": [
+      "reads BREAKOUT's BO-PF-32K and BO-PF-rep verdicts (read only) and picks the fastest chunk >= 1024 whose 32K ids matched BREAKOUT's control; falls back to the default and says so"
+     ],
+     "cell": "CX-chunk",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-CUDA135",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "CX-chunk",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: teacher-forced scores of the S1-09 forced stream, chunk 1024, no drafting, CUDA 13.3",
+      "decisive question: how far apart are the toolchains row by row on the same stream (max/mean |dNLL|, top-1 flips and their margins)?",
+      "gate-A runs `breakout_validate.py` over this cell and writes gates/CX-TF-33-w1-a.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-TF-33-w1-a",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 30,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-score",
+     "mode": "serve",
+     "step": "CX-TF-33-w1-a",
+     "timeout_s": 90,
+     "workload": {
+      "decisive_question": "how far apart are the toolchains row by row on the same stream (max/mean |dNLL|, top-1 flips and their margins)?",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "0",
+       "--prefill",
+       "1024",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "A",
+      "pack": "R0",
+      "purpose": "teacher-forced scores of the S1-09 forced stream, chunk 1024, no drafting, CUDA 13.3"
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: teacher-forced scores of the S1-09 forced stream, chunk 1024, no drafting, CUDA 13.5",
+      "decisive question: how far apart are the toolchains row by row on the same stream (max/mean |dNLL|, top-1 flips and their margins)?",
+      "gate-A runs `breakout_validate.py` over this cell and writes gates/CX-TF-35-w1-a.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-TF-35-w1-a",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 30,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-score",
+     "mode": "serve",
+     "step": "CX-TF-35-w1-a",
+     "timeout_s": 90,
+     "workload": {
+      "decisive_question": "how far apart are the toolchains row by row on the same stream (max/mean |dNLL|, top-1 flips and their margins)?",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "0",
+       "--prefill",
+       "1024",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "A",
+      "pack": "R0",
+      "purpose": "teacher-forced scores of the S1-09 forced stream, chunk 1024, no drafting, CUDA 13.5"
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: repeat of the CUDA 13.3 scores (bitwise identical expected: the noise floor of the comparison)",
+      "decisive question: is the 13.3 score repeatable bitwise on this card?",
+      "gate-A runs `breakout_validate.py` over this cell and writes gates/CX-TF-33-w1-b.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-TF-33-w1-b",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 30,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-score",
+     "mode": "serve",
+     "step": "CX-TF-33-w1-b",
+     "timeout_s": 90,
+     "workload": {
+      "decisive_question": "is the 13.3 score repeatable bitwise on this card?",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "0",
+       "--prefill",
+       "1024",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "A",
+      "pack": "R0",
+      "purpose": "repeat of the CUDA 13.3 scores (bitwise identical expected: the noise floor of the comparison)"
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: the same scores at verification width 3 (speculative-window arithmetic), CUDA 13.3",
+      "decisive question: does the width-3 arithmetic differ between toolchains by more than width 1 does?",
+      "gate-A runs `breakout_validate.py` over this cell and writes gates/CX-TF-33-w3-a.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-TF-33-w3-a",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 30,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-score",
+     "mode": "serve",
+     "step": "CX-TF-33-w3-a",
+     "timeout_s": 90,
+     "workload": {
+      "decisive_question": "does the width-3 arithmetic differ between toolchains by more than width 1 does?",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "0",
+       "--prefill",
+       "1024",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "A",
+      "pack": "R0",
+      "purpose": "the same scores at verification width 3 (speculative-window arithmetic), CUDA 13.3"
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: the same scores at verification width 3 (speculative-window arithmetic), CUDA 13.5",
+      "decisive question: does the width-3 arithmetic differ between toolchains by more than width 1 does?",
+      "gate-A runs `breakout_validate.py` over this cell and writes gates/CX-TF-35-w3-a.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-TF-35-w3-a",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 30,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-score",
+     "mode": "serve",
+     "step": "CX-TF-35-w3-a",
+     "timeout_s": 90,
+     "workload": {
+      "decisive_question": "does the width-3 arithmetic differ between toolchains by more than width 1 does?",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "0",
+       "--prefill",
+       "1024",
+       "--kv",
+       "fp16",
+       "--max-new",
+       "64"
+      ],
+      "layer": "A",
+      "pack": "R0",
+      "purpose": "the same scores at verification width 3 (speculative-window arithmetic), CUDA 13.5"
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target"
+     ],
+     "assertions": [
+      "records one verdict per target (CX-TF-33-w1-a, CX-TF-35-w1-a, CX-TF-33-w1-b, CX-TF-33-w3-a, CX-TF-35-w3-a); exit 0 whatever the verdicts"
+     ],
+     "cell": "gate-A",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-CUDA135",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-A",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, CUDA 13.3, ABBA position a",
+      "decisive question: decode tok/s and generated ids of 13.5 against 13.3, with and without speculation",
+      "gate-B runs `breakout_validate.py` over this cell and writes gates/CX-DM-33-a.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-DM-33-a",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 50,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-DM-33-a",
+     "timeout_s": 150,
+     "workload": {
+      "decisive_question": "decode tok/s and generated ids of 13.5 against 13.3, with and without speculation",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "1024",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "256",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "B",
+      "pack": "R0",
+      "purpose": "native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, CUDA 13.3, ABBA position a"
+     },
+     "worst_s": 150
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, CUDA 13.5, ABBA position a",
+      "decisive question: decode tok/s and generated ids of 13.5 against 13.3, with and without speculation",
+      "gate-B runs `breakout_validate.py` over this cell and writes gates/CX-DM-35-a.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-DM-35-a",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 50,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-DM-35-a",
+     "timeout_s": 150,
+     "workload": {
+      "decisive_question": "decode tok/s and generated ids of 13.5 against 13.3, with and without speculation",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "1024",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "256",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "B",
+      "pack": "R0",
+      "purpose": "native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, CUDA 13.5, ABBA position a"
+     },
+     "worst_s": 150
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, CUDA 13.5, ABBA position b",
+      "decisive question: decode tok/s and generated ids of 13.5 against 13.3, with and without speculation",
+      "gate-B runs `breakout_validate.py` over this cell and writes gates/CX-DM-35-b.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-DM-35-b",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 50,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-DM-35-b",
+     "timeout_s": 150,
+     "workload": {
+      "decisive_question": "decode tok/s and generated ids of 13.5 against 13.3, with and without speculation",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "1024",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "256",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "B",
+      "pack": "R0",
+      "purpose": "native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, CUDA 13.5, ABBA position b"
+     },
+     "worst_s": 150
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, CUDA 13.3, ABBA position b",
+      "decisive question: decode tok/s and generated ids of 13.5 against 13.3, with and without speculation",
+      "gate-B runs `breakout_validate.py` over this cell and writes gates/CX-DM-33-b.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-DM-33-b",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 50,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-DM-33-b",
+     "timeout_s": 150,
+     "workload": {
+      "decisive_question": "decode tok/s and generated ids of 13.5 against 13.3, with and without speculation",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "1024",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "256",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "B",
+      "pack": "R0",
+      "purpose": "native decode (variant base: no drafting) and MTP speculation (variant mtp: --spec 2, MTP windows of 4) on the 8K coding prompt, NVFP4 KV, CUDA 13.3, ABBA position b"
+     },
+     "worst_s": 150
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target"
+     ],
+     "assertions": [
+      "records one verdict per target (CX-DM-33-a, CX-DM-35-a, CX-DM-35-b, CX-DM-33-b); exit 0 whatever the verdicts"
+     ],
+     "cell": "gate-B",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-CUDA135",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-B",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, CUDA 13.3, ABBA position a",
+      "decisive question: prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk",
+      "gate-C runs `breakout_validate.py` over this cell and writes gates/CX-PF-33-a.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-PF-33-a",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 40,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-PF-33-a",
+     "timeout_s": 120,
+     "workload": {
+      "chunk_source": "CX-chunk (BREAKOUT BO-PF-32K result at window time)",
+      "decisive_question": "prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk",
+      "depends_on": [
+       "CX-chunk"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "4096",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "16",
+       "--max-context",
+       "32768"
+      ],
+      "layer": "C",
+      "pack": "R0",
+      "purpose": "cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, CUDA 13.3, ABBA position a"
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, CUDA 13.5, ABBA position a",
+      "decisive question: prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk",
+      "gate-C runs `breakout_validate.py` over this cell and writes gates/CX-PF-35-a.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-PF-35-a",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 40,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-PF-35-a",
+     "timeout_s": 120,
+     "workload": {
+      "chunk_source": "CX-chunk (BREAKOUT BO-PF-32K result at window time)",
+      "decisive_question": "prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk",
+      "depends_on": [
+       "CX-chunk"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "4096",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "16",
+       "--max-context",
+       "32768"
+      ],
+      "layer": "C",
+      "pack": "R0",
+      "purpose": "cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, CUDA 13.5, ABBA position a"
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, CUDA 13.5, ABBA position b",
+      "decisive question: prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk",
+      "gate-C runs `breakout_validate.py` over this cell and writes gates/CX-PF-35-b.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-PF-35-b",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 40,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-PF-35-b",
+     "timeout_s": 120,
+     "workload": {
+      "chunk_source": "CX-chunk (BREAKOUT BO-PF-32K result at window time)",
+      "decisive_question": "prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk",
+      "depends_on": [
+       "CX-chunk"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "4096",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "16",
+       "--max-context",
+       "32768"
+      ],
+      "layer": "C",
+      "pack": "R0",
+      "purpose": "cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, CUDA 13.5, ABBA position b"
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, CUDA 13.3, ABBA position b",
+      "decisive question: prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk",
+      "gate-C runs `breakout_validate.py` over this cell and writes gates/CX-PF-33-b.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-PF-33-b",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 40,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-PF-33-b",
+     "timeout_s": 120,
+     "workload": {
+      "chunk_source": "CX-chunk (BREAKOUT BO-PF-32K result at window time)",
+      "decisive_question": "prefill tok/s and generated ids of 13.5 against 13.3 at the measured best chunk",
+      "depends_on": [
+       "CX-chunk"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "4096",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "16",
+       "--max-context",
+       "32768"
+      ],
+      "layer": "C",
+      "pack": "R0",
+      "purpose": "cold 32K prefill at the chunk read from BREAKOUT (CX-chunk), NVFP4 KV, speculation off, CUDA 13.3, ABBA position b"
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target"
+     ],
+     "assertions": [
+      "records one verdict per target (CX-PF-33-a, CX-PF-35-a, CX-PF-35-b, CX-PF-33-b); exit 0 whatever the verdicts"
+     ],
+     "cell": "gate-C",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-CUDA135",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-C",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: node-level Nsight Systems trace of 8K MTP decode (128 new tokens), CUDA 13.3",
+      "decisive question: summed kernel time per family (gr_down_staged*, hc_fused, dm_gu, dm_peer, native_down_sub8, q80p_rows) and the kernel inventory, 13.5 against 13.3",
+      "gate-E runs `breakout_validate.py` over this cell and writes gates/CX-NSYS-DEC-33.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-NSYS-DEC-33",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 30,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-NSYS-DEC-33",
+     "timeout_s": 90,
+     "workload": {
+      "decisive_question": "summed kernel time per family (gr_down_staged*, hc_fused, dm_gu, dm_peer, native_down_sub8, q80p_rows) and the kernel inventory, 13.5 against 13.3",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "1024",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "128",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "E",
+      "pack": "R0",
+      "purpose": "node-level Nsight Systems trace of 8K MTP decode (128 new tokens), CUDA 13.3"
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: node-level trace of the 32K prefill at the BREAKOUT chunk, CUDA 13.3",
+      "decisive question: which prefill kernel families run and where the toolchains differ in time",
+      "gate-E runs `breakout_validate.py` over this cell and writes gates/CX-NSYS-PF-33.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-NSYS-PF-33",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 40,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-NSYS-PF-33",
+     "timeout_s": 120,
+     "workload": {
+      "chunk_source": "CX-chunk (BREAKOUT BO-PF-32K result at window time)",
+      "decisive_question": "which prefill kernel families run and where the toolchains differ in time",
+      "depends_on": [
+       "CX-chunk"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "4096",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "1",
+       "--max-context",
+       "32768"
+      ],
+      "layer": "E",
+      "pack": "R0",
+      "purpose": "node-level trace of the 32K prefill at the BREAKOUT chunk, CUDA 13.3"
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: node-level Nsight Systems trace of 8K MTP decode (128 new tokens), CUDA 13.5",
+      "decisive question: summed kernel time per family (gr_down_staged*, hc_fused, dm_gu, dm_peer, native_down_sub8, q80p_rows) and the kernel inventory, 13.5 against 13.3",
+      "gate-E runs `breakout_validate.py` over this cell and writes gates/CX-NSYS-DEC-35.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-NSYS-DEC-35",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 30,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-NSYS-DEC-35",
+     "timeout_s": 90,
+     "workload": {
+      "decisive_question": "summed kernel time per family (gr_down_staged*, hc_fused, dm_gu, dm_peer, native_down_sub8, q80p_rows) and the kernel inventory, 13.5 against 13.3",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "1024",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "128",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "E",
+      "pack": "R0",
+      "purpose": "node-level Nsight Systems trace of 8K MTP decode (128 new tokens), CUDA 13.5"
+     },
+     "worst_s": 90
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: node-level trace of the 32K prefill at the BREAKOUT chunk, CUDA 13.5",
+      "decisive question: which prefill kernel families run and where the toolchains differ in time",
+      "gate-E runs `breakout_validate.py` over this cell and writes gates/CX-NSYS-PF-35.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-NSYS-PF-35",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 40,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-NSYS-PF-35",
+     "timeout_s": 120,
+     "workload": {
+      "chunk_source": "CX-chunk (BREAKOUT BO-PF-32K result at window time)",
+      "decisive_question": "which prefill kernel families run and where the toolchains differ in time",
+      "depends_on": [
+       "CX-chunk"
+      ],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--mtp-max-t",
+       "1",
+       "--prefill",
+       "4096",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "1",
+       "--max-context",
+       "32768"
+      ],
+      "layer": "E",
+      "pack": "R0",
+      "purpose": "node-level trace of the 32K prefill at the BREAKOUT chunk, CUDA 13.5"
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target"
+     ],
+     "assertions": [
+      "records one verdict per target (CX-NSYS-DEC-33, CX-NSYS-PF-33, CX-NSYS-DEC-35, CX-NSYS-PF-35); exit 0 whatever the verdicts"
+     ],
+     "cell": "gate-E",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-CUDA135",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-E",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: allocation report at 8K/32K/128K allocated context, NVFP4, MTP loaded, CUDA 13.3",
+      "decisive question: do the fixed allocations (weights residency, workspaces, KV bytes per position) and the minimum free VRAM differ between toolchains?",
+      "gate-D runs `breakout_validate.py` over this cell and writes gates/CX-MEM-33.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-MEM-33",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 40,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-MEM-33",
+     "timeout_s": 120,
+     "workload": {
+      "decisive_question": "do the fixed allocations (weights residency, workspaces, KV bytes per position) and the minimum free VRAM differ between toolchains?",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "1024",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "2",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "D",
+      "pack": "R0",
+      "purpose": "allocation report at 8K/32K/128K allocated context, NVFP4, MTP loaded, CUDA 13.3"
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "evidence files exist, the guard recorded return code 0 and every declared quantity parses; the measured values are the result"
+     ],
+     "assertions": [
+      "DIAGNOSTIC AND UNQUALIFIED: allocation report at 8K/32K/128K allocated context, NVFP4, MTP loaded, CUDA 13.5",
+      "decisive question: do the fixed allocations (weights residency, workspaces, KV bytes per position) and the minimum free VRAM differ between toolchains?",
+      "gate-D runs `breakout_validate.py` over this cell and writes gates/CX-MEM-35.verdict.json (verdict recorded; missing or malformed evidence fails, a measurement never does)"
+     ],
+     "cell": "CX-MEM-35",
+     "comparison": false,
+     "engine": "C5",
+     "est_s": 40,
+     "evidence_class": "runtime dispatch",
+     "feat": "FOXFIRE-BREAKOUT",
+     "kind": "breakout-generate",
+     "mode": "generate",
+     "step": "CX-MEM-35",
+     "timeout_s": 120,
+     "workload": {
+      "decisive_question": "do the fixed allocations (weights residency, workspaces, KV bytes per position) and the minimum free VRAM differ between toolchains?",
+      "depends_on": [],
+      "flags": [
+       "--greedy",
+       "--gpu",
+       "0",
+       "--vram-reserve-mib",
+       "1024",
+       "--eos-ids",
+       "248046,248044",
+       "--spec",
+       "2",
+       "--prefill",
+       "1024",
+       "--kv",
+       "nvfp4",
+       "--max-new",
+       "2",
+       "--max-context",
+       "8192"
+      ],
+      "layer": "D",
+      "pack": "R0",
+      "purpose": "allocation report at 8K/32K/128K allocated context, NVFP4, MTP loaded, CUDA 13.5"
+     },
+     "worst_s": 120
+    },
+    {
+     "acceptance": [
+      "exit 0 and one verdict file per target"
+     ],
+     "assertions": [
+      "records one verdict per target (CX-MEM-33, CX-MEM-35); exit 0 whatever the verdicts"
+     ],
+     "cell": "gate-D",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-CUDA135",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-D",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "exit 0; compare.json holds every number and each rule line's result"
+     ],
+     "assertions": [
+      "reads the recorded verdicts and raw evidence of CX-chunk, CX-TF-33-w1-a, CX-TF-35-w1-a, CX-TF-33-w1-b, CX-TF-33-w3-a, CX-TF-35-w3-a, CX-DM-33-a, CX-DM-35-a, CX-DM-35-b, CX-DM-33-b, CX-PF-33-a, CX-PF-35-a, CX-PF-35-b, CX-PF-33-b, CX-NSYS-DEC-33, CX-NSYS-PF-33, CX-NSYS-DEC-35, CX-NSYS-PF-35, CX-MEM-33, CX-MEM-35 and evaluates PASS_RULE: ids, teacher-forced agreement, decode, prefill, memory, PDL-family kernel time; records `recorded` (the rule result is inside); never edits a default"
+     ],
+     "cell": "CX-compare",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-CUDA135",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "CX-compare",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    },
+    {
+     "acceptance": [
+      "exit 0 when no verdict is fail"
+     ],
+     "assertions": [
+      "reads the verdicts of CX-chunk, CX-TF-33-w1-a, CX-TF-35-w1-a, CX-TF-33-w1-b, CX-TF-33-w3-a, CX-TF-35-w3-a, CX-DM-33-a, CX-DM-35-a, CX-DM-35-b, CX-DM-33-b, CX-PF-33-a, CX-PF-35-a, CX-PF-35-b, CX-PF-33-b, CX-NSYS-DEC-33, CX-NSYS-PF-33, CX-NSYS-DEC-35, CX-NSYS-PF-35, CX-MEM-33, CX-MEM-35, CX-compare; exit 1 if any is fail or missing"
+     ],
+     "cell": "gate-final",
+     "comparison": false,
+     "engine": "U7",
+     "est_s": 3,
+     "evidence_class": "measured numerical correctness",
+     "feat": "FOXFIRE-CUDA135",
+     "kind": "cpu-check",
+     "mode": "cpu",
+     "step": "gate-final",
+     "timeout_s": 10,
+     "workload": {},
+     "worst_s": 10
+    }
+   ],
+   "control": "UP07-R0D built with CUDA 13.3 (U7, unchanged BREAKOUT baseline) against the same drv inputs built with CUDA 13.5 (C5), ABBA",
+   "depends_on": [],
+   "engine": {
+    "built": true,
+    "flake_output": "basalt",
+    "out": "/nix/store/fz9bdvysna2saxp9kzy99znlsfn0pgrm-basalt-qwen4-0.6.2",
+    "role": "control"
+   },
+   "engine_role": "control",
+   "estimate_s": 2410,
+   "expected_s": 791.0,
+   "experiment_id": "foxfire-cuda135-w1-v1",
+   "feat": "FOXFIRE-CUDA135",
+   "gate": "X1",
+   "group": "a",
+   "independent": true,
+   "mandatory": true,
+   "memory": {
+    "gpu_mib_max": 31583,
+    "host_mib_max": 49152
+   },
+   "order": 1,
+   "pack_variables": [
+    "FOXFIRE_PACK"
+   ],
+   "plan_sha256": "d3a7c061bdd46b079548510575ed103a6964668d11337a43768be544ef5d9083",
+   "plan_sha256_precomputed": "291307ba122cb18483c93b6aff6b7dd5d16a070785a5a715fe5af25e301d8d8f",
+   "ports": [],
+   "requested": true,
+   "required_evidence": [
+    {
+     "command": "pre-w1",
+     "measure": "pre-w1"
+    },
+    {
+     "command": "CX-chunk",
+     "measure": "CX-chunk"
+    },
+    {
+     "command": "CX-TF-33-w1-a",
+     "measure": "CX-TF-33-w1-a"
+    },
+    {
+     "command": "CX-TF-35-w1-a",
+     "measure": "CX-TF-35-w1-a"
+    },
+    {
+     "command": "CX-TF-33-w1-b",
+     "measure": "CX-TF-33-w1-b"
+    },
+    {
+     "command": "CX-TF-33-w3-a",
+     "measure": "CX-TF-33-w3-a"
+    },
+    {
+     "command": "CX-TF-35-w3-a",
+     "measure": "CX-TF-35-w3-a"
+    },
+    {
+     "command": "gate-A",
+     "measure": "gate-A"
+    },
+    {
+     "command": "CX-DM-33-a",
+     "measure": "CX-DM-33-a"
+    },
+    {
+     "command": "CX-DM-35-a",
+     "measure": "CX-DM-35-a"
+    },
+    {
+     "command": "CX-DM-35-b",
+     "measure": "CX-DM-35-b"
+    },
+    {
+     "command": "CX-DM-33-b",
+     "measure": "CX-DM-33-b"
+    },
+    {
+     "command": "gate-B",
+     "measure": "gate-B"
+    },
+    {
+     "command": "CX-PF-33-a",
+     "measure": "CX-PF-33-a"
+    },
+    {
+     "command": "CX-PF-35-a",
+     "measure": "CX-PF-35-a"
+    },
+    {
+     "command": "CX-PF-35-b",
+     "measure": "CX-PF-35-b"
+    },
+    {
+     "command": "CX-PF-33-b",
+     "measure": "CX-PF-33-b"
+    },
+    {
+     "command": "gate-C",
+     "measure": "gate-C"
+    },
+    {
+     "command": "CX-NSYS-DEC-33",
+     "measure": "CX-NSYS-DEC-33"
+    },
+    {
+     "command": "CX-NSYS-PF-33",
+     "measure": "CX-NSYS-PF-33"
+    },
+    {
+     "command": "CX-NSYS-DEC-35",
+     "measure": "CX-NSYS-DEC-35"
+    },
+    {
+     "command": "CX-NSYS-PF-35",
+     "measure": "CX-NSYS-PF-35"
+    },
+    {
+     "command": "gate-E",
+     "measure": "gate-E"
+    },
+    {
+     "command": "CX-MEM-33",
+     "measure": "CX-MEM-33"
+    },
+    {
+     "command": "CX-MEM-35",
+     "measure": "CX-MEM-35"
+    },
+    {
+     "command": "gate-D",
+     "measure": "gate-D"
+    },
+    {
+     "command": "CX-compare",
+     "measure": "CX-compare"
+    },
+    {
+     "command": "gate-final",
+     "measure": "gate-final"
+    }
+   ],
+   "run_dir": "/var/lib/foxfire/runs/cuda135-w1-r1/executor-foxfire-cuda135-w1-v1",
+   "run_root": "/var/lib/foxfire/runs/cuda135-w1-r1",
+   "single_use": true,
+   "spec_path": "recipes/foxfire/phoenix/foxfire-cuda135-w1-v1.yaml",
+   "spec_sha256": "d92569e1196c86458545b637ee06a918074c6331087cfeec99e70ae29ff5b89e",
+   "split_from": null,
+   "step_timeouts_s": {
+    "CX-DM-33-a": 150,
+    "CX-DM-33-b": 150,
+    "CX-DM-35-a": 150,
+    "CX-DM-35-b": 150,
+    "CX-MEM-33": 120,
+    "CX-MEM-35": 120,
+    "CX-NSYS-DEC-33": 90,
+    "CX-NSYS-DEC-35": 90,
+    "CX-NSYS-PF-33": 120,
+    "CX-NSYS-PF-35": 120,
+    "CX-PF-33-a": 120,
+    "CX-PF-33-b": 120,
+    "CX-PF-35-a": 120,
+    "CX-PF-35-b": 120,
+    "CX-TF-33-w1-a": 90,
+    "CX-TF-33-w1-b": 90,
+    "CX-TF-33-w3-a": 90,
+    "CX-TF-35-w1-a": 90,
+    "CX-TF-35-w3-a": 90,
+    "CX-chunk": 10,
+    "CX-compare": 10,
+    "gate-A": 10,
+    "gate-B": 10,
+    "gate-C": 10,
+    "gate-D": 10,
+    "gate-E": 10,
+    "gate-final": 10,
+    "pre-w1": 10,
+    "version_C5": 20,
+    "version_U7": 20
+   },
+   "steps": [
+    "version_U7",
+    "version_C5",
+    "pre-w1",
+    "CX-chunk",
+    "CX-TF-33-w1-a",
+    "CX-TF-35-w1-a",
+    "CX-TF-33-w1-b",
+    "CX-TF-33-w3-a",
+    "CX-TF-35-w3-a",
+    "gate-A",
+    "CX-DM-33-a",
+    "CX-DM-35-a",
+    "CX-DM-35-b",
+    "CX-DM-33-b",
+    "gate-B",
+    "CX-PF-33-a",
+    "CX-PF-35-a",
+    "CX-PF-35-b",
+    "CX-PF-33-b",
+    "gate-C",
+    "CX-NSYS-DEC-33",
+    "CX-NSYS-PF-33",
+    "CX-NSYS-DEC-35",
+    "CX-NSYS-PF-35",
+    "gate-E",
+    "CX-MEM-33",
+    "CX-MEM-35",
+    "gate-D",
+    "CX-compare",
+    "gate-final"
+   ],
+   "stop_conditions": [
+    "controller: a plan whose full admission budget plus the 210 s reserve no longer fits before the window deadline is not started (authorization unconsumed)",
+    "any step exits non-zero: the harness records it and the plan ends (the executor does not continue past a failed step)",
+    "production restoration is the watcher/deadman/verifier path of the window script; any restoration failure is RESTORE_FAILED and stops everything after it"
+   ],
+   "time_estimate": {
+    "campaign_h_analog": "step timeouts are hypotheses (no CUDA 13.5 measurement of this engine exists); admission uses the full timeouts",
+    "campaign_h_gate": "H-04",
+    "campaign_h_used_over_admitted": 0.0812,
+    "cell_est_sum_s": 757.0,
+    "estimate_basis": "cells",
+    "estimate_s": 757,
+    "expected_s_manifest_rule": 791.0,
+    "h_calibrated_estimate_s": 210,
+    "rule": "estimate_s = worst-case admission x (measured / admitted) of the analogous Campaign H plan (estimate_basis campaign_h_ratio), or the sum of the cells' measured-time estimates (basis cells, plan B); expected_s_manifest_rule is the half-timeout sum, kept for comparison",
+    "stage_budget_rule_s": 1800,
+    "worst_case_admission_s": 2577.0
+   },
+   "window": 1
+  }
+ ],
+ "precomputed": true,
+ "preflight": {
+  "manifest_errors": [],
+  "windows": [
+   {
+    "commands_checked": 21,
+    "not_checked_other_programs": [
+     "foxfire-cuda135-w1-v1/pre-w1",
+     "foxfire-cuda135-w1-v1/CX-chunk",
+     "foxfire-cuda135-w1-v1/gate-A",
+     "foxfire-cuda135-w1-v1/gate-B",
+     "foxfire-cuda135-w1-v1/gate-C",
+     "foxfire-cuda135-w1-v1/gate-E",
+     "foxfire-cuda135-w1-v1/gate-D",
+     "foxfire-cuda135-w1-v1/CX-compare",
+     "foxfire-cuda135-w1-v1/gate-final"
+    ],
+    "preflight": {
+     "cells": 28,
+     "gpu_only_contracts": [
+      "engine-log-lines",
+      "proposal-log-in-serve",
+      "no-pool-residency",
+      "server-done-line",
+      "ctx-allocation",
+      "nsys-overhead"
+     ],
+     "manifest": true
+    },
+    "tables": {
+     "C5": {
+      "bin_sha256": "efc2e9a2461cf67a6178f825f1c892fdff8bdb7b665aa52c706eda27851bccd0",
+      "table_sha256": "e3ee9ee05cb7f2bd9c8a0d6d7443692ab773c09d5dadbdaf4413d10f36114949"
+     },
+     "U7": {
+      "bin_sha256": "8ca943963fa98714222b98fc0c8e514b99b30cb58d94ea4b788dc21846991297",
+      "table_sha256": "11c0a4bb97cacb4fdbe5c8de736fb8e5ccb7d88f958b665cbafacaa69ea0819c"
+     }
+    }
+   }
+  ]
+ },
+ "schema": 1,
+ "title": "FOXFIRE CUDA 13.5: one matched 13.3 / 13.5 comparison (diagnostic)",
+ "windows": [
+  {
+   "cap_basis": "worst-case admission of the one plan + 210 s restoration reserve + 30 s start margin, rounded up to 100 s",
+   "cap_s": 2900,
+   "core_plans": [
+    "foxfire-cuda135-w1-v1"
+   ],
+   "core_slack_s": 83.0,
+   "core_worst_case_admission_s": 2817.0,
+   "exceeds_cap": false,
+   "expected_s": 1031.0,
+   "gates": [
+    "X1"
+   ],
+   "group": "a",
+   "index": 1,
+   "max_outage_s": 2900,
+   "max_window_s": 2900,
+   "max_window_validation": "300 <= cap_s <= 7200 (partition.MAX_WINDOW_S); passed to qwen4-campaign-v2.sh as --max-window 2900",
+   "overhead_s": 330,
+   "plan_s": 2410,
+   "plans": [
+    "foxfire-cuda135-w1-v1"
+   ],
+   "restoration_reserve_s": 210,
+   "run_root": "/var/lib/foxfire/runs/cuda135-w1-r1",
+   "semantics": "cap_s is the absolute outage cap of this window; the plan is admitted only if its full admission budget plus the reserve fits",
+   "start_margin_s": 30,
+   "total_s": 2900
+  }
+ ]
+}

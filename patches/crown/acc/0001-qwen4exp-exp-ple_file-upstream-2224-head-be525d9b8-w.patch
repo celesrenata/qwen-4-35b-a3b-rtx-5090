@@ -1,0 +1,446 @@
+From 36b9b9fa45e334c4000b68fd900126523fccf1ee Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 04:19:31 -0800
+Subject: [PATCH] qwen4exp: --exp ple_file (upstream #2224, head be525d9b8)
+ with shard/offset/identity checks and a row-compare test; --exp hc_bf16 runs
+ the hyper-connection reads on the BF16 matrices
+
+#2224 ported by applying the net diff of a7b024963..be525d9b8 (load/engine_run.cpp is load/qfn_run.cpp here).
+Added to it: duplicate shard numbers, empty shapes, a table that does not start at data offset 0, and the pack's own
+table shape (or the model width) as the expected identity. tests/kernels/ple_safetensors_file_test.cpp writes a
+three-shard BF16 file, compares every row to the bits written and refuses shifted offsets, gaps, repeated or missing
+shard numbers, a short file, F32 shards and a wrong row count or width.
+--exp hc_bf16=1: hc8_enabled/hc8_only/hc_fused_supported return false, so dec_hc is off and the layers take gr_read_group
+(BF16 weights, FP32 activations), the arena keeps the BF16 matrices (layer_plan.cpp hc8_names empty).
+Not built or run yet (Mac); build and Tier 0 follow.
+---
+ CMakeLists.txt                                |   7 +
+ docs/configuration/diagnostics.md             |   2 +
+ include/basalt/core/diag.hpp                  |   1 +
+ .../models/qwen4exp/kernels/hc_fused.hpp      |   2 +
+ .../basalt/models/qwen4exp/kernels/ngram.hpp  |   7 +
+ src/models/qwen4exp/flags.cpp                 |   6 +-
+ src/models/qwen4exp/kernels/hc_fused.cu       |   9 +-
+ src/models/qwen4exp/kernels/ngram.cpp         |  76 ++++++++++
+ src/models/qwen4exp/load/qfn_run.cpp          |   3 +-
+ src/models/qwen4exp/load/vision.cpp           |  20 ++-
+ tests/kernels/ple_safetensors_file_test.cpp   | 142 ++++++++++++++++++
+ 11 files changed, 268 insertions(+), 7 deletions(-)
+ create mode 100644 tests/kernels/ple_safetensors_file_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5d40360f8..86ed7052d 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2901,6 +2901,13 @@ if(BUILD_TESTING)
+   target_link_libraries(ple_bf16_parity PRIVATE model_qwen4exp_kernels kernels core ${_gpu_runtime_target})
+   basalt_embed_manifest(ple_bf16_parity)
+   basalt_cpu_test(NAME ple_bf16_parity COMMAND ple_bf16_parity)
++  # --exp ple_file: a three-shard BF16 safetensors table read in place, every row against the bits written, and the
++  # files that must be refused (shifted offset, gap, repeated or missing shard, short file, wrong dtype or shape)
++  add_executable(ple_safetensors_file_test tests/kernels/ple_safetensors_file_test.cpp)
++  target_include_directories(ple_safetensors_file_test PRIVATE ${_gpu_include_directories})
++  target_link_libraries(ple_safetensors_file_test PRIVATE model_qwen4exp_kernels kernels core ${_gpu_runtime_target})
++  basalt_embed_manifest(ple_safetensors_file_test)
++  basalt_cpu_test(NAME ple_safetensors_file_test COMMAND ple_safetensors_file_test)
+   # the gather pool under concurrent load: eight threads through gather_rows (ram/locked, n >= 1024) against the
+   # single-row oracle, the capture-delay seam widening the cross-generation window (host, synthetic, no model).
+   # The test compiles ngram.cpp itself with the seam macro set, the way basalt-dequant compiles dequant.cpp with
+diff --git a/docs/configuration/diagnostics.md b/docs/configuration/diagnostics.md
+index ffea59a08..d2f52d641 100644
+--- a/docs/configuration/diagnostics.md
++++ b/docs/configuration/diagnostics.md
+@@ -119,6 +119,8 @@ other slots' work and must not be summed across slots.
+ - `concur9_logit_hash=1`: print a hash of each accepted row's head logits on stderr.
+ - `spec_log=1`: with `--draft-log`, also write each row's target distribution.
+ - `host_ev=1`: print GPU time per window's verify, commit and draft, and the idle gap.
++- `ple_file=PATH` (`qwen4exp`): read the n-gram table in place from PATH, a safetensors file holding it as BF16 `...ngram_embedding.shard_K.weight` tensors ([rows, width], shards numbered 0..N-1, contiguous from data offset 0). The start refuses a file whose shards are not BF16, repeat or skip a number, leave a gap, run past the end, or give a row count or width other than the pack's own table (a pack made with `--ple-q none` keeps none; the width must then be the model's hidden size / 16). The pack's table, when it has one, is not read.
++- `hc_bf16=1` (`qwen4exp`): the hyper-connection matrices stay BF16 and every read uses them (`gr_read` / `fused_gr_read`: BF16 weights, FP32 activations), with no 8-bit copies and no fused hyper-connection read. The default (the 8-bit copies' fused read) is not BF16 arithmetic. The pack must hold the BF16 matrices (not a `--one-copy` pack).
+ 
+ ## `basalt-plan`
+ 
+diff --git a/include/basalt/core/diag.hpp b/include/basalt/core/diag.hpp
+index a2adadf4d..b8f075942 100644
+--- a/include/basalt/core/diag.hpp
++++ b/include/basalt/core/diag.hpp
+@@ -20,6 +20,7 @@ struct Diag {
+     bool zero_doorbell = false;   ///< --force-zero-doorbell: every window on the zero-doorbell graph (a scheduling test)
+     bool main_card_bits = false;   ///< --diag-main-card-bits: a stage on another card computes the main card's bits (its cuBLAS algorithms, the SM count its kernels plan by): the bitwise A/B of a peer or a split against one card
+     std::map<std::string, double> exp;   ///< --exp NAME=V: short-lived experiment gates, removed when they resolve
++    std::string exp_ple_file;          ///< --exp ple_file=PATH: the n-gram table from a BF16 safetensors file, not the pack
+     std::string exp_case;   ///< --exp <name>=PATH: path argument for an experiment gate
+ };
+ 
+diff --git a/include/basalt/models/qwen4exp/kernels/hc_fused.hpp b/include/basalt/models/qwen4exp/kernels/hc_fused.hpp
+index c3bcb4153..03a23b133 100644
+--- a/include/basalt/models/qwen4exp/kernels/hc_fused.hpp
++++ b/include/basalt/models/qwen4exp/kernels/hc_fused.hpp
+@@ -91,6 +91,8 @@ struct HcFusedArgs {
+ /// The hyper-connection reads use 8-bit copies of their matrices (every token's outputs stay independent of T and
+ /// column).
+ bool hc8_enabled();
++/// --exp hc_bf16=1: no 8-bit copies and no fused read; the reads use the BF16 matrices (gr_read, FP32 activations).
++bool hc_bf16_requested();
+ /// Whether a read writes HcFusedArgs::xq.
+ bool hc_fused_q8_rows_ok();
+ /// The arrivals a read adds to HcFusedArgs::pub_ctr[0] (its router items').
+diff --git a/include/basalt/models/qwen4exp/kernels/ngram.hpp b/include/basalt/models/qwen4exp/kernels/ngram.hpp
+index e239212c6..fc4bdca04 100644
+--- a/include/basalt/models/qwen4exp/kernels/ngram.hpp
++++ b/include/basalt/models/qwen4exp/kernels/ngram.hpp
+@@ -181,6 +181,13 @@ struct PleHostView {
+     const float* mul1_by_sum = nullptr; ///< EXL3: 1021 values
+ };
+ 
++/// --exp ple_file: registers PATH, a safetensors file holding the n-gram table as BF16 shards
++/// (`...ngram_embedding.shard_K.weight`, [rows, width], contiguous in shard order), as a GGUF view with one
++/// `per_layer_token_embd.weight` tensor, so PleTable::open(PATH) reads it in place. Empty string on success.
++/// Checked: every shard is BF16, numbered once and 0..N-1, the same width, contiguous from data offset 0, and inside the
++/// file. `expect_rows` / `expect_width` (0: unchecked) are the shape the model's own table has (the pack's, when it keeps one).
++std::string register_safetensors_ple(const std::string& path, uint64_t expect_rows = 0, uint64_t expect_width = 0);
++
+ class PleTable {
+ public:
+     PleTable();
+diff --git a/src/models/qwen4exp/flags.cpp b/src/models/qwen4exp/flags.cpp
+index 975fdbc40..7d4b3843e 100644
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -155,8 +155,10 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
+             at = end + 1;
+             const size_t eq = kv.find('=');
+             if (eq == std::string::npos || eq == 0) { basalt::log::error("basalt generate", "--exp needs NAME=VALUE"); { code = 2; return true; } }
+-            if (kv.substr(0, eq) == "dmtp_case") basalt::core::diagnostics().exp_case = kv.substr(eq + 1);   // a path, not a number
+-            else basalt::core::diagnostics().exp[kv.substr(0, eq)] = std::atof(kv.c_str() + eq + 1);
++            const std::string k = kv.substr(0, eq);
++            if (k == "dmtp_case") basalt::core::diagnostics().exp_case = kv.substr(eq + 1);   // a path, not a number
++            else if (k == "ple_file") basalt::core::diagnostics().exp_ple_file = kv.substr(eq + 1);
++            else basalt::core::diagnostics().exp[k] = std::atof(kv.c_str() + eq + 1);
+         }
+     }
+     else return false;
+diff --git a/src/models/qwen4exp/kernels/hc_fused.cu b/src/models/qwen4exp/kernels/hc_fused.cu
+index 999dd1587..5ab337125 100644
+--- a/src/models/qwen4exp/kernels/hc_fused.cu
++++ b/src/models/qwen4exp/kernels/hc_fused.cu
+@@ -1811,9 +1811,12 @@ __global__ void hc8_dequant_bf16_kernel(const int8_t* q, const uint16_t* s, int
+ }  // namespace
+ #ifndef HC_FUSED_READ
+ 
+-bool hc8_enabled() { return true; }
++// --exp hc_bf16=1: the hyper-connection matrices stay BF16 (the pack's own gguf tensors) and every read takes the BF16
++// path (gr_read / fused_gr_read: BF16 weights, FP32 activations), not the 8-bit copies' fused read
++bool hc_bf16_requested() { return basalt::core::exp_flag("hc_bf16", 0) != 0; }
++bool hc8_enabled() { return !hc_bf16_requested(); }
+ 
+-bool hc8_only() { return true; }
++bool hc8_only() { return !hc_bf16_requested(); }
+ 
+ void hc8_prepare(const uint16_t* w, int rows, int cols) {
+     if (w == nullptr || rows <= 0 || cols <= 0 || cols % G8 != 0) return;
+@@ -1909,7 +1912,7 @@ void hc_fused_set_debug_a3b(unsigned long long* dbg) { g_dbg = dbg; }
+ bool hc_fused_supported_a3b();
+ void hc_fused_set_debug_a3b(unsigned long long* dbg);
+ // both widths' builds set up together: the first read may run inside a graph capture
+-bool hc_fused_supported() { return dev_info().ok && hc_fused_supported_a3b(); }
++bool hc_fused_supported() { return !hc_bf16_requested() && dev_info().ok && hc_fused_supported_a3b(); }
+ void hc_fused_init() { (void) hc_fused_supported(); }
+ void hc_fused_set_debug(unsigned long long* dbg) {
+     g_dbg = dbg;
+diff --git a/src/models/qwen4exp/kernels/ngram.cpp b/src/models/qwen4exp/kernels/ngram.cpp
+index 77150746b..ec96753d6 100644
+--- a/src/models/qwen4exp/kernels/ngram.cpp
++++ b/src/models/qwen4exp/kernels/ngram.cpp
+@@ -1,6 +1,10 @@
+ // src/models/qwen4exp/kernels/ngram.cpp - the PLE n-gram hash and the IQ4_NL table read.
+ //
+ // See include/basalt/models/qwen4exp/kernels/ngram.hpp for the semantics, the rival readings, and the note on MADV_RANDOM.
++#include <cstdio>
++#include <map>
++#include <memory>
++#include <regex>
+ #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+ #include "basalt/artifact/gguf_reader.hpp"
+ #include "basalt/artifact/dequant.hpp"
+@@ -245,6 +249,78 @@ struct PleTable::Impl {
+ PleTable::PleTable() : impl_(new Impl) {}
+ PleTable::~PleTable() { close(); delete impl_; }
+ 
++std::string register_safetensors_ple(const std::string& path, uint64_t expect_rows, uint64_t expect_width) {
++    FILE* f = std::fopen(path.c_str(), "rb");
++    if (f == nullptr) return path + ": cannot open";
++    uint64_t n = 0;
++    std::string head;
++    const bool ok = std::fread(&n, 8, 1, f) == 1 && n > 2 && n < (64u << 20);
++    if (ok) {
++        head.resize(n);
++        if (std::fread(head.data(), 1, n, f) != n) head.clear();
++    }
++    std::fseek(f, 0, SEEK_END);
++    const uint64_t size = (uint64_t) std::ftell(f);
++    std::fclose(f);
++    if (head.empty()) return path + ": not a safetensors file";
++    // entries: "NAME":{"dtype":"BF16","shape":[R,W],"data_offsets":[B,E]}
++    struct Shard { uint64_t rows, width, begin, end; };
++    std::map<int, Shard> shards;
++    const std::regex re(R"re("[^"]*ngram_embedding\.shard_(\d+)\.weight"\s*:\s*\{([^}]*)\})re");
++    const std::regex dt(R"re("dtype"\s*:\s*"([A-Z0-9]+)")re");
++    const std::regex sh(R"re("shape"\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\])re");
++    const std::regex of(R"re("data_offsets"\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\])re");
++    for (std::sregex_iterator it(head.begin(), head.end(), re), end; it != end; ++it) {
++        const std::string body = (*it)[2];
++        std::smatch m1, m2, m3;
++        if (!std::regex_search(body, m1, dt) || !std::regex_search(body, m2, sh) || !std::regex_search(body, m3, of))
++            return path + ": shard " + (*it)[1].str() + " lacks dtype, shape or data_offsets";
++        if (m1[1] != "BF16") return path + ": shard " + (*it)[1].str() + " is " + m1[1].str() + ", not BF16";
++        const int k = std::stoi((*it)[1]);
++        if (shards.count(k)) return path + ": shard " + std::to_string(k) + " is named twice";
++        shards[k] = {std::stoull(m2[1]), std::stoull(m2[2]), std::stoull(m3[1]), std::stoull(m3[2])};
++        const Shard& s = shards[k];
++        if (s.rows == 0 || s.width == 0 || s.end < s.begin) return path + ": shard " + std::to_string(k) + " has an empty shape or reversed offsets";
++    }
++    if (shards.empty()) return path + ": no ngram_embedding.shard_K.weight tensors";
++    // the first shard starts the data section: a table that begins later has bytes in front of it that no tensor names
++    if (shards.begin()->second.begin != 0) return path + ": shard 0 does not start at data offset 0";
++    uint64_t at = shards.begin()->second.begin, rows = 0;
++    const uint64_t width = shards.begin()->second.width;
++    int want = 0;
++    for (const auto& [k, s] : shards) {
++        if (k != want++) return path + ": the shards are not numbered 0..N-1";
++        if (s.width != width || s.begin != at || s.end - s.begin != s.rows * s.width * 2)
++            return path + ": shard " + std::to_string(k) + " is not contiguous with the one before or has another width";
++        at = s.end;
++        rows += s.rows;
++    }
++    // identity: the pack (or the converter's record of the source table) fixes the shape this file must have
++    if ((expect_width != 0 && width != expect_width) || (expect_rows != 0 && rows != expect_rows))
++        return path + ": the table is " + std::to_string(rows) + " rows x " + std::to_string(width) + ", the model expects " +
++               std::to_string(expect_rows) + " x " + std::to_string(expect_width);
++    const uint64_t data_start = 8 + n;
++    if (data_start + at > size) return path + ": the table runs past the end of the file";
++    auto view = std::make_shared<VirtualGguf>();
++    TensorInfo t;
++    t.name = "per_layer_token_embd.weight";
++    t.shape = {width, rows};
++    t.type = 30;   // BF16
++    t.offset = data_start + shards.begin()->second.begin;
++    view->tensors.push_back(t);
++    // the header as a second tensor: the table does not fill the file alone, so open() checks it fits from its offset
++    TensorInfo h;
++    h.name = "safetensors.header";
++    h.shape = {data_start};
++    h.type = 24;   // I8
++    h.offset = 0;
++    view->tensors.push_back(h);
++    gguf_register_virtual(path, std::move(view));
++    basalt::log::info("ple", "n-gram table from %s: %llu rows x %llu BF16 (%zu shards)", path.c_str(),
++                      (unsigned long long) rows, (unsigned long long) width, shards.size());
++    return {};
++}
++
+ bool PleTable::open(const std::string& gguf_path, std::string& err) {
+     return open(gguf_path, err, PleIoOptions{});
+ }
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 04afc79c3..f6bc9c087 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -277,7 +277,8 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+         // the source tensors hold the PLE table (a pack without per-layer embeddings has neither it nor the layer's weights)
+         try {
+             const basalt::GgufModel model(o.native_shards);
+-            if (model.find("per_layer_token_embd.weight") == nullptr && model.find("blk.1.ple_key.weight") != nullptr) {
++            if (model.find("per_layer_token_embd.weight") == nullptr && model.find("blk.1.ple_key.weight") != nullptr
++                && basalt::core::diagnostics().exp_ple_file.empty()) {
+                 basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight", o.model.c_str());
+                 return 2;
+             }
+diff --git a/src/models/qwen4exp/load/vision.cpp b/src/models/qwen4exp/load/vision.cpp
+index 825385aa3..c524bbdad 100644
+--- a/src/models/qwen4exp/load/vision.cpp
++++ b/src/models/qwen4exp/load/vision.cpp
+@@ -1,6 +1,8 @@
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "basalt/models/qwen4exp/vision_geometry.hpp"
+ #include "context.hpp"
++#include "basalt/artifact/gguf_reader.hpp"
++#include "basalt/core/diag.hpp"
+ 
+ namespace basalt::models::qwen4exp::generate {
+ 
+@@ -55,7 +57,23 @@ int vision(Context& context) {
+             pio.keepalive_window_s = 60.0;
+             if (pio.mode != basalt::kernels::PleIo::Direct) pio.keepalive_ms = 0;
+         }
+-        if (!ple_table.open(o.model, err, pio)) {
++        std::string ple_path = o.model;
++        if (const std::string& pf = basalt::core::diagnostics().exp_ple_file; !pf.empty()) {
++            // --exp ple_file: the table from the BF16 safetensors file of the checkpoint's own shards, not the pack
++            // the pack's own table, when it keeps one, fixes the shape the file must have (--ple-q none packs keep none)
++            uint64_t want_rows = 0, want_width = 0;
++            try {
++                const basalt::GgufFile pack(o.model);
++                if (const basalt::TensorInfo* pt = pack.find("per_layer_token_embd.weight"); pt != nullptr && pt->shape.size() == 2) {
++                    want_width = pt->shape[0];
++                    want_rows = pt->shape[1];
++                }
++            } catch (const std::exception&) {}
++            const std::string why = basalt::kernels::register_safetensors_ple(pf, want_rows, want_width);
++            if (!why.empty()) return fatal_start_error(why);
++            ple_path = pf;
++        }
++        if (!ple_table.open(ple_path, err, pio)) {
+             return fatal_start_error(err);
+         }
+         // a token's sixteen rows are one hidden-wide vector: the table's row width is the model's (n_embd / 16)
+diff --git a/tests/kernels/ple_safetensors_file_test.cpp b/tests/kernels/ple_safetensors_file_test.cpp
+new file mode 100644
+index 000000000..c6456a329
+--- /dev/null
++++ b/tests/kernels/ple_safetensors_file_test.cpp
+@@ -0,0 +1,142 @@
++// --exp ple_file: the n-gram table read in place from a BF16 safetensors file.  A three-shard file is written, registered
++// and read back through PleTable: every row of every shard against the bits that went in (the direct row compare), then
++// the checks that must refuse a file: a corrupted offset, a gap between shards, a repeated or missing shard number, a
++// table that runs past the end, a non-BF16 shard and a table whose shape is not the model's.
++#include "basalt/models/qwen4exp/kernels/ngram.hpp"
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <random>
++#include <string>
++#include <vector>
++namespace {
++namespace k = basalt::kernels;
++constexpr uint64_t kShardRows[3] = {700, 513, 331};
++uint16_t bits(uint64_t row, int i) {
++    std::mt19937 rng((uint32_t) (row * 2654435761u + 17u * (uint32_t) i + 3u));
++    return (uint16_t) (rng() & 0x7F7Fu);   // finite values only: a row compare is exact on the bits
++}
++float value(uint16_t u) {
++    const uint32_t w = (uint32_t) u << 16;
++    float f;
++    std::memcpy(&f, &w, 4);
++    return f;
++}
++struct Entry { int shard; const char* dtype; uint64_t rows, begin, end; };
++// the header JSON and the file; `gap` bytes sit between shard 1 and 2 when non-zero, `cut` bytes are dropped from the end
++bool write_file(const std::string& path, std::vector<Entry> e, uint64_t cut = 0) {
++    std::string h = "{\"__metadata__\":{\"format\":\"pt\"}";
++    for (const Entry& x : e)
++        h += ",\"model.language_model.ngram_embedding.shard_" + std::to_string(x.shard) + ".weight\":{\"dtype\":\"" +
++             x.dtype + "\",\"shape\":[" + std::to_string(x.rows) + "," + std::to_string(k::PLE_HEAD_DIM) +
++             "],\"data_offsets\":[" + std::to_string(x.begin) + "," + std::to_string(x.end) + "]}";
++    h += "}";
++    std::vector<uint8_t> b(8);
++    const uint64_t n = h.size();
++    std::memcpy(b.data(), &n, 8);
++    b.insert(b.end(), h.begin(), h.end());
++    uint64_t total = 0;
++    for (const Entry& x : e) total = std::max<uint64_t>(total, x.end);
++    for (uint64_t at = 0; at < total; at += 2) {   // the data: the table's rows in order, a gap holds more rows
++        const uint64_t r = at / (2 * k::PLE_HEAD_DIM), i = (at / 2) % k::PLE_HEAD_DIM;
++        const uint16_t u = bits(r, (int) i);
++        b.push_back((uint8_t) (u & 0xFF));
++        b.push_back((uint8_t) (u >> 8));
++    }
++    b.resize(b.size() - cut);
++    std::ofstream out(path, std::ios::binary);
++    out.write((const char*) b.data(), (std::streamsize) b.size());
++    return out.good();
++}
++std::vector<Entry> good() {
++    const uint64_t w = 2 * k::PLE_HEAD_DIM;
++    std::vector<Entry> e;
++    uint64_t at = 0;
++    for (int s = 0; s < 3; ++s) {
++        e.push_back({s, "BF16", kShardRows[s], at, at + kShardRows[s] * w});
++        at += kShardRows[s] * w;
++    }
++    return e;
++}
++int fails = 0;
++void expect_refused(const char* what, const std::string& path, uint64_t rows = 0, uint64_t width = 0) {
++    const std::string why = k::register_safetensors_ple(path, rows, width);
++    if (why.empty()) {
++        std::fprintf(stderr, "FAIL: %s was accepted\n", what);
++        ++fails;
++    } else {
++        std::printf("refused (%s): %s\n", what, why.c_str());
++    }
++}
++}  // namespace
++int main() {
++    const auto dir = std::filesystem::temp_directory_path();
++    const std::string path = (dir / "ple_safetensors_file_test.safetensors").string();
++    const uint64_t total_rows = kShardRows[0] + kShardRows[1] + kShardRows[2];
++    if (!write_file(path, good())) return 2;
++    const std::string why = k::register_safetensors_ple(path, total_rows, k::PLE_HEAD_DIM);
++    if (!why.empty()) {
++        std::fprintf(stderr, "FAIL: a correct table was refused: %s\n", why.c_str());
++        return 1;
++    }
++    k::PleTable table;
++    std::string err;
++    k::PleIoOptions o;
++    o.mode = k::PleIo::Mmap;
++    if (!table.open(path, err, o)) {
++        std::fprintf(stderr, "FAIL: open: %s\n", err.c_str());
++        return 1;
++    }
++    long long checked = 0, bad = 0;
++    if (table.rows() != total_rows || table.head_dim() != k::PLE_HEAD_DIM) {
++        std::fprintf(stderr, "FAIL: the table is %llu x %d\n", (unsigned long long) table.rows(), table.head_dim());
++        ++bad;
++    }
++    for (uint64_t r = 0; r < total_rows; ++r) {   // every row, shard boundaries included
++        float got[k::PLE_HEAD_DIM];
++        table.read_row((uint32_t) r, got);
++        for (int i = 0; i < k::PLE_HEAD_DIM; ++i, ++checked)
++            if (got[i] != value(bits(r, i))) {
++                if (bad < 8) std::fprintf(stderr, "FAIL: row %llu element %d\n", (unsigned long long) r, i);
++                ++bad;
++            }
++    }
++    table.close();
++    fails += (int) bad;
++    // a corrupted offset: the second shard starts 2 bytes late (a shift the file's own size would still allow)
++    auto e = good();
++    e[1].begin += 2; e[1].end += 2;
++    write_file(path + ".1", e);
++    expect_refused("shard 1 offset shifted", path + ".1");
++    e = good();   // a gap between shards 1 and 2
++    e[2].begin += 640; e[2].end += 640;
++    write_file(path + ".2", e);
++    expect_refused("gap before shard 2", path + ".2");
++    e = good();   // shard 0 does not start at 0
++    for (Entry& x : e) { x.begin += 640; x.end += 640; }
++    write_file(path + ".3", e);
++    expect_refused("table does not start at offset 0", path + ".3");
++    e = good();   // shard numbers 0, 1, 1
++    e[2].shard = 1;
++    write_file(path + ".4", e);
++    expect_refused("a repeated shard number", path + ".4");
++    e = good();   // 0, 1, 3
++    e[2].shard = 3;
++    write_file(path + ".5", e);
++    expect_refused("a missing shard number", path + ".5");
++    write_file(path + ".6", good(), 64);
++    expect_refused("the table runs past the end of the file", path + ".6");
++    e = good();
++    e[1].dtype = "F32";
++    write_file(path + ".7", e);
++    expect_refused("a non-BF16 shard", path + ".7");
++    expect_refused("a table of another row count", path, total_rows + 1, k::PLE_HEAD_DIM);
++    expect_refused("a table of another width", path, total_rows, k::PLE_HEAD_DIM + 32);
++    for (int i = 0; i <= 7; ++i) std::filesystem::remove(i ? path + "." + std::to_string(i) : path);
++    std::printf("safetensors PLE file: %llu rows (%llu elements) compared, %d failures\n", (unsigned long long) total_rows,
++                (unsigned long long) checked, fails);
++    return fails ? 1 : 0;
++}
+-- 
+2.56.1
+

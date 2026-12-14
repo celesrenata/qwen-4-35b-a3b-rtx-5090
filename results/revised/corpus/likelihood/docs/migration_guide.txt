@@ -1,0 +1,11 @@
+# Moving from the v1 configuration format to v2
+
+The v2 format replaces the flat `key = value` file with nested sections. Most settings keep their names; the changes below are the ones that need attention.
+
+`listen` is now `server.listen` and takes a list, so a single address must be written as `["0.0.0.0:8080"]`. The old comma-separated string is rejected with a clear error rather than guessed at.
+
+`log_level` moves to `logging.level` and no longer accepts numeric values. Use `debug`, `info`, `warn` or `error`.
+
+Timeouts are written with units: `30s`, `500ms`, `2m`. A bare number is an error, because v1 used seconds for some options and milliseconds for others and the loader cannot tell which you meant.
+
+You can convert a file automatically with `confctl upgrade old.conf > new.toml`. The tool keeps comments next to the setting they described and prints a warning for every option it could not map. Review those warnings before deploying; an unmapped option is silently ignored by v2.

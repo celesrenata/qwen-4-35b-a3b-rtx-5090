@@ -1,0 +1,131 @@
+From 3f88385ffc8f073bc4f79757ef0f3dc8dac24666 Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Thu, 10 Dec 2026 11:19:33 -0800
+Subject: [PATCH] qwen4exp: LV-01 BASIN FEAT-002: basin summary line
+ (layers/misses/lookups/hit%/h2d_bytes/blocks-per-round) with BASIN_STATS,
+ ordering contract in kv_stream.hpp, kv_stream_parity rejected-tail overwrite
+ check (not yet built)
+
+---
+ .../basalt/models/qwen4exp/decode/layer.hpp   |  1 +
+ .../models/qwen4exp/kernels/kv_stream.hpp     | 11 ++++++
+ src/models/qwen4exp/decode/layer.cpp          | 13 ++++++-
+ .../qwen4exp/kernels/kv_stream_parity.cpp     | 37 +++++++++++++++++++
+ 4 files changed, 61 insertions(+), 1 deletion(-)
+
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index bfc86f83..efc2534d 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -282,6 +282,7 @@ struct QsaState {
+     /// copy and give back the overlap the doorbell protocol exists for.
+     int32_t* host_step = nullptr;    ///< (kStepCount,) pinned
+     int32_t* host_pos = nullptr;     ///< (n_head,) pinned
++    uint64_t kv_block_b = 0;         ///< bytes of one streamed block (K+V, one layer): the basin summary's H2D unit
+     void* host_pinned = nullptr;     ///< pinned backing for `host` pools (kv_mode != 0)
+ };
+ 
+diff --git a/include/basalt/models/qwen4exp/kernels/kv_stream.hpp b/include/basalt/models/qwen4exp/kernels/kv_stream.hpp
+index 82d49540..227d77aa 100644
+--- a/include/basalt/models/qwen4exp/kernels/kv_stream.hpp
++++ b/include/basalt/models/qwen4exp/kernels/kv_stream.hpp
+@@ -94,6 +94,17 @@ void kv_ring_save(const QsaAttnPools& slots, const KvHostPools& host, int fmt, i
+ void kv_stage_from_host(const QsaAttnPools& stage, const KvHostPools& host, int fmt, int64_t n_blocks,
+                         const QsaShapes& s, void* stream);
+ 
++/// ORDERING CONTRACT (LV-01 BASIN). All of it is stream order on one stream; nothing here needs a CPU sync per layer.
++///  1. A window's new cells are written by the append kernel (kv_append_*, qsa_dec_fused body): to the host copy (mapped
++///     pinned memory, a kernel store) always, and to the VRAM slot too if the block is resident, in the same kernel.
++///  2. The resolve of the same window runs after that kernel in the stream, so a block that became resident for it is
++///     copied from a host copy that already holds the window's cells.
++///  3. The session's committed length advances on the host only after the window's stream sync; a speculative window's
++///     rejected cells beyond the commit are overwritten by the next window's append (rule 1 again, both copies) and
++///     are never selected: the selection width is bounded by committed position + the rows of the window.
++///  4. A pinned host copy is freed only after cudaDeviceSynchronize (qsa_state_release). A map is reset (every slot
++///     free) whenever a state starts a new sequence, so no block of one request is ever served to another.
++/// kv_stream_parity checks 1-3 (append, resolve, attend, plus a rejected-tail overwrite) bitwise against a resident pool.
+ struct KvStreamCounters {
+     uint64_t misses = 0, lookups = 0, calls = 0;
+     bool overflow = false;
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 8314adeb..6e118777 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -474,6 +474,16 @@ void basin_report(const QsaState& st, const char* when) {
+                       when, st.kv_fp4 ? "nvfp4" : (st.kv_q4 ? "q4_0" : (st.kv_int8 ? "int8" : "other")), (long long) st.n_slots,
+                       (unsigned long long) c.calls, (unsigned long long) c.lookups, (unsigned long long) c.misses,
+                       (unsigned long long) (c.lookups > c.misses ? c.lookups - c.misses : 0), c.overflow ? 1 : 0);
++    // Running summary over every QSA layer's state reported so far in this process (counters are read here, once per
++    // state per sequence/release, never per layer per window): bytes = misses * block bytes (the mapped gather moves
++    // exactly one block per miss).
++    static std::atomic<unsigned long long> t_layers{0}, t_miss{0}, t_look{0}, t_calls{0}, t_bytes{0}, t_over{0};
++    t_layers++;
++    t_miss += c.misses; t_look += c.lookups; t_calls += c.calls; t_bytes += c.misses * st.kv_block_b; t_over += c.overflow ? 1 : 0;
++    const unsigned long long tl = t_look.load(), tm = t_miss.load(), tc = t_calls.load();
++    basalt::log::info("basalt", "basin: layers=%llu misses=%llu lookups=%llu hit=%.2f%% h2d_bytes=%llu blocks/round=%.1f overflow_states=%llu",
++                      t_layers.load(), tm, tl, tl ? 100.0 * (double) (tl - tm) / (double) tl : 0.0, t_bytes.load(),
++                      tc ? (double) tm / (double) tc : 0.0, t_over.load());
+     if (c.overflow)
+         basalt::log::error("basalt", "basin: a KV stream resolve overflowed its slot pool (a window selected more blocks than "
+                            "--kv-resident holds); attention read stale slots - raise --kv-resident");
+@@ -844,7 +854,8 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+     st.host = basalt::kernels::KvHostPools{};
+     if (p.mode != 0) {
+         const uint64_t hrows = (uint64_t) pages * s.n_head_kv * s.page_size;
+-        const uint64_t bytes = (uint64_t) pages * basalt::kernels::kv_block_bytes(s, qsa_kv_format(st)) + 4 * 256;
++        st.kv_block_b = basalt::kernels::kv_block_bytes(s, qsa_kv_format(st));
++        const uint64_t bytes = (uint64_t) pages * st.kv_block_b + 4 * 256;
+         uint8_t* h = nullptr;
+         uint8_t* d = nullptr;
+         if (basin_fail_hostalloc() || cudaHostAlloc((void**) &h, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+diff --git a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+index 2214c600..f0db5117 100644
+--- a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
++++ b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+@@ -237,6 +237,43 @@ bool run(int fmt, bool fp4 = false) {
+                 c.lookups ? 100.0 * (double) (c.lookups - c.misses) / (double) c.lookups : 0.0, (int) c.overflow, bad);
+     if (c.overflow || c.calls != (uint64_t) batches || c.misses == 0 || c.misses >= c.lookups) ++bad;
+ 
++    // 3b. ordering contract, rejected tail: cells N-8..N-5 are written as a speculative window's (append: host copy first, the
++    // slot too if resident, one kernel), a resolve + attend runs over them (the blocks go resident), then the window is
++    // rejected and the same cells are overwritten by the next window's append. The resolve that follows must serve the
++    // overwritten bytes (never the rejected ones) from the slot and from the host copy.
++    {
++        const int64_t first = N - 8, last = N - 5;
++        const int64_t width = cap;
++        std::vector<int32_t> hids((size_t) NQ * cap, 0), hst(NQ * 4, 0);
++        for (int64_t i = 0; i < width; ++i) hids[i] = (int32_t) (N - width + i);   // the last `cap` cells, incl. the tail
++        hst[0] = (int32_t) (N - 1); hst[1] = (int32_t) N; hst[2] = (int32_t) (N / 4); hst[3] = (int32_t) width;
++        ck(cudaMemcpy(ids, hids.data(), hids.size() * 4, cudaMemcpyHostToDevice), "ids");
++        ck(cudaMemcpy(steps, hst.data(), hst.size() * 4, cudaMemcpyHostToDevice), "steps");
++        for (auto& x : hq) x = nd(rng);
++        ck(cudaMemcpy(q, hq.data(), hq.size() * 4, cudaMemcpyHostToDevice), "q");
++        for (int round = 0; round < 2; ++round) {
++            for (int64_t pos = first; pos <= last; ++pos) {
++                for (auto& x : hk) x = nd(rng);
++                for (auto& x : hv) x = nd(rng);
++                const int32_t st[4] = {(int32_t) pos, (int32_t) (pos + 1), (int32_t) ((pos + 1) / 4), 0};
++                ck(cudaMemcpy(kc, hk.data(), hk.size() * 4, cudaMemcpyHostToDevice), "k");
++                ck(cudaMemcpy(vc, hv.data(), hv.size() * 4, cudaMemcpyHostToDevice), "v");
++                ck(cudaMemcpy(step, st, sizeof(st), cudaMemcpyHostToDevice), "step");
++                append(ref, ident, step, kc, vc, s, fmt, nullptr);
++                append(slots, m.page_table, step, kc, vc, s, fmt, &host.p);
++            }
++            k::kv_stream_resolve(m, slots.attn(m.page_table), host.p, fmt, ids, steps, 1, cap, s, nullptr);
++            attend(ref.attn(ident), 1, out_ref);
++            attend(slots.attn(m.page_table), 1, out_str);
++            ck(cudaDeviceSynchronize(), "tail");
++            ck(cudaMemcpy(a.data(), out_ref, (size_t) NH * D * 4, cudaMemcpyDeviceToHost), "a");
++            ck(cudaMemcpy(b2.data(), out_str, (size_t) NH * D * 4, cudaMemcpyDeviceToHost), "b");
++            const bool ok = std::memcmp(a.data(), b2.data(), (size_t) NH * D * 4) == 0;
++            std::printf("  %s rejected tail round %d (%s): %s\n", name, round, round == 0 ? "speculative" : "overwritten",
++                        ok ? "identical" : "DIFFERS");
++            if (!ok) ++bad;
++        }
++    }
+     // 4. a ring over the same host copy: blocks [b1 - R, b1) restored, read through `b % R`
+     {
+         const int64_t R = 1500, b1 = n_blocks, b0 = b1 - R;
+-- 
+2.56.1
+

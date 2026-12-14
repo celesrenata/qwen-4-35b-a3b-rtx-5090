@@ -1,0 +1,286 @@
+From 30c823ba8f9c471e2fe1260ae836a5db7a0ebdba Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Wed, 9 Dec 2026 17:56:20 -0800
+Subject: [PATCH] mid_chain_parity: fix the bench main() braces; --weights,
+ --a3b-i8-dump, --bench-t/modes/reps and read-only ceilings (mid_ceiling) for
+ the int8-row bench (FOXFIRE AS-03)
+
+---
+ .../models/qwen4exp/kernels/mid_chain.hpp     |   4 +
+ src/models/qwen4exp/kernels/mid_chain.cu      |  74 +++++++++++
+ .../qwen4exp/kernels/mid_chain_parity.cpp     | 122 +++++++++++++++++-
+ 3 files changed, 193 insertions(+), 7 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/kernels/mid_chain.hpp b/include/basalt/models/qwen4exp/kernels/mid_chain.hpp
+index 06f862ce..ef30a3e7 100644
+--- a/include/basalt/models/qwen4exp/kernels/mid_chain.hpp
++++ b/include/basalt/models/qwen4exp/kernels/mid_chain.hpp
+@@ -49,6 +49,10 @@ bool mid_chain_supported(const MidChainArgs& a);
+ int mid_chain_ring_slots(int type_q, int type_z, int type_o);
+ /// Whether the chain's output projection has dense_tc's bits for this output weight on the current device.
+ bool mid_chain_out_exact(int type_o, const void* wo, int n_in, int n_out);
++/// Bench: a read-only stream of the int8-row pair's 768 tiles (qkv 512, z 256; 32 KB each) on k_mid's grid (170 x 512), no compute.
++/// mode 0: bulk copies into one 32 KB slot per 256-thread group (k_mid's shape), 1: two slots per group, 2: coalesced uint4 loads.
++/// `sink` is 170 * 512 words.
++void mid_ceiling(int mode, const void* wq, const void* wz, unsigned* sink, void* stream);
+ /// Enqueue the layer's middle on `stream`.  Aborts on invalid arguments.
+ void mid_chain(const MidChainArgs& a, void* stream);
+ 
+diff --git a/src/models/qwen4exp/kernels/mid_chain.cu b/src/models/qwen4exp/kernels/mid_chain.cu
+index 2ee512c8..fa257fb6 100644
+--- a/src/models/qwen4exp/kernels/mid_chain.cu
++++ b/src/models/qwen4exp/kernels/mid_chain.cu
+@@ -584,6 +584,80 @@ void mid_chain_init_a3b();
+ bool mid_chain_supported_a3b(const MidChainArgs& a);
+ void mid_chain_a3b(const MidChainArgs& a, void* stream);
+ #endif
++#ifndef MID_VARIANT
++// ---- bench ceilings (mid_ceiling): the pair's bytes read and nothing else
++namespace {
++__device__ __forceinline__ unsigned ce_smem(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
++__device__ __forceinline__ void ce_wait(unsigned bar, unsigned ph) {
++    asm volatile("{\n.reg .pred p;\nCW_%=:\nmbarrier.try_wait.parity.shared::cta.b64 p, [%0], %1;\n@!p bra CW_%=;\n}" ::"r"(bar), "r"(ph) : "memory");
++}
++// groups of 256 threads take tiles gi, gi+2, ... of the CTA's list (tile = blockIdx.x + 170 * i); NS slots each
++template <int NS>
++__global__ void __launch_bounds__(512, 1) k_ceil_ring(const uint8_t* wq, const uint8_t* wz, unsigned* sink) {
++    extern __shared__ __align__(128) char ce_sm[];
++    __shared__ __align__(8) uint64_t bar[2 * NS];
++    const int tid = threadIdx.x, gi = tid >> 8, lt = tid & 255;
++    if (tid == 0) {
++        for (int i = 0; i < 2 * NS; ++i) asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"(ce_smem(&bar[i])));
++        asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
++    }
++    __syncthreads();
++    auto tile_ptr = [&](int t) { return t < 512 ? wq + (size_t) t * 32768 : wz + (size_t) (t - 512) * 32768; };
++    auto issue = [&](int k, int slot) {
++        const int t = blockIdx.x + 170 * k;
++        uint64_t pol;
++        asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol));
++        const unsigned b = ce_smem(&bar[gi * NS + slot]);
++        asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(b), "r"(32768) : "memory");
++        asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes.L2::cache_hint [%0], [%1], %2, [%3], %4;"
++                     ::"r"(ce_smem(ce_sm + (size_t) (gi * NS + slot) * 32768)), "l"(tile_ptr(t)), "r"(32768), "r"(b), "l"(pol) : "memory");
++    };
++    // this CTA's tiles: k = 0.. while blockIdx.x + 170 k < 768; group gi takes k = gi, gi + 2, ...
++    const int nk = (768 - (int) blockIdx.x + 169) / 170;
++    const int mine = nk > gi ? (nk - gi + 1) / 2 : 0;
++    if (lt == 0) for (int j = 0; j < NS && j < mine; ++j) issue(gi + 2 * j, j);
++    unsigned acc = 0;
++    for (int j = 0; j < mine; ++j) {
++        const int slot = j % NS;
++        ce_wait(ce_smem(&bar[gi * NS + slot]), (j / NS) & 1);
++        const uint4* s4 = (const uint4*) (ce_sm + (size_t) (gi * NS + slot) * 32768);
++        acc ^= s4[lt].x ^ s4[lt + 256].y;   // touch the tile as little as possible
++        asm volatile("bar.sync %0, 256;" ::"r"(1 + gi) : "memory");
++        asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
++        if (lt == 0 && j + NS < mine) issue(gi + 2 * (j + NS), slot);
++    }
++    sink[blockIdx.x * 512 + tid] = acc;
++}
++__global__ void __launch_bounds__(512, 1) k_ceil_ld(const uint8_t* wq, const uint8_t* wz, unsigned* sink) {
++    unsigned acc = 0;
++#pragma unroll 2
++    for (int t = blockIdx.x; t < 768; t += 170) {
++        const uint4* p = (const uint4*) (t < 512 ? wq + (size_t) t * 32768 : wz + (size_t) (t - 512) * 32768);
++#pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            uint4 v;
++            asm volatile("ld.global.nc.L1::no_allocate.v4.u32 {%0,%1,%2,%3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w) : "l"(p + i * 512 + threadIdx.x));
++            acc ^= v.x ^ v.y ^ v.z ^ v.w;
++        }
++    }
++    sink[blockIdx.x * 512 + threadIdx.x] = acc;
++}
++}  // namespace
++void mid_ceiling(int mode, const void* wq, const void* wz, unsigned* sink, void* stream) {
++    const uint8_t* q = static_cast<const uint8_t*>(wq);
++    const uint8_t* z = static_cast<const uint8_t*>(wz);
++    cudaStream_t s = (cudaStream_t) stream;
++    if (mode == 0) {
++        cudaFuncSetAttribute(k_ceil_ring<1>, cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * 32768);
++        k_ceil_ring<1><<<170, 512, 2 * 32768, s>>>(q, z, sink);
++    } else if (mode == 1) {
++        cudaFuncSetAttribute(k_ceil_ring<2>, cudaFuncAttributeMaxDynamicSharedMemorySize, 4 * 32768);
++        k_ceil_ring<2><<<170, 512, 4 * 32768, s>>>(q, z, sink);
++    } else {
++        k_ceil_ld<<<170, 512, 0, s>>>(q, z, sink);
++    }
++}
++#endif
+ namespace {
+ using namespace MID_NS;
+ 
+diff --git a/tests/models/qwen4exp/kernels/mid_chain_parity.cpp b/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
+index 937d9660..89b28fcd 100644
+--- a/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
++++ b/tests/models/qwen4exp/kernels/mid_chain_parity.cpp
+@@ -135,6 +135,29 @@ struct Bufs {
+ // phase times from its stamps.  Timing only: the inputs are random and nothing is compared.
+ // a projection's weights of type ty: random super-blocks, or for the int8-row form (kNativeI8Row) random codes [n_out][n_in]
+ // then one small FP32 scale per row
++// bench options: --weights DIR (layers.txt lists the layer numbers; L<n>_qkv.bin / _gate.bin / _out.bin are raw int8-row tensors:
++// codes [n_out][n_in] then one FP32 scale per row), --a3b-i8-dump FILE, --bench-t T (one window width), --bench-modes MASK
++// (1 chain, 2 pair only, 4 dense_tc_pair, 8 dense_tc, 16 ceilings), --bench-reps N
++static const char* g_weights = nullptr;
++static const char* g_dump = nullptr;
++static int g_only_t = 0, g_modes = 31, g_reps = 20;
++static std::vector<uint8_t> read_file(const std::string& path) {
++    std::vector<uint8_t> v;
++    FILE* f = std::fopen(path.c_str(), "rb");
++    if (!f) { std::printf("cannot open %s\n", path.c_str()); std::exit(1); }
++    std::fseek(f, 0, SEEK_END);
++    const long n = std::ftell(f);
++    std::fseek(f, 0, SEEK_SET);
++    v.resize((size_t) n);
++    if (std::fread(v.data(), 1, v.size(), f) != v.size()) { std::printf("short read %s\n", path.c_str()); std::exit(1); }
++    std::fclose(f);
++    return v;
++}
++static std::vector<uint8_t> real_w(const std::string& name, int n_out, int n_in) {
++    std::vector<uint8_t> v = read_file(name);
++    if (v.size() != (size_t) n_out * n_in + (size_t) n_out * 4) { std::printf("%s: %zu bytes, expected %zu\n", name.c_str(), v.size(), (size_t) n_out * n_in + (size_t) n_out * 4); std::exit(1); }
++    return v;
++}
+ static std::vector<uint8_t> rand_w(int ty, int n_out, int n_in, std::mt19937& r) {
+     if (ty != K::kNativeI8Row) return rand_type_host(ty, (size_t) n_out * (n_in / 256), r);
+     std::vector<uint8_t> w((size_t) n_out * n_in + (size_t) n_out * 4);
+@@ -148,7 +171,7 @@ static int a3b_bench(int ty) {
+     namespace Q = basalt::models::qwen4exp;
+     Q::active_shape_index_ref() = Q::kA3bShape;
+     const int N = 2048, HV = 32, HK = 16, S = 128, C = 2 * HK * S + HV * S, ZV = HV * S, NQ = C, NZ = ZV, NO_IN = ZV, NO = N, NB = N / 256;
+-    const int TM = K::kMidChainMaxT, NL = 48, reps = 20;
++    const int TM = K::kMidChainMaxT, NL = 48, reps = g_reps;
+     K::mid_chain_init();
+     std::mt19937 rng(23);
+     auto zf = [&](size_t n) { return upload(std::vector<float>(n)); };
+@@ -167,9 +190,28 @@ static int a3b_bench(int ty) {
+     }
+     struct L3 { uint8_t *wq, *wz, *wo, *wcat; K::DecRecArgs rec; };
+     std::vector<L3> ls(NL);
++    std::vector<int> real_layers;
++    if (g_weights && ty == K::kNativeI8Row) {
++        FILE* f = std::fopen((std::string(g_weights) + "/layers.txt").c_str(), "r");
++        int n;
++        while (f && std::fscanf(f, "%d", &n) == 1) real_layers.push_back(n);
++        if (f) std::fclose(f);
++        if (real_layers.empty()) { std::printf("--weights: no layers in %s/layers.txt\n", g_weights); return 1; }
++        std::printf("real int8-row tensors from %s: layers", g_weights);
++        for (int n2 : real_layers) std::printf(" %d", n2);
++        std::printf(" (each uploaded as a distinct copy per bench layer, %d layers cycling)\n", NL);
++    }
++    int li = 0;
+     for (auto& l : ls) {
+-        auto hq = rand_w(ty, NQ, N, rng), hz = rand_w(ty, NZ, N, rng);
+-        l.wq = upload(hq); l.wz = upload(hz); l.wo = upload(rand_w(ty, NO, NO_IN, rng));
++        std::vector<uint8_t> hq, hz, ho;
++        if (!real_layers.empty()) {
++            const std::string b = std::string(g_weights) + "/L" + std::to_string(real_layers[li % real_layers.size()]);
++            hq = real_w(b + "_qkv.bin", NQ, N); hz = real_w(b + "_gate.bin", NZ, N); ho = real_w(b + "_out.bin", NO, NO_IN);
++        } else {
++            hq = rand_w(ty, NQ, N, rng); hz = rand_w(ty, NZ, N, rng); ho = rand_w(ty, NO, NO_IN, rng);
++        }
++        ++li;
++        l.wq = upload(hq); l.wz = upload(hz); l.wo = upload(ho);
+         if (ty == K::kNativeI8Row) hq.resize((size_t) NQ * N);   // codes only: dense_tc_pair / dense_tc rows below are timing only
+         hq.insert(hq.end(), hz.begin(), hz.end());
+         l.wcat = upload(hq);
+@@ -208,7 +250,9 @@ static int a3b_bench(int ty) {
+     std::printf("  T   %-40s us/layer   GB/s of the pair's bytes\n", "");
+     const bool dense_ok = ty != K::kNativeI8Row && K::dense_tc_supported(ty, N, NQ + NZ, ls[0].wcat);
+     for (const int T : {1, 3, 8}) {
++        if (g_only_t && T != g_only_t) continue;
+         for (int m = 0; m < kModes; ++m) {
++            if (!((g_modes >> m) & 1)) continue;
+             if (m == kDense && !dense_ok) { std::printf("  %d   %-40s (dense_tc does not take this shape)\n", T, names[m]); continue; }
+             cudaGraph_t g; cudaGraphExec_t ge;
+             CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+@@ -239,7 +283,63 @@ static int a3b_bench(int ty) {
+             CK(cudaGraphExecDestroy(ge)); CK(cudaGraphDestroy(g));
+         }
+     }
+-    if (ty == K::kNativeI8Row) { const cudaError_t e = cudaDeviceSynchronize(); std::printf("a3b bench: %s (the int8-row form has no stamping instance)\n", cudaGetErrorString(e)); return e == cudaSuccess ? 0 : 1; }
++    if (ty == K::kNativeI8Row) {
++        if (g_modes & 16) {
++            // ceilings: read-only streams of the same 768 tiles (32 KB each) of the pair's bytes, the grid and block of k_mid, no compute
++            uint32_t* sink = nullptr;
++            CK(cudaMalloc(&sink, 170 * 512 * 4));
++            const char* cn[] = {"ceiling: bulk ring, 1 slot per group (k_mid's shape)", "ceiling: bulk ring, 2 slots per group", "ceiling: coalesced uint4 loads"};
++            std::printf("ceilings (read-only, same bytes as the pair; cold, %d distinct layers):\n  T   %-52s us/layer   GB/s of the pair's bytes\n", NL, "");
++            for (int m = 0; m < 3; ++m) {
++                cudaGraph_t g; cudaGraphExec_t ge;
++                CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
++                for (int i = 0; i < NL; ++i) K::mid_ceiling(m, ls[i].wq, ls[i].wz, sink, s);
++                CK(cudaStreamEndCapture(s, &g));
++                CK(cudaGraphInstantiate(&ge, g, 0));
++                for (int i = 0; i < 3; ++i) CK(cudaGraphLaunch(ge, s));
++                CK(cudaStreamSynchronize(s));
++                CK(cudaEventRecord(e0, s));
++                for (int i = 0; i < reps; ++i) CK(cudaGraphLaunch(ge, s));
++                CK(cudaEventRecord(e1, s));
++                CK(cudaEventSynchronize(e1));
++                float ms = 0;
++                CK(cudaEventElapsedTime(&ms, e0, e1));
++                const double us = 1e3 * ms / reps / NL;
++                std::printf("  -   %-52s %8.2f   %7.1f\n", cn[m], us, pair_mb * 1e3 / us);
++                CK(cudaGraphExecDestroy(ge)); CK(cudaGraphDestroy(g));
++            }
++        }
++        if (g_dump) {
++            // every output buffer, raw, for T = 1..8 and the first ND layers; outputs cleared before each launch, ord counts the launches
++            const int ND = 8;
++            FILE* f = std::fopen(g_dump, "wb");
++            if (!f) { std::printf("cannot write %s\n", g_dump); return 1; }
++            size_t total = 0;
++            int ord = 0;
++            auto put = [&](const void* d, size_t n) {
++                std::vector<uint8_t> h(n);
++                CK(cudaMemcpy(h.data(), d, n, cudaMemcpyDeviceToHost));
++                std::fwrite(h.data(), 1, n, f);
++                total += n;
++            };
++            for (int T = 1; T <= TM; ++T) {
++                for (int i = 0; i < ND; ++i) {
++                    CK(cudaMemset(qkv, 0, (size_t) TM * C * 4)); CK(cudaMemset(z, 0, (size_t) TM * ZV * 4)); CK(cudaMemset(hh, 0, (size_t) TM * C * 4));
++                    CK(cudaMemset(gate, 0, TM * HV * 4)); CK(cudaMemset(beta, 0, TM * HV * 4)); CK(cudaMemset(yrec, 0, (size_t) TM * ZV * 4));
++                    CK(cudaMemset(bo, 0, (size_t) TM * 2560 * 4)); CK(cudaMemset(yq, 0, (size_t) TM * (ZV / 32) * 36));
++                    { K::PdlScope ps(false); K::mid_chain(margs(ls[i], T, ord++), s); }
++                    CK(cudaStreamSynchronize(s));
++                    put(qkv, (size_t) TM * C * 4); put(z, (size_t) TM * ZV * 4); put(hh, (size_t) TM * C * 4); put(gate, TM * HV * 4);
++                    put(beta, TM * HV * 4); put(yrec, (size_t) TM * ZV * 4); put(bo, (size_t) TM * 2560 * 4); put(yq, (size_t) TM * (ZV / 32) * 36);
++                }
++            }
++            std::fclose(f);
++            std::printf("i8 dump: %s, %zu bytes (T=1..%d x %d layers: qkv z hh gate beta yrec bo yq)\n", g_dump, total, TM, ND);
++        }
++        const cudaError_t e = cudaDeviceSynchronize();
++        std::printf("a3b bench: %s (the int8-row form has no stamping instance)\n", cudaGetErrorString(e));
++        return e == cudaSuccess ? 0 : 1;
++    }
+     // the phase times of the stamping instance: us from the first CTA's pass of the wait; median over the layers
+     int dev = 0, sms = 0;
+     CK(cudaGetDevice(&dev));
+@@ -438,9 +538,17 @@ static int a3b_parity() {
+ 
+ int main(int argc, char** argv) {
+     setvbuf(stdout, nullptr, _IONBF, 0);
+-    for (int i = 1; i < argc; ++i)
+-        if (std::strcmp(argv[i], "--a3b-bench") == 0) return a3b_bench(14);
+-        if (std::strcmp(argv[i], "--a3b-bench-i8") == 0) return a3b_bench(K::kNativeI8Row);
++    int bench_ty = 0;
++    for (int i = 1; i < argc; ++i) {
++        if (std::strcmp(argv[i], "--a3b-bench") == 0) bench_ty = 14;
++        if (std::strcmp(argv[i], "--a3b-bench-i8") == 0) bench_ty = K::kNativeI8Row;
++        if (std::strcmp(argv[i], "--weights") == 0 && i + 1 < argc) g_weights = argv[i + 1];
++        if (std::strcmp(argv[i], "--a3b-i8-dump") == 0 && i + 1 < argc) g_dump = argv[i + 1];
++        if (std::strcmp(argv[i], "--bench-t") == 0 && i + 1 < argc) g_only_t = std::atoi(argv[i + 1]);
++        if (std::strcmp(argv[i], "--bench-modes") == 0 && i + 1 < argc) g_modes = std::atoi(argv[i + 1]);
++        if (std::strcmp(argv[i], "--bench-reps") == 0 && i + 1 < argc) g_reps = std::atoi(argv[i + 1]);
++    }
++    if (bench_ty) return a3b_bench(bench_ty);
+     for (int i = 1; i < argc; ++i)
+         if (std::strcmp(argv[i], "--a3b-parity") == 0) return a3b_parity();
+     const int iters = argc > 1 ? std::atoi(argv[1]) : 20;
+-- 
+2.56.1
+

@@ -1,0 +1,32 @@
+From ab134d6419733cea0c46252bf1167d7f7f94857d Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 20:28:09 -0800
+Subject: [PATCH 7/7] qwen4exp: CR-03 --indexer-fp32-layers keeps each state's
+ pooled rows in its own range (the session group interleaved every layer's
+ rows at the coded row's stride, so an FP32 layer's rows overran it)
+
+Found in gpuq 20261211-192839-cr03c-s0 (the selective arm's server died at start) and diagnosed in 20261211-200058-cr03-seldiag:
+compute-sanitizer memcheck shows cudaMemset2DAsync invalid argument in qsa_state_zero and an out-of-bounds write in
+append_blocks<F32> (2 MiB arena page) for the FP32 layer; e4m3 alone boots, layers 0 or 8,7,9 FP32 do not.
+Default and uniform formats unchanged (the condition only adds g_idx_fp32_mask == 0). Build/verification: see the next CR-03 jobs.
+---
+ src/models/qwen4exp/decode/layer.cpp | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 45b875935..178309748 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -694,8 +694,10 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+                     std::vector<uint64_t> stride;
+                     for (uint64_t b : sizes) stride.push_back(b * (uint64_t) (grp->layers * per[0]));
+                     std::vector<uint64_t> tails(stride.size(), 0);
+-                    // the layers' pooled indexer keys, a row of each layer every page (two spare rows of each past the last)
+-                    const bool pooled_rows = s.page_size == s.idx_block;
++                    // the layers' pooled indexer keys, a row of each layer every page (two spare rows of each past the last).
++                    // With --indexer-fp32-layers the layers' rows differ in size and cannot interleave at one stride, so each
++                    // state keeps its pooled rows in its own range (sized for its own format)
++                    const bool pooled_rows = s.page_size == s.idx_block && g_idx_fp32_mask == 0;
+                     if (pooled_rows) {
+                         const uint64_t prow = idx_row_bytes(s.idx_dim, g_idx_fp8) * (uint64_t) grp->layers;
+                         stride.push_back(prow);

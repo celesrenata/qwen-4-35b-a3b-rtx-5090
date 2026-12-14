@@ -1,0 +1,176 @@
+From 9fbb1f5d29cbefd9ee4c3c7493620d1a85530845 Mon Sep 17 00:00:00 2001
+From: Lance Woodson <65194841+woodsonl@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 15:25:07 -0600
+Subject: [PATCH 1/2] qwen4exp: the verify warm-up no longer waits on jobs no
+ worker claimed
+
+The warm-up ran one job per active worker: each scored a slice of the
+router, then spun until every job had arrived. A worker can miss an idle
+batch (one woken by a count change parks for the next epoch), and jobs
+are claimed in index order, so a worker that finished its own job never
+reached the unclaimed ones. The claimed jobs spun until the next layer
+stopped them, and that layer's warm-up was lost.
+
+idle_start now takes a job count. The warm-up runs 2W jobs: jobs
+0..W-1 score the router slices and never wait, the last of them picks
+the expert, and jobs W..2W-1 wait for that pick and read their share.
+A share job is claimed only after every slice job, so its wait ends
+however many workers take part.
+
+pool_stress runs the same shape 2000 times with random active counts
+and sleeping workers. Every batch must reach its ready point. With the
+old single-phase shape, 848 and 845 of 2000 missed it in two runs on an
+i9-14900K; with the new shape, none did.
+---
+ include/basalt/kernels/cpu/pool.hpp           | 12 ++++----
+ src/kernels/cpu/pool.cpp                      |  7 ++---
+ .../qwen4exp/decode/verify/cpu_warm.cpp       | 24 +++++++++------
+ .../qwen4exp/decode/verify/execution.cpp      |  2 +-
+ tests/kernels/cpu/pool_stress.cpp             | 30 +++++++++++++++++++
+ 5 files changed, 56 insertions(+), 19 deletions(-)
+
+diff --git a/include/basalt/kernels/cpu/pool.hpp b/include/basalt/kernels/cpu/pool.hpp
+index 15ccbdb28..694615a8d 100644
+--- a/include/basalt/kernels/cpu/pool.hpp
++++ b/include/basalt/kernels/cpu/pool.hpp
+@@ -144,14 +144,16 @@ public:
+     /// at the end of a phase, until the claim traffic and the short streams cost more than the tail they remove.
+     static constexpr int kTasksPerThread = 12;
+     static constexpr int kTasksPerThreadAvx2 = 8;   // the native multi-token path on AVX2
+-    /// Work for the parked workers between batches (not the host thread): `fn(ctx, worker, workers, stop)` runs once
+-    /// per worker index and must return soon after `stop` reads true.  Returns at once unless a driver holds the
+-    /// batch gate (a batch in flight), which it waits for: the idle work must never overlap a batch, and the gate
+-    /// is what keeps the `mode_` switch to idle from racing a batch's in-flight claims.  The next batch, `idle_stop`
++    /// Work for the parked workers between batches (not the host thread): `fn(ctx, job, workers, stop)` runs once per
++    /// job index, `jobs` of them (0: one per active worker), with `workers` the active count, and must return soon after
++    /// `stop` reads true.  A worker runs its jobs one after another, and a worker can miss the batch, so a job must not
++    /// wait for a job after it in index order.  Returns at once unless a driver holds the batch gate (a batch in
++    /// flight), which it waits for: the idle work must never overlap a batch, and the gate is what keeps the `mode_`
++    /// switch to idle from racing a batch's in-flight claims.  The next batch, `idle_stop`
+     /// or the destructor raises `stop`, ends the claims and waits for every claimed job to return, so the work never
+     /// overlaps a batch; it must not write anything a batch reads.
+     using IdleFn = void (*)(void* ctx, int worker, int workers, const std::atomic<bool>& stop);
+-    void idle_start(IdleFn fn, void* ctx);
++    void idle_start(IdleFn fn, void* ctx, int jobs = 0);
+     void idle_stop();
+     /// The native batches' time shared out by bytes, accumulated ms: gate/up rows, the intermediate quantization, down rows.
+     double ms_multi_gu = 0, ms_multi_q = 0, ms_multi_down = 0;
+diff --git a/src/kernels/cpu/pool.cpp b/src/kernels/cpu/pool.cpp
+index c3fd743bd..0db4db2bc 100644
+--- a/src/kernels/cpu/pool.cpp
++++ b/src/kernels/cpu/pool.cpp
+@@ -688,7 +688,7 @@ int ExpertPool::set_active_workers(int k) {
+     return k;
+ }
+ 
+-void ExpertPool::idle_start(IdleFn fn, void* ctx) {
++void ExpertPool::idle_start(IdleFn fn, void* ctx, int jobs) {
+     if (n_ == 1 || fn == nullptr) return;
+     // The gate, because `mode_` is plain and a worker reads it after claiming: a native batch's producer holds the
+     // gate until its last job is done, so with the gate taken here the `mode_ = 7` write below can never race a
+@@ -701,9 +701,8 @@ void ExpertPool::idle_start(IdleFn fn, void* ctx) {
+     idle_ctx_ = ctx;
+     idle_halt_.store(false, std::memory_order_relaxed);
+     mode_ = 7;
+-    const int act = active_.load(std::memory_order_relaxed);
+-    njobs_ = act;
+-    begin_batch(act);   // the host does not drain it
++    njobs_ = jobs > 0 ? jobs : active_.load(std::memory_order_relaxed);
++    begin_batch(njobs_);   // the host does not drain it
+     idle_live_ = true;
+     batch_gate_.release();
+ }
+diff --git a/src/models/qwen4exp/decode/verify/cpu_warm.cpp b/src/models/qwen4exp/decode/verify/cpu_warm.cpp
+index 645c4f9cc..2d5fda69f 100644
+--- a/src/models/qwen4exp/decode/verify/cpu_warm.cpp
++++ b/src/models/qwen4exp/decode/verify/cpu_warm.cpp
+@@ -107,17 +107,23 @@ void warm_select(CpuWarm& c) {
+     c.blob = best >= 0 ? c.src->resident_blob(c.layer, best) : nullptr;
+ }
+ 
+-void warm_job(void* ctx, int w, int W, const std::atomic<bool>& stop) {
++// 2 W jobs: jobs 0..W-1 each score a slice of the router, and the last to finish picks the expert; jobs W..2W-1 each
++// read a share of it.  The pool hands out the jobs in index order, so a share job is claimed only after every slice
++// job is, and a slice job never waits: the share jobs' wait ends however many workers took part.
++void warm_job(void* ctx, int j, int W, const std::atomic<bool>& stop) {
+     CpuWarm& c = *(CpuWarm*) ctx;
+-    warm_logits(c, c.n_expert * w / W, c.n_expert * (w + 1) / W, stop);
+-    if (c.arrive.fetch_add(1, std::memory_order_acq_rel) + 1 == W) {
+-        if (!stop.load(std::memory_order_relaxed)) warm_select(c);
+-        c.ready.store(1, std::memory_order_release);
+-    } else {
+-        while (c.ready.load(std::memory_order_acquire) == 0) {
+-            if (stop.load(std::memory_order_relaxed)) return;
+-            basalt::platform::cpu_relax();
++    if (j < W) {
++        warm_logits(c, c.n_expert * j / W, c.n_expert * (j + 1) / W, stop);
++        if (c.arrive.fetch_add(1, std::memory_order_acq_rel) + 1 == W) {
++            if (!stop.load(std::memory_order_relaxed)) warm_select(c);
++            c.ready.store(1, std::memory_order_release);
+         }
++        return;
++    }
++    const int w = j - W;
++    while (c.ready.load(std::memory_order_acquire) == 0) {
++        if (stop.load(std::memory_order_relaxed)) return;
++        basalt::platform::cpu_relax();
+     }
+     // this worker's share of the blob, one load per line: the gate and up rows first (computed first), then the down
+     // rows, so a read the doorbell cuts short has warmed the start of the computation
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index 098d8df73..7b07fc411 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -363,7 +363,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
+             w.arrive.store(0, std::memory_order_relaxed);
+             w.ready.store(0, std::memory_order_relaxed);
+             w.blob = nullptr;
+-            warm_pool_->idle_start(&warm_job, &w);
++            warm_pool_->idle_start(&warm_job, &w, 2 * warm_pool_->active_workers());
+         }
+         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
+         ms_pool += ms_since(b);
+diff --git a/tests/kernels/cpu/pool_stress.cpp b/tests/kernels/cpu/pool_stress.cpp
+index 85b9e3efb..d8b467bcc 100644
+--- a/tests/kernels/cpu/pool_stress.cpp
++++ b/tests/kernels/cpu/pool_stress.cpp
+@@ -172,6 +172,36 @@ int main(int argc, char** argv) {
+     pool.idle_stop();
+     pool.set_active_workers(pool.workers());
+     if (idle.active.load() != 0) ++overlaps;
++
++    // the warm-up's shape: W jobs that never wait, the last of them sets `ready`, then W jobs that wait for it.  However
++    // many workers take part, `ready` must come before any stop.
++    struct Warm {
++        std::atomic<int> arrive{0}, ready{0};
++    } warm;
++    auto warm_fn = [](void* ctx, int j, int W, const std::atomic<bool>& stop) {
++        Warm& d = *(Warm*) ctx;
++        if (j < W) {
++            if (d.arrive.fetch_add(1) + 1 == W) d.ready.store(1);
++            return;
++        }
++        while (d.ready.load() == 0 && !stop.load()) {}
++    };
++    long long warm_missed = 0;
++    for (int it = 0; it < 2000; ++it) {
++        if (it % 50 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(21));   // the workers asleep
++        pool.set_active_workers(1 + (int) (rng() % (uint32_t) pool.workers()));
++        warm.arrive.store(0);
++        warm.ready.store(0);
++        pool.idle_start(warm_fn, &warm, 2 * pool.active_workers());
++        const auto w0 = std::chrono::steady_clock::now();
++        while (warm.ready.load() == 0 && std::chrono::steady_clock::now() - w0 < std::chrono::milliseconds(200)) {}
++        if (warm.ready.load() == 0) ++warm_missed;
++        pool.idle_stop();
++        beat.fetch_add(1);
++    }
++    pool.set_active_workers(pool.workers());
++    std::printf("pool_stress: %lld of 2000 warm-up batches never reached their ready point\n", warm_missed);
++    overlaps += warm_missed;
+     finished.store(true);
+     dog.join();
+     std::printf("pool_stress: %lld batches (%lld after the workers slept), %lld jobs not run, %lld outputs not equal "
+-- 
+2.56.1
+

@@ -1,0 +1,507 @@
+FOXFIRE HAWKEYE3 patch 0042: jesdga95/basalt PR #1739 head 9443fc74107cfd448c674fb1777a6f968342f93e, the four commits on top of the (rebased) 0040 content, unmerged.
+Contributor: probe. Rebased #1739 base: 9510bba660ce8d43bca713ea77b2b203edc31d9b; the five older commits (22c56f33b, 5fc580e63, 9b63cf3e7, edfbd8c79, fda3c68fb) carry the same +/- lines as 0040 and are NOT repeated here.
+Commits carried (net diff fda3c68fb419572bad8a96299dfd0a91a1e97377..9443fc74107cfd448c674fb1777a6f968342f93e, minus docs/models and tests/):
+  2b0024155878733248648599c0b7013f49f4ba70 qwen4exp: BASALT_QSA_WATCH_BLOCK, the selection watch
+  8df53be4a4cffe9374d9e98170b8b42c0e19e6b4 qwen4exp: --indexer-fp8 doubles the indexer's selection budget
+  9443fc74107cfd448c674fb1777a6f968342f93e qwen4exp: the fp8 budget doubling runs the decode/verify selection only
+Not carried: e78744842adda824245be814fd76fb80ef52a94f (scores parity test file, tests only), docs/models/qwen4-35b-a3b.md hunks.
+Adapted: the docs/configuration hunk is applied by hand to a8c99e07's text; the qsa_watch_flush / qsa_watch_on call sites in verify/execution.cpp and verify/lifecycle.cpp are placed after ar_plan_intact and mid_chain_init (a8c99e07's context differs from the rebased base).
+Applies after 0004, 0020-0023, 0040, 0041. Unset BASALT_QSA_WATCH_BLOCK: no kernel, no allocation. --indexer-fp8 doubles the decode/verify budget (4,099-cell width) and the streamed-KV floor; patch 0043 makes that selectable.
+diff --git a/docs/configuration/index.md b/docs/configuration/index.md
+index 6b9e164..72813a4 100644
+--- a/docs/configuration/index.md
++++ b/docs/configuration/index.md
+@@ -110,7 +110,7 @@ Command line `--name`; the Where column says which config block takes it.
+ | `max-context` | engine | tokens | 8192 | Longest context. Every slot reaches it. The KV cache grows with it. |
+ | `kv` | engine | Flash-Next and Qwen4-35B-A3B: `fp16`, `int8`, `nvfp4`, `q4_0`, `k8v4`, `k8v5` (experimental); DeepSeek: `fp8`, `fp16`; Qwen3.8-27B: `fp16`, `int8`, `nvfp4`, `k8v5` (experimental); Qwen3.6-35B-A3B: `fp16`, `int8`, `nvfp4`, `k8v5` (experimental); Hy4-flash: `fp16`, `fp8`; Inkling 2 Mini: `fp16`, `fp8`, `int8`, `nvfp4`; ERNIE-5.5-Flash: `fp8`, `fp16` | Flash-Next `fp16`, Qwen4-35B-A3B `fp16`, DeepSeek `fp8`, Qwen3.8-27B `fp16`, Hy4-flash `fp16`, Inkling 2 Mini `fp16`, ERNIE-5.5-Flash `fp8` | KV storage. Qwen3.8-27B: `int8` takes about half of `fp16`'s memory per position, `nvfp4` about a quarter, on one card and not with `kv-resident` ([guide](../models/qwen38-27b.md#memory)). Flash-Next and Qwen4-35B-A3B: `int8` halves VRAM (recommended for Qwen4-35B-A3B; `fp16` and `int8` are the measured values, [guide](../models/qwen4-35b-a3b.md#memory-and-cards)); `nvfp4` stores E2M1 codes with an E4M3 scale per 16 values, K after a Hadamard rotation, about half of `int8`'s memory, on one card and not with `kv-resident`; `q4_0` is 4-bit after rotation; `k8v4` keeps K int8 and V 4-bit (816 bytes per cell against `int8`'s 1,056); `k8v5` rotates both sides and packs K as Q8_0 and V as Q5_1 (Flash-Next 928 bytes per cell, 45.3% of fp16; Qwen3.8-27B 29 KiB per position against `int8`'s 33; Qwen3.6-35B-A3B 9.1 KiB against 10.3); none of the three runs with `kv-resident`, and `k8v5` keeps every cell on one card. DeepSeek: `fp8` rounds as the model's reference (FP8 window rows, FP4 compressed rows and index keys, 920 bytes per position); `fp16` keeps the unrounded values (3,200 bytes per position). Inkling 2 Mini: `fp8` halves the full-attention caches (E4M3, unit scale), `int8` stores signed 8-bit codes with an fp16 scale per 64 channels (18 KiB per position), and `nvfp4` stores E2M1 codes with an E4M3 scale per 16 channels on the 8 full-attention visits (10 KiB per position; fixed sliding-window rings stay FP8; [guide](../models/inkling2.md#memory)). ERNIE-5.5-Flash: `fp8` stores compressed HCA rows (128:1), FP8 MLA-DSA latent rows and MXFP4 indexer keys (~4.5 KB per position vs. ~8.7 KB in `fp16`; [guide](../models/ernie55.md#memory)). A model refuses the other's values. |
+ | `kv-resident` | engine | cells (Flash-Next: min 20,480) or `0` | 0 | Flash-Next and Qwen3.8-27B. Keep N cells of KV in VRAM and the rest in pinned RAM. Flash-Next: every slot streams its own K/V this way. Qwen3.8-27B: each attention layer keeps its first N positions on the card and every decoded token reads the rest over the bus, so decode slows with each one ([guide](../models/qwen38-27b.md#memory)); output is unchanged. |
+-| `indexer-fp8` | engine | switch | off | Qwen4-35B-A3B: the QSA indexer's pooled keys as plain E4M3 codes, 1 byte per value and no scale (a quarter of the FP32 rows' bytes; the raw tail and spare key stay FP32). The official engines' indexer storage (vLLM's `indexer_kv_dtype fp8`, SGLang's `fp8_e4m3`). |
++| `indexer-fp8` | engine | switch | off | Qwen4-35B-A3B: the QSA indexer's pooled keys as plain E4M3 codes, 1 byte per value and no scale (a quarter of the FP32 rows' bytes; the raw tail and spare key stay FP32). The official engines' indexer storage (vLLM's `indexer_kv_dtype fp8`, SGLang's `fp8_e4m3`).  The decode/verify selection budget doubles (the pack's 2,048 cells becomes 4,096) as an engine-side quality compensation: the codes' rounding moves marginal deep-context block selections, and the budget - not the storage, which stays the official unscaled E4M3 - is what compensates.  The prompt path keeps the pack budget, and the official engines keep 2,048 (their fp8-indexer validation reaches ~250K contexts). |
+ | `rope-scaling` | engine | `none`, `linear`, `yarn` | model's, else `none` | Flash-Next and Qwen3.8-27B. Extend past the trained length (Qwen3.8-27B: `--max-context` up to 262,144 x `rope-scale`). Fixed for the run, and it changes every position's rotation, short prompts too ([precision](../precision/qwen38-27b.md#context-past-262144)). |
+ | `rope-scale` | engine | number | model's, else 1 | Flash-Next and Qwen3.8-27B. Factor for `linear` and `yarn`. |
+ | `rope-freq-base`, `rope-freq-scale` | engine | number | 0 (model's own) | Flash-Next and Qwen3.8-27B. Raw RoPE values. Leave at 0 unless you know them. |
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index b1520be..cbb263d 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -294,8 +294,9 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
+ /// Also puts the MTP drafter's K/V in a ring of its window (`ring_cells` of qsa_state_bytes/init; -1 forces a fully
+ /// resident state).
+ void qsa_set_kv_resident(int64_t cells);
+-/// The fewest resident cells a streamed layer may have: one verify window's selections (8 queries x 2,051 cells
+-/// in whole blocks) must fit at once, with room to spare.
++/// The fewest resident cells a streamed layer may have: one verify window's selections (8 queries x the
++/// selection width in whole blocks) must fit at once, with room to spare.  The width follows the budget,
++/// so --indexer-fp8 doubles this floor.
+ int64_t qsa_kv_resident_min();
+ /// Pinned host bytes the streamed states hold (their host copies).
+ uint64_t qsa_kv_host_bytes();
+@@ -350,6 +351,14 @@ bool qsa_kv_k8v5();
+ /// bit for bit what ran before.
+ void qsa_set_indexer_fp8(bool enabled);
+ bool qsa_indexer_fp8();
++/// The decode/verify selection budget: the pack's `attention.indexer.top_k`, doubled under
++/// `--indexer-fp8`.  The codes' E4M3 rounding moves marginal deep-context block selections (a few percent
++/// of score noise against a ~512-block cut), so the budget - not the storage, which stays the official
++/// unscaled E4M3 - is what compensates; the fp32 path keeps the pack's own value bit for bit.  The
++/// decode-side shapes fills take this (qsa_shapes, the verify and drafter helpers, stage_token); the
++/// geometry's raw field and the prompt path keep the pack's own 2,048 - the prompt's fast partitioned
++/// select takes exactly that (qsa_topk_part.cu) and declines a wider budget onto the generic top-k.
++int64_t qsa_idx_top_k_budget(int64_t pack_top_k);
+ /// The state's KV format for the block-moving functions of kv_stream.hpp (kKvF16 / kKvInt8 / kKvQ4 / kKvK8V5).
+ inline int qsa_kv_format(const QsaState& st) {
+     // A hybrid K8V4 state is mode 0 only and never reaches the block movers; refuse rather than let it
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_select.hpp b/include/basalt/models/qwen4exp/kernels/qsa_select.hpp
+index cee71b9..9d7fb6b 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_select.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa_select.hpp
+@@ -68,6 +68,54 @@ bool qsa_block_topk_part(const float* scores, const int32_t* steps, int64_t nq,
+                          const QsaShapes& s, int32_t* ids, void* scratch, uint64_t scratch_bytes, void* stream,
+                          int64_t active_blocks);
+ 
++/// ---- THE SELECTION WATCH (BASALT_QSA_WATCH_BLOCK): an env-gated diagnostic for the needle-selection
++/// question - where a watched block ranks in each QSA layer's selection, and by how much it makes or misses
++/// the cut.  With `BASALT_QSA_WATCH_BLOCK=<block>` set, every decode selection (and the prompt path's last
++/// row) launches a one-CTA kernel beside the top-k that reads the same scores, steps and ids and writes one
++/// row per (layer, window row) into mapped pinned host memory; nothing else changes - no numerics, no
++/// layout, and no kernel at all when the variable is unset.  The host reads the rows in
++/// `qsa_watch_flush`, which the window's end calls after its stream sync.
++///
++/// The watch row of one selection call.  `rank` counts the completed blocks with a higher score than the
++/// watched block's (`tied_below`: equal-score blocks at a lower index, which the tie rule ranks ahead) -
++/// the block makes the cut when `4 * rank + 4 * (tied_below + 1)` fits the `width`-cell budget, and
++/// `watch_sel` says whether it actually did.  `cut_score` is the lowest full-block score among the selected
++/// cells' blocks, i.e. the selection's threshold in score terms.
++struct QsaWatchOut {
++    float watch_score;   ///< the watched block's score of this row, as the scorer wrote it
++    float cut_score;     ///< the lowest full-block score among the selected cells' blocks
++    int32_t rank;        ///< completed blocks ranked ahead of the watched block
++    int32_t tied_below;  ///< equal-score blocks at a lower index (the tie rule ranks them ahead)
++    int32_t sel_blocks;  ///< distinct full blocks among the selected cells
++    int32_t watch_sel;   ///< 1 when the watched block's cells are among the selection
++    int32_t n_bid;       ///< the row's completed blocks
++    int32_t n_kv;        ///< the row's cached cells
++    int32_t width;       ///< the row's selection width in cells
++    int32_t pos;         ///< the row's position
++    int32_t layer;       ///< the QSA layer's index in the model
++    int32_t row;         ///< the row's index within the call
++};
++
++/// Whether the watch is on (the env var parsed and the mapped rows allocated once).  Call it once before
++/// any graph capture runs - `Verifier::init`, the prefill layer, the first decode layer - the allocation
++/// must not happen inside one.
++bool qsa_watch_on();
++/// The watched block, or -1 when the watch is off.
++int64_t qsa_watch_block();
++/// The watch row of `nq` selection rows into the mapped rows `[slot0, slot0 + nq)` of `layer`.  Env-gated:
++/// returns immediately when the watch is off.  `scores` is `[nq, max_blocks]` as the scorer wrote it,
++/// `ids` `[nq, cap]` as the selection wrote it; both stay untouched.
++void qsa_block_watch(int64_t layer, int64_t slot0, const float* scores, const int32_t* steps, const int32_t* ids,
++                     int64_t nq, int64_t max_blocks, int64_t cap, void* stream);
++/// The watch row slot of the prompt path's last row (the watch leaves the window rows `[0, 31)` to the
++/// decode calls of up to 31 rows).
++inline constexpr int64_t kQsaWatchPrefillSlot = 31;
++/// Logs the watch rows the finished window's decode calls wrote: rows `[0, rows)` of every layer that has
++/// any (the QSA layers; the others stay zero).  `tag` names the caller in the lines.  One line per layer
++/// (the last row of the call), or every row when `BASALT_QSA_WATCH_SCORES=1`; the prompt path's last-row
++/// rows go out once, at the first decode flush.  No-op when the watch is off.
++void qsa_watch_flush(int rows, const char* tag);
++
+ /// ids [nq, cap] (cells, ascending); `cap` >= the largest selection width.
+ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+                     const QsaShapes& s, int32_t* ids, void* stream,
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index c17ba1e..5b8bff9 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -146,6 +146,19 @@ bool qsa_kv_k8v5() { return g_kv_k8v5; }
+ namespace { bool g_idx_fp8 = false; }   // the indexer's pooled keys as plain E4M3 codes (--indexer-fp8)
+ void qsa_set_indexer_fp8(bool enabled) { g_idx_fp8 = enabled; }
+ bool qsa_indexer_fp8() { return g_idx_fp8; }
++int64_t qsa_idx_top_k_budget(int64_t pack_top_k) {
++    // E4M3's rounding is a scale-free few percent of noise on every pooled value, and a block score moves
++    // with it - exactly where deep-context selections are marginal: 512 blocks of budget against ~130k
++    // candidate blocks at 520k, and the needle gate's failures are blocks the FP32 scorer keeps comfortably
++    // inside the cut while the coded scorer drops below it.  The budget is the compensation; the storage
++    // stays the official unscaled E4M3, and the fp32 path keeps the pack's own value.
++    //
++    // DECODE/VERIFY ONLY: the decode-side shapes fills (qsa_shapes, the verify and drafter helpers,
++    // stage_token) take this; the prompt path keeps the pack's own budget - its fast partitioned select
++    // takes exactly 2,048 cells (qsa_topk_part.cu) and a wider budget would silently fall back to the
++    // generic top-k (the 262144 prefill measured -28% on that fallback).
++    return qsa_indexer_fp8() ? 2 * pack_top_k : pack_top_k;
++}
+ uint64_t gdn_buffers_bytes(const ModelGeometry& g) {    const int64_t C = g.ssm_conv_channels;    const int64_t V = g.ssm_value_dim;    const uint64_t parts[] = {        q8k_bytes(g.n_embd),
+ // x_q8k
+ (uint64_t) (g.n_embd / 32) * 34,
+@@ -438,7 +451,7 @@ if (!moe_route(tables, g, layer, k, b, x, stream, err, db)) return false;
+ namespace {using basalt::kernels::QsaIndexerBuffers;using basalt::kernels::QsaShapes;
+ /// The geometry the QSA kernels want, from the one place that defines it.  `ModelGeometry` carries the widths
+ /// the LAYOUT needs; `QsaShapes` adds `n_rot`, `idx_block` and `idx_top_k`, which are kernel contracts.
+-QsaShapes qsa_shapes(const ModelGeometry& g) {    QsaShapes s = basalt::kernels::qsa_real_shapes();    s.n_head = g.n_head;    s.n_head_kv = g.n_head_kv;    s.head_dim = g.head_dim;    s.idx_n_head = g.idx_q_heads;    s.idx_dim = g.idx_key_dim; s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;    return s;}
++QsaShapes qsa_shapes(const ModelGeometry& g) {    QsaShapes s = basalt::kernels::qsa_real_shapes();    s.n_head = g.n_head;    s.n_head_kv = g.n_head_kv;    s.head_dim = g.head_dim;    s.idx_n_head = g.idx_q_heads;    s.idx_dim = g.idx_key_dim; s.idx_top_k = qsa_idx_top_k_budget(g.idx_top_k); s.idx_block = g.idx_block; s.n_rot = g.n_rot;    return s;}
+ uint64_t align_up16(uint64_t n) { return (n + 15) & ~15ull; }
+ /// One cursor over an arena, so every region is 16-byte aligned without a list of hand-added offsets.
+ struct Cursor {    uint8_t* p;    uint64_t used = 0;    template <typename T>    T* take(uint64_t count) {        T* r = (T*) (p + used);        used = align_up16(used + count * sizeof(T));        return r;    }    uint8_t* take_bytes(uint64_t n) {        uint8_t* r = p + used;        used = align_up16(used + n);        return r;    }};
+@@ -519,7 +532,11 @@ uint64_t kv_pool_bytes(const QsaShapes& s, int64_t pages, bool k8v5, bool hybrid
+ }  // namespace
+ 
+ void qsa_set_kv_resident(int64_t cells) { g_kv_resident = cells > 0 ? cells : 0; }
+-int64_t qsa_kv_resident_min() { return 20480; }
++int64_t qsa_kv_resident_min() {
++    // one verify window's selections must fit at once (8 queries x the selection width in whole blocks, with
++    // room to spare): the width follows the budget, and --indexer-fp8 doubles the budget
++    return qsa_indexer_fp8() ? 40960 : 20480;
++}
+ uint64_t qsa_kv_host_bytes() { return g_kv_host_bytes; }
+ 
+ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_rope, int64_t ring_cells) {
+@@ -1322,6 +1339,7 @@ int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
+     // block-level FP32 scores and a radix selection over blocks (qsa_select.hpp).
+     qsa_block_scores(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, b.q_idx, st.step, 1, max_blocks, s, b.cell_scores, stream, -1, false, st.idx_pooled_fp8);
+     qsa_block_topk(b.cell_scores, st.step, 1, max_blocks, cap, s, b.ids, stream);
++    qsa_block_watch(layer, 0, b.cell_scores, st.step, b.ids, 1, max_blocks, cap, stream);
+     // KV streaming: every block the selection names is made resident before anything reads it
+     qsa_kv_resolve(st, g, b.ids, st.step, 1, cap, stream);
+     if (st.kv_rot) basalt::kernels::fwht256_inplace_cuda(b.qcur, g.n_head, stream);   // <Hq, Hk> = <q, k>
+diff --git a/src/models/qwen4exp/decode/mtp/helpers.cpp b/src/models/qwen4exp/decode/mtp/helpers.cpp
+index 273a136..177c5d5 100644
+--- a/src/models/qwen4exp/decode/mtp/helpers.cpp
++++ b/src/models/qwen4exp/decode/mtp/helpers.cpp
+@@ -11,7 +11,7 @@ basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
+     s.head_dim = g.head_dim;
+     s.idx_n_head = g.idx_q_heads;
+     s.idx_dim = g.idx_key_dim;
+-    s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
++    s.idx_top_k = qsa_idx_top_k_budget(g.idx_top_k); s.idx_block = g.idx_block; s.n_rot = g.n_rot;
+     return s;
+ }
+ 
+diff --git a/src/models/qwen4exp/decode/session.cpp b/src/models/qwen4exp/decode/session.cpp
+index 3e3fc05..807ecb7 100644
+--- a/src/models/qwen4exp/decode/session.cpp
++++ b/src/models/qwen4exp/decode/session.cpp
+@@ -410,7 +410,7 @@ void stage_token(const ModelGeometry& g, int64_t pos, int32_t pos_base, SessionS
+     sh.head_dim = g.head_dim;
+     sh.idx_n_head = g.idx_q_heads;
+     sh.idx_dim = g.idx_key_dim;
+-    sh.idx_top_k = g.idx_top_k; sh.idx_block = g.idx_block; sh.n_rot = g.n_rot;
++    sh.idx_top_k = qsa_idx_top_k_budget(g.idx_top_k); sh.idx_block = g.idx_block; sh.n_rot = g.n_rot;
+     for (int64_t j = 0; j < s.qsa_alloc; ++j) {
+         QsaState& q = s.qsa_states[s.qsa_ord0 + j];
+         qsa_step_fill(q.host_step, pos, sh);
+diff --git a/src/models/qwen4exp/decode/verify/common.hpp b/src/models/qwen4exp/decode/verify/common.hpp
+index dc28b32..1836dca 100644
+--- a/src/models/qwen4exp/decode/verify/common.hpp
++++ b/src/models/qwen4exp/decode/verify/common.hpp
+@@ -37,7 +37,7 @@ inline basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g) {
+     s.head_dim = g.head_dim;
+     s.idx_n_head = g.idx_q_heads;
+     s.idx_dim = g.idx_key_dim;
+-    s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
++    s.idx_top_k = qsa_idx_top_k_budget(g.idx_top_k); s.idx_block = g.idx_block; s.n_rot = g.n_rot;
+     return s;
+ }
+ 
+diff --git a/src/models/qwen4exp/decode/verify/execution.cpp b/src/models/qwen4exp/decode/verify/execution.cpp
+index dd108ed..7fc103a 100644
+--- a/src/models/qwen4exp/decode/verify/execution.cpp
++++ b/src/models/qwen4exp/decode/verify/execution.cpp
+@@ -15,6 +15,7 @@
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+ #include "basalt/kernels/sampler.hpp"
+ #include "basalt/core/progress.hpp"
+ #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+@@ -426,6 +427,7 @@ bool Verifier::run_end(int32_t* out, std::string& err) {
+     }
+     if (se != cudaSuccess) { err = std::string("verify: ") + cudaGetErrorString(se); return false; }
+     if (!ar_plan_intact(err)) return false;
++    qsa_watch_flush(T, "verify");   // the selection watch's rows (no-op unless BASALT_QSA_WATCH_BLOCK is set)
+     if (fl_.do_ple && ple_dev_ != nullptr) {   // --exp ple_dev=2: the device's rows against the host's
+         const size_t nf = (size_t) T * (size_t) g.n_embd;
+         std::vector<float> dv(nf);
+diff --git a/src/models/qwen4exp/decode/verify/lifecycle.cpp b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+index 2c54b36..898f84d 100644
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -22,6 +22,7 @@
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+ #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
+ #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
+@@ -135,6 +136,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
+     if (basalt::core::sched::on(basalt::core::sched::kExpert) && !g.dense() && !basalt::kernels::expert_counters_ensure((int) g.n_layers, (int) g.n_expert))
+         basalt::log::warn("basalt verify", "BASALT_QWEN4_SCHED_CATEGORIES=expert: the routing counters could not be allocated; no expert records");
+     basalt::kernels::mid_chain_init();
++    basalt::kernels::qsa_watch_on();   // the watch's mapped rows, before any window's graph capture
+     wt_ = &wt;
+     g_ = &g;
+     ss_ = &ss;
+diff --git a/src/models/qwen4exp/decode/verify/record_qsa.cpp b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+index 3a0eff5..35721ef 100644
+--- a/src/models/qwen4exp/decode/verify/record_qsa.cpp
++++ b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+@@ -155,6 +155,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+             qsa_block_scores_seg(seg_tab, v_.qidx_, v_.step_, n, v_.max_blocks_, s, v_.scores_, v_.qs_[2], true,
+                                  st.idx_pooled_fp8);
+             qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s, v_.sel_, v_.qs_[2]);
++            qsa_block_watch(l, 0, v_.scores_, v_.step_, v_.sel_, n, v_.max_blocks_, v_.cap_, v_.qs_[2]);
+         } else {
+             {
+                 PdlScope pb(pdl);   // after the indexer query post
+@@ -163,6 +164,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+             }
+             PdlScope pt(pdl);   // after the scores kernel
+             qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s, v_.sel_, v_.qs_[2]);
++            qsa_block_watch(l, 0, v_.scores_, v_.step_, v_.sel_, n, v_.max_blocks_, v_.cap_, v_.qs_[2]);
+         }
+         cudaEventRecord(v_.qev_[2], v_.qs_[2]);
+         if (kv_after_q) cudaStreamWaitEvent(v_.qs_[0], v_.qev_[0], 0);
+@@ -305,6 +307,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+             qsa_block_scores_seg(seg_tab, v_.qidx_, v_.step_, n, v_.max_blocks_, s, v_.scores_, cs, true,
+                                  st.idx_pooled_fp8);
+             qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s, v_.sel_, cs);
++            qsa_block_watch(l, 0, v_.scores_, v_.step_, v_.sel_, n, v_.max_blocks_, v_.cap_, cs);
+         }
+         stamp(l, 11);
+         // KV streaming: each streamed slot's selections resident in its own pool (device-side, in the graph)
+@@ -328,6 +331,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8)
+         PdlScope pt(pdl);   // after the scores kernel
+         qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s,
+                        v_.sel_, cs);
++        qsa_block_watch(l, 0, v_.scores_, v_.step_, v_.sel_, n, v_.max_blocks_, v_.cap_, cs);
+     }
+     stamp(l, 11);
+     // KV streaming: the n selections' blocks resident (device-side, inside the graph)
+diff --git a/src/models/qwen4exp/kernels/kv_stream.cu b/src/models/qwen4exp/kernels/kv_stream.cu
+index dfd616a..a75dc23 100644
+--- a/src/models/qwen4exp/kernels/kv_stream.cu
++++ b/src/models/qwen4exp/kernels/kv_stream.cu
+@@ -270,7 +270,8 @@ void kv_stream_resolve(const KvStreamMap& m, const QsaAttnPools& slots, const Kv
+     }
+     // one sweep step looks at RT consecutive slots `(hand + thread) % n_slots`; with fewer slots than RT two
+     // threads see the same slot and may both take it for two different misses.  The engine never streams with fewer
+-    // than qsa_kv_resident_min() / page_size = 5,120 slots, so this is a guard, not a limit.
++    // than qsa_kv_resident_min() / page_size (5,120 slots; 10,240 when --indexer-fp8 doubles the floor), so this
++    // is a guard, not a limit.
+     if (m.n_slots < kKvStreamMinSlots) {
+         basalt::log::error("basalt", "kv_stream: %lld slots is fewer than the resolve block (%d): the clock sweep would take a "
+                              "slot twice", (long long) m.n_slots, RT);
+diff --git a/src/models/qwen4exp/kernels/qsa_select.cu b/src/models/qwen4exp/kernels/qsa_select.cu
+index 241b5de..3a6d195 100644
+--- a/src/models/qwen4exp/kernels/qsa_select.cu
++++ b/src/models/qwen4exp/kernels/qsa_select.cu
+@@ -1476,6 +1476,174 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
+ }
+ 
+ 
++// ==== The selection watch (BASALT_QSA_WATCH_BLOCK): see qsa_select.hpp.  The kernel re-reads what the
++// scorer and the selection of the same call wrote - the scores row, the step counts, the ids - and derives
++// the watched block's rank and the cut from them; it writes nothing but its own mapped pinned rows. ====
++namespace {
++
++constexpr int WATCH_ROWS = 32, WATCH_LAYERS = 64, WATCH_SLOTS = WATCH_ROWS * WATCH_LAYERS;
++
++__device__ __forceinline__ float order_key_value(uint32_t k) {
++    return __uint_as_float((k & 0x80000000u) ? (k & 0x7fffffffu) : ~k);
++}
++
++__global__ void __launch_bounds__(TOPK_T) block_watch_kernel(const float* __restrict__ scores,
++                                                             const int32_t* __restrict__ steps,
++                                                             const int32_t* __restrict__ ids, int64_t max_blocks,
++                                                             int64_t cap, int64_t watch, int64_t layer,
++                                                             int64_t slot0, int64_t nrows,
++                                                             QsaWatchOut* __restrict__ out) {
++    const int64_t qi = blockIdx.x;
++    if (qi >= nrows) return;
++    const int t = threadIdx.x;
++    const int32_t* st = steps + qi * kStepCount;
++    const int64_t n_kv = st[kStepNKv], n_bid = st[kStepNBid], width = st[kStepWidth];
++    const float* sc = scores + qi * max_blocks;
++    const int32_t* row_ids = ids + qi * cap;
++    __shared__ float s_watch;
++    __shared__ unsigned s_cut;
++    __shared__ int s_gt, s_eqlo, s_hit, s_nsel;
++    if (t == 0) {
++        s_watch = 0.0f;
++        s_cut = 0xffffffffu;   // the order key of "nothing selected yet"
++        s_gt = 0;
++        s_eqlo = 0;
++        s_hit = 0;
++        s_nsel = 0;
++    }
++    __syncthreads();
++    // the watched block's rank among the completed blocks [0, n_bid): its cells are the width-th through
++    // width+3rd when 4*rank + ties fit the budget; the spare row n_bid (the tail cells' block) is not a rival
++    if (watch >= 0 && watch < n_bid) {
++        if (t == 0) s_watch = sc[watch];
++        const unsigned wk = order_key(sc[watch]);
++        int gt = 0, eqlo = 0;
++        for (int64_t b = t; b < n_bid; b += TOPK_T) {
++            if (b == watch) continue;
++            const unsigned k = order_key(sc[b]);
++            if (k > wk) ++gt;
++            else if (k == wk) ++eqlo;   // ties go to the lowest index: these rank ahead
++        }
++        atomicAdd(&s_gt, gt);
++        atomicAdd(&s_eqlo, eqlo);
++    }
++    // the cut and the membership from the selection's own ids: the lowest full-block score among the selected
++    // cells' blocks (the tail cells' block n_bid is the spare, never a full block)
++    for (int64_t j = t; j < width; j += TOPK_T) {
++        const int64_t cell = row_ids[j];
++        const int64_t b = cell / R;
++        if (b != n_bid) {
++            atomicMin(&s_cut, order_key(sc[b]));
++            if (b == watch) s_hit = 1;
++            if (j == 0 || row_ids[j - 1] / R != b) atomicAdd(&s_nsel, 1);
++        }
++    }
++    __syncthreads();
++    if (t != 0) return;
++    QsaWatchOut& o = out[slot0 + qi];
++    o.watch_score = watch >= 0 && watch < n_bid ? s_watch : __uint_as_float(0x7fffffffu);
++    o.cut_score = s_cut == 0xffffffffu ? __int_as_float(0x7f800000) : order_key_value(s_cut);
++    o.rank = s_gt;
++    o.tied_below = s_eqlo;
++    o.sel_blocks = s_nsel;
++    o.watch_sel = s_hit;
++    o.n_bid = (int32_t) n_bid;
++    o.n_kv = (int32_t) n_kv;
++    o.width = (int32_t) width;
++    o.pos = st[kStepPos];
++    o.layer = (int32_t) layer;
++    o.row = (int32_t) qi;
++}
++
++struct WatchState {
++    QsaWatchOut* host = nullptr;   // mapped pinned: the device writes, the host reads after the window's sync
++    QsaWatchOut* dev = nullptr;
++    int64_t block = -1;
++    bool tried = false;            // the env var parsed once
++    bool verbose = false;          // BASALT_QSA_WATCH_SCORES=1: every row, not the last one per layer
++};
++
++WatchState& watch_state() {
++    static WatchState w;
++    return w;
++}
++
++}  // namespace
++
++bool qsa_watch_on() {
++    WatchState& w = watch_state();
++    if (w.tried) return w.host != nullptr;
++    w.tried = true;
++    const char* e = std::getenv("BASALT_QSA_WATCH_BLOCK");
++    if (e == nullptr) return false;
++    w.block = std::atoll(e);
++    w.verbose = std::getenv("BASALT_QSA_WATCH_SCORES") != nullptr &&
++                std::getenv("BASALT_QSA_WATCH_SCORES")[0] == '1';
++    if (cudaHostAlloc((void**) &w.host, (size_t) WATCH_SLOTS * sizeof(QsaWatchOut), cudaHostAllocMapped) != cudaSuccess ||
++        cudaHostGetDevicePointer((void**) &w.dev, w.host, 0) != cudaSuccess) {
++        basalt::log::error("basalt qsa watch", "the mapped watch rows failed: %s", cudaGetErrorString(cudaGetLastError()));
++        w.host = nullptr;
++        return false;
++    }
++    std::memset(w.host, 0, (size_t) WATCH_SLOTS * sizeof(QsaWatchOut));
++    basalt::log::info("basalt qsa watch", "watching block %lld (cell %lld) of every qsa layer, rows %d, verbose %d",
++                      (long long) w.block, (long long) (w.block * R), WATCH_ROWS, (int) w.verbose);
++    return true;
++}
++
++int64_t qsa_watch_block() {
++    WatchState& w = watch_state();
++    return w.host != nullptr ? w.block : -1;
++}
++
++void qsa_block_watch(int64_t layer, int64_t slot0, const float* scores, const int32_t* steps, const int32_t* ids,
++                     int64_t nq, int64_t max_blocks, int64_t cap, void* stream) {
++    if (!qsa_watch_on() || scores == nullptr || ids == nullptr || nq <= 0 || nq > WATCH_ROWS || layer < 0 ||
++        layer >= WATCH_LAYERS || slot0 < 0 || slot0 + nq > WATCH_ROWS)
++        return;
++    WatchState& w = watch_state();
++    block_watch_kernel<<<(unsigned) nq, TOPK_T, 0, (cudaStream_t) stream>>>(scores, steps, ids, max_blocks, cap,
++                                                                            w.block, layer, slot0, nq,
++                                                                            w.dev + (std::size_t) layer * WATCH_ROWS);
++    const cudaError_t e = cudaGetLastError();
++    if (e != cudaSuccess) basalt::log::error("basalt qsa watch", "layer %lld: %s", (long long) layer, cudaGetErrorString(e));
++}
++
++void qsa_watch_flush(int rows, const char* tag) {
++    static unsigned long long windows = 0;
++    static bool prefill_said = false;
++    WatchState& w = watch_state();
++    if (!qsa_watch_on() || rows <= 0) return;
++    ++windows;
++    // the prompt path's last-row rows (slot kQsaWatchPrefillSlot of every layer) go out once, at the first
++    // decode flush after the prompt: the first window's own rows overwrite only [0, rows)
++    if (!prefill_said) {
++        prefill_said = true;
++        for (int64_t l = 0; l < WATCH_LAYERS; ++l) {
++            const QsaWatchOut& o = w.host[(std::size_t) l * WATCH_ROWS + kQsaWatchPrefillSlot];
++            if (o.n_kv > 0)
++                basalt::log::raw("basalt qsa watch: %s w0 prefill l%lld pos %d/%d rank %d tie %d of %d blocks, "
++                                 "width %d cells, score %.6g cut %.6g, sel %d (%d blocks)\n",
++                                 tag, (long long) l, o.pos, o.n_kv, o.rank, o.tied_below, o.n_bid, o.width,
++                                 (double) o.watch_score, (double) o.cut_score, o.watch_sel, o.sel_blocks);
++        }
++    }
++    for (int64_t l = 0; l < WATCH_LAYERS; ++l) {
++        const QsaWatchOut* base = w.host + (std::size_t) l * WATCH_ROWS;
++        const int last = rows - 1;   // the call's last row: the position whose forward emits the next token
++        for (int r = 0; r < rows; ++r) {
++            const QsaWatchOut& o = base[r];
++            if (o.n_kv <= 0) break;   // a layer that wrote nothing (not a qsa layer, or a stale row past its call)
++            if (!w.verbose && r != last) continue;
++            basalt::log::raw("basalt qsa watch: %s w%llu l%lld r%d pos %d/%d rank %d tie %d of %d blocks, "
++                             "width %d cells, score %.6g cut %.6g, sel %d (%d blocks)\n",
++                             tag, windows, (long long) l, r, o.pos, o.n_kv, o.rank, o.tied_below, o.n_bid,
++                             o.width, (double) o.watch_score, (double) o.cut_score, o.watch_sel, o.sel_blocks);
++        }
++    }
++}
++
++
+ // ==== Two-pass block scores (the bound and the cut-off rule: qsa_two_pass.hpp) ====
+ // qsa_block_scores_tc scores every block in 3xTF32.  Here every block is scored once in single-pass TF32 (S1), a
+ // per-block bound eps encloses the 3xTF32 score S3 in [S1 - eps, S1 + eps], and only the blocks whose interval
+diff --git a/src/models/qwen4exp/load/model.cpp b/src/models/qwen4exp/load/model.cpp
+index 72d5229..06c7d42 100644
+--- a/src/models/qwen4exp/load/model.cpp
++++ b/src/models/qwen4exp/load/model.cpp
+@@ -33,6 +33,9 @@ int model(Context& context) {
+                     return 1;
+                 }
+                 select_shape(g);
++                // the geometry keeps the pack's own top_k: the decode/verify shapes fills take the budget
++                // (qsa_idx_top_k_budget), the prompt path's fills take this field raw - a doubled budget here
++                // would silently decline the prompt path's fast partitioned select (qsa_topk_part.cu)
+                 g.native_dense = o.native_dense;
+                 g.hc_bf16 = o.hc_bf16;
+                 K = g.n_expert_used;
+diff --git a/src/models/qwen4exp/prefill/qsa.cpp b/src/models/qwen4exp/prefill/qsa.cpp
+index 90efb48..ba99b20 100644
+--- a/src/models/qwen4exp/prefill/qsa.cpp
++++ b/src/models/qwen4exp/prefill/qsa.cpp
+@@ -196,6 +196,14 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
+                                                               m.sel_ids + t0 * m.cap, m.attn, tp_bytes, m.cs, active)))
+             basalt::kernels::qsa_block_topk(m.sel_scores, steps0, nb, sel_stride, m.cap, s,
+                                             m.sel_ids + t0 * m.cap, m.cs, active);
++        // the selection watch (qsa_select.hpp): the chunk's LAST row only - the batch's rows rise with the
++        // position, so the prompt's final row is the last row of the last call, and its forward is what the
++        // first generated token reads.  It takes slot kQsaWatchPrefillSlot, away from the decode rows.
++        if ((t0 + nb >= T) && basalt::kernels::qsa_watch_on())
++            basalt::kernels::qsa_block_watch(v.layer(), basalt::kernels::kQsaWatchPrefillSlot,
++                                             m.sel_scores + (nb - 1) * sel_stride,
++                                             m.steps_dev + (t0 + nb - 1) * basalt::kernels::kStepCount,
++                                             m.sel_ids + (t0 + nb - 1) * m.cap, 1, sel_stride, m.cap, m.cs);
+         if (tp_call && tp_check) {
+             // this stage's own buffers, on its own card (a layer split runs one Prefill per card), freed with m.owned
+             if (m.tp_ref_sc == nullptr) {

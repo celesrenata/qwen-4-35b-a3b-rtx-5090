@@ -1,0 +1,540 @@
+From a246e8c880ba621e9c0b64f02ce5d4f774ac93ec Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Sat, 12 Dec 2026 00:39:16 -0800
+Subject: [PATCH 1/3] feat: qwen4exp NVFP4 F6 writer policy (CROWN CR-02B):
+ --kv-f6 none|k|v|kv picks the amax/4 scale per group when its block error is
+ strictly smaller, per K and per V
+
+Adapts RATFIRE's kv_scale_search (inkling2 patch 0011, f6) to the 32-lane kv_q4.cu layout: lane 4q gathers its quad by shfl_down and
+sums fma in channel order, quads combine (p0+p1)+(p2+p3) (docs/F6_NUMERICAL_CHARACTERIZATION.md). Default 0 = legacy writer; codes,
+scale layout and the reader are unchanged. Tests: kv_nvfp4_f6_parity (new), kv_stream_parity f6 section (streamed vs resident under F1-F3),
+nvfp4_oracle gains the F6 rule. Not built yet at this commit; the build and Tier 0 results are in the qwen worktree's commit messages.
+---
+ CMakeLists.txt                                |   4 +
+ .../basalt/models/qwen4exp/kernels/kv_q4.hpp  |   5 +
+ include/basalt/models/qwen4exp/options.hpp    |   1 +
+ src/models/qwen4exp/cli/options.cpp           |   8 +
+ src/models/qwen4exp/flags.cpp                 |   1 +
+ src/models/qwen4exp/kernels/kv_q4.cu          |  56 +++--
+ src/models/qwen4exp/load/qfn_run.cpp          |   2 +
+ .../qwen4exp/kernels/kv_nvfp4_f6_parity.cpp   | 201 ++++++++++++++++++
+ .../qwen4exp/kernels/kv_stream_parity.cpp     |  14 +-
+ .../models/qwen4exp/kernels/nvfp4_oracle.hpp  |  30 ++-
+ 10 files changed, 306 insertions(+), 16 deletions(-)
+ create mode 100644 tests/models/qwen4exp/kernels/kv_nvfp4_f6_parity.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2c92d3198..aa5fdc4be 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2094,6 +2094,10 @@ add_executable(kv_nvfp4_parity tests/models/qwen4exp/kernels/kv_nvfp4_parity.cpp
+ target_include_directories(kv_nvfp4_parity PRIVATE ${_gpu_include_directories})
+ target_link_libraries(kv_nvfp4_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME kv_nvfp4_parity COMMAND kv_nvfp4_parity)
++add_executable(kv_nvfp4_f6_parity tests/models/qwen4exp/kernels/kv_nvfp4_f6_parity.cpp)
++target_include_directories(kv_nvfp4_f6_parity PRIVATE ${_gpu_include_directories})
++target_link_libraries(kv_nvfp4_f6_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
++basalt_gpu_test(NAME kv_nvfp4_f6_parity COMMAND kv_nvfp4_f6_parity)
+ # The fused decode attention on a q4_0 cache against int8: us per call and the GB/s over the bytes each reads.
+ if(BASALT_BUILD_BENCH)
+   add_executable(q4_attn_bench tests/models/qwen4exp/kernels/q4_attn_bench.cpp)
+diff --git a/include/basalt/models/qwen4exp/kernels/kv_q4.hpp b/include/basalt/models/qwen4exp/kernels/kv_q4.hpp
+index fb8d14ba3..8aff4ad8f 100644
+--- a/include/basalt/models/qwen4exp/kernels/kv_q4.hpp
++++ b/include/basalt/models/qwen4exp/kernels/kv_q4.hpp
+@@ -40,6 +40,11 @@ inline uint64_t kv_q4_bytes_per_cell(const QsaShapes& s) {
+ void fwht256_cuda(const float* src, float* dst, int64_t n_rows, void* stream);
+ inline void fwht256_inplace_cuda(float* data, int64_t n_rows, void* stream) { fwht256_cuda(data, data, n_rows, stream); }
+ 
++/// NVFP4 writer policy (CROWN CR-02B): bit 0 writes K groups with the F6 scale choice (E4M3(amax/4) when its block error is
++/// strictly smaller than E4M3(amax/6)'s), bit 1 does so for V. 0 (the default) is the legacy writer, byte for byte. Same wire
++/// format, so the reader is unchanged. Set once before any append is launched or recorded; it applies only with fp4.
++void kv_set_f6_policy(int mask);
++int kv_f6_policy();
+ /// Append the (already rotated) cell at step[kStepPos]. With a host copy (KV streaming) it is written there too,
+ /// and to VRAM only if its block is resident.
+ void kv_append_q4_step(uint8_t* k_q4, uint8_t* v_q4, const int32_t* page_table, const int32_t* step,
+diff --git a/include/basalt/models/qwen4exp/options.hpp b/include/basalt/models/qwen4exp/options.hpp
+index 9600126da..ffad47ae4 100644
+--- a/include/basalt/models/qwen4exp/options.hpp
++++ b/include/basalt/models/qwen4exp/options.hpp
+@@ -40,6 +40,7 @@ struct Options : CommonOptions {
+     bool indexer_fp8 = false;
+     /// CROWN CR-07 `--kv-resident auto`: kv_resident is picked at the start (serve/kv_auto.hpp) from the sessions, the widest window
+     /// and the VRAM the experts leave; it is a number from then on (no live migration).
++    std::string kv_f6 = "none";   ///< CROWN CR-02B --kv-f6 none|k|v|kv: NVFP4 writer scale policy (F0, F1 keys, F2 values, F3 both); needs --kv nvfp4
+     bool kv_resident_auto = false;
+     int64_t kv_resident_floor = 0;   ///< the least cells per layer auto may step down to (the widest window's union, serve/kv_auto.hpp)
+     /// CROWN CR-07 --kv-ram-pool-mib M: the streamed layers' host K/V (--kv-resident) comes from one shared budget of M MiB
+diff --git a/src/models/qwen4exp/cli/options.cpp b/src/models/qwen4exp/cli/options.cpp
+index 6f7bcaae7..b18e9d5d7 100644
+--- a/src/models/qwen4exp/cli/options.cpp
++++ b/src/models/qwen4exp/cli/options.cpp
+@@ -88,6 +88,14 @@ std::optional<int> prepare_input_options(Options& o) {
+         basalt::log::error("basalt generate", "--kv must be fp16, int8, q4_0, nvfp4, k8v4 or k8v5");
+         return 2;
+     }
++    if (o.kv_f6 != "none" && o.kv_f6 != "k" && o.kv_f6 != "v" && o.kv_f6 != "kv") {
++        basalt::log::error("basalt generate", "--kv-f6 must be none, k, v or kv");
++        return 2;
++    }
++    if (o.kv_f6 != "none" && o.kv != "nvfp4") {
++        basalt::log::error("basalt generate", "--kv-f6 %s needs --kv nvfp4", o.kv_f6.c_str());
++        return 2;
++    }
+     return std::nullopt;
+ }
+ 
+diff --git a/src/models/qwen4exp/flags.cpp b/src/models/qwen4exp/flags.cpp
+index 434d7561b..9be449958 100644
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -33,6 +33,7 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
+     else if (a == "--ple-inflight") o.ple_inflight = std::atoi(args.next("--ple-inflight"));
+     else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(args.next("--ple-delay-us"));
+     else if (a == "--kv") o.kv = args.next("--kv");
++    else if (a == "--kv-f6") o.kv_f6 = args.next("--kv-f6");
+     else if (a == "--kv-resident") {
+         const std::string v = args.next("--kv-resident");
+         if (v == "auto") { o.kv_resident_auto = true; o.kv_resident = 0; }   // picked by run_engine before anything is sized
+diff --git a/src/models/qwen4exp/kernels/kv_q4.cu b/src/models/qwen4exp/kernels/kv_q4.cu
+index ba0160dde..a5d03e226 100644
+--- a/src/models/qwen4exp/kernels/kv_q4.cu
++++ b/src/models/qwen4exp/kernels/kv_q4.cu
+@@ -69,11 +69,41 @@ __device__ __forceinline__ uint16_t q4_group(float x, int lane, uint8_t& byte) {
+     return f16_from_f32(d);
+ }
+ 
++// F6 ("Four Over Six") scale choice for the 16-lane group that holds x (one value per lane), ported from RATFIRE's
++// kv4_scale_search (inkling2 patch 0011, f6 mode, same owner) to this 32-lane layout. Candidates: c0 = E4M3(amax/6), the legacy
++// scale, and c4 = E4M3(amax/4); the error of each is the group's sum of squares of v - decode(code(v)), accumulated in the
++// contract order (docs/F6_NUMERICAL_CHARACTERIZATION.md): lane 4q takes its quad's four channels in channel order with fma, then
++// the quads combine as (p0+p1)+(p2+p3). c4 wins only on a strictly smaller error, so a tie keeps the legacy scale. Every lane of
++// the warp calls it (full-mask shuffles, no branch on the data), and every lane returns the same code for its group.
++__device__ __forceinline__ uint32_t fp4_f6_scale(float x, float amax) {
++    const uint32_t c0 = kv4_e4m3_code(fmaxf(amax, 6.0f * 0.001953125f) / 6.0f);
++    const uint32_t c4 = kv4_e4m3_code(fmaxf(amax, 4.0f * 0.001953125f) / 4.0f);
++    const int lane = threadIdx.x & 31;
++    float sse[2];
++#pragma unroll
++    for (int i = 0; i < 2; ++i) {
++        const float s = kv4_e4m3_value(i == 0 ? c0 : c4);
++        const float r = __fmul_rn(kv4_e2m1_value14(kv4_group_code(x, s)) * 16384.0f, s);
++        const float e = __fsub_rn(x, r);
++        const float e1 = __shfl_down_sync(0xffffffffu, e, 1);
++        const float e2 = __shfl_down_sync(0xffffffffu, e, 2);
++        const float e3 = __shfl_down_sync(0xffffffffu, e, 3);
++        float p = __fmaf_rn(e, e, 0.0f);   // lane 4q: the quad's sum; the other lanes' p is not used
++        p = __fmaf_rn(e1, e1, p);
++        p = __fmaf_rn(e2, e2, p);
++        p = __fmaf_rn(e3, e3, p);
++        float t = __fadd_rn(p, __shfl_xor_sync(0xffffffffu, p, 4, 16));
++        t = __fadd_rn(t, __shfl_xor_sync(0xffffffffu, t, 8, 16));
++        sse[i] = __shfl_sync(0xffffffffu, t, lane & 16);   // the group's first lane holds the total
++    }
++    return sse[1] < sse[0] ? c4 : c0;
++}
+ // Two 16-value NVFP4 groups packed into one 18-byte block_q4_0 slot: d = d0 | (d1 << 8) (E4M3 scale bytes),
+-// qs[j] = code(j) | (code(j + 16) << 4) (E2M1 nibbles).
+-__device__ __forceinline__ uint16_t fp4_group(float x, int lane, uint8_t& byte) {
++// qs[j] = code(j) | (code(j + 16) << 4) (E2M1 nibbles). `f6` picks the scale by fp4_f6_scale (opt-in writer policy, see
++// kv_nvfp4_writer); false is the legacy amax/6 scale, the shipped writer byte for byte. Warp-uniform.
++__device__ __forceinline__ uint16_t fp4_group(float x, int lane, uint8_t& byte, bool f6) {
+     const float amax = kv4_amax16(x);
+-    const uint32_t sc_byte = kv4_group_scale(amax);
++    const uint32_t sc_byte = f6 ? fp4_f6_scale(x, amax) : kv4_group_scale(amax);
+     const float s = kv4_e4m3_value(sc_byte);
+     const uint32_t qc = kv4_group_code(x, s);
+     const uint32_t qhi = __shfl_down_sync(0xffffffffu, qc, 16);
+@@ -82,7 +112,6 @@ __device__ __forceinline__ uint16_t fp4_group(float x, int lane, uint8_t& byte)
+     (void) lane;
+     return (uint16_t) (sc_byte | (d1 << 8));
+ }
+-
+ __device__ __forceinline__ void q4_store(uint8_t* pool, long long row, int b, int lane, uint16_t d, uint8_t byte) {
+     block_q4_0* blk = reinterpret_cast<block_q4_0*>(pool + row * (long long) sizeof(block_q4_0) * 8) + b;
+     if (lane == 0) blk->d = d;
+@@ -95,13 +124,13 @@ template <bool FP4>
+ __global__ void kv_append_q4_kernel(uint8_t* __restrict__ k_q4, uint8_t* __restrict__ v_q4,
+                                     const int32_t* __restrict__ table, const int32_t* __restrict__ step,
+                                     const float* __restrict__ kcur, const float* __restrict__ vcur,
+-                                    int kv_heads, int head_dim, int page_size, KvHostPools host) {
++                                    int kv_heads, int head_dim, int page_size, KvHostPools host, int f6) {
+     const long long pos = (long long) __ldg(step + kStepPos);
+     const int h = blockIdx.x, b = blockIdx.y, t = threadIdx.x;
+     const bool is_v = blockIdx.z == 1;
+     const float x = (is_v ? vcur : kcur)[h * head_dim + b * QK4_0 + t];
+     uint8_t byte;
+-    const uint16_t d = FP4 ? fp4_group(x, t, byte) : q4_group(x, t, byte);
++    const uint16_t d = FP4 ? fp4_group(x, t, byte, ((f6 >> (is_v ? 1 : 0)) & 1) != 0) : q4_group(x, t, byte);
+     const long long page = (long long) table[pos / page_size];
+     if (page >= 0) q4_store(is_v ? v_q4 : k_q4, (page * kv_heads + h) * page_size + (pos % page_size), b, t, d, byte);
+     if (host.k_q4 != nullptr)
+@@ -115,14 +144,14 @@ __global__ void kv_append_q4_batch_kernel(uint8_t* __restrict__ k_q4, uint8_t* _
+                                           const int32_t* __restrict__ table, int64_t pos0,
+                                           const float* __restrict__ K, const float* __restrict__ V,
+                                           int kv_heads, int head_dim, int page_size, int is_v_grid, KvHostPools host,
+-                                          KvHostPools stage) {
++                                          KvHostPools stage, int f6) {
+     const long long t = blockIdx.x;
+     const long long pos = pos0 + t;
+     const int h = blockIdx.y, b = blockIdx.z, th = threadIdx.x;
+     const bool is_v = is_v_grid != 0;
+     const float x = (is_v ? V : K)[t * (kv_heads * head_dim) + h * head_dim + b * QK4_0 + th];
+     uint8_t byte;
+-    const uint16_t d = FP4 ? fp4_group(x, th, byte) : q4_group(x, th, byte);
++    const uint16_t d = FP4 ? fp4_group(x, th, byte, ((f6 >> (is_v ? 1 : 0)) & 1) != 0) : q4_group(x, th, byte);
+     const long long page = (long long) table[pos / page_size];
+     const long long row_id = ((pos / page_size) * kv_heads + h) * page_size + (pos % page_size);
+     if (page >= 0) q4_store(is_v ? v_q4 : k_q4, (page * kv_heads + h) * page_size + (pos % page_size), b, th, d, byte);
+@@ -191,6 +220,9 @@ void need_256(const QsaShapes& s, const char* what) {
+ 
+ }  // namespace
+ 
++namespace { int g_f6_policy = 0; }   // bit 0: F6 keys, bit 1: F6 values; 0 is the shipped writer
++void kv_set_f6_policy(int mask) { g_f6_policy = mask & 3; }
++int kv_f6_policy() { return g_f6_policy; }
+ void fwht256_cuda(const float* src, float* dst, int64_t n_rows, void* stream) {
+     if (n_rows <= 0) return;
+     const int rows_per_block = 4;
+@@ -208,10 +240,10 @@ void kv_append_q4_step(uint8_t* k_q4, uint8_t* v_q4, const int32_t* page_table,
+     const KvHostPools h = host ? *host : KvHostPools{};
+     if (fp4)
+         kv_append_q4_kernel<true><<<grid, 32, 0, (cudaStream_t) stream>>>(
+-            k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
++            k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h, g_f6_policy);
+     else
+         kv_append_q4_kernel<false><<<grid, 32, 0, (cudaStream_t) stream>>>(
+-            k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h);
++            k_q4, v_q4, page_table, step, kcur, vcur, (int) s.n_head_kv, (int) s.head_dim, (int) s.page_size, h, 0);
+     check("kv_append_q4 launch");
+ }
+ 
+@@ -226,10 +258,10 @@ void kv_append_q4(uint8_t* k_q4, uint8_t* v_q4, const int32_t* page_table, int64
+     for (int is_v = 0; is_v < 2; ++is_v) {
+         if (fp4)
+             kv_append_q4_batch_kernel<true><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
+-                                                                 (int) s.head_dim, (int) s.page_size, is_v, h, st);
++                                                                 (int) s.head_dim, (int) s.page_size, is_v, h, st, g_f6_policy);
+         else
+             kv_append_q4_batch_kernel<false><<<grid, 32, 0, cs>>>(k_q4, v_q4, page_table, pos0, K, V, (int) s.n_head_kv,
+-                                                                  (int) s.head_dim, (int) s.page_size, is_v, h, st);
++                                                                  (int) s.head_dim, (int) s.page_size, is_v, h, st, g_f6_policy);
+     }
+     check("kv_append_q4 batch launch");
+ }
+diff --git a/src/models/qwen4exp/load/qfn_run.cpp b/src/models/qwen4exp/load/qfn_run.cpp
+index 0fbef5877..01bdefa1f 100644
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -12,6 +12,7 @@
+ #include "basalt/kernels/exl3_kernels.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "basalt/models/qwen4exp/serve/kv_auto.hpp"
++#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
+ #include "basalt/platform/compiler.hpp"
+ #include "basalt/platform/file.hpp"
+ #include "context.hpp"
+@@ -258,6 +259,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+     basalt::core::qsa_set_kv_int8(o.kv == "int8");
+     basalt::core::qsa_set_kv_q4(o.kv == "q4_0" || o.kv == "nvfp4");   // 4-bit codes after a Hadamard rotation (kv_q4.hpp)
+     basalt::core::qsa_set_kv_fp4(o.kv == "nvfp4");
++    basalt::kernels::kv_set_f6_policy((o.kv_f6 == "k" || o.kv_f6 == "kv" ? 1 : 0) | (o.kv_f6 == "v" || o.kv_f6 == "kv" ? 2 : 0));   // CR-02B
+     basalt::core::qsa_set_kv_hybrid(o.kv == "k8v4");   // K8V4: INT8 K + rotated Q4_0 V, 816 B/cell
+     basalt::core::qsa_set_kv_k8v5(o.kv == "k8v5");     // K8V5: rotated Q8_0 K + rotated Q5_1 V, 928 B/cell
+     // the indexer's pooled keys as plain E4M3 codes, one byte per value and no scale (vLLM's
+diff --git a/tests/models/qwen4exp/kernels/kv_nvfp4_f6_parity.cpp b/tests/models/qwen4exp/kernels/kv_nvfp4_f6_parity.cpp
+new file mode 100644
+index 000000000..89379261d
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/kv_nvfp4_f6_parity.cpp
+@@ -0,0 +1,201 @@
++// tests/models/qwen4exp/kernels/kv_nvfp4_f6_parity.cpp - the F6 writer policy of the NVFP4 KV cache (CROWN CR-02B, `--kv-f6`).
++//
++// For each policy F0 (none), F1 (keys), F2 (values), F3 (both), both append paths (the step cell and the prompt batch) write
++// exactly the bytes nvfp4_oracle packs with the F6 scale rule on the selected side and the legacy rule on the other; the
++// unchanged gather decodes those bytes to the double-precision decode of the block; F0 is the legacy writer (the same bytes
++// as kv_nvfp4_parity's reference); F6 never raises a group's block error (it changes a scale only on a strictly smaller one).
++#include "basalt/kernels/f16_bits.hpp"
++#include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa.hpp"
++#include "nvfp4_oracle.hpp"
++#include <cuda_runtime.h>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <random>
++#include <vector>
++namespace k = basalt::kernels;
++namespace {
++int g_fail = 0;
++void ck(cudaError_t e, const char* w) {
++    if (e != cudaSuccess) {
++        std::fprintf(stderr, "CUDA error in %s: %s\n", w, cudaGetErrorString(e));
++        std::exit(2);
++    }
++}
++template <typename T>
++T* dalloc(size_t n) {
++    T* p = nullptr;
++    ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
++    ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
++    return p;
++}
++template <typename T>
++void up(T* d, const std::vector<T>& h) {
++    ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up");
++}
++template <typename T>
++std::vector<T> down(const T* d, size_t n) {
++    std::vector<T> h(n);
++    ck(cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost), "down");
++    return h;
++}
++}  // namespace
++int main() {
++    std::printf("=== Running kv_nvfp4_f6_parity test ===\n");
++    std::mt19937 rng(2026);
++    std::normal_distribution<float> nd(0.0f, 1.0f);
++    const k::QsaShapes s = k::qsa_real_shapes();
++    const int H = (int) s.n_head_kv, D = (int) s.head_dim, P = (int) s.page_size;
++    constexpr int BLOCKS = 8;
++    const int T = 64;                               // cells, one page-table identity (page p -> p)
++    const int pages = (T + P - 1) / P;
++    const size_t row_floats = (size_t) H * D;
++    const int bytes_per_head = (int) k::kv_q4_bytes_per_head(D);
++    const size_t pool_bytes = (size_t) pages * H * P * bytes_per_head;
++    std::vector<int32_t> table(pages);
++    for (int i = 0; i < pages; ++i) table[i] = i;
++    // cells: gaussian, heavy-tailed, one outlier per group, small integers (E2M1 ties), tiny, sparse
++    std::vector<float> K((size_t) T * row_floats), V((size_t) T * row_floats);
++    auto fill = [&](std::vector<float>& a) {
++        for (int t = 0; t < T; ++t)
++            for (size_t i = 0; i < row_floats; ++i) {
++                float x;
++                switch (t % 6) {
++                    case 0: x = nd(rng) * 2.0f; break;
++                    case 1: x = nd(rng) * nd(rng) * 3.0f; break;
++                    case 2: x = (i % 16 == 5) ? 40.0f * nd(rng) : nd(rng); break;
++                    case 3: x = (float) ((int) (rng() % 13) - 6); break;
++                    case 4: x = nd(rng) * 1e-3f; break;
++                    default: x = (rng() % 5 == 0) ? nd(rng) * 4.0f : 0.0f; break;
++                }
++                a[(size_t) t * row_floats + i] = x;
++            }
++    };
++    fill(K);
++    fill(V);
++    int32_t* d_table = dalloc<int32_t>(pages);
++    up(d_table, table);
++    float* d_K = dalloc<float>(K.size());
++    float* d_V = dalloc<float>(V.size());
++    up(d_K, K);
++    up(d_V, V);
++    float* d_kcur = dalloc<float>(row_floats);
++    float* d_vcur = dalloc<float>(row_floats);
++    int32_t* d_step = dalloc<int32_t>(k::kStepCount);
++    uint8_t* d_kb = dalloc<uint8_t>(pool_bytes);
++    uint8_t* d_vb = dalloc<uint8_t>(pool_bytes);
++    uint8_t* d_ks = dalloc<uint8_t>(pool_bytes);
++    uint8_t* d_vs = dalloc<uint8_t>(pool_bytes);
++    uint8_t* d_hk = dalloc<uint8_t>(pool_bytes);   // the host copy of the step path (identity layout here)
++    uint8_t* d_hv = dalloc<uint8_t>(pool_bytes);
++    k::KvHostPools host;
++    host.k_q4 = d_hk;
++    host.v_q4 = d_hv;
++    const int max_ids = T;
++    int32_t* d_ids = dalloc<int32_t>(max_ids);
++    uint16_t* d_ksc = dalloc<uint16_t>((size_t) max_ids * row_floats);
++    uint16_t* d_vsc = dalloc<uint16_t>((size_t) max_ids * row_floats);
++    std::vector<int32_t> ids(max_ids);
++    for (int i = 0; i < max_ids; ++i) ids[i] = i;
++    up(d_ids, ids);
++    std::vector<uint8_t> base_k, base_v;   // F0's pools, to compare the other policies with
++    double l2[4][2] = {};                  // relative L2 error per policy: K, V
++    for (int pol = 0; pol < 4; ++pol) {
++        const bool fk = (pol & 1) != 0, fv = (pol & 2) != 0;
++        k::kv_set_f6_policy(pol);
++        if (k::kv_f6_policy() != pol) { std::fprintf(stderr, "FAIL: the policy did not stick\n"); ++g_fail; }
++        for (uint8_t* p : {d_kb, d_vb, d_ks, d_vs, d_hk, d_hv}) ck(cudaMemset(p, 0, pool_bytes), "clear");
++        k::kv_append_q4(d_kb, d_vb, d_table, 0, T, d_K, d_V, s, nullptr, nullptr, nullptr, true);
++        for (int t = 0; t < T; ++t) {
++            up(d_kcur, std::vector<float>(K.begin() + (size_t) t * row_floats, K.begin() + (size_t) (t + 1) * row_floats));
++            up(d_vcur, std::vector<float>(V.begin() + (size_t) t * row_floats, V.begin() + (size_t) (t + 1) * row_floats));
++            std::vector<int32_t> hs(k::kStepCount);
++            k::qsa_step_fill(hs.data(), t, s);
++            up(d_step, hs);
++            k::kv_append_q4_step(d_ks, d_vs, d_table, d_step, d_kcur, d_vcur, s, nullptr, &host, true);
++        }
++        ck(cudaDeviceSynchronize(), "append");
++        const auto kb = down(d_kb, pool_bytes), vb = down(d_vb, pool_bytes), ks = down(d_ks, pool_bytes),
++                   vs = down(d_vs, pool_bytes), hk = down(d_hk, pool_bytes), hv = down(d_hv, pool_bytes);
++        long bad = 0, changed = 0, groups_f6 = 0, groups = 0;
++        double err2[2] = {}, ref2[2] = {};
++        for (int t = 0; t < T; ++t)
++            for (int h = 0; h < H; ++h)
++                for (int b = 0; b < BLOCKS; ++b)
++                    for (int is_v = 0; is_v < 2; ++is_v) {
++                        const std::vector<float>& src = is_v ? V : K;
++                        const long long row = ((long long) (t / P) * H + h) * P + (t % P);
++                        const size_t off = (size_t) t * row_floats + (size_t) h * D + b * k::QK4_0;
++                        k::block_q4_0 want, legacy;
++                        nvfp4::block_from_values(src.data() + off, want, is_v ? fv : fk);
++                        nvfp4::block_from_values(src.data() + off, legacy, false);
++                        const auto& pb = is_v ? vb : kb;
++                        const auto& ps = is_v ? vs : ks;
++                        const auto& ph = is_v ? hv : hk;
++                        const size_t at = (size_t) row * bytes_per_head + b * sizeof want;
++                        if (std::memcmp(&want, pb.data() + at, sizeof want) != 0) ++bad;
++                        if (std::memcmp(&want, ps.data() + at, sizeof want) != 0) ++bad;
++                        if (std::memcmp(&want, ph.data() + at, sizeof want) != 0) ++bad;
++                        if (!(is_v ? fv : fk) && std::memcmp(&want, &legacy, sizeof want) != 0) ++bad;   // F0 side is legacy
++                        if (std::memcmp(&want, &legacy, sizeof want) != 0) ++changed;
++                        for (int g = 0; g < 2; ++g) {
++                            ++groups;
++                            groups_f6 += (want.d >> (8 * g) & 0xffu) != (legacy.d >> (8 * g) & 0xffu);
++                        }
++                        for (int d = 0; d < k::QK4_0; ++d) {
++                            const double x = src[off + d], e = nvfp4::value_of(want, d) - x;
++                            err2[is_v] += e * e;
++                            ref2[is_v] += x * x;
++                        }
++                        if (pol == 0) {
++                            auto& base = is_v ? base_v : base_k;
++                            if (base.empty()) base.assign(pool_bytes, 0);
++                            std::memcpy(base.data() + at, pb.data() + at, sizeof want);
++                        } else if (!(is_v ? fv : fk)) {
++                            // the side the policy leaves alone is F0's bytes
++                            const auto& base = is_v ? base_v : base_k;
++                            if (std::memcmp(base.data() + at, pb.data() + at, sizeof want) != 0) ++bad;
++                        }
++                    }
++        l2[pol][0] = std::sqrt(err2[0] / ref2[0]);
++        l2[pol][1] = std::sqrt(err2[1] / ref2[1]);
++        // the unchanged reader: the gather's rows are the double-precision decode of the stored blocks
++        std::vector<int32_t> hs(k::kStepCount);
++        k::qsa_step_fill(hs.data(), 0, s);
++        hs[k::kStepWidth] = max_ids;
++        up(d_step, hs);
++        k::kv_gather_q4_step(d_kb, d_vb, d_table, d_ids, d_step, max_ids, s, d_ksc, d_vsc, nullptr, true);
++        ck(cudaDeviceSynchronize(), "gather");
++        const auto gk = down(d_ksc, (size_t) max_ids * row_floats), gv = down(d_vsc, (size_t) max_ids * row_floats);
++        long bad_dec = 0;
++        for (int t = 0; t < T; ++t)
++            for (int h = 0; h < H; ++h)
++                for (int d = 0; d < D; ++d)
++                    for (int is_v = 0; is_v < 2; ++is_v) {
++                        const long long row = ((long long) (t / P) * H + h) * P + (t % P);
++                        const auto* blocks = reinterpret_cast<const k::block_q4_0*>((is_v ? vb : kb).data() + row * bytes_per_head);
++                        const double want = nvfp4::value_of(blocks[d / k::QK4_0], d % k::QK4_0);
++                        const double got = (double) k::f32_from_f16((is_v ? gv : gk)[((size_t) t * H + h) * D + d]);
++                        bad_dec += got != want;
++                    }
++        std::printf("F%d (K %s, V %s): %ld byte mismatches, %ld decode mismatches; %.2f%% of groups take amax/4; relative L2 K %.4f V %.4f\n",
++                    pol, fk ? "f6" : "native", fv ? "f6" : "native", bad, bad_dec, 100.0 * groups_f6 / groups, l2[pol][0], l2[pol][1]);
++        if (bad || bad_dec) ++g_fail;
++        if (pol == 0 && changed) { std::fprintf(stderr, "FAIL: F0 differs from the legacy reference\n"); ++g_fail; }
++        if (pol == 3 && changed == 0) { std::fprintf(stderr, "FAIL: F3 changed no block: the policy is not applied\n"); ++g_fail; }
++    }
++    // F6 picks a scale only on a strictly smaller block error: the error of the whole tensor cannot grow
++    if (l2[1][0] > l2[0][0] + 1e-12 || l2[2][1] > l2[0][1] + 1e-12 || l2[3][0] != l2[1][0] || l2[3][1] != l2[2][1]) {
++        std::fprintf(stderr, "FAIL: F6 error ordering (K %.6f -> %.6f, V %.6f -> %.6f)\n", l2[0][0], l2[1][0], l2[0][1], l2[2][1]);
++        ++g_fail;
++    }
++    k::kv_set_f6_policy(0);
++    if (g_fail == 0) {
++        std::printf("=== kv_nvfp4_f6_parity: ALL TESTS PASSED SUCCESSFULLY! ===\n");
++        return 0;
++    }
++    std::fprintf(stderr, "=== kv_nvfp4_f6_parity: FAILED (%d failures) ===\n", g_fail);
++    return 1;
++}
+diff --git a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+index f0db5117c..e17110418 100644
+--- a/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
++++ b/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+@@ -699,7 +699,7 @@ bool run_union(int fmt, bool fp4) {
+ 
+ int main(int argc, char** argv) {
+     bool bench = false;
+-    std::set<std::string> only;   // optional section names (a debugging aid): int8 fp16 q4_0 nvfp4 seg-int8 seg-q4_0 seg-nvfp4 union-q4_0 union-nvfp4
++    std::set<std::string> only;   // optional section names (a debugging aid): int8 fp16 q4_0 nvfp4 seg-int8 seg-q4_0 seg-nvfp4 union-q4_0 union-nvfp4 f6
+     for (int i = 1; i < argc; ++i) {
+         if (std::strcmp(argv[i], "--bench") == 0) bench = true;
+         else only.insert(argv[i]);
+@@ -717,6 +717,18 @@ int main(int argc, char** argv) {
+     if (want("seg-q4_0")) sec("seg-q4_0", run_segments(false, k::kKvQ4, false));
+     if (want("union-q4_0")) sec("union-q4_0", run_union(k::kKvQ4, false));
+     if (want("union-nvfp4")) sec("union-nvfp4", run_union(k::kKvQ4, true));
++    // CROWN CR-02B: the NVFP4 pools written by the F6 writer policies (F1 keys, F2 values, F3 both) stream bitwise like the
++    // legacy ones: the policy changes the bytes the writer stores, not what the BASIN tier or the reader does with them
++    if (want("f6")) {
++        for (int pol = 1; pol <= 3; ++pol) {
++            k::kv_set_f6_policy(pol);
++            std::printf("--- F6 writer policy F%d ---\n", pol);
++            sec("f6-nvfp4", run(k::kKvQ4, true));
++            sec("f6-seg-nvfp4", run_segments(false, k::kKvQ4, true));
++            sec("f6-union-nvfp4", run_union(k::kKvQ4, true));
++        }
++        k::kv_set_f6_policy(0);
++    }
+     if (!ok) ++g_fail;
+     std::printf(g_fail ? "FAIL\n" : "PASS\n");
+     return g_fail ? 1 : 0;
+diff --git a/tests/models/qwen4exp/kernels/nvfp4_oracle.hpp b/tests/models/qwen4exp/kernels/nvfp4_oracle.hpp
+index 8cf731abd..aa8f42808 100644
+--- a/tests/models/qwen4exp/kernels/nvfp4_oracle.hpp
++++ b/tests/models/qwen4exp/kernels/nvfp4_oracle.hpp
+@@ -82,13 +82,38 @@ inline uint32_t e2m1_code(float v) {
+     return m | ((std::signbit(v) ? 1u : 0u) << 3);
+ }
+ 
+-// The block an append kernel writes for these 32 values: two E4M3 group scales and 32 E2M1 nibbles.
+-inline void block_from_values(const float* x, basalt::kernels::block_q4_0& blk) {
++// The group's scale code by the F6 rule (kv_q4.cu fp4_f6_scale; docs/F6_NUMERICAL_CHARACTERIZATION.md): the legacy E4M3(amax/6)
++// unless E4M3(amax/4) has a strictly smaller block error, summed in the contract order (a quad of four channels by fma in channel
++// order, then (p0+p1)+(p2+p3)). Float arithmetic with the products and differences rounded separately, as the kernel's.
++inline float f6_group_sse(const float* x, uint32_t sc) {
++    const float s = e4m3_value(sc);
++    float e[16];
++    for (int i = 0; i < 16; ++i) {
++        const uint32_t c = e2m1_code(std::fmin(std::fmax(x[i] / s, -6.0f), 6.0f));
++        volatile float r = e2m1_value14(c) * 16384.0f;
++        volatile float rs = r * s;
++        volatile float d = x[i] - rs;
++        e[i] = d;
++    }
++    float q[4];
++    for (int j = 0; j < 4; ++j) {
++        float p = std::fmaf(e[4 * j], e[4 * j], 0.0f);
++        for (int i = 1; i < 4; ++i) p = std::fmaf(e[4 * j + i], e[4 * j + i], p);
++        q[j] = p;
++    }
++    return (q[0] + q[1]) + (q[2] + q[3]);
++}
++// The block an append kernel writes for these 32 values: two E4M3 group scales and 32 E2M1 nibbles. `f6` is the writer policy.
++inline void block_from_values(const float* x, basalt::kernels::block_q4_0& blk, bool f6 = false) {
+     uint32_t sc[2] = {0, 0}, code[32] = {0};
+     for (int g = 0; g < 2; ++g) {
+         float amax = 0.0f;
+         for (int i = 0; i < 16; ++i) amax = std::fmax(amax, std::fabs(x[g * 16 + i]));
+         sc[g] = e4m3_magnitude_code(std::fmax(amax, 6.0f * 0.001953125f) / 6.0f);
++        if (f6) {
++            const uint32_t c4 = e4m3_magnitude_code(std::fmax(amax, 4.0f * 0.001953125f) / 4.0f);
++            if (f6_group_sse(x + g * 16, c4) < f6_group_sse(x + g * 16, sc[g])) sc[g] = c4;
++        }
+         const float s = e4m3_value(sc[g]);
+         for (int i = 0; i < 16; ++i)
+             code[g * 16 + i] = e2m1_code(std::fmin(std::fmax(x[g * 16 + i] / s, -6.0f), 6.0f));
+@@ -96,7 +121,6 @@ inline void block_from_values(const float* x, basalt::kernels::block_q4_0& blk)
+     blk.d = (uint16_t) (sc[0] | (sc[1] << 8));
+     for (int j = 0; j < 16; ++j) blk.qs[j] = (uint8_t) (code[j] | (code[j + 16] << 4));
+ }
+-
+ // The value a reader decodes for element d of the block: its group's scale times its E2M1 code.
+ inline double value_of(const basalt::kernels::block_q4_0& blk, int d) {
+     const int j = d & 15;
+-- 
+2.56.1
+

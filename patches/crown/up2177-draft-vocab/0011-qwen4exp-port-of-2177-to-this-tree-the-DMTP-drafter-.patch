@@ -1,0 +1,55 @@
+From 703db92c48df2da52a42a9c7cd319b3e10af0241 Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 04:40:17 -0800
+Subject: [PATCH] qwen4exp: port of #2177 to this tree: the DMTP drafter here
+ has no list of its own, so a given --draft-vocab is refused at bind like the
+ other whole-vocabulary heads (the PR's main has the list in the DMTP; this
+ tree does not)
+
+---
+ include/basalt/models/qwen4exp/decode/dmtp.hpp | 2 ++
+ src/models/qwen4exp/decode/dmtp.cpp            | 2 +-
+ src/models/qwen4exp/load/sessions.cpp          | 1 +
+ 3 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/include/basalt/models/qwen4exp/decode/dmtp.hpp b/include/basalt/models/qwen4exp/decode/dmtp.hpp
+index e3fed2f23..cddcefd90 100644
+--- a/include/basalt/models/qwen4exp/decode/dmtp.hpp
++++ b/include/basalt/models/qwen4exp/decode/dmtp.hpp
+@@ -62,6 +62,8 @@ public:
+     ~DmtpDrafter();
+     DmtpDrafter(const DmtpDrafter&) = delete;
+     DmtpDrafter& operator=(const DmtpDrafter&) = delete;
++    /// A draft vocabulary was given on its own (--draft-vocab); a head that scores the whole vocabulary refuses it in `bind`.
++    bool list_given = false;
+ 
+     /// The bytes `load` and `bind` place on the device for `sessions` ring sets (weights, rings, scratch, the head's 2-bit
+     /// copy for a Q8_0 head of `head_bytes`).  The full-attention layers' rings hold `ctx_cells` positions each.
+diff --git a/src/models/qwen4exp/decode/dmtp.cpp b/src/models/qwen4exp/decode/dmtp.cpp
+index dcdf47f81..1d7c9535f 100644
+--- a/src/models/qwen4exp/decode/dmtp.cpp
++++ b/src/models/qwen4exp/decode/dmtp.cpp
+@@ -662,7 +662,7 @@ bool DmtpDrafter::bind(const NativeHead* head, int64_t n_vocab, std::string& err
+     }
+     if (head->weights() == nullptr) { err = "dmtp: the int8 head's top-k takes a 2048-wide model and top_k 16 or less"; return false; }
+     // the other heads score the whole vocabulary: a list given on its own (--draft-vocab) is refused, not ignored
+-    if (vocab_.held) { err = "dmtp: --draft-vocab: this head scores the whole vocabulary"; return false; }
++    if (list_given) { err = "dmtp: --draft-vocab: this head scores the whole vocabulary"; return false; }
+     if (head->type() == kGgmlQ8_0 && (!head->planes() || n_embd_ == 2048) &&
+         kernels::q80_screen_supported((int) n_embd_)) {   // screened through a 2-bit copy
+         screen_ = dev(kernels::q80_screen_bytes((int) n_embd_, n_vocab), ok);
+diff --git a/src/models/qwen4exp/load/sessions.cpp b/src/models/qwen4exp/load/sessions.cpp
+index 9189847ea..70d58a813 100644
+--- a/src/models/qwen4exp/load/sessions.cpp
++++ b/src/models/qwen4exp/load/sessions.cpp
+@@ -504,6 +504,7 @@ int sessions(Context& context) {
+     const bool df_on = dflash2.on();
+     // the DMTP drafter (the pack's dmtp section): the MTP's T1 plus a block for T2..T7; one ring set per slot
+     basalt::core::DmtpDrafter dmtp;
++    dmtp.list_given = srcs.mtp_draft_vocab.held != nullptr;   // this drafter scores the whole vocabulary: bind refuses a given list
+     if (!o.dmtp.empty() && o.spec >= 2 &&
+         !dmtp.load(srcs.dmtp, model_file.meta(), g, std::max(o.batch, 1), std::min(o.max_context, (int64_t) 262144),
+                    basalt::core::dmtp_weights_of(o.dmtp_weights), err)) {
+-- 
+2.56.1
+

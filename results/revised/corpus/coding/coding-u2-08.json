@@ -1,0 +1,17 @@
+{
+ "category": "tooluse",
+ "family": "u2",
+ "files": {
+  "calls.py": "import json, re\n\ndef parse_calls(text):\n    m = re.search(r'<cmd name=\"(\\w+)\">(.*?)</cmd>', text)\n    if not m:\n        return []\n    return [{'name': m.group(1), 'args': json.loads(m.group(2))}]\n"
+ },
+ "hidden_tests": {
+  "tests/__init__.py": "",
+  "tests/test_hidden_u2.py": "import unittest\nfrom calls import parse_calls\n\nclass Hidden(unittest.TestCase):\n    def test_multi(self):\n        self.assertEqual(parse_calls('Plan first.\\n<cmd name=\"alpha\">{\"x\": 8}</cmd> middle <cmd name=\"beta\">{bad json</cmd>\\n<cmd name=\"gamma\">\\n{\"y\": [1, 2]}\\n</cmd> <cmd name=\"delta\">[1]</cmd> end'), [{'name': 'alpha', 'args': {'x': 8}}, {'name': 'beta', 'error': 'invalid_json'}, {'name': 'gamma', 'args': {'y': [1, 2]}}, {'name': 'delta', 'error': 'invalid_json'}])\n    def test_none(self):\n        self.assertEqual(parse_calls('no calls'), [])\n"
+ },
+ "id": "coding-u2-08",
+ "prompt": "calls.parse_calls(text) must find every <cmd name=\"...\">JSON</cmd> block in the model output (multi-line bodies allowed) and return them in order as {'name', 'args'} dicts. If the body is not valid JSON or not a JSON object, return {'name', 'error': 'invalid_json'} for that block and keep parsing the rest. Currently only the first block is returned and bad JSON raises.",
+ "run": "python3 -m unittest discover -s tests -t . -p 'test_*.py'",
+ "solution": {
+  "calls.py": "import json, re\n\ndef parse_calls(text):\n    out = []\n    for m in re.finditer(r'<cmd name=\"(\\w+)\">(.*?)</cmd>', text, re.S):\n        try:\n            args = json.loads(m.group(2))\n            if not isinstance(args, dict):\n                raise ValueError\n        except ValueError:\n            out.append({'name': m.group(1), 'error': 'invalid_json'})\n            continue\n        out.append({'name': m.group(1), 'args': args})\n    return out\n"
+ }
+}

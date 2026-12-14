@@ -1,0 +1,385 @@
+From 06c236701afe8a54626338edba470a42ad0d2adc Mon Sep 17 00:00:00 2001
+From: oc <o@c>
+Date: Fri, 11 Dec 2026 04:33:54 -0800
+Subject: [PATCH 01/11] core: incremental host VMM
+ (host_reserve/map/unmap/create/map_handle/unmap_only) and the
+ kv_host_vmm_probe GPU program
+
+CROWN CR-07 item 2: pinned host-NUMA chunks mapped one by one under a reserved range, readable and writable by the CPU and
+the current GPU through the same address. alloc_host/free_host unchanged. The probe (registered below with the pool) checks
+the mapped uint4 gather over incrementally mapped chunks, times it against cudaHostAlloc(Mapped) and names the default
+backend. Build and GPU run pending (gremlin build + gpuq job after the series).
+---
+ include/basalt/core/vmm.hpp     |  17 +++
+ src/core/vmm.cpp                |  65 ++++++++
+ tests/core/kv_host_vmm_probe.cu | 254 ++++++++++++++++++++++++++++++++
+ 3 files changed, 336 insertions(+)
+ create mode 100644 tests/core/kv_host_vmm_probe.cu
+
+diff --git a/include/basalt/core/vmm.hpp b/include/basalt/core/vmm.hpp
+index 676de5e6c..2153b2d4d 100644
+--- a/include/basalt/core/vmm.hpp
++++ b/include/basalt/core/vmm.hpp
+@@ -20,6 +20,23 @@ uint64_t host_granularity();
+ /// Returns the padded mapping size for free_host; no portable registration is involved.
+ uint8_t* alloc_host(uint64_t bytes, uint64_t& mapped);
+ void free_host(uint8_t* ptr, uint64_t mapped);
++/// Incremental host mapping (CROWN CR-07): one reserved range backed chunk by chunk with pinned host-NUMA memory that
++/// both the CPU and the current GPU read and write through the same address, so a range can grow and shrink while
++/// captured graphs and kernel arguments keep their pointers.  Sizes and offsets are multiples of host_granularity().
++/// Reserves `bytes` of address space for host mappings; null on failure.
++uint8_t* host_reserve(uint64_t bytes);
++bool host_release_range(uint8_t* va, uint64_t bytes);
++/// Backs `[va, va + bytes)` with a new pinned host allocation (host NUMA node of the current device), readable and
++/// writable by the CPU and the current device.  Returns the handle (0 on failure); `out_of_memory` as for map.
++unsigned long long host_map(uint8_t* va, uint64_t bytes, bool* out_of_memory = nullptr);
++/// Unmaps what host_map mapped there and frees it.  The caller has made sure no work reads it.
++bool host_unmap(uint8_t* va, uint64_t bytes, unsigned long long handle);
++/// A pinned host allocation mapped nowhere yet (0 on failure), for sharing one backing under several ranges.
++unsigned long long host_create(uint64_t bytes);
++/// Maps the first `bytes` of a host_create handle at `va`, readable and writable by the CPU and the current device.
++bool host_map_handle(uint8_t* va, uint64_t bytes, unsigned long long handle);
++/// Unmaps `[va, va + bytes)` without releasing any handle.
++bool host_unmap_only(uint8_t* va, uint64_t bytes);
+ /// Reserves `bytes` of address space (a multiple of the granularity); null on failure.
+ uint8_t* reserve(uint64_t bytes);
+ bool release_range(uint8_t* va, uint64_t bytes);
+diff --git a/src/core/vmm.cpp b/src/core/vmm.cpp
+index 68ff904ef..f9d20a9c9 100644
+--- a/src/core/vmm.cpp
++++ b/src/core/vmm.cpp
+@@ -171,6 +171,71 @@ void free_host(uint8_t* ptr, uint64_t mapped) {
+     fns().address_free(p, mapped);
+ }
+ 
++uint8_t* host_reserve(uint64_t bytes) {
++    CUmemAllocationProp prop{};
++    size_t g = 0;
++    if (!bytes || !host_prop(prop, g) || bytes % g != 0) return nullptr;
++    CUdeviceptr va = 0;
++    if (fns().reserve(&va, (size_t) bytes, g, 0, 0) != CUDA_SUCCESS) return nullptr;
++    return reinterpret_cast<uint8_t*>(va);
++}
++bool host_release_range(uint8_t* va, uint64_t bytes) { return release_range(va, bytes); }
++namespace {
++bool host_access(CUdeviceptr p, uint64_t bytes, const CUmemAllocationProp& prop, CUresult& r) {
++    CUmemAccessDesc a[] = {{prop.location, CU_MEM_ACCESS_FLAGS_PROT_READWRITE},
++        {{CU_MEM_LOCATION_TYPE_DEVICE, current_device()}, CU_MEM_ACCESS_FLAGS_PROT_READWRITE}};
++    r = fns().set_access(p, (size_t) bytes, a, 2);
++    return r == CUDA_SUCCESS;
++}
++}
++unsigned long long host_map(uint8_t* va, uint64_t bytes, bool* out_of_memory) {
++    if (out_of_memory) *out_of_memory = false;
++    const Fns& v = fns();
++    CUmemAllocationProp prop{};
++    size_t g = 0;
++    if (va == nullptr || !bytes || !host_prop(prop, g) || bytes % g != 0) return 0;
++    const CUdeviceptr p = reinterpret_cast<CUdeviceptr>(va);
++    CUmemGenericAllocationHandle h = 0;
++    if (const CUresult r = v.create(&h, (size_t) bytes, &prop, 0); r != CUDA_SUCCESS) {
++        if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
++        return 0;
++    }
++    if (const CUresult r = v.map(p, (size_t) bytes, 0, h, 0); r != CUDA_SUCCESS) {
++        if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
++        basalt::log::warn("basalt memory", "host cuMemMap failed: %s (%d) for %llu B", error_name(r), (int) r,
++                          (unsigned long long) bytes);
++        v.release(h);
++        return 0;
++    }
++    if (CUresult r; !host_access(p, bytes, prop, r)) {
++        if (out_of_memory) *out_of_memory = r == CUDA_ERROR_OUT_OF_MEMORY;
++        basalt::log::warn("basalt memory", "host cuMemSetAccess failed: %s (%d) for %llu B", error_name(r), (int) r,
++                          (unsigned long long) bytes);
++        v.unmap(p, (size_t) bytes);
++        v.release(h);
++        return 0;
++    }
++    return (unsigned long long) h;
++}
++bool host_unmap(uint8_t* va, uint64_t bytes, unsigned long long handle) { return unmap(va, bytes, handle); }
++unsigned long long host_create(uint64_t bytes) {
++    CUmemAllocationProp prop{};
++    size_t g = 0;
++    if (!bytes || !host_prop(prop, g) || bytes % g != 0) return 0;
++    CUmemGenericAllocationHandle h = 0;
++    return fns().create(&h, (size_t) bytes, &prop, 0) == CUDA_SUCCESS ? (unsigned long long) h : 0;
++}
++bool host_map_handle(uint8_t* va, uint64_t bytes, unsigned long long handle) {
++    CUmemAllocationProp prop{};
++    size_t g = 0;
++    if (va == nullptr || handle == 0 || !host_prop(prop, g)) return false;
++    const CUdeviceptr p = reinterpret_cast<CUdeviceptr>(va);
++    if (fns().map(p, (size_t) bytes, 0, (CUmemGenericAllocationHandle) handle, 0) != CUDA_SUCCESS) return false;
++    if (CUresult r; host_access(p, bytes, prop, r)) return true;
++    fns().unmap(p, (size_t) bytes);
++    return false;
++}
++bool host_unmap_only(uint8_t* va, uint64_t bytes) { return unmap_only(va, bytes); }
+ uint8_t* reserve(uint64_t bytes) {
+     const Fns& v = fns();
+     CUdeviceptr va = 0;
+diff --git a/tests/core/kv_host_vmm_probe.cu b/tests/core/kv_host_vmm_probe.cu
+new file mode 100644
+index 000000000..34f51d5da
+--- /dev/null
++++ b/tests/core/kv_host_vmm_probe.cu
+@@ -0,0 +1,254 @@
++// tests/core/kv_host_vmm_probe.cu - CROWN CR-07 gate for the host K/V pool's default backend (decision D1).
++//
++// On the real driver: does incremental host VMM work (reserve a large range, back it 2 MiB chunk by chunk with pinned
++// host-NUMA memory, unmap and map again while the addresses stay), does a GPU-initiated mapped gather (uint4 loads of
++// whole 2,304 B blocks, the copy kernel of kv_stream.cu) read exactly the bytes the CPU wrote, and how fast is that
++// zero-copy read against cudaHostAlloc(Mapped) memory.  Then the same through HostKvPool with both driver backends
++// (commit, GPU write, trim, regrow, share), byte-compared to each other.
++// Prints one "probe ..." line per measurement and "VERDICT pass|fail"; the default backend follows from the numbers:
++// host VMM unless it is unsupported or its gather is slower than the pinned one by more than the pinned runs' spread.
++// Exits 77 without a CUDA device.
++#include "basalt/core/vmm.hpp"
++#include "basalt/models/qwen4exp/decode/host_kv_pool.hpp"
++#include <cuda_runtime.h>
++#include <algorithm>
++#include <chrono>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <vector>
++namespace {
++constexpr uint64_t kBlock = 2304;   // one NVFP4 block of K and V: 4 cells x 576 B
++int failures = 0;
++void check(bool ok, const char* what) {
++    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
++    if (!ok) ++failures;
++}
++// dst[k] = src block ids[k], 16 B per thread, one CUDA block per gathered block (as copy_misses)
++__global__ void gather(const uint8_t* __restrict__ src, uint8_t* __restrict__ dst, const int32_t* __restrict__ ids, int n) {
++    for (int k = blockIdx.x; k < n; k += gridDim.x) {
++        const uint4* s = reinterpret_cast<const uint4*>(src + (uint64_t) ids[k] * kBlock);
++        uint4* d = reinterpret_cast<uint4*>(dst + (uint64_t) k * kBlock);
++        for (int i = threadIdx.x; i < (int) (kBlock / 16); i += blockDim.x) d[i] = s[i];
++    }
++}
++// the GPU writes block b with a pattern of b (as kv_append writes the host copy)
++__global__ void write_blocks(uint8_t* dst, int64_t b0, int64_t b1, uint32_t salt) {
++    for (int64_t b = b0 + blockIdx.x; b < b1; b += gridDim.x)
++        for (int i = threadIdx.x; i < (int) (kBlock / 4); i += blockDim.x)
++            reinterpret_cast<uint32_t*>(dst + (uint64_t) b * kBlock)[i] = (uint32_t) (b * 2654435761u) ^ (uint32_t) i ^ salt;
++}
++uint32_t pattern(int64_t b, int i, uint32_t salt) { return (uint32_t) (b * 2654435761u) ^ (uint32_t) i ^ salt; }
++void fill_cpu(uint8_t* p, int64_t b0, int64_t b1, uint32_t salt) {
++    for (int64_t b = b0; b < b1; ++b)
++        for (int i = 0; i < (int) (kBlock / 4); ++i) reinterpret_cast<uint32_t*>(p + (uint64_t) b * kBlock)[i] = pattern(b, i, salt);
++}
++bool gathered_ok(const std::vector<uint8_t>& out, const std::vector<int32_t>& ids, uint32_t salt) {
++    for (size_t k = 0; k < ids.size(); ++k)
++        for (int i = 0; i < (int) (kBlock / 4); ++i)
++            if (reinterpret_cast<const uint32_t*>(out.data() + k * kBlock)[i] != pattern(ids[k], i, salt)) return false;
++    return true;
++}
++// one gather of `ids` from `src` into `dev`; returns ms (event-timed) and copies the result to `out`
++float run_gather(const uint8_t* src, uint8_t* dev, int32_t* dids, const std::vector<int32_t>& ids, std::vector<uint8_t>* out) {
++    cudaMemcpy(dids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice);
++    cudaEvent_t a, b;
++    cudaEventCreate(&a);
++    cudaEventCreate(&b);
++    cudaEventRecord(a);
++    gather<<<1024, 128>>>(src, dev, dids, (int) ids.size());
++    cudaEventRecord(b);
++    cudaEventSynchronize(b);
++    float ms = 0;
++    cudaEventElapsedTime(&ms, a, b);
++    cudaEventDestroy(a);
++    cudaEventDestroy(b);
++    if (out) {
++        out->resize(ids.size() * kBlock);
++        cudaMemcpy(out->data(), dev, out->size(), cudaMemcpyDeviceToHost);
++    }
++    return ms;
++}
++std::vector<int32_t> random_ids(int64_t n_blocks, int n, uint32_t seed) {
++    std::mt19937 rng(seed);
++    std::uniform_int_distribution<int64_t> d(0, n_blocks - 1);
++    std::vector<int32_t> v((size_t) n);
++    for (int32_t& x : v) x = (int32_t) d(rng);
++    std::sort(v.begin(), v.end());
++    return v;
++}
++struct Bw { double median = 0, lo = 0, hi = 0; };
++Bw bandwidth(const uint8_t* src, int64_t n_blocks, uint8_t* dev, int32_t* dids, int n, int reps) {
++    std::vector<double> gbs;
++    run_gather(src, dev, dids, random_ids(n_blocks, n, 99), nullptr);   // warm
++    for (int r = 0; r < reps; ++r) {
++        const float ms = run_gather(src, dev, dids, random_ids(n_blocks, n, 1000 + r), nullptr);
++        gbs.push_back((double) n * kBlock / (ms * 1e6));
++    }
++    std::sort(gbs.begin(), gbs.end());
++    return {gbs[gbs.size() / 2], gbs.front(), gbs.back()};
++}
++}  // namespace
++int main() {
++    int n = 0;
++    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0) {
++        std::puts("no CUDA device: skipped");
++        return 77;
++    }
++    cudaSetDevice(0);
++    int numa = -1, host_vmm_attr = 0;
++    cudaDeviceGetAttribute(&numa, cudaDevAttrHostNumaId, 0);
++    cudaDeviceGetAttribute(&host_vmm_attr, cudaDevAttrHostNumaVirtualMemoryManagementSupported, 0);
++    const uint64_t g = basalt::core::vmm::host_granularity();
++    std::printf("probe device_vmm=%d host_numa_vmm=%d host_numa_id=%d host_granularity=%llu device_granularity=%llu\n",
++                (int) basalt::core::vmm::supported(), host_vmm_attr, numa, (unsigned long long) g,
++                (unsigned long long) basalt::core::vmm::granularity());
++    const bool vmm_ok = g != 0;
++    check(vmm_ok, "host VMM is supported");
++    constexpr int kGather = 65536;   // blocks per gather: 151 MB
++    uint8_t* dev = nullptr;
++    int32_t* dids = nullptr;
++    cudaMalloc(&dev, (size_t) kGather * kBlock);
++    cudaMalloc(&dids, (size_t) kGather * 4);
++    // 1. incremental mapping of an 8 GiB range, 1 GiB backed chunk by chunk, gathers between maps and unmaps
++    Bw vmm_bw{}, pin_bw{};
++    double map_us_med = 0, map_us_max = 0, unmap_us_med = 0;
++    if (vmm_ok) {
++        const uint64_t range = 8ull << 30, backed = 1ull << 30;
++        uint8_t* va = basalt::core::vmm::host_reserve(range);
++        check(va != nullptr, "reserve 8 GiB of host VA");
++        std::vector<unsigned long long> hs;
++        std::vector<double> map_us, unmap_us;
++        bool mapped = va != nullptr;
++        for (uint64_t off = 0; mapped && off < backed; off += g) {
++            const auto t0 = std::chrono::steady_clock::now();
++            const unsigned long long h = basalt::core::vmm::host_map(va + off, g);
++            map_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
++            if (h == 0) mapped = false;
++            hs.push_back(h);
++        }
++        check(mapped, "map 1 GiB chunk by chunk");
++        if (mapped) {
++            std::sort(map_us.begin(), map_us.end());
++            map_us_med = map_us[map_us.size() / 2];
++            map_us_max = map_us.back();
++            const int64_t nb = (int64_t) (backed / kBlock);
++            fill_cpu(va, 0, nb, 0x5a5a);
++            std::vector<uint8_t> out;
++            std::vector<int32_t> ids = random_ids(nb, 4096, 7);
++            run_gather(va, dev, dids, ids, &out);
++            check(gathered_ok(out, ids, 0x5a5a), "the GPU gather reads what the CPU wrote (1 GiB mapped)");
++            // the GPU writes, the CPU reads
++            write_blocks<<<512, 128>>>(va, 0, 1000, 0x77);
++            cudaDeviceSynchronize();
++            bool cpu_sees = true;
++            for (int64_t b = 0; b < 1000; ++b)
++                for (int i = 0; i < (int) (kBlock / 4); i += 37) cpu_sees = cpu_sees && reinterpret_cast<uint32_t*>(va + b * kBlock)[i] == pattern(b, i, 0x77);
++            check(cpu_sees, "the CPU reads what the GPU wrote");
++            fill_cpu(va, 0, 1000, 0x5a5a);
++            // give the top half back, gather from the bottom half, map it again, gather everywhere
++            const size_t half = hs.size() / 2;
++            cudaDeviceSynchronize();
++            for (size_t c = half; c < hs.size(); ++c) {
++                const auto t0 = std::chrono::steady_clock::now();
++                basalt::core::vmm::host_unmap(va + c * g, g, hs[c]);
++                unmap_us.push_back(std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count());
++            }
++            std::sort(unmap_us.begin(), unmap_us.end());
++            unmap_us_med = unmap_us[unmap_us.size() / 2];
++            const int64_t nb_half = (int64_t) (half * g / kBlock);
++            ids = random_ids(nb_half, 4096, 8);
++            run_gather(va, dev, dids, ids, &out);
++            check(gathered_ok(out, ids, 0x5a5a), "after unmapping the top half, the bottom half reads the same bytes");
++            bool remapped = true;
++            for (size_t c = half; c < hs.size(); ++c) {
++                hs[c] = basalt::core::vmm::host_map(va + c * g, g);
++                remapped = remapped && hs[c] != 0;
++            }
++            check(remapped, "the top half maps again at the same addresses");
++            fill_cpu(va, nb_half, nb, 0x5a5a);
++            ids = random_ids(nb, 4096, 9);
++            run_gather(va, dev, dids, ids, &out);
++            check(gathered_ok(out, ids, 0x5a5a), "after remapping, the whole 1 GiB reads right");
++            vmm_bw = bandwidth(va, nb, dev, dids, kGather, 7);
++            cudaDeviceSynchronize();
++            for (size_t c = 0; c < hs.size(); ++c) basalt::core::vmm::host_unmap(va + c * g, g, hs[c]);
++        }
++        if (va) basalt::core::vmm::host_release_range(va, range);
++        std::printf("probe map_us_median=%.1f map_us_max=%.1f unmap_us_median=%.1f chunks=%zu\n", map_us_med, map_us_max,
++                    unmap_us_med, hs.size());
++    }
++    // 2. the same gather from cudaHostAlloc(Mapped) memory
++    {
++        const uint64_t backed = 1ull << 30;
++        uint8_t* h = nullptr;
++        check(cudaHostAlloc((void**) &h, backed, cudaHostAllocMapped | cudaHostAllocPortable) == cudaSuccess, "cudaHostAlloc 1 GiB");
++        if (h) {
++            const int64_t nb = (int64_t) (backed / kBlock);
++            fill_cpu(h, 0, nb, 0x5a5a);
++            std::vector<uint8_t> out;
++            const std::vector<int32_t> ids = random_ids(nb, 4096, 7);
++            run_gather(h, dev, dids, ids, &out);
++            check(gathered_ok(out, ids, 0x5a5a), "the GPU gather reads cudaHostAlloc memory right");
++            pin_bw = bandwidth(h, nb, dev, dids, kGather, 7);
++            cudaFreeHost(h);
++        }
++    }
++    std::printf("probe gather_gbps vmm_median=%.2f vmm_min=%.2f vmm_max=%.2f pinned_median=%.2f pinned_min=%.2f pinned_max=%.2f\n",
++                vmm_bw.median, vmm_bw.lo, vmm_bw.hi, pin_bw.median, pin_bw.lo, pin_bw.hi);
++    // 3. HostKvPool over both driver backends: commit, GPU write, trim, regrow, share; the two backends' bytes compared
++    std::vector<uint8_t> bytes[2];
++    for (int k = 0; k < 2; ++k) {
++        auto be = k == 0 ? basalt::core::host_kv_vmm_backend() : basalt::core::host_kv_pinned_backend();
++        if (!be) { check(k == 1 && !vmm_ok, "a backend"); continue; }
++        const char* nm = be->name();
++        basalt::core::HostKvPool pool(std::move(be), 4ull << 30);
++        std::string err;
++        const std::vector<uint64_t> arrays = {kBlock};
++        const int64_t ceil_blocks = (int64_t) ((2ull << 30) / kBlock);
++        const basalt::core::HostKvRange a = pool.open(ceil_blocks, 4, arrays, 1024, 0, 1, err);
++        const basalt::core::HostKvRange b = pool.open(ceil_blocks, 4, arrays, 1024, 1, 1, err);
++        char what[160];
++        std::snprintf(what, sizeof what, "%s: open two 2 GiB ranges (%s)", nm, err.c_str());
++        check(a.valid() && b.valid(), what);
++        if (!a.valid() || !b.valid()) continue;
++        bool ok = pool.commit({a}, 200000) == basalt::core::HostCommit::ok;
++        write_blocks<<<512, 128>>>(pool.base(a), 0, 200000, 0x11);
++        cudaDeviceSynchronize();
++        pool.trim(a, 50000);   // device drained above
++        ok = ok && pool.commit({a}, 150000) == basalt::core::HostCommit::ok;   // regrow: blocks past 50000 are fresh
++        write_blocks<<<512, 128>>>(pool.base(a), 50000, 150000, 0x22);
++        cudaDeviceSynchronize();
++        std::snprintf(what, sizeof what, "%s: commit, GPU write, trim and regrow", nm);
++        check(ok, what);
++        if (!pool.backend().whole()) {
++            ok = pool.share(a, b, 120000) == basalt::core::HostCommit::ok;
++            std::vector<uint8_t> out;
++            std::vector<int32_t> ids = random_ids(120000, 4096, 3);
++            run_gather(pool.base(b), dev, dids, ids, &out);
++            std::vector<uint8_t> ref;
++            run_gather(pool.base(a), dev, dids, ids, &ref);
++            std::snprintf(what, sizeof what, "%s: a shared prefix gathers the source's bytes through the destination", nm);
++            check(ok && out == ref, what);
++            std::snprintf(what, sizeof what, "%s: writes into the shared chunks are refused", nm);
++            check(!pool.write_guard(b, 0) && pool.write_guard(b, 119999), what);
++            const basalt::core::HostKvLedger x = pool.ledger();
++            std::printf("probe pool %s committed_mib=%.1f used_mib=%.1f shared_chunks=%lld\n", nm, x.committed_bytes / 1048576.0,
++                        x.used_bytes / 1048576.0, (long long) x.shared_chunks);
++        }
++        bytes[k].resize(150000 * kBlock);
++        std::memcpy(bytes[k].data(), pool.base(a), bytes[k].size());   // the CPU reads the host copy directly
++        pool.close(a);
++        pool.close(b);
++        std::snprintf(what, sizeof what, "%s: closing gives everything back", nm);
++        check(pool.ledger().committed_bytes == 0, what);
++    }
++    if (!bytes[0].empty() && !bytes[1].empty()) check(bytes[0] == bytes[1], "host VMM and cudaHostAlloc backends hold identical bytes");
++    check(cudaGetLastError() == cudaSuccess, "no CUDA error");
++    const bool vmm_default = vmm_ok && vmm_bw.median >= pin_bw.median - (pin_bw.hi - pin_bw.lo);
++    std::printf("probe default_backend=%s\n", vmm_default ? "host_vmm" : "pinned_whole");
++    std::printf("VERDICT %s (%d failures)\n", failures == 0 ? "pass" : "fail", failures);
++    cudaFree(dev);
++    cudaFree(dids);
++    return failures == 0 ? 0 : 1;
++}
+-- 
+2.56.1
+

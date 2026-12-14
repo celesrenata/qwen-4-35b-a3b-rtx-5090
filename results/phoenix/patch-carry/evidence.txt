@@ -1,0 +1,18 @@
+# PHOENIX gap 2: the four patches not carried (0014, 0016, 0018, 0019). CPU only, source comparison in throwaway worktrees.
+# Base for every row: a8c99e072946458da9744423202cb2d3795cefa9 plus series.up07-r0d (0004, 0020-0023) applied.
+## git apply --reject (hunks of the patch that do not apply on that tree)
+0014: 14 hunks; rejected 10 (dflash2.cpp hunks 2-10, dflash2_report_test.cpp hunk 1); applied 4
+0016: 21 hunks; rejected 8 (CMakeLists.txt 1, dflash2.cpp 3, qfn_session.cpp 3, batch_round.cpp 1); applied 13
+0018: does not apply at all: its target include/basalt/models/qwen4exp/decode/dflash2_dump.hpp is created by 0014
+0019: 16 hunks; rejected 5 (proposal_log.hpp 1, batch_round.cpp 1, decode_loop.hpp 2, dflash2_report_test.cpp 1); applied 11
+## identifier counts (git grep -w, src/models/qwen4exp src/program include/basalt/models/qwen4exp): bd262913 -> a8c99e07
+bh_ 10 -> 0 ; add_scaled 2 -> 0                       (0014 stage taps read these drafter buffers)
+dyn_conv2_bf16 0 -> 4 ; dyn_conv2_add 0 -> 4 ; swiglu_bf16 0 -> 2 ; df_taps_event 0 -> 6   (their fused replacements)
+draft_keep 6 -> 2 ; DraftRuleAdapt 0 -> 3 ; has_rings 0 -> 7 ; rings_for 0 -> 6   (0016 logs draft_keep(...) inputs)
+## churn of the files these patches touch, bd262913..a8c99e07
+src/program/serve/batch_round.cpp: 18 commits, +231 -87
+src/program/serve/decode_loop.hpp: 5 commits, +63 -20
+src/models/qwen4exp/decode/dflash2.cpp: 23 commits, +559 -285
+src/models/qwen4exp/serve/qfn_session.cpp: 13 commits, +83 -6
+## consumers in the PHOENIX plan (grep of docs/phoenix/PHOENIX_QUALIFICATION_PLAN.md for 0014|0016|0018|0019|proposal log|dump): none
+## upstream replacement for run-to-run attribution: --reproducible (d65488a4), solo and batch draft policies priced by prior costs only, so two greedy replays take the same windows

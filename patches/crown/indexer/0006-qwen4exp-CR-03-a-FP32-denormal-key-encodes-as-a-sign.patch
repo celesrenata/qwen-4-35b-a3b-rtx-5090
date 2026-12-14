@@ -1,0 +1,42 @@
+From 708e3c18ab809937c1bb32e2059c5b13d372454f Mon Sep 17 00:00:00 2001
+From: x <a@b>
+Date: Fri, 11 Dec 2026 07:44:00 -0800
+Subject: [PATCH 6/7] qwen4exp: CR-03 a FP32 denormal key encodes as a signed
+ zero in the 16-bit formats whatever the unit's flush mode (found in gpuq
+ 20261211-054217-cr03-tests: bf16 spare-row recode differed from the host
+ reference on the denormal key; native_qsa_indexer.cu builds with
+ --use_fast_math)
+
+---
+ include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh | 3 ++-
+ tests/models/qwen4exp/kernels/qsa_key_ref.hpp             | 3 ++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh b/include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh
+index 14203827b..9b8d1a58d 100644
+--- a/include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh
++++ b/include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh
+@@ -97,7 +97,8 @@ __device__ __forceinline__ void qsa_key_store(uint8_t* __restrict__ row, float y
+         const float c = (fabsf(y) <= FLT_MAX) ? fminf(fmaxf(y, -65504.0f), 65504.0f) : y;   // finite inputs clamp, +-inf and NaN stay
+         reinterpret_cast<uint16_t*>(row)[d] = __half_as_ushort(__float2half_rn(c));
+     } else if constexpr (KF == QsaKeyFmt::BF16) {
+-        const float c = (fabsf(y) <= FLT_MAX) ? fminf(fmaxf(y, -3.3895313892515355e38f), 3.3895313892515355e38f) : y;
++        // a FP32 denormal key encodes as a signed zero whatever the unit's flush mode (this file builds with --use_fast_math: fmaxf/cvt of a denormal would flush)
++        const float c = (fabsf(y) <= FLT_MAX) ? ((fabsf(y) < FLT_MIN) ? copysignf(0.0f, y) : fminf(fmaxf(y, -3.3895313892515355e38f), 3.3895313892515355e38f)) : y;
+         reinterpret_cast<uint16_t*>(row)[d] = __bfloat16_as_ushort(__float2bfloat16_rn(c));
+     } else {
+         constexpr int G = qsa_key_groups(KF), GL = D / G;
+diff --git a/tests/models/qwen4exp/kernels/qsa_key_ref.hpp b/tests/models/qwen4exp/kernels/qsa_key_ref.hpp
+index 4198274e4..b0eea5b02 100644
+--- a/tests/models/qwen4exp/kernels/qsa_key_ref.hpp
++++ b/tests/models/qwen4exp/kernels/qsa_key_ref.hpp
+@@ -44,7 +44,8 @@ inline std::vector<uint8_t> encode(Fmt f, const float* y, int dim) {
+                 const float c = fin ? std::min(std::max(y[d], -65504.0f), 65504.0f) : y[d];
+                 bits = __half_as_ushort(__float2half_rn(c));
+             } else {
+-                const float c = fin ? std::min(std::max(y[d], -3.3895313892515355e38f), 3.3895313892515355e38f) : y[d];
++                const float c = fin ? ((std::fabs(y[d]) < FLT_MIN) ? std::copysign(0.0f, y[d])   // a FP32 denormal is a signed zero (the device flushes)
++                                                         : std::min(std::max(y[d], -3.3895313892515355e38f), 3.3895313892515355e38f)) : y[d];
+                 bits = __bfloat16_as_ushort(__float2bfloat16_rn(c));
+             }
+             std::memcpy(row.data() + 2 * d, &bits, 2);
