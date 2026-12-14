@@ -312,6 +312,8 @@ engineUp07R0dCpuTests = mk {
       enginePhxMainWD = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-attn-dump ]; pname = "basalt-qwen4-phx-main-wd"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMainWDF = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-attn-dump ./patches/phoenix/main-attn-fix ]; pname = "basalt-qwen4-phx-main-wdf"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMainWF = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-attn-fix ]; pname = "basalt-qwen4-phx-main-wf"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
+      enginePhxMainWP = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/pr2606 ]; pname = "basalt-qwen4-phx-main-wp"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
+      enginePhxMainWPF = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/pr2606 ./patches/phoenix/pr2606-fix ]; pname = "basalt-qwen4-phx-main-wpf"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMainWR = (mkCandidate { src = phxMainSrc; patches = ocDirs [ ./patches/phoenix/main-c072w ./patches/phoenix/main-revert-80b9e531f ]; pname = "basalt-qwen4-phx-main-wr"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       enginePhxMain = (mkCandidate { src = phxMainSrc; patches = [ ]; pname = "basalt-qwen4-phx-main"; version = "0.7.3-cd902c8"; }).overrideAttrs phxNoUv;
       engineOcU072 = ocEngine "basalt-qwen4-oc-u072" ocU072Src [ ];
@@ -864,6 +866,8 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-main = enginePhxMain;
         basalt-phx-main-w = enginePhxMainW;
         basalt-phx-main-wr = enginePhxMainWR;
+        basalt-phx-main-wp = enginePhxMainWP;
+        basalt-phx-main-wpf = enginePhxMainWPF;
         basalt-phx-main-wdf = enginePhxMainWDF;
         basalt-phx-main-wf = enginePhxMainWF;
         basalt-phx-main-wd = enginePhxMainWD;

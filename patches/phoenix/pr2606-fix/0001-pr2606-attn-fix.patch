@@ -1,0 +1,75 @@
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body_chunk.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body_chunk.inc
+index 977a41a15..2b819e969 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn_body_chunk.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body_chunk.inc
+@@ -85,6 +85,7 @@ struct AttnArgs {
+     void* xq;                  // non-null (with the gated output): the gated rows' q8_1 blocks
+     int n_rows = 0;            // verify_attn without SEG: the rows (all of one sequence)
+     bool rot = false;          // the pools hold rotated K/V: un-turn each head's output before the gate
++    int fix = 0;               // PHOENIX III verify_attn_nvfp4 corrections (bit 1: q high/low, 2: P high/low)
+ };
+ 
+ // k8 of the row's dimensions [d0, d0+8) as the reference's load8 computes them
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc b/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
+index fe2d1324a..6219a67e6 100644
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body_verify.inc
+@@ -573,13 +573,18 @@ __global__ void __launch_bounds__(128, 3) verify_attn_nvfp4(AttnArgs a) {
+         cp_async_commit();
+ 
+         uint32_t qf[HD / 16][2];
++        uint32_t ql[HD / 16][2];   // fix bit 1: the residual q - fp16(q)
++        const bool fq = (a.fix & 1) != 0, fp = (a.fix & 2) != 0;
+         {
+             const float* q = a.q + ((size_t) z * (a.n_kv_heads * G) + kvh * G + gid) * HD + 4 * lid;
++            auto lo = [](float x) { return x - __half2float(__float2half_rn(x)); };
+ #pragma unroll
+             for (int k = 0; k < HD / 16; ++k) {
+                 const float4 x = __ldg(reinterpret_cast<const float4*>(q + 16 * k));
+                 qf[k][0] = pack_h2(x.x, x.y);
+                 qf[k][1] = pack_h2(x.z, x.w);
++                ql[k][0] = pack_h2(lo(x.x), lo(x.y));
++                ql[k][1] = pack_h2(lo(x.z), lo(x.w));
+             }
+         }
+ 
+@@ -632,6 +637,7 @@ __global__ void __launch_bounds__(128, 3) verify_attn_nvfp4(AttnArgs a) {
+                     kf[2] = hmul2_u32_d(__byte_perm(d0[2], d0[3], sel), sc0);
+                     kf[3] = hmul2_u32_d(__byte_perm(d1[2], d1[3], sel), sc1);
+                     mma_16816(h == 0 ? sq0 : sq1, kf, qf[2 * bi + h][0], qf[2 * bi + h][1]);
++                    if (fq) mma_16816(h == 0 ? sq0 : sq1, kf, ql[2 * bi + h][0], ql[2 * bi + h][1]);
+                 }
+             }
+             float sc[4];
+@@ -666,6 +672,14 @@ __global__ void __launch_bounds__(128, 3) verify_attn_nvfp4(AttnArgs a) {
+             const unsigned sel_p = (gid & 1) ? 0x7632 : 0x5410;
+             const uint32_t pb0 = __byte_perm(__shfl_sync(0xffffffffu, pk0, src), __shfl_sync(0xffffffffu, pk0, src + 4), sel_p);
+             const uint32_t pb1 = __byte_perm(__shfl_sync(0xffffffffu, pk1, src), __shfl_sync(0xffffffffu, pk1, src + 4), sel_p);
++            uint32_t pl0 = 0u, pl1 = 0u;   // fix bit 2: the residual p - fp16(p) as a second B operand
++            if (fp) {
++                const float2 r0 = __half22float2(*reinterpret_cast<const __half2*>(&pk0));
++                const float2 r1 = __half22float2(*reinterpret_cast<const __half2*>(&pk1));
++                const uint32_t lk0 = pack_h2(p0 - r0.x, p1 - r0.y), lk1 = pack_h2(p2 - r1.x, p3 - r1.y);
++                pl0 = __byte_perm(__shfl_sync(0xffffffffu, lk0, src), __shfl_sync(0xffffffffu, lk0, src + 4), sel_p);
++                pl1 = __byte_perm(__shfl_sync(0xffffffffu, lk1, src), __shfl_sync(0xffffffffu, lk1, src + 4), sel_p);
++            }
+ 
+             if (!__all_sync(0xffffffffu, al0 == 1.0f && al1 == 1.0f)) {
+ #pragma unroll
+@@ -714,6 +728,7 @@ __global__ void __launch_bounds__(128, 3) verify_attn_nvfp4(AttnArgs a) {
+                     vf[2] = hmul2_u32_d(__byte_perm(d1[0], d1[2], sel), s89);
+                     vf[3] = hmul2_u32_d(__byte_perm(d1[1], d1[3], sel), s89);
+                     mma_16816(acc[2 * bi + h], vf, pb0, pb1);
++                    if (fp) mma_16816(acc[2 * bi + h], vf, pl0, pl1);
+                 }
+             }
+             __syncwarp();
+@@ -815,6 +830,8 @@ __global__ void __launch_bounds__(128, 3) verify_attn_nvfp4(AttnArgs a) {
+ constexpr int VNW_ONE = 8, VSTG_ONE = 4;
+ constexpr int VRP_WIDE = 2, VNW_WIDE = 2 * VRP_WIDE, VSTG_WIDE = 1;
+ template <bool SEG, bool FP4 = false> void verify_attn_launch(AttnArgs a, int n_rows, cudaStream_t st, void* merge_after) {
++    static const int phx_fix = [] { const char* e = std::getenv("BASALT_PHX_ATTN_FIX"); return e ? std::atoi(e) : 0; }();
++    a.fix = FP4 ? phx_fix : 0;   // the corrections are for the NVFP4 pools only
+     a.n_chunks = v_spans(a.cap);
+     const dim3 grid((unsigned) v_spans(a.cap), (unsigned) a.n_kv_heads, (unsigned) n_rows);
+     if constexpr (FP4) {
