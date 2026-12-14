@@ -45,16 +45,18 @@ def body_for(text):
     return {"messages": [{"role": "user", "content": text}], "temperature": 0, "max_tokens": a.max_tokens, "stream": False, "reasoning_effort": "low"}
 
 
-def lines_for(ctx_tokens):
-    """haystack lines for a prompt of ~ctx_tokens: two counted calibration steps on seed 0"""
+def lines_for(ctx_tokens, ctxlabel):
+    """haystack lines for a prompt of ~ctx_tokens: counted calibration on the MEAN of three of this run's own seeds (a single seed was 2.8 % short at 256K)"""
     n = max(200, int(ctx_tokens / 33))
+    seeds = [a.seed_base, a.seed_base + 1, a.seed_base + 1001]
+    c = ctx_tokens
     for _ in range(3):
-        t, _s = P.build(n, 0, ctx_tokens, a.decoys)
-        c = count(t)
+        cs = [count(P.build(n, sd, ctxlabel, a.decoys)[0]) for sd in seeds]
+        c = sum(cs) / len(cs)
         if abs(c - ctx_tokens) < ctx_tokens // 400:
             break
         n = max(50, int(n * ctx_tokens / c))
-    return n, c
+    return n, int(c)
 
 
 def prompt_for(seed, n, ctxlabel):
@@ -109,7 +111,7 @@ def grade_set(recs, tag):
             out["kinds"][g["kind"]] = out["kinds"].get(g["kind"], 0) + 1
             if not g["ok"]:
                 okall = False
-                other = set().union(*[c for kk, c in all_codes.items() if kk != k]) if len(all_codes) > 1 else set()
+                other = set().union(*[c for kk, c in all_codes.items() if recs[kk]["seed"] != v["seed"]]) if len(all_codes) > 1 else set()
                 if g.get("got") in other:
                     out["contaminated"] += 1
         out["sessions_all_ok"] += int(okall)
@@ -137,7 +139,7 @@ try:
         time.sleep(0.5)
     res["banner"] = [l.rstrip() for l in open(OUT / "server.out", errors="replace") if l.startswith("[server]") and (" ctx=" in l or " slots " in l or " kv " in l)][:6]
     target = int(a.ctx * 0.975) - a.max_tokens - 500
-    n, c = lines_for(target)
+    n, c = lines_for(target, a.ctx)
     res["haystack_lines"] = n; res["calibration_tokens"] = c; res["target_tokens"] = target
     ph = a.phases.split(",")
     S = a.sessions
@@ -166,14 +168,16 @@ try:
         res["phases"]["B_reuse"] = dict(grade_set(recs2, "R"), wall_s=round(time.time() - t1, 1), items=recs2)
         print("B reuse", {k: v for k, v in res["phases"]["B_reuse"].items() if k != "items"}, flush=True)
     if "C" in ph:
+        # cold then warm: a fresh prompt is sent twice back to back; the second must find its prefix in the idle slot (the engine's `pp=T/Cc` cached count)
         recs = {}
         for i in range(a.warm):
-            run_one(a.seed_base + i, n, a.ctx, recs, f"C{i}")
+            run_one(a.seed_base + 5000 + i, n, a.ctx, recs, f"C{i}cold")
+            run_one(a.seed_base + 5000 + i, n, a.ctx, recs, f"C{i}warm")
         res["phases"]["C"] = dict(grade_set(recs, "C"), items=recs)
         print("C", {k: v for k, v in res["phases"]["C"].items() if k != "items"}, flush=True)
     if "D" in ph and a.short:
         ts = int(a.short_ctx * 0.975) - a.max_tokens - 500
-        n2, c2 = lines_for(ts)
+        n2, c2 = lines_for(ts, a.short_ctx)
         recs = {}
         for i in range(a.short):
             run_one(a.seed_base + 3000 + i, n2, a.short_ctx, recs, f"D{i}")
