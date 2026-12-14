@@ -6,7 +6,7 @@ Everything here was measured on esnixi, a working homelab workstation, on 2026-1
 
 ## Release highlights
 
-**Default profile: `f8h-hc16x256k`.** Engine `basalt-phx-fp8h`, expanded-budget FP8 indexer (2,048-cell prefill, 4,096-cell decode/verify), minimum expert ring (33), 16 sessions × 262,144 tokens, DFlash2 window 8, prefill chunk 8,192.
+**Default profile: `f8h-hc16x256k`.** Engine `basalt-phx-fp8h`, expanded-budget FP8 indexer (2,048-cell prefill, 4,096-cell decode/verify), prompt-path buffer ring of depth 33, 16 sessions × 262,144 tokens, DFlash2 window 8, prefill chunk 8,192.
 
 | | Measured on the release profile |
 |---|---|
@@ -139,6 +139,65 @@ The Inkling figures are historical and were supplied as the matched baseline; th
 
 **`f8-12x1m` (experimental).** Demonstrated 12,582,816 occupied tokens (of 12,582,912 configured) with 12 sessions decoding at once at 634.5 tok/s aggregate and all 10,240 experts resident. It is **not fully qualified**: under a concurrent cancel-and-reuse load the engine's RAM guard stopped one request (HTTP 500, free RAM fell to 1,072 MiB with the 70,000 MiB pinned pool); long-context retrieval at 1M tokens scored 30 / 36 slots and at 512K 10 / 12, with no FP32 comparator; the profile was run once; it needs 67.5 GiB of pinned host memory. It is selectable and never routed automatically.
 
+## What we changed in the engine
+
+The release engine `basalt-phx-fp8h` is upstream Basalt v0.7.2 (`c696074a`) with the patch directories below applied in order (the `crownRc2` list plus `patches/phoenix/fp8-budget` and `patches/phoenix/h-own` in [`flake.nix`](flake.nix)). The NVFP4 expert kernels, the DFlash2 drafter, the sparse-attention indexer and image input (`--vision dynamic`) are upstream Basalt features. FOXFIRE's work is in how prompts are admitted, how memory is budgeted, how the KV cache is tiered, and which upstream fixes are carried.
+
+### How the engineering corpus moved
+
+Validated tasks per GPU-hour on the 185-task corpus with 6 workers. The rows come from different campaigns. Each step was measured against its own matched control, so the columns are not one continuous A/B series.
+
+| Step | Validated | Tasks/GPU-h | Source |
+|---|---:|---:|---|
+| Stock Basalt 0.7.2, DFlash2 window 8 | 144 | 1,333 | [OVERCLOCK §3](docs/overclock/OVERCLOCK_REPORT.md) |
+| + whole-prompt admission (`PROMPT_WHOLE`) | 147 | 1,563 to 1,569 (+17 %) | [OVERCLOCK §3](docs/overclock/OVERCLOCK_REPORT.md) |
+| CROWN rc2 engine, `--prefill 8192` | 147 | 1,583 median (1.015× matched) | [CR-15](docs/crown/CR15_RESULTS.md) |
+| + FP8 indexer with doubled decode budget (F8-D) | 148 | 1,628 (1.029× matched) | [LEVIATHAN final report](docs/leviathan-ascendant/FINAL_REPORT.md) |
+| Capacity profile 16 × 262,144, FP32 indexer | 147 | 1,320 | [Profile H recovery](docs/leviathan-ascendant/PROFILE_H_RECOVERY.md) |
+| + FP8 indexer (F8-H) | 148 | 1,389 to 1,395 | same |
+| + prompt-path ring depth 33 (release default) | 148 | 1,451 to 1,456; 1,457.8 in the release run | same, and [`results/release/`](results/release/) |
+
+### The changes, one by one
+
+**Whole-prompt admission** (`patches/overclock/c072w`, `BASALT_QWEN4_PROMPT_WHOLE=1`). Basalt 0.7.2 reads a new prompt beside running sessions in 8,192-row chunks (upstream commit `8cb30752`). On an agent workload this raised the 128K-prompt time to first token from 4.1 s to 39.5 s and the corpus p95 from 5.2 s to 60 s, and it changed the greedy output (144 instead of 147 validated). The switch reads a prompt in one part, as Basalt 0.7.0 did. It is the largest single gain: +17 % over stock 0.7.2 and +5 % over the previous 0.7.0-based engine, with the same 147 task ids and the same 71,896 greedy tokens as 0.7.0.
+
+**FP8 indexer with a doubled decode/verify budget** (`patches/overclock/as01` ports upstream #1739's FP8 pooled keys onto 0.7.2; `patches/phoenix/fp8-budget` adds #1739's budget change, `--indexer-fp8`). The sparse-attention indexer stores its pooled keys as one-byte E4M3 codes instead of FP32. Decode and verify then select 4,096 KV cells instead of the pack's 2,048, and the prompt path keeps 2,048. This is the "good" part of the release: 148 validated against 147 in three runs, at 1.029× the matched FP32 engine. It also shrinks per-session state, which is what makes the capacity profile fit. On 16 × 262,144 the KV-ledger workspace falls by 3,746 MiB and free VRAM after load rises from 1,644 to 3,590 MiB ([memory economics](docs/leviathan-ascendant/MEMORY_ECONOMICS.md)). The trade-off: long-context retrieval (E4) scores 703 to 704 of 720 against FP32's 706 to 708, with a documented loss in the 128K bucket.
+
+**Shallow prompt-path buffer ring** (`patches/phoenix/h-own`, `BASALT_QWEN4_OWN_MIN_RING=1`). When a long prompt read cannot hold its own buffers, it borrows ("lends") expert-cache slots and copies experts back over PCIe afterwards. On F8-H, 145 of 185 corpus reads did this, about 50 MiB short each. Lowering the ring depth from 256 to 33 shrinks a read's buffers from 1.91 to 1.54 GiB. The result is 0 loans in 185 reads, outputs bit-identical to F8-H, +4 % corpus throughput and +11 % prefill at 32K, at a cost of 2.4 % single-stream decode.
+
+**Memory switches for the drafter at large context** (`patches/overclock/as04` and `patches/overclock/as01n`). These keep all 10,240 experts resident with DFlash2 at long context. Measured savings at load ([AS-04](docs/aftershock/AS04_MEMORY.md), [OVERCLOCK §6](docs/overclock/OVERCLOCK_REPORT.md)):
+
+| Switch | What it does | Frees |
+|---|---|---:|
+| `BASALT_QWEN4_AS04_GRAPH_MIB=0` | Skips capturing start-time batch graphs for every row count | 244 MiB |
+| `BASALT_QWEN4_AS04_LANE1_WS=1` | Sizes lane 1's window-GEMM workspace for the calls that actually reach it | 157 MiB |
+| `BASALT_QWEN4_AS04_LANE1_VMM=1` | Maps lane 1's buffers only while a prompt read runs | 140 MiB |
+| `BASALT_QWEN4_AS04_SPEC_ROWS=1` | Sizes the verifier as slots × window rows | DFlash2 window 4 only |
+| `BASALT_QWEN4_NATIVE_WINDOW_ROWS=1` | Sizes a speculation-off verifier for one row per slot instead of a full window | 430 MiB with `--spec 0` |
+
+All four AS-04 switches together free 537 MiB with DFlash2 window 8. They buy capacity, not speed: the AFTERSHOCK combined arms that carry them ran within 0.4 to 0.7 % of the control on the corpus ([AFTERSHOCK report](docs/aftershock/AFTERSHOCK_REPORT.md)).
+
+**System-RAM KV tiering and prefix reuse** (`patches/overclock/lv01`, `patches/crown/mem`, `patches/crown/rc`). These are described in the next section. They are what let 16 × 262,144 tokens fit, and they keep decode speed within 1 % of GPU-only KV.
+
+**Exact kernel and correctness work.** None of these is a large speed change by itself.
+* `patches/overclock/as03e`: a byte-identical rewrite of the int8-row GDN projection pair loop. About −1 % graph time per token and +1 to 4 % single-session speculative decode, with no corpus gain ([AS-03](docs/aftershock/AS03_GDN_PROJECTION.md)).
+* `patches/crown/rc-b-hc`: upstream #2385 (wide-window FP8 hyper-connection path) and #2387 (bf16 router-gate fast path). Exact, and neutral to +2 % on mixed load ([CR-10](docs/crown/CR10_RECLAMATION.md)).
+* Carried upstream fixes:
+  * #2123: settle commits before a checkpoint restore. This was a real defect in our tree.
+  * #2284: bind DFlash2 proposals to their slot.
+  * #2436: prefill-cancel stream sync.
+  * #2415: verifier width.
+  * #2219, #2253: FIFO cancel and worker sync.
+  * #2230, #2232: mid-chain staging and GDN fork.
+  * #1798: the bounded MTP window ring (`--mtp-window`) without full residency.
+* Serving changes:
+  * `--health-loading 503` (upstream `e4c59959`).
+  * Grammar-constrained tool calls (#2251).
+  * Responses `allowed_tools` and incomplete tool-call marking (`patches/overclock/lv05up`).
+  * Acceptance of the RadixArk-derived pack's model name by the drafter (`patches/overclock/c072d`).
+
+**Tried and not kept.** Graph launch-ahead (AS-02) was a negative result: profiler overhead had inflated the launch-time estimate. The GDN fold (#2050, #2098) and producer-side q8 hyper-connections were neutral within 0.2 %. Dense INT8, K8V5 and NVFP4 packs (CROWN families A to C) validated more tasks, 156 to 170, but ran at 0.61× to 0.73× the throughput and failed the qualification protocol ([CROWN report](docs/crown/CROWN_REPORT.md)).
+
 ## System-RAM KV: 4.19M tokens of context on a 32 GB card
 
 A 16 × 262,144 context does not fit in the RTX 5090's 32 GB next to 10,240 resident experts. FOXFIRE keeps it anyway by storing most of every session's attention KV in pinned system RAM and only a hot window on the GPU. This is FOXFIRE's own engine work, carried as patch series on top of Basalt in this repository's flake (`patches/`, the tree the release engine `basalt-phx-fp8h` is built from):
@@ -158,7 +217,7 @@ What it buys, measured on the release profile: 16 sessions held at 4,194,176 tok
 | aggregate C4 | 1,142.8 | 1,143.2 | 1.000 |
 | aggregate C6 | 1,305.3 | 1,293.3 | 0.991 |
 
-The FP32-indexer pair shows the same: Profile H single stream 705.2 tok/s against the GPU-only default's 703.5 (1.002×). The release profile adds the minimum expert ring, which costs another 2.4 % of single-stream decode (687.5 tok/s in the same probe) and in return removes the expert-cache loans on the corpus.
+The FP32-indexer pair shows the same: Profile H single stream 705.2 tok/s against the GPU-only default's 703.5 (1.002×). The release profile adds the shallow prompt-path buffer ring (depth 33), which costs another 2.4 % of single-stream decode (687.5 tok/s in the same probe) and in return removes the expert-cache loans on the corpus.
 
 What does cost something is **prefill**, and the cause is VRAM rather than the host reads: the tiered profile has 3.6 GiB of VRAM free after load against 9.8 GiB, so long prompt reads sometimes borrow expert-cache slots. Cold 32K prefill is 0.85× of the GPU-only profile without the ring and 0.95× with it, and the prompt-heavy engineering corpus runs at 0.90× (1,458 against 1,628 validated tasks/GPU-hour). For agent workloads that hold long conversations, the 4.7× larger context per GPU and warm-prefix reuse from RAM outweigh that.
 

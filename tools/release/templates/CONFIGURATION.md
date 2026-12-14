@@ -15,7 +15,7 @@ Verified against the installed NixOS profile, the live service process and the e
 | Drafter / window | DFlash2, 8 | `--drafter dflash2 --spec 8`; banner `drafter=dflash2 … spec=8` |
 | Prefill chunk | 8,192 | `--prefill 8192` |
 | Prompt execution | PROMPT_WHOLE | `BASALT_QWEN4_PROMPT_WHOLE=1` |
-| Minimum expert ring | 33 | `BASALT_QWEN4_OWN_MIN_RING=1` present in the service and engine process environments |
+| Prompt-path buffer ring depth | 33 | `BASALT_QWEN4_OWN_MIN_RING=1` present in the service and engine process environments |
 | Sessions / context | 16 × 262,144 | `--max-running 16 --slot-contexts 262144x16 --max-context 262144`; banner `slots 16 × up to 262144 ctx` |
 | Aggregate logical context | 4,194,304 | engine ledger `logical 4194304 tokens` |
 | Streamed KV residency floor | 40,960 | `--kv-resident 40960` |
