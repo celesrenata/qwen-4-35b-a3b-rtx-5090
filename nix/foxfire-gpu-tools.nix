@@ -62,7 +62,7 @@ stdenvNoCC.mkDerivation {
     mkdir -p $d $out/bin
     cp -r . $d/
     find $d -name __pycache__ -prune -exec rm -rf {} +
-    find $d \( -name '*.sh' -o -name '*.py' -o -name gpuq \) -type f -exec chmod +x {} +
+    find $d -type f \( -name '*.sh' -o -name '*.py' -o -name gpuq \) -exec chmod +x {} +
     patchShebangs $d
     ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: rel: ''
       makeWrapper $d/${rel} $out/bin/${name} \
@@ -74,7 +74,7 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     for f in $(find $out/share/foxfire-gpu-tools -name '*.py'); do ${python3}/bin/python3 -m py_compile "$f"; done
-    for f in $(find $out/share/foxfire-gpu-tools -name '*.sh' -o -name gpuq); do ${bash}/bin/bash -n "$f"; done
+    for f in $(find $out/share/foxfire-gpu-tools -type f \( -name '*.sh' -o -name gpuq \)); do ${bash}/bin/bash -n "$f"; done
     $out/bin/foxfire-sched --help > /dev/null
     $out/bin/foxfire-omniroute-release-validate --help > /dev/null
     $out/bin/foxfire-rel-bench --help > /dev/null
