@@ -304,6 +304,7 @@ engineUp07R0dCpuTests = mk {
       enginePhxHInv = ocEngine "basalt-qwen4-phx-hinv" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/h-inventory ]));
       enginePhxHOwn = ocEngine "basalt-qwen4-phx-hown" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/h-own ]));
       enginePhxFp8B = ocEngine "basalt-qwen4-phx-fp8b" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/fp8-budget ]));
+      enginePhxFp8H = ocEngine "basalt-qwen4-phx-fp8h" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/fp8-budget ./patches/phoenix/h-own ]));
       enginePhxQsaR = ocEngine "basalt-qwen4-phx-qsar" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-restore ]));
       enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs phxNoUv;
       # PHOENIX A3 step 1: main + the production one-part prompt read (c072w port); main itself unchanged
@@ -887,6 +888,7 @@ engineUp07R0dCpuTests = mk {
         basalt-phx-main-wa = enginePhxMainWA;
         basalt-phx-qsadbg = enginePhxQsaDbg;
         basalt-phx-qsar = enginePhxQsaR;
+        basalt-phx-fp8h = enginePhxFp8H;
         basalt-phx-fp8b = enginePhxFp8B;
         basalt-phx-hown = enginePhxHOwn;
         basalt-phx-hinv = enginePhxHInv;
