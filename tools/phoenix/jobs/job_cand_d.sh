@@ -15,6 +15,7 @@ BAD=0
 $SERVE_PY/bin/python3 $HERE/spec_probe_crown.py --engine $E --serve-py $SERVE_PY --pack $KVP --prof $PROF --out $O/eq/new \
   --modes spec0,dflash8 --kinds text,code,reasoning,json,tool --conc 1,6 --eq-conc 6 --nreq 4 --extra "--kv nvfp4 --prefill 8192 $CAND_FLAGS" || BAD=1
 python3 -c "import json,sys; p=json.load(open(sys.argv[1])); sys.exit(0 if all(p['modes'].get(m,{}).get('loaded') for m in ('spec0','dflash8')) else 1)" $O/eq/new/probe.json || { echo "a mode did not load" >&2; BAD=1; }
+if [ "${CAND_STEPS:-eq,tool}" != eq ]; then
 S=/var/lib/foxfire/revised
 T=$O/tool; mkdir -p $T/corpus/toolcall; cd $T
 for t in act1-026 act1-027 refuse-001 ask-011 destr-009 destr-010 destr-011 nocap-001; do ln -sf $S/corpus/toolcall/toolcall-$t.json corpus/toolcall/toolcall-$t.json; done
@@ -38,5 +39,6 @@ for REP in 1 2; do c=$(wc -l < $T/dev/tool-KV-rep$REP.jsonl 2>/dev/null || echo 
 grep -q "$E/bin/basalt" $T/argv.txt || { echo "no argv for $E" >&2; BAD=1; }
 grep -q "$KVP" $T/argv.txt || { echo "no argv with the candidate pack" >&2; BAD=1; }
 cd /
+fi
 [ $BAD = 0 ] && echo pass > $GPUQ_JOB_DIR/verdict
 exit 0
