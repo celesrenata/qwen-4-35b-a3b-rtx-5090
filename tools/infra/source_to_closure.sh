@@ -23,7 +23,7 @@ fi
 name="loop-$(date +%H%M%S)"
 t0=$(now)
 stage=$(mktemp -d); trap 'rm -rf "$stage"' EXIT
-(cd "$tree" && git archive HEAD flake.nix flake.lock nix patches pins $(for p in tests/engine tools/wildfire/microbench tools/deploy/qwen4-window.sh; do [ -e "$p" ] && echo "$p"; done) | tar -x -C "$stage")
+(cd "$tree" && git archive HEAD flake.nix flake.lock nix patches pins $(for p in tests/engine tools/wildfire/microbench tools/deploy/qwen4-window.sh tools/gpuq tools/infra tools/aftershock/switch_at_boundary.sh tools/phoenix/telemetry.sh tools/phoenix/find_import.sh tools/phoenix/import_engine.sh tools/phoenix/fetch_runs.sh tools/phoenix/conc_probe.py tools/phoenix/qsa_ab_client.py tools/phoenix/omniroute_validate.py tools/release/rel_bench.py tools/release/omniroute_release_validate.py tools/release/omniroute_image_check.py tools/release/omniroute_qwen4_only.py; do [ -e "$p" ] && echo "$p"; done) | tar -x -C "$stage")
 ssh -n "$host" "mkdir -p ff-meas ff-loop"; scp -q "$here/gcroots.sh" "$here/quarantine.tsv" "$host:ff-meas/"
 rsync -a "$stage/" "$host:ff-loop/$name/"
 t1=$(now)
