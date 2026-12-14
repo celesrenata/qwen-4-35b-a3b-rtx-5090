@@ -139,6 +139,29 @@ The Inkling figures are historical and were supplied as the matched baseline; th
 
 **`f8-12x1m` (experimental).** Demonstrated 12,582,816 occupied tokens (of 12,582,912 configured) with 12 sessions decoding at once at 634.5 tok/s aggregate and all 10,240 experts resident. It is **not fully qualified**: under a concurrent cancel-and-reuse load the engine's RAM guard stopped one request (HTTP 500, free RAM fell to 1,072 MiB with the 70,000 MiB pinned pool); long-context retrieval at 1M tokens scored 30 / 36 slots and at 512K 10 / 12, with no FP32 comparator; the profile was run once; it needs 67.5 GiB of pinned host memory. It is selectable and never routed automatically.
 
+## System-RAM KV: 4.19M tokens of context on a 32 GB card
+
+A 16 × 262,144 context does not fit in the RTX 5090's 32 GB next to 10,240 resident experts. FOXFIRE keeps it anyway by storing most of every session's attention KV in pinned system RAM and only a hot window on the GPU. This is FOXFIRE's own engine work, carried as patch series on top of Basalt in the engine flake (branch `phoenix2`, the tree the release engine `basalt-phx-fp8h` is built from):
+
+* **BASIN tiered KV** (`patches/overclock/lv01`, 11 patches): NVFP4 K/V is streamed between a GPU-resident hot window and host memory in every attention layer, with a fully resident bypass when a context fits. `--kv-resident 40960` keeps 40,960 cells per layer (3,600 MiB) on the GPU.
+* **Shared host K/V pool and elastic memory** (`patches/crown/mem`, `patches/crown/rc`, CROWN CR-07/CR-08): one host-VMM pool (`--kv-ram-pool-mib 49152`) that all slots share and commit on demand; idle conversations are parked from VRAM to RAM in under a second and brought back for prefix reuse; a ledger line in the engine log accounts for every admitted slot, committed token and MiB.
+* **NVFP4 main KV**: 4-bit E2M1 values with E4M3 scales per 16, so host memory and the PCIe link carry a quarter of the bytes of FP16 KV.
+
+What it buys, measured on the release profile: 16 sessions held at 4,194,176 tokens and decoding together at 1,426 tok/s, with 23.0 of 48 GiB of the host pool committed, at least 78 GiB of host RAM still free, and 9.4 GB/s of mean PCIe traffic (12.6 GB/s peak).
+
+**Decode speed is not lost.** Matched `cr14_stream` runs on the same engine numerics (FP8 indexer), GPU-only 6 × 149,504 (F8-D) against system-RAM-tiered 16 × 262,144 (F8-H):
+
+| Decode, accepted tok/s | GPU-only KV, 6 × 149,504 | System-RAM KV, 16 × 262,144 | ratio |
+|---|---:|---:|---:|
+| single stream | 705.1 | 704.3 | 0.999 |
+| aggregate C2 | 823.0 | 787.2 | 0.956 |
+| aggregate C4 | 1,142.8 | 1,143.2 | 1.000 |
+| aggregate C6 | 1,305.3 | 1,293.3 | 0.991 |
+
+The FP32-indexer pair shows the same: Profile H single stream 705.2 tok/s against the GPU-only default's 703.5 (1.002×). The release profile adds the minimum expert ring, which costs another 2.4 % of single-stream decode (687.5 tok/s in the same probe) and in return removes the expert-cache loans on the corpus.
+
+What does cost something is **prefill**, and the cause is VRAM rather than the host reads: the tiered profile has 3.6 GiB of VRAM free after load against 9.8 GiB, so long prompt reads sometimes borrow expert-cache slots. Cold 32K prefill is 0.85× of the GPU-only profile without the ring and 0.95× with it, and the prompt-heavy engineering corpus runs at 0.90× (1,458 against 1,628 validated tasks/GPU-hour). For agent workloads that hold long conversations, the 4.7× larger context per GPU and warm-prefix reuse from RAM outweigh that.
+
 ## Architecture
 
 ```mermaid
