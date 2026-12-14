@@ -174,3 +174,8 @@ tools/phoenix/layer5/
 Known limits: tasks are small and synthetic, so a pass rate says little about large real repositories; the
 claim detector is regex based on English phrasing and errs toward missing a fabrication that is phrased
 unusually; command confinement is token based (see above).
+## Deployment
+* esnixi path: `/var/lib/foxfire/phoenix/layer5/` (copied with `rsync -av` from `tools/phoenix/layer5/` to `root@192.168.133.3`, no `--delete`), deployed 2026-12-13.
+* System python3 there: 3.14.10.
+* `unshare -n` works as root on esnixi, and so does `unshare -rn` (each leaves only a down `lo` interface). The harness probe prefers `unshare -rn` and verified the block; `summary.json` records it under `isolation` (`method`, `network_blocked_verified`). The tests asserted this field.
+* Results on esnixi (no GPU, no real endpoint): `freeze.py verify` OK (263 files match); `make_tasks.py verify` OK (dev 8 code + 5 answer, final 17 code + 10 answer); `selftest.py` 24 tests OK in 17.6 s, including the mock end-to-end runs (isolation `unshare -rn`, verified=True; oracle run: 13 tasks, first attempt 12, eventual 13, fabricated 0, interventions 1).
