@@ -62,3 +62,22 @@ Corpus (185 tasks, three matched runs per arm): F8-D 148 against RC2 147, McNema
 | Reply equality, ring depth 33 vs 256 (6 requests incl. 29K-token recalls) | 6 of 6 bitwise identical |
 
 Sections below are filled from the Phase V runs (concurrent occupied-context retrieval, cancellation, warm prefix, 512K and 1M retrieval).
+
+## 6. Phase V: occupied-context retrieval, isolation, cancellation, warm prefix
+
+Probe: `tools/phoenix/conc_probe.py` (job wrapper `tools/phoenix/jobs/job_conc.sh`). One server boot with the profile's own flags. Each session gets its own needle prompt (`lv05_ctxprobe.build`, distinct seeds, about 97.5 % of the slot context less 6,000 output tokens). Each reply is graded per project name (exact code only). A miss whose code belongs to another session's prompt counts as cross-session contamination. Results are in `results/foxfire/conc/`.
+
+| Profile | Phase | Sessions × tokens | Slots ok | Contamination | Notes |
+|---|---|---|---|---|---|
+| F8-20 | A concurrent | 20 × about 246K | 56 / 60 | 0 | FP32 H on the same first 16 prompts: 45 / 48; F8 on those 16: 45 / 48 |
+| F8-20 | B cancel 2 mid-prefill | 18 survivors + 2 fresh | 52 / 54, 5 / 6 | 0 | `end=cancelled` lines from the engine; no errors |
+| F8-20 | C cold then warm | 3 × 253K | 18 / 18 | 0 | warm 0.7 to 0.9 s, 253,4xx of 253,4xx tokens cached |
+| F8-12M | A concurrent | 12 × 1.005M | 30 / 36 | 0 | all misses are decoys |
+| F8-12M | B cancel 2 mid-prefill | 9 graded + 2 fresh | 25 / 27, 5 / 6 | 0 | one survivor HTTP 500 from the RAM guard |
+| F8-12M | C cold then warm | 2 × 1.031M | 12 / 12 | 0 | warm 1.3 and 0.9 s; 1,031,014 and 1,031,320 tokens cached |
+| F8-12M | D 512K sequential | 4 × 513K | 10 / 12 | 0 | one decoy, one other |
+
+* **Slot isolation / cross-session contamination: none observed** in 118 + 168 graded slots at 20 and 12 occupied slots. This is the directive's "cross-session contamination" criterion and it is not triggered.
+* **Systematic failure at a context length: not shown** by these data. F8-20 at 250K matches FP32 H on identical prompts (45 / 48 each). The 128K bucket result (section 2 and 3) stays a documented watch item.
+* **Prefix restore.** Warm reads of identical prompts hit the idle slot's cache at 253K and 1.03M tokens (cached counts are the engine's own `done` lines) and give the same replies. Restore from host RAM after eviction was not forced as a separate test; the 1M phase shows `KV pool: ... idle conversation ... left VRAM to RAM` lines, so eviction and re-admission happened under load, and the later reads graded without a contamination.
+* **Not measured:** an FP32 comparator at 512K and 1M, FP8 vs FP32 at 64K, forced prefix restore after eviction, 24/32-session isolation (infeasible).
