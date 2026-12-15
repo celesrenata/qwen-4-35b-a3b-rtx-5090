@@ -769,6 +769,14 @@ engineUp07R0dCpuTests = mk {
         foxfire-gpu-tools = pkgs.callPackage ./nix/foxfire-gpu-tools.nix { };
         # the Python environment `basalt serve --python` needs (serve.server); pass it as my.foxfire.serveEnv outside esnixi
         foxfire-serve-env = serveEnv;
+        # Docker image of the release engine (nix/docker.nix): `nix build .#docker-image` gives a gzipped OCI tarball,
+        # `docker load < result` loads it. Release engine basalt-phx-fp8h + serveEnv; the model pack is mounted at runtime.
+        docker-image = pkgs.callPackage ./nix/docker.nix {
+          engine = enginePhxFp8H;
+          inherit serveEnv;
+          name = "qwen4-basalt";
+          tag = "latest";
+        };
         default = qwen4;
         inherit qwen4 wrappers;
         # the interpreter FL-01 freezes and runs with (executor, fl_step.py); staged by `nix copy` like the engine
