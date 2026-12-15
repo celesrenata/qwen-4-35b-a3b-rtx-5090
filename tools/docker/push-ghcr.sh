@@ -17,7 +17,7 @@ TAR=${2:-result}
 if [ ! -e "$TAR" ]; then
   TAR=$(nix build .#docker-image --no-link --print-out-paths)
 fi
-CRANE=$(nix build --no-link --print-out-paths nixpkgs#crane)
+CRANE=$(nix build --no-link --print-out-paths nixpkgs#crane)/bin/crane
 TOKEN=${GHCR_TOKEN:-${GITHUB_PERSONAL_ACCESS_TOKEN:-}}
 if [ -z "$TOKEN" ] && [ -r "$HOME/.docker/config.json" ]; then
   TOKEN=$(python3 -c "import json,os,base64;print(base64.b64decode(json.load(open(os.path.expanduser('~/.docker/config.json')))['auths']['ghcr.io']['auth']).decode().split(':',1)[1])")
