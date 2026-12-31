@@ -1,0 +1,376 @@
+--- a/serve/engine/process.py
++++ b/serve/engine/process.py
+@@ -58,6 +58,7 @@
+ import subprocess
+ import threading
+ import time
++from .ff64_clock import active_time as _active_time
+ from pathlib import Path
+ 
+ from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_key, gprompt_key
+@@ -446,10 +447,10 @@
+         # the lines come from a thread up to READY, so the read can time out and the rest of the stream stays for _pump
+         ready_q: queue.Queue = queue.Queue()
+         threading.Thread(target=self._ready_pump, args=(self.proc, ready_q, self.log), daemon=True).start()
+-        ready_deadline = time.monotonic() + ENGINE_READY_S
++        ready_deadline = _active_time() + ENGINE_READY_S
+         timed_out = False
+         while True:
+-            left = ready_deadline - time.monotonic()
++            left = ready_deadline - _active_time()
+             if left <= 0:
+                 timed_out = True
+                 break
+@@ -629,7 +630,7 @@
+                     prompt_q.put(line)
+                     continue
+                 if slot_q and self.proc is proc:
+-                    self.batch_progress = time.monotonic()
++                    self.batch_progress = _active_time()
+                 if line.startswith(("BT ", "BP ", "BDONE ")) and slot_q:   # a batch slot's own lines (BT <slot> <id> [<id> ..])
+                     try:
+                         slot_q[int(line.split()[1])].put(line)
+@@ -914,10 +915,10 @@
+         except EngineDied:
+             self._retire(f"the {what} command failed")
+             raise
+-        deadline = time.monotonic() + timeout
++        deadline = _active_time() + timeout
+         while True:
+             try:
+-                line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
++                line = self.lines.get(timeout=max(0.1, deadline - _active_time()))
+             except queue.Empty:
+                 self._retire(f"the {what} command timed out")
+                 raise EngineDied(f"the engine did not answer the {what} command") from None
+@@ -934,7 +935,7 @@
+                 self.info.update({k: out[k] for k in ("expert_slots", "vram_free_mib") if k in out})
+                 self.info["vram"] = out
+                 return out
+-            if time.monotonic() > deadline:
++            if _active_time() > deadline:
+                 self._retire(f"the {what} command timed out")
+                 raise EngineDied(f"the engine did not answer the {what} command")
+ 
+@@ -957,9 +958,9 @@
+                 except queue.Empty:
+                     break
+             self._send("TRACE")
+-            deadline = time.monotonic() + timeout
++            deadline = _active_time() + timeout
+             while True:
+-                left = deadline - time.monotonic()
++                left = deadline - _active_time()
+                 if left <= 0:
+                     raise TimeoutError("the engine did not answer the TRACE command")
+                 try:
+@@ -1015,11 +1016,11 @@
+                 have_ctl = True
+         try:
+             self._send(command)
+-            deadline = time.monotonic() + timeout
++            deadline = _active_time() + timeout
+             got: list[str] = []
+             while len(got) < replies:
+                 try:
+-                    line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
++                    line = self.lines.get(timeout=max(0.1, deadline - _active_time()))
+                 except queue.Empty:
+                     self._retire(f"the {what} command timed out")
+                     raise EngineDied(f"the engine did not answer the {what} command") from None
+@@ -1030,7 +1031,7 @@
+                     raise ValueError(f"the {what} could not be read: " + (line[8:].strip() or "the engine refused it"))
+                 if line.startswith("ENC OK "):
+                     got.append(line[4:])
+-                elif time.monotonic() > deadline:
++                elif _active_time() > deadline:
+                     self._retire(f"the {what} command timed out")
+                     raise EngineDied(f"the engine did not answer the {what} command")
+             return got
+@@ -1152,7 +1153,7 @@
+         proc, lines = getattr(self, "proc", None), self.lines
+         silence = float(self.silence_s or 0)
+         allow = silence + min(prompt_len, PP_CHUNK_MAX) / PP_FLOOR_TOK_S if silence else 0.0
+-        heard = beat = time.monotonic()
++        heard = beat = _active_time()
+         read_to = 0
+         lp = None                                        # the P line of the next T line (logprobs)
+         detach_cancel = _attach_wake(cancel, lines)
+@@ -1168,10 +1169,10 @@
+                 try:
+                     # polls the cancel event every 0.5 s when cancel is a plain Event; WakeEvent wakes at once
+                     last = max(heard, getattr(self, "batch_progress", 0.0))
+-                    wait = 0.5 if not allow else max(0.0, min(0.5, last + allow - time.monotonic()))
++                    wait = 0.5 if not allow else max(0.0, min(0.5, last + allow - _active_time()))
+                     line = lines.get(timeout=wait)
+                 except queue.Empty:
+-                    if allow and time.monotonic() >= max(heard, getattr(self, "batch_progress", 0.0)) + allow:
++                    if allow and _active_time() >= max(heard, getattr(self, "batch_progress", 0.0)) + allow:
+                         self._ctl_erred = True
+                         raise self._batch_timeout(proc, "the engine stopped answering a batch admission or solo run")
+                     if cancel.is_set() and not stopped:
+@@ -1179,13 +1180,13 @@
+                         stopped = True
+                     if idle is not None:
+                         idle()
+-                    if time.monotonic() - beat >= 10.0:
+-                        beat = time.monotonic()
++                    if _active_time() - beat >= 10.0:
++                        beat = _active_time()
+                         yield None
+                     continue
+                 if line is _WAKE:
+                     continue
+-                heard = beat = time.monotonic()
++                heard = beat = _active_time()
+                 if line is None:
+                     raise self._died()
+                 if line.startswith("P "):
+@@ -1254,22 +1255,22 @@
+         """Drain through the reply, retiring the child if the control stream goes quiet before its terminator."""
+         proc, lines = self.proc, self.lines
+         silence = float(self.silence_s or 0)
+-        heard = time.monotonic()
++        heard = _active_time()
+         while True:
+             if born is not None and (self.gen != born or not self.alive()):
+                 return None
+             try:
+-                wait = 1.0 if not silence else max(0.0, min(1.0, heard + silence - time.monotonic()))
++                wait = 1.0 if not silence else max(0.0, min(1.0, heard + silence - _active_time()))
+                 line = lines.get(timeout=wait)
+             except queue.Empty:
+-                if silence and time.monotonic() >= heard + silence:
++                if silence and _active_time() >= heard + silence:
+                     raise self._batch_timeout(proc, f"the engine stopped answering while waiting for {until}")
+                 continue
+             if line is _WAKE:
+                 continue
+             if line is None:
+                 return None
+-            heard = time.monotonic()
++            heard = _active_time()
+             if line.startswith("DONE"):
+                 self._parse_done(line)
+             if line.startswith(until) or line.startswith("ERR"):
+@@ -1292,24 +1293,24 @@
+             pass
+         proc, q = target[0], slots[slot]
+         silence = float(self.silence_s or 0)
+-        heard = time.monotonic()
++        heard = _active_time()
+         tail = [stream or 0]                            # the tokens the slot holds so far, one counted past the fed ones
+ 
+         def drain(end, stop_ev=None):   # "done" (fields) | "gone" (engine ended) | "wait" (not yet)
+             nonlocal heard
+-            while time.monotonic() < end:
++            while _active_time() < end:
+                 if self.slot_q is not slots or getattr(self, "starting", False):
+                     return "gone", None
+                 if stop_ev is not None and stop_ev.is_set():
+                     return "wait", None
+                 step = 0.2 if stop_ev is not None else 5.0
+-                wait = min(step, end - time.monotonic())
++                wait = min(step, end - _active_time())
+                 if silence:
+-                    wait = min(wait, heard + silence - time.monotonic())
++                    wait = min(wait, heard + silence - _active_time())
+                 try:
+                     line = q.get(timeout=max(0.0, wait))
+                 except queue.Empty:
+-                    if silence and time.monotonic() >= heard + silence:
++                    if silence and _active_time() >= heard + silence:
+                         self._batch_timeout(proc, f"the engine stopped answering BSTOP for slot {slot}")
+                         tail[0] = 0
+                         return "gone", None
+@@ -1320,7 +1321,7 @@
+                 if line is None:
+                     tail[0] = 0
+                     return "gone", None
+-                heard = time.monotonic()
++                heard = _active_time()
+                 if line.startswith("BT "):
+                     tail[0] += len(line.split()) - 2
+                 if line.startswith("BDONE "):
+@@ -1343,7 +1344,7 @@
+         if cancel is not None and not cancel.is_set():
+             state, fields = drain(float("inf"), stop_ev=cancel)
+         else:
+-            state, fields = drain(time.monotonic() + wait_s) if wait_s > 0 else ("wait", None)
++            state, fields = drain(_active_time() + wait_s) if wait_s > 0 else ("wait", None)
+         if state != "wait":
+             return free(fields)
+ 
+@@ -1438,7 +1439,7 @@
+         with self.slot_cv:
+             self.waiting += 1
+             self.wait_lens.append(entry)
+-        beat = time.monotonic()
++        beat = _active_time()
+         acquired = False
+         try:
+             while True:
+@@ -1461,8 +1462,8 @@
+                         self.slot_cv.wait(timeout=0.5)
+                 if cancel.is_set():
+                     return False
+-                if time.monotonic() - beat >= 10.0:     # heartbeat every 10 s
+-                    beat = time.monotonic()
++                if _active_time() - beat >= 10.0:     # heartbeat every 10 s
++                    beat = _active_time()
+                     yield None
+         finally:
+             with self.slot_cv:
+@@ -1794,14 +1795,14 @@
+                             slot, slot_gen = None, None
+                             self._release_control()
+                             holding = False
+-                            beat = time.monotonic()
++                            beat = _active_time()
+                             while not cancel.is_set():
+                                 with self.slot_cv:
+                                     if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
+                                         break
+                                     self.slot_cv.wait(timeout=1.0)
+-                                if time.monotonic() - beat >= 10.0:
+-                                    beat = time.monotonic()
++                                if _active_time() - beat >= 10.0:
++                                    beat = _active_time()
+                                     yield None
+                             if cancel.is_set():
+                                 return
+@@ -1839,27 +1840,27 @@
+                 slot_lp: list = []                       # BP lines waiting for their BT line
+                 proc, q = self.proc, self.slot_q[slot]
+                 silence = float(self.silence_s or 0)
+-                heard = beat = time.monotonic()
++                heard = beat = _active_time()
+                 while True:
+                     if not stop_sent and not going_solo and stop_soon is not None and stop_soon.is_set():
+                         self._send(f"BSTOP {slot}")             # the windows under way still come, then BDONE
+                         stop_sent = True
+                     try:
+                         last = max(heard, getattr(self, "batch_progress", 0.0))
+-                        wait = 0.5 if not silence else max(0.0, min(0.5, last + silence - time.monotonic()))
++                        wait = 0.5 if not silence else max(0.0, min(0.5, last + silence - _active_time()))
+                         line = q.get(timeout=wait)
+                     except queue.Empty:
+-                        if silence and time.monotonic() >= max(heard, getattr(self, "batch_progress", 0.0)) + silence:
++                        if silence and _active_time() >= max(heard, getattr(self, "batch_progress", 0.0)) + silence:
+                             phase = "none"
+                             raise self._batch_timeout(proc, f"the engine stopped answering batch slot {slot}")
+                         if cancel.is_set() and not stop_sent:
+                             self._send(f"BSTOP {slot}")
+                             stop_sent = True
+-                        if time.monotonic() - beat >= 10.0:
+-                            beat = time.monotonic()
++                        if _active_time() - beat >= 10.0:
++                            beat = _active_time()
+                             yield None
+                         continue
+-                    heard = beat = time.monotonic()
++                    heard = beat = _active_time()
+                     if line is None:
+                         phase = "none"
+                         raise self._died()
+@@ -1988,15 +1989,15 @@
+             except (OSError, AttributeError):
+                 raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
+             silence = float(self.silence_s or 0)
+-            end = time.monotonic() + silence if silence else float("inf")
++            end = _active_time() + silence if silence else float("inf")
+             while True:
+                 try:
+-                    line = q.get(timeout=max(0.0, min(1.0, end - time.monotonic())))
++                    line = q.get(timeout=max(0.0, min(1.0, end - _active_time())))
+                     break
+                 except queue.Empty:
+                     if self.gen != gen or not self.alive():
+                         raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
+-                    if time.monotonic() >= end:
++                    if _active_time() >= end:
+                         raise self._batch_timeout(proc, "the engine did not answer the held prompt") from None
+         if line is None:
+             raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
+@@ -2172,7 +2173,7 @@
+         # silence allowance: silence_s plus the first chunk's read time; each PP line resets it to its chunk's time
+         silence = float(self.silence_s or 0)
+         allow = silence + min(len(ids), PP_CHUNK_MAX) / PP_FLOOR_TOK_S if silence > 0 else 0.0
+-        heard, read_to = time.monotonic(), 0
++        heard, read_to = _active_time(), 0
+         beat = heard
+         soft_sent = False
+         lp = None                                         # the P line of the next T line (logprobs)
+@@ -2193,20 +2194,20 @@
+                     return
+                 wait = 10.0
+                 if allow > 0:
+-                    wait = min(wait, allow - (time.monotonic() - heard))
++                    wait = min(wait, allow - (_active_time() - heard))
+                     if wait <= 0:
+                         done = True                       # nothing is listening: no STOP, no drain
+-                        raise self._silent(f"the engine said nothing for {time.monotonic() - heard:.0f} s during "
++                        raise self._silent(f"the engine said nothing for {_active_time() - heard:.0f} s during "
+                                            "the request")
+                 try:
+                     line = self.lines.get(timeout=min(wait, 0.5))     # polls plain Event; WakeEvent wakes at once
+                 except queue.Empty:
+                     if cancel.is_set():
+                         return
+-                    if allow > 0 and time.monotonic() - heard >= allow:
++                    if allow > 0 and _active_time() - heard >= allow:
+                         continue                          # enforce the expired deadline before another heartbeat
+-                    if time.monotonic() - beat >= 10.0:
+-                        beat = time.monotonic()
++                    if _active_time() - beat >= 10.0:
++                        beat = _active_time()
+                         yield None                        # 10 s heartbeat
+                     continue
+                 if line is _WAKE:
+@@ -2214,7 +2215,7 @@
+                 if line is None:
+                     done = True
+                     raise self._died()
+-                heard = time.monotonic()                  # any line counts as output
++                heard = _active_time()                  # any line counts as output
+                 beat = heard
+                 if line.startswith("P "):
+                     lp = logprob_line(line.split()[1:])
+@@ -2274,9 +2275,9 @@
+                         pass
+                 # never wait untimed: this holds the request FIFO. With STOP the whole drain gets the current
+                 # allowance; without it the engine runs to max_new, so each line only has to come in time.
+-                heard = time.monotonic()
++                heard = _active_time()
+                 while True:
+-                    left = allow - (time.monotonic() - heard) if allow > 0 else None
++                    left = allow - (_active_time() - heard) if allow > 0 else None
+                     try:
+                         if left is not None and left <= 0:
+                             raise queue.Empty
+@@ -2292,7 +2293,7 @@
+                         self._parse_done(line)
+                         break
+                     if not self.can_stop:
+-                        heard = time.monotonic()
++                        heard = _active_time()
+ 
+     def _silent(self, what: str) -> EngineSilent:
+         """Kill an engine that lost step with the server so the next request restarts it."""
+--- /dev/null
++++ b/serve/engine/ff64_clock.py
+@@ -0,0 +1,14 @@
++import mmap,os,struct,time
++from pathlib import Path
++def open_clock():
++ path=os.environ.get('FF64_PAUSE_FILE')
++ if not path:return None
++ with open(path,'rb') as f:return mmap.mmap(f.fileno(),8,access=mmap.ACCESS_READ)
++clock=open_clock()
++def active_time():
++ if clock is None:return time.monotonic()
++ # The guard writes only after all readers are frozen. Retry if this read straddled a pause.
++ while True:
++  a=clock[:]
++  now=time.monotonic()
++  if clock[:]==a:return now-struct.unpack('<d',a)[0]

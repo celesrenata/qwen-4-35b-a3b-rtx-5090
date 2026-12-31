@@ -13,16 +13,25 @@ let
   p = cfg.profiles.${cfg.profile};
   serveEnv = cfg.serveEnv;
   py = "${pkgs.python3}/bin/python3";
+  package64 = import ../../../nix/foxfire64.nix { inherit pkgs serveEnv; engine = p.engine; };
   launcher = pkgs.writeShellScript "foxfire-qwen4-run" ''
     set -eu
     export PATH=/run/current-system/sw/bin:$PATH LD_LIBRARY_PATH=/run/opengl-driver/lib CUDA_MODULE_LOADING=LAZY CUDA_VISIBLE_DEVICES=0 HOME=/var/lib/foxfire/service-home
     mkdir -p "$HOME"
     [ "$(sha256sum ${p.engine}/bin/basalt | cut -d' ' -f1)" = "${p.engineSha256}" ] || { echo "foxfire: engine hash differs from profile ${cfg.profile}" >&2; exit 2; }
     ${lib.concatStringsSep "\n" (lib.mapAttrsToList (k: v: "export ${k}=${lib.escapeShellArg v}") p.env)}
+    ${if p.profile64 != null then ''
+      export FOXFIRE_PROFILE=${lib.escapeShellArg p.profile64} FOXFIRE_MODE=${lib.escapeShellArg cfg.mode64}
+      export FOXFIRE_PORT=${toString cfg.enginePort} FOXFIRE_ALIAS=${lib.escapeShellArg cfg.modelId}
+      export FOXFIRE_EXPERT_PROFILE=${lib.escapeShellArg cfg.expertProfile}
+      exec ${package64}/bin/foxfire ${lib.escapeShellArg p.pack}
+    '' else ''
     exec ${p.engine}/bin/basalt serve ${p.pack} --python ${serveEnv}/bin/python3 --host 127.0.0.1 --port ${toString cfg.enginePort} --alias ${cfg.modelId} ${lib.escapeShellArgs p.flags}
+    ''}
   '';
   profileType = lib.types.submodule {
     options = {
+      profile64 = lib.mkOption { type = lib.types.nullOr (lib.types.enum [ "16x256k" "12x1m" ]); default = null; };
       engine = lib.mkOption { type = lib.types.str; description = "Engine store path (a string: built elsewhere, rooted under /var/lib/foxfire/gcroots)."; };
       engineSha256 = lib.mkOption { type = lib.types.str; description = "sha256 of bin/basalt; the launcher refuses another binary."; };
       pack = lib.mkOption { type = lib.types.str; default = cfg.pack; };
@@ -39,7 +48,9 @@ in
   options.my.foxfire = {
     enable = lib.mkEnableOption "FOXFIRE (engine, front, telemetry, gpuq)";
     boot = lib.mkOption { type = lib.types.bool; default = true; description = "Start the FOXFIRE engine at boot (and keep Inkling off at boot)."; };
-    profile = lib.mkOption { type = lib.types.str; default = "f8h-hc16x256k"; description = "The engine profile foxfire-qwen4 runs (a key of profiles)."; };
+    engine64 = lib.mkOption { type = lib.types.str; default = "/nix/store/bxllf9vdjb673svdjkgk0l67cv1w6j4z-basalt-foxfire63-0.7.2"; };
+    mode64 = lib.mkOption { type = lib.types.enum [ "assisted" "raw" ]; default = "assisted"; };
+    profile = lib.mkOption { type = lib.types.str; default = "foxfire64-16x256k"; description = "The engine profile foxfire-qwen4 runs (a key of profiles)."; };
     modelId = lib.mkOption { type = lib.types.str; default = "qwen4-35b-a3b"; description = "The model id the engine reports."; };
     legacyAliases = lib.mkOption { type = lib.types.listOf lib.types.str; default = [ ]; description = "Request aliases the front maps to modelId; responses always name modelId. None since 2026-12-14 (qwen4-35b-a3b only)."; };
     enginePort = lib.mkOption { type = lib.types.port; default = 18083; };
@@ -92,6 +103,20 @@ in
           note = "FOXFIRE F8-D (maximum engineering productivity profile): rc2 line + FP8 indexer at the 4096-cell budget; 6 x 149,504; 148/185 corpus, 1,628 validated tasks/GPU-h (1.029 x rc2)";
         };
         # FP8 high-capacity profiles use basalt-phx-fp8h (fp8b + the prompt-path ring knob) with BASALT_QWEN4_OWN_MIN_RING=1 (ring depth 33, chunk stays 8192).
+        foxfire64-16x256k = {
+          engine = cfg.engine64;
+          engineSha256 = "3d5224e8a29c3988a2bc00f48856e36344addee1a6107d4cfd4825548fafa06f";
+          profile64 = "16x256k";
+          flags = [ ];
+          note = "FOXFIRE 64 production, 16 x 262144, DFlash2 window 8, dynamic vision";
+        };
+        foxfire64-12x1m = {
+          engine = cfg.engine64;
+          engineSha256 = "3d5224e8a29c3988a2bc00f48856e36344addee1a6107d4cfd4825548fafa06f";
+          profile64 = "12x1m";
+          flags = [ ];
+          note = "FOXFIRE 64 experimental, 12 x 1048576, four rows, suffix drafting disabled";
+        };
         f8h-hc16x256k = {
           engine = "/nix/store/rz4xlqhchivq1b85z0kmv9icxlb9l794-basalt-qwen4-phx-fp8h-0.7.2";
           engineSha256 = "14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b";
@@ -163,7 +188,7 @@ in
       description = "FOXFIRE compat front on 127.0.0.1:${toString cfg.frontPort} (readiness from model state, legacy aliases, request tool permissions, metadata telemetry)";
       bindsTo = [ "foxfire-qwen4.service" ]; after = [ "foxfire-qwen4.service" ]; partOf = [ "foxfire-qwen4.service" ];
       serviceConfig = {
-        ExecStart = "${py} ${./foxfire/compat_proxy.py} --listen 127.0.0.1:${toString cfg.frontPort} --upstream 127.0.0.1:${toString cfg.enginePort} --engine-model ${cfg.modelId} --legacy=${lib.concatStringsSep "," cfg.legacyAliases} --telemetry /var/lib/foxfire/telemetry/http.jsonl";
+        ExecStart = "${py} ${../compat_proxy.py} --listen 127.0.0.1:${toString cfg.frontPort} --upstream 127.0.0.1:${toString cfg.enginePort} --engine-model ${cfg.modelId} --legacy=${lib.concatStringsSep "," cfg.legacyAliases} --telemetry /var/lib/foxfire/telemetry/http.jsonl";
         Restart = "always"; RestartSec = 3;
       };
     };
@@ -171,15 +196,15 @@ in
       description = "FOXFIRE engine telemetry (per-request metadata from the engine's done lines; no prompt or response text)";
       bindsTo = [ "foxfire-qwen4.service" ]; after = [ "foxfire-qwen4.service" ]; partOf = [ "foxfire-qwen4.service" ];
       path = [ pkgs.systemd ];
-      serviceConfig = { ExecStart = "${py} ${./foxfire/telemetry.py} follow foxfire-qwen4 /var/lib/foxfire/telemetry/requests.jsonl"; Restart = "always"; RestartSec = 5; };
+      serviceConfig = { ExecStart = "${py} ${../telemetry.py} follow foxfire-qwen4 /var/lib/foxfire/telemetry/requests.jsonl"; Restart = "always"; RestartSec = 5; };
     };
     systemd.services.foxfire-gpuq = {
       description = "FOXFIRE GPU experiment queue runner (one job at a time; resumes foxfire-qwen4 when the queue is empty)";
       wantedBy = [ "multi-user.target" ];
       path = [ pkgs.bash pkgs.coreutils pkgs.util-linux pkgs.procps pkgs.systemd pkgs.findutils pkgs.gnugrep pkgs.gnused ];
-      serviceConfig = { ExecStart = "${pkgs.bash}/bin/bash ${./foxfire/gpuq-runner.sh}"; Restart = "always"; RestartSec = 5; KillMode = "process"; };
+      serviceConfig = { ExecStart = "${pkgs.bash}/bin/bash ${../gpuq-runner.sh}"; Restart = "always"; RestartSec = 5; KillMode = "process"; };
     };
-    environment.systemPackages = [ (pkgs.writeShellScriptBin "gpuq" ''exec ${pkgs.bash}/bin/bash ${./foxfire/gpuq} "$@"'') ];
+    environment.systemPackages = [ (pkgs.writeShellScriptBin "gpuq" ''exec ${pkgs.bash}/bin/bash ${../gpuq} "$@"'') ];
     # OmniRoute (remote, over WireGuard) reaches the front through the tunnel IP only; the engine and front stay on loopback.
     systemd.services.omniroute-foxfire-proxy = {
       description = "Expose the FOXFIRE front (loopback ${toString cfg.frontPort}) only through the OmniRoute WireGuard tunnel";

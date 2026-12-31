@@ -305,6 +305,13 @@ engineUp07R0dCpuTests = mk {
       enginePhxHOwn = ocEngine "basalt-qwen4-phx-hown" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/h-own ]));
       enginePhxFp8B = ocEngine "basalt-qwen4-phx-fp8b" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/fp8-budget ]));
       enginePhxFp8H = ocEngine "basalt-qwen4-phx-fp8h" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/fp8-budget ./patches/phoenix/h-own ]));
+      # Keep the original derivation name to reproduce the engine used by the 64 campaign.
+      engine64 = enginePhxFp8H.overrideAttrs (old: {
+        pname = "basalt-foxfire63";
+        patches = old.patches ++ [ ./patches/foxfire64/window.patch ];
+      });
+      foxfire64 = import ./nix/foxfire64.nix { inherit pkgs serveEnv; engine = engine64; };
+
       enginePhxQsaR = ocEngine "basalt-qwen4-phx-qsar" ocU072Src (ocDirs (crownRc2 ++ [ ./patches/phoenix/qsa-restore ]));
       enginePhxU073 = (mkCandidate { src = phxU073Src; patches = [ ]; pname = "basalt-qwen4-phx-u073"; version = "0.7.3"; }).overrideAttrs phxNoUv;
       # PHOENIX A3 step 1: main + the production one-part prompt read (c072w port); main itself unchanged
@@ -769,7 +776,9 @@ engineUp07R0dCpuTests = mk {
         foxfire-gpu-tools = pkgs.callPackage ./nix/foxfire-gpu-tools.nix { };
         # the Python environment `basalt serve --python` needs (serve.server); pass it as my.foxfire.serveEnv outside esnixi
         foxfire-serve-env = serveEnv;
-        default = qwen4;
+        default = foxfire64;
+        foxfire64 = foxfire64;
+        basalt-foxfire64 = engine64;
         inherit qwen4 wrappers;
         # the interpreter FL-01 freezes and runs with (executor, fl_step.py); staged by `nix copy` like the engine
         foxfire-python = foxfirePython;
@@ -959,9 +968,16 @@ engineUp07R0dCpuTests = mk {
         nsight-compute = cuda.nsight_compute;
         nsight-closure = pkgs.symlinkJoin { name = "nsight-closure"; paths = [ cuda.nsight_systems cuda.nsight_compute ]; };
       };
+      apps.${system}.default = { type = "app"; program = "${foxfire64}/bin/foxfire"; };
       nixosModules = rec {
         default = import ./nix/module.nix { inherit self; };
         qwen4-rtx-exp = default;
+        foxfire = { lib, ... }: {
+          imports = [ ./deploy/foxfire/nixos/foxfire.nix ];
+          my.foxfire.engine64 = lib.mkDefault "${engine64}";
+          my.foxfire.serveEnv = lib.mkDefault "${serveEnv}";
+          my.foxfire.expertProfile = lib.mkDefault "${engine64}/data/profiles/qwen4exp-40x256.prof";
+        };
       };
       checks.${system} = {
         # builds BUILD_TESTING=ON and runs only `ctest -L cpu` in the sandbox (no GPU device)

@@ -1,12 +1,22 @@
-# FOXFIRE
+# FOXFIRE 64
 
 An optimized local inference system for **Qwen4-35B-A3B on a single NVIDIA RTX 5090**. FOXFIRE runs the model's sparse mixture-of-experts layers from native NVFP4 weights, keeps all 10,240 routed experts resident in GPU memory while it decodes, stores the attention KV cache in NVFP4 with a GPU-hot and host-backed tier (BASIN), selects KV cells with an FP8 pooled indexer, and speculates with the DFlash2 drafter. The result is a local endpoint that serves **16 concurrent agents with 262,144 tokens of context each** (4,194,304 tokens configured) and finishes real engineering work.
 
-Everything here was measured on esnixi, a working homelab workstation, on 2026-12-14. Every number below traces to a file in [`results/release/`](results/release/); the tables are generated from those files by [`tools/release/build_release.py`](tools/release/build_release.py).
+## December 30 release
+
+**16 × 262,144 is the default.** Run `nix run . -- /path/to/Qwen4-35B-A3B-NVFP4.basalt` on an available RTX 5090. [Setup, raw mode, NixOS and benchmark records](results/foxfire64/README.md) include instructions for the experimental 12 × 1M profile.
+
+- **16 × 256K** passed deployment and streaming checks on FOXFIRE 64. In the [paired FOXFIRE 61 tests](results/foxfire64/paired-61.json), the enhanced serving implementation raised engineering accuracy from 148/185 (80.0%) to **165/185 (89.2%)**. Full occupancy reached 4,194,176 tokens at 1,379.29 tok/s versus 1,375.97 for the baseline. The final 64 build has not repeated that saturation test at 16 lanes.
+- **12 × 1M** held **12,582,816 tokens** across 12 simultaneous decoders on FOXFIRE 64. Aggregate full-context decode reached **686.49 tok/s assisted** and **679.19 tok/s raw**. Concurrent long-context needles scored 36/36 assisted and 30/36 raw. All 10,240 expert slots remained resident.
+- Assisted mode selects excerpts from input and tool history. Use `FOXFIRE_MODE=raw` for untrusted tool histories. The model weights are unchanged.
+
+## December 14 baseline
+
+The sections below preserve the December 14 F8-H release and its reproduction instructions. The historical tables come from [release measurements](results/release/) and [the release table generator](tools/release/build_release.py).
 
 ## Release highlights
 
-**Default profile: `f8h-hc16x256k`.** Engine `basalt-phx-fp8h`, expanded-budget FP8 indexer (2,048-cell prefill, 4,096-cell decode/verify), prompt-path buffer ring of depth 33, 16 sessions × 262,144 tokens, DFlash2 window 8, prefill chunk 8,192.
+**December 14 profile: `f8h-hc16x256k`.** Engine `basalt-phx-fp8h`, expanded-budget FP8 indexer (2,048-cell prefill, 4,096-cell decode/verify), prompt-path buffer ring of depth 33, 16 sessions × 262,144 tokens, DFlash2 window 8, prefill chunk 8,192.
 
 | | Measured on the release profile |
 |---|---|
@@ -184,11 +194,11 @@ The owner accepted the FP8 retrieval trade-off. E4 (720 slots, 32K / 128K / 256K
 
 The Inkling figures are historical and were supplied as the matched baseline; they were not re-measured here, and the 120 / 185 and the 4 × 163,840 configuration are not reproduced by any artifact in this repository (only the 421 tasks/GPU-hour appears in the earlier CROWN directive). The currently installed Inkling unit uses a different configuration. No Inkling throughput, power or latency is compared because no comparable measurement exists.
 
-## Available profiles
+## December 14 profiles
 
 | Profile | Purpose | Status |
 |---|---|---|
-| `f8h-hc16x256k` | Balanced high-capacity everyday inference, with image input | **Final default** |
+| `f8h-hc16x256k` | Balanced high-capacity everyday inference, with image input | December 14 default |
 | `f8d-pf8192` | Maximum engineering productivity (6 × 149,504; 1,628 tasks/GPU-h in earlier runs) | Qualified, selectable |
 | `f8-20x256k` | Maximum qualified concurrency (20 × 262,144 = 5,242,880 tokens) | Qualified, selectable, limitations documented |
 | `f8-12x1m` | Extreme-context operation (12 × 1,048,576) | **Experimental** |
@@ -331,7 +341,7 @@ my.foxfire = {
 
 Each profile also pins `engine` (a store path) and `engineSha256`, and the launcher refuses a binary whose hash differs. Building `basalt-phx-fp8h` from this flake's pinned inputs gives the same store path; check the binary's SHA-256 against the value above. Overriding a single profile through `profiles` replaces the whole default set, so copy every profile you want to keep.
 
-## Reproduction
+## December 14 reproduction
 
 **Serving arguments (installed profile `f8h-hc16x256k`; `--host`, `--port`, `--alias`, `--python` omitted):**
 

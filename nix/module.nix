@@ -25,7 +25,7 @@ in
 {
   options.services.qwen4-rtx-exp = {
     enable = mkEnableOption "the experimental Qwen4-35B-A3B service (declares the unit; never started automatically)";
-    package = mkOption { type = types.package; default = self.packages.${pkgs.stdenv.hostPlatform.system}.default; description = "Package providing bin/qwen4-api."; };
+    package = mkOption { type = types.package; default = self.packages.${pkgs.stdenv.hostPlatform.system}.qwen4; description = "Package providing bin/qwen4-api."; };
     modelPath = mkOption { type = types.str; default = ""; description = "Converted .basalt pack, outside /home and /root."; };
     expertProfile = mkOption { type = types.nullOr types.str; default = null; description = "Expert profile file for qwen4exp-40x256 (required: serve refuses without one). A placeholder is acceptable for first light; replace with a measured profile."; };
     host = mkOption { type = types.str; default = "127.0.0.1"; description = "Loopback only."; };
