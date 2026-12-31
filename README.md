@@ -6,9 +6,23 @@ An optimized local inference system for **Qwen4-35B-A3B on a single NVIDIA RTX 5
 
 **16 × 262,144 is the default.** Run `nix run . -- /path/to/Qwen4-35B-A3B-NVFP4.basalt` on an available RTX 5090. [Setup, raw mode, NixOS and benchmark records](results/foxfire64/README.md) include instructions for the experimental 12 × 1M profile.
 
-- **16 × 256K** passed deployment and streaming checks on FOXFIRE 64. In the [paired FOXFIRE 61 tests](results/foxfire64/paired-61.json), the enhanced serving implementation raised engineering accuracy from 148/185 (80.0%) to **165/185 (89.2%)**. Full occupancy reached 4,194,176 tokens at 1,379.29 tok/s versus 1,375.97 for the baseline. The final 64 build has not repeated that saturation test at 16 lanes.
+- **16 × 256K**: the final FOXFIRE 64 [headless paired benchmark](results/foxfire64/C16-HEADLESS.md) held **4,194,176 tokens** with all 16 lanes decoding, 40,960 hot cells and 10,240 expert slots. Assisted/raw full-context overlap was **1,484.46 / 1,494.30 tok/s**. Engineering corpus: **165/185 (89.2%) assisted vs 148/185 (80.0%) raw**, 1,743.7 vs 1,577.4 validated tasks/hour. Assisted 16-way speculative decode reached **2,362.4 tok/s**; cold 250K prefill reached **31,374 tok/s**. See the [data](results/foxfire64/c16-headless.json) and the prior [FOXFIRE 61 measurements](results/foxfire64/paired-61.json).
 - **12 × 1M** held **12,582,816 tokens** across 12 simultaneous decoders on FOXFIRE 64. Aggregate full-context decode reached **686.49 tok/s assisted** and **679.19 tok/s raw**. Concurrent long-context needles scored 36/36 assisted and 30/36 raw. All 10,240 expert slots remained resident.
 - Assisted mode selects excerpts from input and tool history. Use `FOXFIRE_MODE=raw` for untrusted tool histories. The model weights are unchanged.
+
+## FOXFIRE 64: final 16-worker results (December 30)
+
+| Measured metric | Dec 14 F8-H | FOXFIRE 64 live desktop assisted | FOXFIRE 64 headless raw | FOXFIRE 64 headless assisted |
+| --- | ---: | ---: | ---: | ---: |
+| Validated engineering tasks | 148/185 | 165/185 | 148/185 | **165/185** |
+| Validated tasks/hour | 1,536.1 | 1,497.7 | 1,577.4 | **1,743.7** |
+| Full-capacity overlap tok/s | 1,426.2 | 1,350.28 | 1,494.30 | **1,484.46** |
+| Speculative C16 aggregate tok/s | 2,235.5 | 2,178.2 | 2,380.1 | **2,362.4** |
+| Native C16 aggregate tok/s | 1,822.6 | 1,841.6 | 1,924.9 | **1,925.4** |
+| Cold 250K prefill tok/s | 28,828 | 26,687.2 | 31,386.2 | **31,374.0** |
+| E4 retrieval | 703–704/720 (historical repeated FP8 runs) | Not run | 703/720 | **718/720** |
+
+All 37 stage processes exited successfully in the headless campaign. Accuracy is not perfect: the direct 17-request timing assertion remains unmet in both modes, and the shared D4 diagnostic returned 5/8 in each repetition (three fabricated-execution hard failures). The live desktop campaign was intentionally stopped, and its raw corpus timing includes a cooldown. These single-run comparisons are not a controlled estimate of desktop overhead. [Full results, comparison and limitations](results/foxfire64/C16-HEADLESS.md).
 
 ## December 14 baseline
 
