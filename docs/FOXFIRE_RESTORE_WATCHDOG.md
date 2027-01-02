@@ -11,25 +11,19 @@ Companion documents:
 * [`docs/WILDFIRE2_RESTORATION_VERIFIER_AND_WINDOW.md`](WILDFIRE2_RESTORATION_VERIFIER_AND_WINDOW.md)
   — window semantics (MAX_WINDOW) that the deadline/reserve parameters mirror.
 * [`results/foxfire-production-provenance-20261228.md`](../results/foxfire-production-provenance-20261228.md)
-  — the authoritative incumbent facts the watchdog is pinned to.
+  — the December 2026 incumbent facts, used when the host does not name its profile.
 
 ## What it restores (and what it refuses)
 
-The watchdog only ever restores the **actual live incumbent**:
+The watchdog restarts `foxfire-qwen4.service`. It arms only when the launch record names
+the profile this host is deployed with, taken from the first of:
 
-| Fact | Value | Source |
-|---|---|---|
-| systemd unit | `foxfire-qwen4.service` | provenance report |
-| host | `esnixi` | provenance report |
-| profile | `f8h-hc16x256k` | provenance report |
-| resident KV cap | `--kv-resident 35260` | provenance report |
-| max context | `--max-context 262144` | provenance report |
+1. `--expected-profile P` (and `--expected-kv-resident N` to check the cap too);
+2. the first line of `/etc/foxfire/profile`, which the NixOS module writes;
+3. `f8h-hc16x256k` with `--kv-resident 35260`, from the provenance report.
 
-`deploy/foxfire/primary.env` describes the **obsolete** OC-00 `oc-c072w` stack. The
-watchdog refuses any launch record whose `incumbent.profile` is not
-`f8h-hc16x256k` or whose `incumbent.kv_resident` is not `35260` (exit code **3**).
-There is no flag to override this: restoring the obsolete stack is not a supported
-operation.
+Any other record is refused with exit code **3**. That includes the **obsolete** OC-00
+`oc-c072w` stack in `deploy/foxfire/primary.env`.
 
 ## Survival model: why it outlives the orchestrator
 
@@ -51,28 +45,35 @@ crashes, disconnects, or is terminated. It achieves this by:
 
 ```text
 arm     --state-dir D --restore-cmd JSON --deadline-epoch E --lease-file F
-        [--engine-url URL] [--omniroute-url URL] [--model M] [--inference-prompt P]
-        [--health-cmd JSON] [--inference-cmd JSON] [--candidate-cmd JSON]
+        [--expected-profile P] [--expected-kv-resident N] [--candidate-cmd JSON]
         [--candidate-marker PATH] [--lease-ttl S] [--reserve-s N] [--poll-s N]
-        [--start-timeout-s N] [--health-timeout-s N] [--inference-timeout-s N]
-        [--max-attempts N] [--orchestrator-pid N] [--daemon]
-status  --state-dir D [--engine-url URL] [--omniroute-url URL]
-disarm  --state-dir D
+        [--stop-timeout-s N] [--start-timeout-s N] [--health-timeout-s N]
+        [--inference-timeout-s N] [--max-attempts N] [--orchestrator-pid N] [--daemon]
+status  --state-dir D
+disarm  --state-dir D [--wait-s N]
+all:    [--engine-url URL] [--omniroute-url URL] [--model M] [--inference-prompt P]
+        [--api-key-file PATH]
 ```
 
 Exit codes:
 
 | Code | Meaning |
 |---|---|
-| 0 | armed / verdict `RESTORED` |
+| 0 | verdict `RESTORED`, healthy `status`, or disarmed |
 | 1 | verdict `RESTORE_FAILED` (or status unhealthy) |
 | 2 | missing launch record / invalid options / deadline in the past |
-| 3 | launch record is **not** the live incumbent `f8h-hc16x256k` @ 35260 |
+| 3 | launch record is **not** the deployed incumbent |
 | 4 | duplicate restoration request rejected (a live watchdog is already armed) |
+| 5 | `disarm`: the watchdog has not exited yet; its files are kept |
 
 Defaults mirror the production facts: engine health on `127.0.0.1:18083/health`,
 OmniRoute inference verification on `127.0.0.1:20128/v1/chat/completions` with model
-`vllm/qwen4-35b-a3b`.
+`vllm/qwen4-35b-a3b`. `status` uses the addresses of the armed watchdog when there is one.
+
+`disarm` sends SIGTERM to the recorded watchdog after checking that the pid is still that
+process. A restart in progress is finished first. The files are deleted once it has exited.
+
+`--api-key-file` names a file holding the OmniRoute key. The key itself is never recorded.
 
 ## Restoration success: engine health AND OmniRoute inference
 
@@ -81,9 +82,9 @@ A restoration counts as successful only when **both** hold:
 1. **Engine health** — the engine health endpoint answers HTTP 200 with a body
    reporting `status: ok` / `loaded: true`.
 2. **OmniRoute inference** — a `POST /v1/chat/completions` against the OmniRoute
-   route returns 200 **and the completion body carries the nonce the watchdog sent**.
-   The nonce proves the completion came from the restored engine path, not a cache
-   or a stale backend.
+   route returns 200 **and the reply is exactly the one-time string the prompt asked for**.
+   The string is only in the prompt, and thinking is turned off so the reply fits in
+   64 tokens. This proves a live completion, not a cache.
 
 A `start` that exits 0 but leaves the engine unhealthy is a **failed** restoration:
 the failed `start` is never masked by the recorded-argv fallback.
@@ -92,9 +93,10 @@ the failed `start` is never masked by the recorded-argv fallback.
 
 1. `systemctl stop` / `systemctl start foxfire-qwen4.service` when the unit exists
    (or `WD_FAKE_SYSTEMCTL` in tests).
-2. Otherwise the frozen incumbent `argv` from the launch record is executed directly
-   (degraded host / fake-service case).
-3. Health is then polled until `--health-timeout-s`, then inference is verified
+2. Otherwise `--restore-cmd`, else the `argv` in the launch record, is launched detached
+   (host without the unit). Its output goes to `fallback.log`. It may keep running or exit 0;
+   health decides. It is stopped before another attempt launches a new one.
+3. Health is then polled until `--health-timeout-s` (plus `--start-timeout-s` for a direct launch), then inference is verified
    until `--inference-timeout-s`.
 
 ## Launch record — the only external contract
@@ -114,7 +116,7 @@ window. This is the **only** external dependency:
 }
 ```
 
-* `profile` and `kv_resident` must match the live incumbent (else exit 3).
+* `profile` must match the deployed profile (else exit 3, see above).
 * `argv` is the fallback launch command used only when no systemd unit exists.
 * `engine` is recorded for provenance; the watchdog does not execute it directly.
 
@@ -136,12 +138,12 @@ window. This is the **only** external dependency:
 `--deadline-epoch` is the absolute maintenance deadline. `--reserve-s` (default
 900 s) is time reserved for restoration **before** that deadline:
 
-* The watchdog refuses to begin a **new** restoration attempt inside the reserve
-  window (`epoch >= deadline - reserve_s`) unless attempts remain; inside the window
-  it makes one bounded final attempt and then records the verdict.
-* Backoff sleeps are clamped so they can never overrun the reserve deadline or the
-  absolute deadline: the window always ends with the incumbent restored or a
-  recorded verdict **before** the deadline.
+* `--max-attempts` limits the attempts before the reserve window. Inside the window
+  (`epoch >= deadline - reserve_s`) it makes one bounded final attempt, also when that
+  limit is used up, and then records the verdict. Both limits also apply after the lease expires.
+* No attempt starts at or after the deadline. Sleeps and timeouts are cut to the time left.
+* At the deadline the verdict is the last observation: `RESTORED` when the incumbent is
+  healthy and alone, also when it never needed a restart.
 * `--reserve-s 0` is permitted (logged as below the 900 s default) for tests that
   need immediate restoration.
 
@@ -153,13 +155,14 @@ window. This is the **only** external dependency:
 | `verdict.json` | final verdict, schema `foxfire-restore-watchdog-verdict/1` (`RESTORED` / `RESTORE_FAILED`, `exit_code`, `epoch`, `why`) |
 | `status-latest.json` | last `status` probe result |
 | `watchdog.json` | arm record: full config, `armed_epoch`, watchdog `pid` (duplicate-request detection) |
+| `fallback.log` | output of a directly launched incumbent |
 | `watchdog.log` | human-readable log lines |
 | `launch-record.json` | the incumbent record (input contract, see above) |
 
 Event vocabulary (non-exhaustive): `armed`, `lease_issued`, `lease_adopted`,
 `lease_expired`, `lease_renewed`, `status`, `fault_detected`, `restore_attempt`,
 `restore_started`, `health`, `inference`, `restored`, `reserve_window`,
-`restore_backoff`, `orchestrator_gone`, `deadline_reached`, `verdict`.
+`restore_backoff`, `disarmed`, `orchestrator_gone`, `deadline_reached`, `verdict`.
 
 ## Failure-injection tests
 
@@ -180,7 +183,9 @@ OmniRoute route is ever touched.
 | 8 | `failed_first_restore` | first `systemctl start` fails; the watchdog retries and succeeds |
 | 9 | `duplicate_restoration_requests` | a second concurrent arm is rejected (exit 4); one restoration |
 | 10 | `reserve_before_deadline` | restoration time is reserved before the deadline; no attempt starts inside the reserve window beyond the bounded final one; verdict lands before the deadline |
-| — | `refuses_obsolete_primary_env` | a launch record for the obsolete `oc-c072w` stack is refused (exit 3) |
+| - | `refuses_obsolete_primary_env` | a launch record for the obsolete `oc-c072w` stack is refused (exit 3) |
+
+`tests/deploy/test_restore_watchdog_regressions.py` covers the faults fixed on 2027-01-02.
 
 Run:
 
@@ -197,6 +202,6 @@ Test-only environment hooks (never used in production): `WD_SLEEP_CMD`,
 
 1. Write `launch-record.json` (contract above) into the state dir.
 2. `arm` the watchdog with `--daemon --deadline-epoch <absolute> --reserve-s <s>
-   --lease-file <path> --engine-url <health> --omniroute-url <inference>`.
+   --lease-file <path> --restore-cmd <JSON argv> --engine-url <health> --omniroute-url <inference>`.
 3. The orchestrator may then die; the watchdog continues independently.
-4. Poll `verdict.json` (or `status`) for the outcome; `disarm` cleans the state dir.
+4. Poll `verdict.json` (or `status`) for the outcome; `disarm` stops it and cleans the state dir.

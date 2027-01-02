@@ -13,8 +13,10 @@
 #                   --crash   : exits 1 immediately
 #   candidate   : experimental candidate. Touches $FAKEDIR/candidate-alive; exits when the
 #                 marker disappears or on TERM/INT. --crash exits 1; --oom SIGKILLs itself.
-#   omniroute   : fake OmniRoute on $OMNI_PORT. POST /v1/chat/completions echoes the request
-#                 nonce in the completion while $FAKEDIR/omni-ok exists, else 502.
+#   omniroute   : fake OmniRoute on $OMNI_PORT. POST /v1/chat/completions answers with the last
+#                 word of the prompt, as the real model does, while $FAKEDIR/omni-ok exists,
+#                 else 502. With $FAKEDIR/omni-chatty it answers "ok" instead. Each request is
+#                 kept in $FAKEDIR/omni-last.json.
 #                 GET /v1/models always 200 (readiness probe).
 #   orchestrator: sleeps until signalled; stands in for the maintenance orchestrator.
 #   bench       : benchmark process; touches $FAKEDIR/bench-running, loops, exits on TERM.
@@ -167,13 +169,17 @@ class H(http.server.BaseHTTPRequestHandler):
             msg = json.loads(raw)
         except ValueError:
             msg = {}
-        nonce = msg.get("nonce", "")
         prompt = ""
         msgs = msg.get("messages") or []
         if msgs:
             prompt = str(msgs[-1].get("content", ""))
+        answer = (prompt.split() or [""])[-1]
+        if os.path.exists(os.path.join(fakedir, "omni-chatty")):
+            answer = "ok"
+        with open(os.path.join(fakedir, "omni-last.json"), "w") as fh:
+            json.dump({"body": msg, "authorization": self.headers.get("Authorization")}, fh)
         out = json.dumps({"choices": [{"message": {"role": "assistant",
-                                                   "content": (nonce or prompt.split()[-1]) if prompt else nonce}}],
+                                                   "content": answer}}],
                           "model": "vllm/qwen4-35b-a3b"}).encode()
         self.send_response(200 if ok else 502)
         self.send_header("Content-Type", "application/json")
