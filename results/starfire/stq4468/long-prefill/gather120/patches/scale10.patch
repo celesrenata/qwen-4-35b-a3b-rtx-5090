@@ -1,0 +1,42 @@
+--- a/src/prefill/moe_stq.cu
++++ b/src/prefill/moe_stq.cu
+@@ -337,10 +337,11 @@
+         const float2 sg1=__half22float2(*reinterpret_cast<const __half2*>(&gate.y));
+         const float2 su0=__half22float2(*reinterpret_cast<const __half2*>(&up.x));
+         const float2 su1=__half22float2(*reinterpret_cast<const __half2*>(&up.y));
++        float inverse[2][2]={};
+         // Expert signs stay live across several routed tokens.
+ #pragma unroll Reuse
+         for(int t=0;t<Reuse;++t) {
+-        const int lt0=start+t*Warps;
++        const int lt0=start+t+warp*(Reuse-1);
+         if (lt0+warp>=tw.n_tok) break;
+         const int tok = src_ids[tw.row0 + lt0 + warp];
+         const X* row = x + size_t(tok)*n_embd + i0;
+@@ -377,7 +378,9 @@
+             const int slot = (q & 1) * 2 + (q >> 1);
+             const size_t tile = ((size_t) tid * 2 + m) * (n_embd / 16) + blk * 8 + kt_loc_w;
+             reinterpret_cast<uint2*>(hi)[(tile * T_TILE + lt0 + warp) * 4 + slot] = pair;
+-            if (lane == 0) {
++            if constexpr(Reuse==2) {
++                inverse[m][t]=live ? __uint_as_float(power - (5u << 23)) : 0.f;
++            } else if (lane == 0) {
+                 const size_t tm = (size_t) tid * 2u + (size_t) m;
+                 inv[(tm * nb + (size_t) blk) * (size_t) T_TILE + (size_t) (lt0 + warp)] =
+                     live ? __uint_as_float(power - (5u << 23)) : 0.f;
+@@ -385,6 +388,15 @@
+         };
+         scale_store(vg, 0);
+         scale_store(vu, 1);
++        }
++        if constexpr (Reuse==2) {
++            const int first=start+2*warp;
++            if(lane<2 && first<tw.n_tok) {
++                const int m=lane;
++                const size_t tm=size_t(tid)*2+m;
++                // Each 64-token scale tile includes space for odd tails.
++                *reinterpret_cast<float2*>(inv+(tm*nb+blk)*64+first)=make_float2(inverse[m][0],inverse[m][1]);
++            }
+         }
+     }
+ 

@@ -1,0 +1,98 @@
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -2,6 +2,10 @@
+ // across two cards, then each round: the windows, the rows they share, the groups that run as one batch through the model's sessions,
+ // then each slot's accepted drafts, grammar, logprobs, tokens out and next drafts.
+ #include "slot_window.hpp"
++#include <cstdlib>
++#include <cstdio>
++extern "C" uint64_t sf_mark(int);
++
+ #include "batch_plan.hpp"
+ #include "basalt/core/sched_events.hpp"
+ #include "err_line.hpp"
+@@ -701,6 +705,40 @@
+         double win_ms = 0;
+         int group_rows = 0;
+         for (const size_t i : group) group_rows += rows[i];
++        static int serial = 0;
++        static FILE* logsf = std::fopen(std::getenv("SF_GROUPS"),"w");
++        static const bool oracle = std::getenv("SF_TRIM") != nullptr;
++        const bool timed = bs[(size_t)act[group.front()]].max_new == 256;
++        const int gid = timed ? ++serial : 0;
++        std::vector<int> origrows, reqids, produced0;
++        if (timed) {
++            for (const size_t i : group) {
++                auto& w = wins[i];
++                const int b = act[i];
++                const auto& slot=bs[(size_t)b];
++                int32_t ref[257];
++                FILE* fp = std::fopen((std::string(std::getenv("SF_REF"))+"/"+std::to_string(b)).c_str(),"rb");
++                if (!fp || std::fread(ref,sizeof(int32_t),257,fp)!=257) std::abort();
++                std::fclose(fp);
++                origrows.push_back(w.T);
++                reqids.push_back(ref[0]);
++                produced0.push_back((int)slot.produced);
++                if (oracle && !w.reading && w.T > 1) {
++                    int keep=1;
++                    while(keep<w.T && slot.produced+keep<256 && w.win[keep]==ref[slot.produced+keep]) ++keep;
++                    if (keep<w.T) {
++                        w.T=w.d.n_tokens=keep;
++                        if (keep==1) {
++                            w.d.next_token=w.out.data();
++                            w.d.row_tokens=nullptr;
++                            w.d.tree_accepted=nullptr;
++                            w.d.drawn_drafts=false;
++                        }
++                    }
++                }
++            }
++        }
++        const uint64_t begin_sf = timed ? sf_mark(10*gid+1) : 0;
+         const Clock::time_point tw0 = Clock::now();
+         Clock::time_point tw1;   // set inside the Owner block below: the per-slot loop after it reads it
+         {
+@@ -719,6 +757,7 @@
+             tw1 = Clock::now();
+             if (have_parts) ss[0]->window_parts(wp1);   // while the window is still owned: the parts are this thread's own
+         }
++        const uint64_t end_sf = timed ? sf_mark(10*gid+2) : 0;
+         bool group_busy = false;
+         for (const size_t i : group) group_busy = group_busy || !wins[i].reading;
+         if (group_busy) decode_busy_s += win_ms / 1000;
+@@ -779,6 +818,7 @@
+                 dn.push_back(full_windows && dcost_on ? slot_session(act[i]).max_window() - 1 : wins[i].want);
+             }
+         }
++        const uint64_t keep_sf = timed ? sf_mark(10*gid+3) : 0;
+         const Clock::time_point kept0 = Clock::now();
+         if (const basalt::model::Result r = ss[0]->decode_kept(ss.data(), kept.data(), (int) ss.size()); !r.ok()) return failed(r.message);
+         gap_work_ms += ms_since(kept0);
+@@ -788,6 +828,7 @@
+             ~Resume() { basalt::model::beside_yield().store(false, std::memory_order_release); }
+         } resume;
+         // the tokens go out while the drafter runs (a model whose drafts are read lazily leaves it running to here)
++        const uint64_t draft_sf = timed ? sf_mark(10*gid+4) : 0;
+         for (const size_t i : group) slot_window_emit(act[i], wins[i]);
+         if (!ds.empty()) {
+             const Clock::time_point draft0 = Clock::now();
+@@ -801,6 +842,19 @@
+         stats_lookups_end();
+         for (const size_t i : group)
+             if (!slot_window_end(act[i], wins[i])) return false;
++        if(timed) {
++            const auto stop_sf=sf_mark(0);
++            std::fprintf(logsf,"G %d %d %zu %llu %llu %llu %llu %llu\n",gid,n_act,ds.size(),
++                         (unsigned long long)begin_sf,(unsigned long long)end_sf,(unsigned long long)keep_sf,
++                         (unsigned long long)draft_sf,(unsigned long long)stop_sf);
++            int j=0;
++            for(const size_t i:group) {
++                const auto& w=wins[i];
++                std::fprintf(logsf,"W %d %d %d %d %d %d %d %d %d %d %d\n",gid,act[i],reqids[j],produced0[j],
++                  (int)w.reading,(int)w.from_sfx,origrows[j],w.T,w.a,w.kept,w.want);
++                ++j;
++            }
++        }
+         basalt::model::beside_yield().store(false, std::memory_order_release);
+     }
+     // (a round that reads prompt rows is not the steady state the group means follow: they stay out of them)

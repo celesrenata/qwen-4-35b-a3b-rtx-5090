@@ -1,0 +1,112 @@
+From STARFIRE worker-2 round-2 B11: qwen4exp verify: lazy GDN commit ordering toggle (env BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS; GND->GDN rename and live gate, repairs over the first split)
+Split of engine commit 183b00dba648f1ebd86de04759042b6ef787d513 (parent 62f605f, engine tree work/starfire/basalt@master) into one independently revertible candidate per file set.
+Files: src/models/qwen4exp/decode/verify/record_moe.cpp
+Repair note: this SUPERSEDES the first 0003 split (GND spelling, dead lz_after_experts gate: the
+assignment sat after its reader, so the post-expert fork could never fire). It no longer reproduces
+183b00d byte for byte -- that is the point of the repair; the stacked byte-for-byte claim in this
+README holds for the first three splits and the repaired B11 replaces the B11 leg of it
+deliberately. Pre-image lines are verbatim from the first split 0003, so the hunks apply at the
+same 62f605f context.
+
+--- a/src/models/qwen4exp/decode/verify/record_moe.cpp
++++ b/src/models/qwen4exp/decode/verify/record_moe.cpp
+@@ -21,12 +21,26 @@
+ #include "basalt/kernels/quantize_act.hpp"
+ #include "basalt/kernels/native_mmvq.hpp"
+ #include "basalt/kernels/moe_ffn.hpp"
++#include <cstdio>
++#include <cstdlib>
+ #include <exception>
+ #include <string>
+ 
+ namespace basalt::core {
+ using namespace verify_detail;
+ 
++// STARFIRE B11: the lazy GDN state commit after the expert phase.  The gate keeps the
++// existing pre-expert order by default (0); setting BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS=1
++// moves the same fork/commit/join sequence after the expert launches.  This is an
++// ordering experiment only: it changes no kernel, buffer, block count or numerical path.
++bool gdn_lazy_after_experts() {
++    static const bool enabled = [] {
++        const char* value = std::getenv("BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS");
++        return value != nullptr && std::atoi(value) != 0;
++    }();
++    return enabled;
++}
++
+ // post(l, group): experts, combine
+ bool Verifier::WindowRecorder::post(int64_t l) {
+     using namespace basalt::kernels;
+@@ -46,6 +60,11 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+     float* hit_out = v_.hit_out_;
+     float* parts_out = v_.parts_;
+     const auto& lay = basalt::kernels::cpu::expert_layout();
++    // B11: the lazy commit's prefetch payload and its post-expert trigger, declared at function scope so the
++    // fork can run either here (the default) or after the expert phase below, whichever the gate selects.
++    GdnLazyPf lz_pf{};
++    bool lz_payload_ready = false;
++    bool lz_after_experts = false;
+     // the VRAM groups now; the PCIe groups once the copy engine has landed them in staging.
+     // `gy`: the native launch's groups side by side (0: cap, one block row per possible group).
+     auto grouped = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, int64_t gy, float* dst_buf) {
+@@ -162,12 +181,28 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
+         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+     }
++    // After the expert phase: lz_after_experts was decided before the launches (in the payload
++    // block below, which the 62f605f ordering places after this join) and the payload was captured
++    // there, so with the gate on this is the only commit site and the recurrent state is committed
++    // by the same fork/commit/join statements, later on cs.
++    if (lz_after_experts && lz_payload_ready) {
++        cudaEventRecord(v_.lz_fork_, cs);
++        cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
++        const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
++        gdn_commit_lazy(lazy_args, v_.commit_ctl_,
++                        lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
++                        v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &lz_pf);
++        cudaEventRecord(v_.lz_join_, v_.lz_s_);
++        lz_open = true;
++    }
+     if (dm) {
+         // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
+         // projection weights into L2 while this layer's combine waits; forked after the routed experts and side
+         // streams finish so its blocks do not hold SMs against the high-SMEM tile kernels, capped to half the
+         // device so the next layer's fused read can still start via PDL
+         const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
++        // The fork below records the next GDN layer's commit BEFORE the expert launches by default;
++        // the gate moves the same fork/commit/join AFTER them.
+         if (lz_next) {
+             GdnLazyPf pf;
+             {
+@@ -204,15 +235,23 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+                 }
+                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
+             }
+-            cudaEventRecord(v_.lz_fork_, cs);
+-            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+-            const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
+-            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
+-                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+-                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &pf);
+-            cudaEventRecord(v_.lz_join_, v_.lz_s_);
+-            lz_open = true;
++            // The decision is taken here, BEFORE the expert launches: with the gate on the payload is
++            // captured and the fork/commit/join sequence is deferred to after the expert phase above;
++            // with the gate off the sequence runs here, exactly where the baseline records it.
++            lz_after_experts = lz_next && gdn_lazy_after_experts();
++            lz_pf = pf;
++            lz_payload_ready = true;
++            if (!lz_after_experts) {
++                cudaEventRecord(v_.lz_fork_, cs);
++                cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
++                const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
++                gdn_commit_lazy(lazy_args, v_.commit_ctl_,
++                                lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
++                                v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &lz_pf);
++                cudaEventRecord(v_.lz_join_, v_.lz_s_);
++                lz_open = true;
++            }
+         }
+         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
+         // one peer's done word also ends the poll, but with further peers only a release does (word 60).  Without
+         // --wait-stats it also waits for the CPU pool's word itself, with no wait launch before it.

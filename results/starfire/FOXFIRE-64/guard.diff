@@ -1,0 +1,47 @@
+--- ../FOXFIRE-63/guard.py	2026-12-30 05:52:51.235067304 -0800
++++ guard.py	2026-12-30 09:20:45.596008470 -0800
+@@ -1,7 +1,8 @@
++import struct
+ import os,sys,subprocess as sp,time,signal,math,json
+ from pathlib import Path
+ test='--test' in sys.argv
+-unit='foxfire63-'+('guardtest' if test else 'worker')+'.service'
++unit='foxfire64-'+('guardtest' if test else 'worker')+'.service'
+ cg=Path('/sys/fs/cgroup/system.slice')/unit
+ path=Path.cwd()
+ def run(*args,**kw):
+@@ -33,6 +34,11 @@
+  assert not cg.exists()
+  signal.signal(signal.SIGTERM,stop)
+  signal.signal(signal.SIGINT,stop)
++ pause_path=path/('test-pause.bin' if test else 'pause.bin')
++ pause=open(pause_path,'xb',buffering=0)
++ pause.write(struct.pack('<d',0.0))
++ os.fchmod(pause.fileno(),0o644)
++ cumulative=0.0
+  start=time.monotonic(); until=0; frozen=False; child=None
+  dest='test-' if test else ''
+  with open(dest+'health.csv','x',buffering=1) as tel:
+@@ -50,7 +56,7 @@
+     if test and child and (cg/'cgroup.freeze').exists() and not until:hot=91
+     if hot>90 and now>=until:
+      if child and not frozen:
+-      freeze(True);frozen=True
++      freeze(True);frozen=True;freeze_start=time.monotonic()
+      until=transition(hot,until,time.monotonic())
+      events('cooldown',hot,'seconds',300,'frozen',frozen)
+      if test:
+@@ -58,9 +64,11 @@
+       time.sleep(1);until=time.monotonic()
+     elif now>=until and hot<=90:
+      if frozen:
+-      freeze(False);frozen=False;events('resume',hot)
++      cumulative+=time.monotonic()-freeze_start
++      if os.pwrite(pause.fileno(),struct.pack('<d',cumulative),0)!=8:raise OSError('pause clock write failed')
++      freeze(False);frozen=False;events('resume',hot,'paused_total',cumulative)
+      if not child:
+-      args=['systemd-run','--wait','--quiet','--collect','--pipe','--unit='+unit,'--uid=celes','-p','SupplementaryGroups=978','-p','WorkingDirectory='+str(path),'-p','KillMode=control-group','-p','TimeoutStopSec=12s','-p','RuntimeMaxSec=23900s','--setenv=HOME=/home/celes','--setenv=PATH=/run/current-system/sw/bin:/etc/profiles/per-user/celes/bin','--setenv=GUARD_PID='+str(os.getpid()),'--setenv=GPUQ_JOB='+os.getenv('GPUQ_JOB','ff61test'),'/run/current-system/sw/bin/bash']
++      args=['systemd-run','--wait','--quiet','--collect','--pipe','--unit='+unit,'--uid=celes','-p','SupplementaryGroups=978','-p','WorkingDirectory='+str(path),'-p','KillMode=control-group','-p','TimeoutStopSec=12s','-p','RuntimeMaxSec=23900s','--setenv=HOME=/home/celes','--setenv=PATH=/run/current-system/sw/bin:/etc/profiles/per-user/celes/bin','--setenv=FF64_PAUSE_FILE='+str(pause_path),'--setenv=GUARD_PID='+str(os.getpid()),'--setenv=GPUQ_JOB='+os.getenv('GPUQ_JOB','ff61test'),'/run/current-system/sw/bin/bash']
+       child=sp.Popen(args+(['-c','sleep 4'] if test else ['worker.sh']),stdin=sp.DEVNULL)
+       events('start',unit)
+     time.sleep(.45)

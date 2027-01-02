@@ -1,0 +1,671 @@
+diff -ruN -x '*.orig' base/include/basalt/models/qwen4exp/decode/layer.hpp qsa/include/basalt/models/qwen4exp/decode/layer.hpp
+--- base/include/basalt/models/qwen4exp/decode/layer.hpp	2026-12-28 20:23:16.519810416 -0800
++++ qsa/include/basalt/models/qwen4exp/decode/layer.hpp	2026-12-28 20:31:37.843888368 -0800
+@@ -468,7 +468,7 @@
+     float* idx_raw = nullptr;      ///< idx_key_dim: NEVER normed and NEVER rotated
+     float* q_idx = nullptr;        ///< idx_q_heads * idx_key_dim
+     float* cell_scores = nullptr;  ///< max_cells
+-    int32_t* ids = nullptr;        ///< cap = qsa_selection_width(kTopkMaxCells, s)
++    int32_t* ids = nullptr;        ///< cap = qsa_selection_capacity(s)
+     uint16_t* k_scratch = nullptr; ///< cap * n_head_kv * head_dim
+     uint16_t* v_scratch = nullptr;
+     float* attn = nullptr;         ///< n_head * head_dim
+diff -ruN -x '*.orig' base/include/basalt/models/qwen4exp/kernels/qsa.hpp qsa/include/basalt/models/qwen4exp/kernels/qsa.hpp
+--- base/include/basalt/models/qwen4exp/kernels/qsa.hpp	2026-12-28 20:23:16.344215210 -0800
++++ qsa/include/basalt/models/qwen4exp/kernels/qsa.hpp	2026-12-28 20:31:37.848778581 -0800
+@@ -121,15 +121,16 @@
+ /// constant is what that config's `freq_base` defaults to and what CLI `--rope-freq-base` overrides.
+ inline double qsa_freq_base() { return 1e7; }
+ 
+-/// The selection width: `min(n_kv, idx_top_k + idx_block - 1)`.
+-///
+-/// The `r - 1 = 3` is not slack, it is the incomplete tail: the budget is whole blocks PLUS whatever cells do
+-/// not fill one.  So "selection skipped when context <= 2,048" would be conservative by two - the source's
+-/// own bound is 2,051.  Below the bound the selection is
+-/// the IDENTITY, which `topk_512` is required to reproduce exactly rather than approximately.
++/// Row stride includes the largest possible unfinished block.
++inline int64_t qsa_selection_capacity(const QsaShapes& s) {
++    return s.idx_top_k / s.idx_block * s.idx_block + s.idx_block - 1;
++}
++
++/// Rank complete blocks, then keep the entire visible tail.
+ inline int64_t qsa_selection_width(int64_t n_kv, const QsaShapes& s) {
+-    const int64_t w = s.idx_top_k + s.idx_block - 1;
+-    return n_kv < w ? n_kv : w;
++    const int64_t tail = n_kv % s.idx_block;
++    const int64_t budget = s.idx_top_k / s.idx_block * s.idx_block;
++    return n_kv - tail <= budget ? n_kv : budget + tail;
+ }
+ 
+ /// THE PER-TOKEN VALUES EVERY QSA KERNEL NEEDS, IN DEVICE MEMORY.
+@@ -333,7 +334,7 @@
+ void qsa_index_step(const float* pooled, const float* q_idx, const float* bias, const QsaShapes& s,
+                     const int32_t* step, int64_t max_blocks, float* cell_scores, void* stream);
+ 
+-/// `cap` must be `qsa_selection_width(kTopkMaxCells, s)` - the largest width the kernel can ever write.
++/// `cap` must be `qsa_selection_capacity(s)` - the largest width the kernel can ever write.
+ void topk_512_step(const float* cell_scores, const QsaShapes& s, int64_t cap, const int32_t* step,
+                    int32_t* ids, void* stream);
+ 
+diff -ruN -x '*.orig' base/src/models/qwen4exp/decode/layer.cpp qsa/src/models/qwen4exp/decode/layer.cpp
+--- base/src/models/qwen4exp/decode/layer.cpp	2026-12-28 20:23:16.520658762 -0800
++++ qsa/src/models/qwen4exp/decode/layer.cpp	2026-12-28 20:31:37.794966963 -0800
+@@ -1301,7 +1301,7 @@
+ std::string qsa_kv_stream_refusal(const QsaState& st, const ModelGeometry& g, int64_t rows) {
+     if (st.kv_mode != 1) return std::string();
+     const QsaShapes s = qsa_shapes(g);
+-    return basalt::kernels::kv_stream_refusal(st.n_slots, rows, basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s),
++    return basalt::kernels::kv_stream_refusal(st.n_slots, rows, basalt::kernels::qsa_selection_capacity(s),
+                                               s.page_size);
+ }
+ void qsa_kv_resolve(const QsaState& st, const ModelGeometry& g, const int32_t* ids, const int32_t* steps, int64_t n_q,
+@@ -1313,7 +1313,7 @@
+                                        qsa_shapes(g), stream);
+ }
+ 
+-uint64_t qsa_buffers_bytes(const ModelGeometry& g, int64_t max_cells) {    const QsaShapes s = qsa_shapes(g);    const int64_t cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);    uint64_t n = 0;    n += (uint64_t) q8k_bytes(g.n_embd);    n += (uint64_t) (g.n_embd / 32) * 34;
++uint64_t qsa_buffers_bytes(const ModelGeometry& g, int64_t max_cells) {    const QsaShapes s = qsa_shapes(g);    const int64_t cap = basalt::kernels::qsa_selection_capacity(s);    uint64_t n = 0;    n += (uint64_t) q8k_bytes(g.n_embd);    n += (uint64_t) (g.n_embd / 32) * 34;
+ // block_q8_0
+ n += (uint64_t) g.n_embd * 2;    n += (uint64_t) g.n_head * 2 * g.head_dim * 4;    n += (uint64_t) g.n_head * g.head_dim * 4;    n += (uint64_t) g.n_head_kv * g.head_dim * 4 * 2;    n += (uint64_t) g.idx_key_dim * 4;    n += (uint64_t) g.idx_q_heads * g.idx_key_dim * 4;    n += (uint64_t) max_cells * 4;    n += (uint64_t) cap * 4;    n += (uint64_t) cap * g.n_head_kv * g.head_dim * 2 * 2;    n += (uint64_t) g.n_head * g.head_dim * 4;
+ // attn
+@@ -1326,7 +1326,7 @@
+ n += basalt::kernels::qsa_decode_attn_scratch_floats(cap, s) * 4 + 16;
+ // attn_scratch
+ return align_up16(n) + 256;}
+-uint64_t qsa_buffers_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaBuffers& b) {    const QsaShapes s = qsa_shapes(g);    const int64_t cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);    Cursor c{(uint8_t*) base};    b.x_q8k = c.take_bytes(q8k_bytes(g.n_embd));    b.x_q8_0 = c.take_bytes((uint64_t) (g.n_embd / 32) * 34);    b.x_bf16 = c.take<uint16_t>((uint64_t) g.n_embd);    b.q_full = c.take<float>((uint64_t) g.n_head * 2 * g.head_dim);    b.qcur = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.kcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.vcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.idx_raw = c.take<float>((uint64_t) g.idx_key_dim);    b.q_idx = c.take<float>((uint64_t) g.idx_q_heads * g.idx_key_dim);    b.cell_scores = c.take<float>((uint64_t) max_cells);    b.ids = c.take<int32_t>((uint64_t) cap);    b.k_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.v_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.attn = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn16 = c.take<uint16_t>((uint64_t) g.n_head * g.head_dim);    b.attn32 = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn_q8k = c.take_bytes(q8k_bytes(g.n_head * g.head_dim));    b.attn_scratch = c.take<float>(basalt::kernels::qsa_decode_attn_scratch_floats(cap, s));    return c.used;}
++uint64_t qsa_buffers_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaBuffers& b) {    const QsaShapes s = qsa_shapes(g);    const int64_t cap = basalt::kernels::qsa_selection_capacity(s);    Cursor c{(uint8_t*) base};    b.x_q8k = c.take_bytes(q8k_bytes(g.n_embd));    b.x_q8_0 = c.take_bytes((uint64_t) (g.n_embd / 32) * 34);    b.x_bf16 = c.take<uint16_t>((uint64_t) g.n_embd);    b.q_full = c.take<float>((uint64_t) g.n_head * 2 * g.head_dim);    b.qcur = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.kcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.vcur = c.take<float>((uint64_t) g.n_head_kv * g.head_dim);    b.idx_raw = c.take<float>((uint64_t) g.idx_key_dim);    b.q_idx = c.take<float>((uint64_t) g.idx_q_heads * g.idx_key_dim);    b.cell_scores = c.take<float>((uint64_t) max_cells);    b.ids = c.take<int32_t>((uint64_t) cap);    b.k_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.v_scratch = c.take<uint16_t>((uint64_t) cap * g.n_head_kv * g.head_dim);    b.attn = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn16 = c.take<uint16_t>((uint64_t) g.n_head * g.head_dim);    b.attn32 = c.take<float>((uint64_t) g.n_head * g.head_dim);    b.attn_q8k = c.take_bytes(q8k_bytes(g.n_head * g.head_dim));    b.attn_scratch = c.take<float>(basalt::kernels::qsa_decode_attn_scratch_floats(cap, s));    return c.used;}
+ // ================================ PER-STAGE TIMING, DEBUG ONLY ================================
+ //
+ // Event pairs are recorded per (layer, stage) and read once at the end, so **NOTHING IS SYNCHRONISED DURING THE
+@@ -1417,7 +1417,7 @@
+ // needs nothing from the layer it is called for beyond its index.
+ static void dump_slot(float* dump, const ModelGeometry& g, int64_t layer, const float* src, uint64_t off,
+                       uint64_t n, void* stream);
+-bool qsa_layer(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t pos, int32_t pos_base,               const QsaState& st, const QsaBuffers& b, const float* x, float* out, void* stream,               std::string& err, float* dump) {    using namespace basalt::kernels;    const QsaShapes s = qsa_shapes(g);    const LayerView v(tables, layer);    /* P7 audit: RoPE reads cos/sin row pos_base + pos, and the table holds max_cells rows. */    if ((int64_t) pos_base + pos >= st.max_cells || pos_base < 0) {        err = "qsa_layer: position " + std::to_string((long long) pos_base + pos) + " is outside the RoPE table (" + std::to_string((long long) st.max_cells) + " rows)";        return false;    }    const int64_t cap = qsa_selection_width(kTopkMaxCells, s);
++bool qsa_layer(const WeightTable& tables, const ModelGeometry& g, int64_t layer, int64_t pos, int32_t pos_base,               const QsaState& st, const QsaBuffers& b, const float* x, float* out, void* stream,               std::string& err, float* dump) {    using namespace basalt::kernels;    const QsaShapes s = qsa_shapes(g);    const LayerView v(tables, layer);    /* P7 audit: RoPE reads cos/sin row pos_base + pos, and the table holds max_cells rows. */    if ((int64_t) pos_base + pos >= st.max_cells || pos_base < 0) {        err = "qsa_layer: position " + std::to_string((long long) pos_base + pos) + " is outside the RoPE table (" + std::to_string((long long) st.max_cells) + " rows)";        return false;    }    const int64_t cap = qsa_selection_capacity(s);
+ const auto normalize_rotate = [&](float* data, const WeightRef* norm, int rows, int cols) {
+     try {
+         native_qsa_rms_norm_weighted(data, (const float*) norm->data, data, cols, rows, RMS_EPS, stream);
+diff -ruN -x '*.orig' base/src/models/qwen4exp/decode/verify/lifecycle.cpp qsa/src/models/qwen4exp/decode/verify/lifecycle.cpp
+--- base/src/models/qwen4exp/decode/verify/lifecycle.cpp	2026-12-28 20:23:16.401094930 -0800
++++ qsa/src/models/qwen4exp/decode/verify/lifecycle.cpp	2026-12-28 20:31:37.837613186 -0800
+@@ -123,7 +123,7 @@
+ void Verifier::size_window(int64_t n_vocab, const ModelGeometry& g, const SessionState& ss, int max_t) {
+     n_vocab_ = n_vocab;
+     const basalt::kernels::QsaShapes s = shapes_of(g);
+-    cap_ = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);
++    cap_ = basalt::kernels::qsa_selection_capacity(s);
+     max_blocks_ = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
+     attn_scratch_floats_ = (int64_t) basalt::kernels::qsa_decode_attn_scratch_floats(cap_, s);
+     // the GPU plan's words: counts(4) | start(cap+1) | dst(cap) | tok(cap) | pad | ptr(cap u64) | ptr2(cap u64) | start2(cap+1)
+diff -ruN -x '*.orig' base/src/models/qwen4exp/kernels/qsa.cu qsa/src/models/qwen4exp/kernels/qsa.cu
+--- base/src/models/qwen4exp/kernels/qsa.cu	1969-12-31 16:00:01.000000000 -0800
++++ qsa/src/models/qwen4exp/kernels/qsa.cu	2026-12-28 20:31:37.802381312 -0800
+@@ -627,7 +627,7 @@
+     // `cap` is checked against the GEOMETRY'S largest possible width rather than this token's, because this
+     // token's is a device value.  The two are the same guarantee: `width = min(n_kv, top_k + r - 1)` and
+     // `n_kv <= kTopkMaxCells`, so this is the most the kernel can ever write.
+-    const int64_t width_max = qsa_selection_width(kTopkMaxCells, s);
++    const int64_t width_max = qsa_selection_capacity(s);
+     if (cap < width_max) {
+         basalt::log::error("basalt", "qsa: topk_512: cap %lld < the largest possible selection width %lld",
+                      (long long) cap, (long long) width_max);
+@@ -783,7 +783,7 @@
+         // The empty selection goes through the kernel's own zero path; `max_ids` must still be positive, so the
+         // wrapper gives it the geometry's capacity rather than 0.
+         qsa_attend_step(q, k_scratch, v_scratch, step_upload_width(0, s),
+-                        qsa_selection_width(kTopkMaxCells, s), s, attn, weights, stream);
++                        qsa_selection_capacity(s), s, attn, weights, stream);
+         return;
+     }
+     qsa_attend_step(q, k_scratch, v_scratch, step_upload_width(n_ids, s), n_ids, s, attn, weights, stream);
+diff -ruN -x '*.orig' base/src/models/qwen4exp/kernels/qsa_select.cu qsa/src/models/qwen4exp/kernels/qsa_select.cu
+--- base/src/models/qwen4exp/kernels/qsa_select.cu	2026-12-28 20:23:16.349755780 -0800
++++ qsa/src/models/qwen4exp/kernels/qsa_select.cu	2026-12-28 20:31:37.873966618 -0800
+@@ -31,6 +31,11 @@
+     return (b & 0x80000000u) ? ~b : (b | 0x80000000u);
+ }
+ 
++constexpr uint32_t kTailOrderKey = 0xffffffffu;
++__device__ __forceinline__ uint32_t block_order_key(float score, bool tail) {
++    return tail ? kTailOrderKey : order_key(score);
++}
++
+ template <bool FP8 = false>
+ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_kernel(const void* __restrict__ pooled, int64_t ps,
+                                                                         const float* __restrict__ dead,
+@@ -91,7 +96,7 @@
+         for (int64_t b = b0; b < b1; ++b) {
+             const int w = weight(b);
+             if (w == 0) continue;
+-            const uint32_t k = order_key(sc[b]);
++            const uint32_t k = block_order_key(sc[b], b == n_bid);
+             if ((k & hi_mask) == (prefix & hi_mask)) atomicAdd(&hist[(k >> shift) & 255], w);
+         }
+         __syncthreads();
+@@ -116,7 +121,7 @@
+     for (int64_t b = b0; b < b1; ++b) {
+         const int w = weight(b);
+         if (w == 0) continue;
+-        const uint32_t k = order_key(sc[b]);
++        const uint32_t k = block_order_key(sc[b], b == n_bid);
+         if (k > thr) gt += w;
+         else if (k == thr) eq += w;
+     }
+@@ -150,7 +155,7 @@
+     for (int64_t b = b0; b < b1; ++b) {
+         const int w = weight(b);
+         if (w == 0) continue;
+-        const uint32_t k = order_key(sc[b]);
++        const uint32_t k = block_order_key(sc[b], b == n_bid);
+         if (k > thr) {
+             for (int c = 0; c < w; ++c) out[wpos++] = (int32_t) (b * R + c);
+         } else if (k == thr) {
+@@ -510,7 +515,7 @@
+     const int64_t b0 = (int64_t) t * per, b1 = (b0 + per < nb) ? b0 + per : nb;
+     uint32_t key[PER];
+ #pragma unroll
+-    for (int j = 0; j < PER; ++j) key[j] = (b0 + j < b1) ? order_key(sc[b0 + j]) : 0u;
++    for (int j = 0; j < PER; ++j) key[j] = (b0 + j < b1) ? block_order_key(sc[b0 + j], b0 + j == n_bid) : 0u;
+     auto weight = [&](int64_t b) -> int { return b < n_bid ? R : (int) (n_kv - n_bid * R); };
+     uint32_t prefix = 0;
+     int above = 0;
+@@ -608,7 +613,7 @@
+         for (int64_t b = t; b < nb; b += TK_T) {
+             const int w = weight(b);
+             if (w == 0) continue;
+-            const uint32_t k = order_key(sc[b]);
++            const uint32_t k = block_order_key(sc[b], b == n_bid);
+             if ((k & hi_mask) == (prefix & hi_mask)) atomicAdd(&hist[warp][(k >> shift) & 255], w);
+         }
+         __syncthreads();
+@@ -631,7 +636,7 @@
+     for (int64_t b = w0 + lane; b < nb && b < w0 + 32 * per; b += 32) {
+         const int w = weight(b);
+         if (w == 0) continue;
+-        const uint32_t k = order_key(sc[b]);
++        const uint32_t k = block_order_key(sc[b], b == n_bid);
+         if (k > thr) gt += w;
+         else if (k == thr) eq += w;
+     }
+@@ -658,7 +663,7 @@
+     for (int64_t r0 = w0; r0 < nb && r0 < w0 + 32 * per; r0 += 32) {
+         const int64_t b = r0 + lane;
+         const int w = b < nb ? weight(b) : 0;
+-        const uint32_t k = w ? order_key(sc[b]) : 0u;
++        const uint32_t k = w ? block_order_key(sc[b], b == n_bid) : 0u;
+         const int my_gt = (w && k > thr) ? w : 0, my_eq = (w && k == thr) ? w : 0;
+         if (__ballot_sync(0xffffffffu, (my_gt | my_eq) != 0) == 0u) continue;   // a row without a selected block
+         int pe = my_eq;                               // tied cells up to and with this lane
+@@ -1002,7 +1007,7 @@
+     const int n = (int) (hi - lo);
+     const int tail_i = (wtail > 0 && n_bid >= lo && n_bid < hi) ? (int) (n_bid - lo) : -1;
+     const float* sc = scores + qi * max_blocks;
+-    const uint32_t tail_key = wtail > 0 ? order_key(sc[n_bid]) : 0;
++    const uint32_t tail_key = wtail > 0 ? kTailOrderKey : 0;
+     for (int i = t; i < 2 * 256; i += CL_T) (&hloc[0][0])[i] = 0;
+     __syncthreads();
+     uint32_t prefix = 0;
+@@ -1020,7 +1025,7 @@
+             if (i + CL_T < n) nx = sc[lo + i + CL_T];
+             int bin = -1;
+             if (i < n) {
+-                const uint32_t k = order_key(cur);
++                const uint32_t k = block_order_key(cur, i == tail_i);
+                 if ((k & hmask) == prefix) bin = (int) ((k >> shift) & 255);
+             }
+             const unsigned same = __match_any_sync(0xffffffffu, bin);
+@@ -1111,7 +1116,7 @@
+     uint32_t gt = 0, eq = 0;
+     unsigned long long m_gt = 0, m_eq = 0;
+     for (int i = s0; i < s1; ++i) {
+-        const uint32_t k = order_key(sc[lo + i]), w = i == tail_i ? (uint32_t) wtail : (uint32_t) R;
++        const uint32_t k = block_order_key(sc[lo + i], i == tail_i), w = i == tail_i ? (uint32_t) wtail : (uint32_t) R;
+         if (k > thr) { gt += w; m_gt |= 1ull << (i - s0); }
+         else if (k == thr) { eq += w; m_eq |= 1ull << (i - s0); }
+     }
+@@ -1361,7 +1366,7 @@
+ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+                         const QsaShapes& s, int32_t* ids, void* stream) {
+     if (nq <= 0) return;
+-    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s)) {
++    if (s.idx_block != R || cap < qsa_selection_capacity(s)) {
+         basalt::log::error("basalt", "qsa_block_topk: unsupported geometry or cap");
+         std::exit(1);
+     }
+@@ -1374,7 +1379,7 @@
+ bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+                          const QsaShapes& s, int32_t* ids, void* stream) {
+     if (nq <= 0) return true;
+-    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s) || nq > 65535 || max_blocks <= 0) return false;
++    if (s.idx_block != R || cap < qsa_selection_capacity(s) || nq > 65535 || max_blocks <= 0) return false;
+     const int64_t per_cta = (max_blocks + CL_N - 1) / CL_N;
+     if (per_cta > 0xffff) return false;   // at most this many blocks can land in a single 16-bit bin
+     const auto kern = block_topk_cluster_kernel;
+@@ -1438,7 +1443,7 @@
+         qsa_block_topk_ref(scores, steps, nq, max_blocks, cap, s, ids, stream);
+         return;
+     }
+-    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s)) {
++    if (s.idx_block != R || cap < qsa_selection_capacity(s)) {
+         basalt::log::error("basalt", "qsa_block_topk: unsupported geometry or cap");
+         std::exit(1);
+     }
+@@ -1608,11 +1613,8 @@
+ }
+ 
+ // block_topk_kernel's threshold over a list in shared memory: the largest key k such that the weighted entries with
+-// a key >= k reach `width`, 8 bits a pass with that kernel's digit rule (the largest digit whose cells at or above it
+-// reach the width, else 0).  unit: every entry weighs 1 (the sample); else a listed block weighs R and the tail block
+-// n_bid w_tail.  Every thread of the CTA calls it; it ends synchronized.
+-__device__ uint32_t tp_select(const uint32_t* __restrict__ key, const int32_t* __restrict__ blk, int n, int width,
+-                              bool unit, int64_t n_bid, int w_tail, int* hist, int* s_misc) {
++// a key >= k reach the requested block count. Each entry is one completed block.
++__device__ uint32_t tp_select(const uint32_t* __restrict__ key, int n, int blocks, int* hist, int* s_misc) {
+     const int t = threadIdx.x, lane = t & 31, warp = t >> 5;
+     uint32_t prefix = 0;
+     int above = 0;
+@@ -1624,12 +1626,10 @@
+             const int i = i0 + t;
+             const uint32_t k = i < n ? key[i] : 0u;
+             const bool hit = i < n && (k & hi_mask) == (prefix & hi_mask);
+-            const bool tail = hit && !unit && blk[i] == n_bid;
+             const int d = (int) ((k >> shift) & 255u);
+-            const int g = hit && !tail ? d : 256;
++            const int g = hit ? d : 256;
+             const unsigned grp = __match_any_sync(0xffffffffu, g);   // one add per digit and warp
+-            if (g < 256 && lane == __ffs(grp) - 1) atomicAdd(&hist[d], (unit ? 1 : R) * __popc(grp));
+-            if (tail) atomicAdd(&hist[d], w_tail);
++            if (g < 256 && lane == __ffs(grp) - 1) atomicAdd(&hist[d], __popc(grp));
+         }
+         __syncthreads();
+         if (warp == 0) {                              // the digit: lane l holds digits 8l .. 8l + 7
+@@ -1646,7 +1646,7 @@
+ #pragma unroll
+             for (int j = 7; j >= 0; --j) {
+                 const int dd = lane * 8 + j;
+-                if (best < 0 && dd >= 1 && cum + v[j] >= width) { best = dd; best_cum = cum; }
++                if (best < 0 && dd >= 1 && cum + v[j] >= blocks) { best = dd; best_cum = cum; }
+                 cum += v[j];
+             }
+             const unsigned m = __ballot_sync(0xffffffffu, best >= 0);
+@@ -1724,48 +1724,33 @@
+         __syncthreads();
+     }
+     const float P = s_P, Q = s_Q;
+-    const int64_t nb = n_bid + 1;
+-    const int w_tail = (int) (n_kv - n_bid * R);
++    const int needed = (int) ((width - n_kv % R) / R);
+     const float* sc = scores + qi * max_blocks;
+     bool full = !(P <= tp::kMaxEps && Q <= tp::kMaxEps);
+     float F = -tp_inf();
+-    if (!full && nb > tp::kCandCap) {                 // 2. the sample
++    if (!full && n_bid > tp::kCandCap) {              // 2. the sample
+         int64_t stride = tp::kSampleStride;
+-        while ((nb + stride - 1) / stride > tp::kCandCap) stride *= 2;
+-        const int ns = (int) ((nb + stride - 1) / stride);
++        while ((n_bid + stride - 1) / stride > tp::kCandCap) stride *= 2;
++        const int ns = (int) ((n_bid + stride - 1) / stride);
+         for (int i = t; i < ns; i += TPB_T) {
+             const int64_t b = (int64_t) i * stride;
+-            uint32_t k = 0u;                          // no bound, or no cells: the lowest key
+-            if (b < n_bid) {
+-                float lo, hi, e;
+-                if (tp_interval(sc[b], kn[b], P, Q, lo, hi, e)) k = order_key(lo);
+-            } else if (w_tail > 0) {
+-                k = order_key(sc[b]);
+-            }
+-            c_key[i] = k;
++            float lo, hi, e;
++            c_key[i] = tp_interval(sc[b], kn[b], P, Q, lo, hi, e) ? order_key(lo) : 0u;
+         }
+         __syncthreads();
+-        const int ks = (int) (2 * ((width + R * stride - 1) / (R * stride)) + 16);
+-        const uint32_t fk = tp_select(c_key, c_blk, ns, ks < ns ? ks : ns, true, n_bid, w_tail, hist, s_misc);
++        const int ks = (int) (2 * ((needed + stride - 1) / stride) + 16);
++        const uint32_t fk = tp_select(c_key, ns, ks < ns ? ks : ns, hist, s_misc);
+         if (fk != 0u) F = tp_key_float(fk);
+     }
+     int wf = 0;
+     float emax = 0.0f;
+     bool bad = false;
+     if (!full) {                                      // 3. one read of every block
+-        for (int64_t b = t; b < nb; b += TPB_T) {
+-            float lo, hi, e = 0.0f, s;
+-            int w;
+-            if (b < n_bid) {
+-                w = R;
+-                s = sc[b];
+-                if (!tp_interval(s, kn[b], P, Q, lo, hi, e)) { bad = true; continue; }
+-            } else {
+-                w = w_tail;
+-                if (w == 0) continue;
+-                s = lo = hi = sc[b];                  // the tail kernel's score: the 3xTF32 row's
+-            }
+-            if (lo >= F) wf += w;
++        for (int64_t b = t; b < n_bid; b += TPB_T) {
++            float lo, hi, e;
++            const float s = sc[b];
++            if (!tp_interval(s, kn[b], P, Q, lo, hi, e)) { bad = true; continue; }
++            if (lo >= F) ++wf;
+             if (hi >= F) {
+                 const int pos = atomicAdd(&s_n, 1);
+                 if (pos < tp::kCandCap) { c_key[pos] = order_key(s); c_blk[pos] = (int32_t) b; }
+@@ -1790,15 +1775,14 @@
+     }
+     __syncthreads();
+     const int n = s_n;
+-    full = full || s_bad != 0 || n > tp::kCandCap || s_misc[0] < width;
++    full = full || s_bad != 0 || n > tp::kCandCap || s_misc[0] < needed;
+     if (!full) {
+         // 4. T1, then 5. the window [lo_b, hi_b] that holds the 3xTF32 row's threshold
+-        const uint32_t t1k = tp_select(c_key, c_blk, n, (int) width, false, n_bid, w_tail, hist, s_misc);
++        const uint32_t t1k = tp_select(c_key, n, needed, hist, s_misc);
+         const float T1 = tp_key_float(t1k), E = s_E;
+         const float lo_b = fmaxf(__fsub_rd(T1, E), F), hi_b = __fadd_ru(T1, E);
+         for (int i = t; i < n; i += TPB_T) {
+             const int64_t b = c_blk[i];
+-            if (b >= n_bid) continue;                 // the tail block holds its 3xTF32 score already
+             float lo, hi, e;
+             tp_interval(tp_key_float(c_key[i]), kn[b], P, Q, lo, hi, e);   // bounded in 3: the same result
+             if (hi >= lo_b && lo <= hi_b) {
+diff -ruN -x '*.orig' base/src/models/qwen4exp/kernels/qsa_topk_part.cu qsa/src/models/qwen4exp/kernels/qsa_topk_part.cu
+--- base/src/models/qwen4exp/kernels/qsa_topk_part.cu	1969-12-31 16:00:01.000000000 -0800
++++ qsa/src/models/qwen4exp/kernels/qsa_topk_part.cu	2026-12-28 20:31:37.804435605 -0800
+@@ -394,7 +394,7 @@
+     if (nq <= 0) return true;
+     const int64_t reach = active_blocks > 0 && active_blocks < max_blocks ? active_blocks : max_blocks;
+     const int64_t parts = (reach + PART - 1) / PART;
+-    if (s.idx_block != RB || s.idx_top_k != 2048 || cap < qsa_selection_width(kTopkMaxCells, s) || reach > 0x7fffffff)
++    if (s.idx_block != RB || s.idx_top_k != 2048 || cap < qsa_selection_capacity(s) || reach > 0x7fffffff)
+         return false;
+     // the candidates of as many queries at a time as the scratch holds
+     const uint64_t per_q = parts > 1 ? (uint64_t) parts * KMAX * sizeof(uint64_t) : 0;
+diff -ruN -x '*.orig' base/src/models/qwen4exp/load/qfn_run.cpp qsa/src/models/qwen4exp/load/qfn_run.cpp
+--- base/src/models/qwen4exp/load/qfn_run.cpp	2026-12-28 20:23:16.522535046 -0800
++++ qsa/src/models/qwen4exp/load/qfn_run.cpp	2026-12-28 20:31:37.817671633 -0800
+@@ -286,7 +286,7 @@
+         const basalt::kernels::QsaShapes qs = basalt::kernels::qsa_real_shapes();
+         const int sessions = std::max(o.batch, 1);
+         const int64_t rows = std::max<int64_t>(1, o.batch > 0 ? o.spec : std::max(o.spec, window_rows(o)));
+-        const auto pick = serve::kv_auto_pick(sessions, rows, basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, qs),
++        const auto pick = serve::kv_auto_pick(sessions, rows, basalt::kernels::qsa_selection_capacity(qs),
+                                               qs.page_size, basalt::core::qsa_kv_resident_min());
+         if (!pick.ok) {
+             basalt::log::error("basalt generate", "%s", pick.why.c_str());
+diff -ruN -x '*.orig' base/src/models/qwen4exp/prefill/layout.cpp qsa/src/models/qwen4exp/prefill/layout.cpp
+--- base/src/models/qwen4exp/prefill/layout.cpp	2026-12-28 20:23:16.524153287 -0800
++++ qsa/src/models/qwen4exp/prefill/layout.cpp	2026-12-28 20:31:37.825669027 -0800
+@@ -403,7 +403,7 @@
+     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
+     s.idx_dim = g.idx_key_dim;
+     s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
+-    m.cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);
++    m.cap = basalt::kernels::qsa_selection_capacity(s);
+     m.max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
+     m.qsa_bf16 = qsa_bf16_layout(ss, s, m.cap);
+     {
+@@ -578,7 +578,7 @@
+     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
+     s.idx_dim = g.idx_key_dim;
+     s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
+-    const int64_t cap = basalt::kernels::qsa_selection_width(basalt::kernels::kTopkMaxCells, s);
++    const int64_t cap = basalt::kernels::qsa_selection_capacity(s);
+     const int64_t max_blocks = ss.qsa_states[ss.qsa_primary()].max_cells / s.idx_block + 2;
+     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(T, g.native_dense), qsa_set_bytes(T, cap, max_blocks, 256, 32, s, qsa_bf16_layout(ss, s, cap)),
+                                        moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)),
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/decode_cluster_parity.cpp qsa/tests/models/qwen4exp/kernels/decode_cluster_parity.cpp
+--- base/tests/models/qwen4exp/kernels/decode_cluster_parity.cpp	1969-12-31 16:00:01.000000000 -0800
++++ qsa/tests/models/qwen4exp/kernels/decode_cluster_parity.cpp	2026-12-28 20:31:37.854446738 -0800
+@@ -128,7 +128,7 @@
+ 
+ int run_topk_case(const TopkCase& c, std::mt19937& rng, bool verbose) {
+     const k::QsaShapes s = k::qsa_real_shapes();
+-    const int64_t max_blocks = c.capacity / 4 + 2, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++    const int64_t max_blocks = c.capacity / 4 + 2, cap = k::qsa_selection_capacity(s);
+     std::vector<float> sc((size_t) (c.nq * max_blocks), 0.f);
+     std::vector<int32_t> steps((size_t) c.nq * k::kStepCount);
+     for (int i = 0; i < c.nq; ++i) {
+@@ -247,7 +247,7 @@
+     const k::QsaShapes s = k::qsa_real_shapes();
+     const int nq = 5, nv = 248320;
+     const int64_t capacity = 131072 + 272, max_blocks = capacity / 4 + 2;
+-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++    const int64_t cap = k::qsa_selection_capacity(s);
+     Dev<float> d_sc((size_t) (nq * max_blocks)), d_l((size_t) nv * nq);
+     Dev<int32_t> d_st((size_t) nq * k::kStepCount), d_new((size_t) (nq * cap)), d_old((size_t) (nq * cap));
+     Dev<int> a_new((size_t) nq), a_old((size_t) nq);
+@@ -325,7 +325,7 @@
+ int bench() {
+     std::mt19937 rng(11);
+     const k::QsaShapes s = k::qsa_real_shapes();
+-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++    const int64_t cap = k::qsa_selection_capacity(s);
+     cudaStream_t cs;
+     ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream");
+     std::printf("QSA top-k, per call (us); capacity = context + 272 as the speed runs set --max-context\n");
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/kv_stream_parity.cpp qsa/tests/models/qwen4exp/kernels/kv_stream_parity.cpp
+--- base/tests/models/qwen4exp/kernels/kv_stream_parity.cpp	2026-12-28 20:23:16.388157427 -0800
++++ qsa/tests/models/qwen4exp/kernels/kv_stream_parity.cpp	2026-12-28 20:31:37.868192500 -0800
+@@ -139,7 +139,7 @@
+     const char* name = fp4 ? "nvfp4" : fmt == k::kKvQ4 ? "q4_0" : fmt == k::kKvInt8 ? "int8" : "fp16";
+     k::QsaShapes s = k::qsa_real_shapes();
+     const int64_t N = 40000, n_blocks = (N + 3) / 4, n_slots = 8 * 516 + 700;   // must evict: slots < blocks
+-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), NQ = 8;
++    const int64_t cap = k::qsa_selection_capacity(s), NQ = 8;
+     const int64_t H = s.n_head_kv, D = s.head_dim, NH = s.n_head;
+     std::mt19937 rng(7 + 4 * fmt + (fp4 ? 1000 : 0));
+     std::normal_distribution<float> nd(0.f, 1.f);
+@@ -330,7 +330,7 @@
+     const int seg_mode = q4 ? (fp4 ? 6 : 5) : 1;   // qsa_dec_attn_seg: kv_mode_of's codes
+     k::QsaShapes s = k::qsa_real_shapes();
+     const int64_t N = 24000, n_blocks = (N + 3) / 4, n_slots = 8 * 516 + 700;
+-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), MAXR = k::kQsaSegMaxRows;
++    const int64_t cap = k::qsa_selection_capacity(s), MAXR = k::kQsaSegMaxRows;
+     const int64_t H = s.n_head_kv, D = s.head_dim, NH = s.n_head;
+     const size_t codes = (size_t) (H * s.page_size * D), scales = (size_t) (H * s.page_size * (D / k::KV_Q8_GROUP) * 2);
+     const size_t q4n = (size_t) (H * s.page_size) * k::kv_q4_bytes_per_head((int) D);
+@@ -600,7 +600,7 @@
+     const char* name = fp4 ? "nvfp4" : "q4_0";
+     k::QsaShapes s = k::qsa_real_shapes();
+     const int64_t N = 30000, n_blocks = (N + 3) / 4, n_slots = k::kKvStreamMinSlots;
+-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), NQ = 8;
++    const int64_t cap = k::qsa_selection_capacity(s), NQ = 8;
+     const int64_t H = s.n_head_kv, D = s.head_dim, NH = s.n_head;
+     std::mt19937 rng(4242 + (fp4 ? 1 : 0));
+     std::normal_distribution<float> nd(0.f, 1.f);
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp qsa/tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp
+--- base/tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp	2026-12-28 20:23:16.396288176 -0800
++++ qsa/tests/models/qwen4exp/kernels/kv_stream_refusal_test.cpp	2026-12-28 20:31:37.868872664 -0800
+@@ -11,7 +11,7 @@
+ int main() {
+     namespace k = basalt::kernels;
+     const k::QsaShapes s = k::qsa_real_shapes();
+-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s), page = s.page_size;
++    const int64_t cap = k::qsa_selection_capacity(s), page = s.page_size;
+     const int64_t per_row = cap / page + 2;
+     for (int64_t cells : {20480LL, 40960LL, 81920LL})
+         check(k::kv_stream_refusal(cells / page, 9, cap, page).empty(), "a tested pool (>= 20,480 cells) accepts a 9-row window");
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/qsa_dec_attn_parity.cpp qsa/tests/models/qwen4exp/kernels/qsa_dec_attn_parity.cpp
+--- base/tests/models/qwen4exp/kernels/qsa_dec_attn_parity.cpp	1969-12-31 16:00:01.000000000 -0800
++++ qsa/tests/models/qwen4exp/kernels/qsa_dec_attn_parity.cpp	2026-12-28 20:31:37.865100609 -0800
+@@ -298,7 +298,7 @@
+         cudaFree(scr_ref);
+         cudaFree(scr_new);
+     };
+-    const int cap = (int) k::qsa_selection_width(k::kTopkMaxCells, s);
++    const int cap = (int) k::qsa_selection_capacity(s);
+     for (int mode = 1; mode >= 0; --mode) {
+         run_case(mode, cap, 1, {1}, false, true, false, "first cell");
+         run_case(mode, cap, 3, {63, 64, 65}, false, true, false, "chunk edges");
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/qsa_scores_parity.cpp qsa/tests/models/qwen4exp/kernels/qsa_scores_parity.cpp
+--- base/tests/models/qwen4exp/kernels/qsa_scores_parity.cpp	2026-12-28 20:23:16.352091477 -0800
++++ qsa/tests/models/qwen4exp/kernels/qsa_scores_parity.cpp	2026-12-28 20:31:37.867694717 -0800
+@@ -309,7 +309,7 @@
+     }
+ 
+     {   // the cluster top-k against the reference top-k
+-        const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, S_);
++        const int64_t cap = k::qsa_selection_capacity(S_);
+         int64_t same_n = 0, total = 0;
+         float* d_sc = dalloc<float>((size_t) 16 * MAXB);
+         int32_t* d_st = dalloc<int32_t>(16 * k::kStepCount);
+@@ -364,7 +364,7 @@
+         up(d_steps, steps);
+         const size_t flush_n = 256u << 20;
+         char* flush = dalloc<char>(flush_n);
+-        const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, S_);
++        const int64_t cap = k::qsa_selection_capacity(S_);
+         int32_t* d_ids = dalloc<int32_t>((size_t) 3 * cap);
+         const double bytes = 12501.0 * ID * 4;
+         for (int cold = 0; cold < 2; ++cold) {
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/qsa_seg_parity.cpp qsa/tests/models/qwen4exp/kernels/qsa_seg_parity.cpp
+--- base/tests/models/qwen4exp/kernels/qsa_seg_parity.cpp	1969-12-31 16:00:01.000000000 -0800
++++ qsa/tests/models/qwen4exp/kernels/qsa_seg_parity.cpp	2026-12-28 20:31:37.858206094 -0800
+@@ -169,7 +169,7 @@
+ int main(int argc, char** argv) {
+     const int iters = argc > 1 ? std::atoi(argv[1]) : 200;
+     const k::RopeScaling& sc = k::rope_scaling();
+-    const int cap = (int) k::qsa_selection_width(k::kTopkMaxCells, S_);
++    const int cap = (int) k::qsa_selection_capacity(S_);
+     const size_t sf = k::qsa_decode_attn_scratch_floats(cap, S_);
+     const int CB = 2 + MAXROWS;
+     std::mt19937 rng(23);
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/qsa_topk_active_parity.cpp qsa/tests/models/qwen4exp/kernels/qsa_topk_active_parity.cpp
+--- base/tests/models/qwen4exp/kernels/qsa_topk_active_parity.cpp	1969-12-31 16:00:01.000000000 -0800
++++ qsa/tests/models/qwen4exp/kernels/qsa_topk_active_parity.cpp	2026-12-28 20:31:37.865772344 -0800
+@@ -21,7 +21,7 @@
+ bool check(Case c) {
+     constexpr int64_t stride = 262144 / 4 + 2;
+     const auto s = k::qsa_real_shapes();
+-    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++    const int64_t cap = k::qsa_selection_capacity(s);
+     std::vector<int32_t> steps((size_t)(c.queries * k::kStepCount));
+     std::vector<float> scores((size_t)(c.queries * stride), -999.f);
+     std::mt19937 rng(742913);
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/qsa_topk_parity.cpp qsa/tests/models/qwen4exp/kernels/qsa_topk_parity.cpp
+--- base/tests/models/qwen4exp/kernels/qsa_topk_parity.cpp	1969-12-31 16:00:01.000000000 -0800
++++ qsa/tests/models/qwen4exp/kernels/qsa_topk_parity.cpp	2026-12-28 20:31:37.874971245 -0800
+@@ -37,32 +37,23 @@
+ }
+ 
+ // Independent CPU selection: rank blocks by score, prefer the lower ID on ties, then emit cells in index order.
+-std::vector<int32_t> cpu_cells(const float* scores, const int32_t* step, int64_t block_size) {
+-    const int32_t n_cells = step[k::kStepNKv], width = step[k::kStepWidth];
+-    const int32_t n_blocks = (int32_t) ((n_cells + block_size - 1) / block_size);
+-    std::vector<int32_t> blocks((size_t) n_blocks);
+-    for (int32_t i = 0; i < n_blocks; ++i) blocks[(size_t) i] = i;
+-    if (n_cells > width) {
+-        std::sort(blocks.begin(), blocks.end(), [&](int32_t a, int32_t b) {
+-            if (scores[a] == scores[b]) return a < b;
+-            return scores[a] > scores[b];
+-        });
+-    }
+-    std::vector<int32_t> selected;
+-    selected.reserve((size_t) width);
+-    for (const int32_t block : blocks) {
+-        const int64_t first = block * block_size;
+-        for (int64_t at = first; at < std::min<int64_t>(n_cells, first + block_size) && selected.size() < (size_t) width; ++at)
+-            selected.push_back((int32_t) at);
+-        if (selected.size() == (size_t) width) break;
+-    }
+-    std::sort(selected.begin(), selected.end());
++std::vector<int32_t> cpu_cells(const float* scores, const int32_t* step, int64_t block_size, int budget) {
++    const int n = step[k::kStepNKv], full = n / block_size;
++    std::vector<int32_t> blocks(full), selected;
++    for (int i = 0; i < full; ++i) blocks[i] = i;
++    std::sort(blocks.begin(), blocks.end(), [&](int a, int b) {
++        return scores[a] == scores[b] ? a < b : scores[a] > scores[b];
++    });
++    blocks.resize(std::min<int>(full, budget / block_size));
++    std::sort(blocks.begin(), blocks.end());
++    for (int b : blocks) for (int c = 0; c < block_size; ++c) selected.push_back(b * block_size + c);
++    for (int i = full * block_size; i < n; ++i) selected.push_back(i);
+     return selected;
+ }
+ 
+-bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted, bool require_cluster = false) {
+-    const k::QsaShapes s = k::qsa_real_shapes();
+-    const int64_t max_blocks = capacity / s.idx_block + 2, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++bool run_case(int64_t ctx, int64_t nq, int reps, int64_t capacity, bool counted, bool require_cluster = false, int budget = 2048) {
++    k::QsaShapes s = k::qsa_real_shapes(); s.idx_top_k = budget;
++    const int64_t max_blocks = capacity / s.idx_block + 2, cap = k::qsa_selection_capacity(s);
+     std::vector<int32_t> steps((size_t) (nq * k::kStepCount));
+     for (int64_t i = 0; i < nq; ++i) {
+         int32_t* st = steps.data() + i * k::kStepCount;
+@@ -93,7 +84,7 @@
+             const size_t at = (size_t) (i * max_blocks + b);
+             const bool is_tail = tail && b == st[k::kStepNBid];
+             tied[at] = is_tail ? row[b] : std::floor(row[b] * 8.0f) / 8.0f;   // ~64 levels
+-            equal[at] = 0.25f;
++            equal[at] = is_tail ? -1.0e12f : 0.25f;
+             level[at] = is_tail ? row[b] : 0.25f;
+             rising[at] = is_tail ? row[b] : (float) b * 0.5f - 1000.0f;
+             one[at] = is_tail ? row[b] : row[b] + (b >= mid && b < mid + 4096 ? 100.0f : 0.0f);
+@@ -130,8 +121,8 @@
+             const int32_t* step = steps.data() + i * k::kStepCount;
+             const int64_t w = step[k::kStepWidth];
+             n += std::equal(a.begin() + i * cap, a.begin() + i * cap + w, got.begin() + i * cap);
+-            if (i == 0 || i == nq / 2 || i == nq - 1) {
+-                const auto expected = cpu_cells(sc.data() + i * max_blocks, step, s.idx_block);
++            if (nq <= 16 || i == 0 || i == nq / 2 || i == nq - 1) {
++                const auto expected = cpu_cells(sc.data() + i * max_blocks, step, s.idx_block, s.idx_top_k);
+                 if (expected.size() != (size_t) w || !std::equal(expected.begin(), expected.end(), got.begin() + i * cap)) {
+                     std::fprintf(stderr, "CPU Top-k mismatch (%s): context %lld, query %lld\n", what, (long long) ctx,
+                                  (long long) i);
+@@ -252,6 +243,13 @@
+ }  // namespace
+ 
+ int main(int argc, char** argv) {
++    if (argc > 1 && std::strcmp(argv[1], "--both-budgets") == 0) {
++        for (int budget : {2048, 4096})
++            for (int n : {budget + 8, 8192, 131072, 262144, 1048576})
++                for (int rows : {8, 20, 64})
++                    if (!run_case(n, rows, 1, n, budget == 2048 && n >= 8192, false, budget)) return 1;
++        return 0;
++    }
+     if (argc > 1 && std::strcmp(argv[1], "--cluster-512k") == 0) {
+         bool ok = true;
+         for (const int64_t context : {9000, 262144, 524288}) {
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/qsa_two_pass_parity.cpp qsa/tests/models/qwen4exp/kernels/qsa_two_pass_parity.cpp
+--- base/tests/models/qwen4exp/kernels/qsa_two_pass_parity.cpp	1969-12-31 16:00:01.000000000 -0800
++++ qsa/tests/models/qwen4exp/kernels/qsa_two_pass_parity.cpp	2026-12-28 20:31:37.859327931 -0800
+@@ -209,7 +209,7 @@
+ 
+ bool run(const Case& c, int64_t stride, Err& e3, Err& e1) {
+     const auto s = k::qsa_real_shapes();
+-    const int64_t nq_cap = 256, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++    const int64_t nq_cap = 256, cap = k::qsa_selection_capacity(s);
+     const Chunk ch = make_chunk(c, stride);
+     Dev d = upload(ch, nq_cap, cap);
+     const int64_t nq = ch.nq, last_nbid = nbid_of(ch, nq - 1), active = last_nbid + 1;
+@@ -288,7 +288,7 @@
+ // key norms once per 8 calls (one 2,048-token chunk); FLOPs: 2 * 128 per (query, block, head), three times for 3xTF32.
+ void bench_one(int64_t ctx) {
+     const auto s = k::qsa_real_shapes();
+-    const int64_t nq_cap = 256, cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++    const int64_t nq_cap = 256, cap = k::qsa_selection_capacity(s);
+     const Chunk ch = make_chunk({ctx, 256, kIndexer}, 65538);
+     Dev d = upload(ch, nq_cap, cap);
+     const int64_t last_nbid = nbid_of(ch, ch.nq - 1), active = last_nbid + 1;
+@@ -338,7 +338,7 @@
+     {   // the 3xTF32 scorer is the reference: without it there is nothing to compare
+         const auto s = k::qsa_real_shapes();
+         const Chunk ch = make_chunk({2100, 4, kNormal}, 0);
+-        Dev d = upload(ch, 256, k::qsa_selection_width(k::kTopkMaxCells, s));
++        Dev d = upload(ch, 256, k::qsa_selection_capacity(s));
+         const bool tc = k::qsa_block_scores_tc(d.pooled, (int64_t) s.idx_dim, d.dead, d.q, d.steps, ch.nq, ch.max_blocks, s, d.ref, nullptr,
+                                                nbid_of(ch, ch.nq - 1) + 1);
+         release(d);
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/qsa_verify_attn_parity.cpp qsa/tests/models/qwen4exp/kernels/qsa_verify_attn_parity.cpp
+--- base/tests/models/qwen4exp/kernels/qsa_verify_attn_parity.cpp	1969-12-31 16:00:01.000000000 -0800
++++ qsa/tests/models/qwen4exp/kernels/qsa_verify_attn_parity.cpp	2026-12-28 20:31:37.859886145 -0800
+@@ -54,7 +54,7 @@
+     const int MAXC = 8192, NS = 32, P = (int) s.page_size, PAGES = MAXC / P, NKV = 2, HD = 256, NH = (int) s.n_head;
+     const int MAXR = k::kQsaSegMaxRows;
+     const size_t ROWS = (size_t) PAGES * NKV * P, Q8ROW = (size_t) NH * HD / 32 * 36;
+-    const int cap = (int) k::qsa_selection_width(k::kTopkMaxCells, s);
++    const int cap = (int) k::qsa_selection_capacity(s);
+     const size_t sf = k::qsa_decode_attn_scratch_floats(cap, s);
+     std::mt19937 rng(11);
+     std::normal_distribution<float> nd(0.f, 1.f);

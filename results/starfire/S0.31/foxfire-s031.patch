@@ -1,0 +1,265 @@
+--- a/include/basalt/kernels/moe_ffn.hpp
++++ b/include/basalt/kernels/moe_ffn.hpp
+@@ -55,6 +55,7 @@
+     const int32_t* dst = nullptr;
+     const int32_t* tok = nullptr;
+     int pairs = 0;
++    bool packed = false;
+ };
+ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh, uint16_t* h, void* stream);
+ void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream);
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -188,6 +188,8 @@
+     }
+     bool zero_doorbell() const { return ar_on(); }   // every window plans its experts on the device (no host-planned rows)
+     /// The batch window's and its commit's graphs for R rows captured now (a start's warm-up), as its first window would.
++    // Called only at a prompt boundary after settling the previous window.
++    bool release_prompt_graph() { return evict_batch_graph(-1); }
+     bool capture_batch_rows(int R, std::string& err) {
+         return refresh_ar(err) && capture_batch(R, err) && capture_commit_batch(R, err);
+     }
+@@ -564,6 +566,7 @@
+     /// slots the rows are is data (the staged segment tables), so a membership change re-records nothing.
+     std::map<uint64_t, cudaGraphExec_t> exec_bm_;
+     std::map<int, cudaGraphExec_t> commit_bm_;
++    std::map<int, unsigned> bm_heat_;
+     std::map<int, uint64_t> bm_used_;     ///< the window counter of each row count's last window (the graphs the least lately used go first)
+     uint64_t bm_tick_ = 0;
+     /// Destroys the graphs of the row count whose last window is the oldest (not `keep`, not the last window's): the device
+--- a/include/basalt/models/qwen4exp/kernels/native_router.hpp
++++ b/include/basalt/models/qwen4exp/kernels/native_router.hpp
+@@ -21,6 +21,8 @@
+ /// Where native_router_plan writes the plan of a window whose routed experts are all resident (resident_plan's
+ /// arguments, verify_kernels.hpp, without `skip`: an expert not in VRAM empties the plan and sets *plan_err).
+ struct ResidentPlanArgs {
++    const float* pack_input = nullptr;
++    uint32_t* pack_output = nullptr;
+     const int32_t* res = nullptr;   ///< the layer's residency table [n_expert]: slot or -1
+     int n_expert = 0;
+     const uint8_t* cache_base = nullptr;
+--- a/src/kernels/cuda/moe_tile.cu
++++ b/src/kernels/cuda/moe_tile.cu
+@@ -196,7 +196,7 @@
+         gate_up_one<GateUpSmall>(e, p, x, h, s);
+     } else {
+         const int words = rows * kHidden / 2;
+-        launch_pdl(rows_kernel, dim3((unsigned) ((words + 255) / 256)), dim3(256), 0, s, x, words, reinterpret_cast<uint32_t*>(xh));
++        if (!p.packed) launch_pdl(rows_kernel, dim3((unsigned) ((words + 255) / 256)), dim3(256), 0, s, x, words, reinterpret_cast<uint32_t*>(xh));
+         if (p.pairs <= kMidGateUp) gate_up_one<GateUpMid>(e, p, xh, h, s);
+         else gate_up_one<GateUp>(e, p, xh, h, s);
+     }
+--- a/src/models/qwen4exp/decode/verify/batch_capture.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_capture.cpp
+@@ -155,7 +155,12 @@
+         if (kv.second == nullptr || r == keep || r == last_t_) continue;
+         const auto u = bm_used_.find(r);
+         const uint64_t used = u == bm_used_.end() ? 0 : u->second;
+-        if (used < at) { at = used; victim = r; }
++        // Only remove a graph of the current doorbell class. Never evict the in-flight row.
++        if (kv.first != bkey(r)) continue;
++        const auto h = bm_heat_.find(r);
++        const uint64_t heat = h == bm_heat_.end() ? 0 : h->second;
++        const uint64_t score = used + 8 * std::min<uint64_t>(heat, 32);
++        if (score < at) { at = score; victim = r; }
+     }
+     if (victim < 0) return false;
+     (void) cudaDeviceSynchronize();
+@@ -164,6 +169,7 @@
+     auto c = commit_bm_.find(victim);
+     if (c != commit_bm_.end()) { if (c->second != nullptr) cudaGraphExecDestroy(c->second); commit_bm_.erase(c); }
+     bm_used_.erase(victim);
++    bm_heat_.erase(victim);
+     basalt::log::info("basalt verify", "the device is full: the %d-row batch window's graphs are given up for the %d-row one's", victim, keep);
+     return true;
+ }
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -23,6 +23,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <cstdlib>
+ #include <string>
+ 
+ namespace basalt::core {
+@@ -70,9 +71,20 @@
+         err.clear();   // the cache cannot give more: a row count that has not run lately gives up its graphs instead
+         return evict_batch_graph(R);
+     };
++    static const bool trace31 = std::getenv("SF31_TRACE") != nullptr;
++    static const bool rank31 = std::getenv("SF31_RANK") != nullptr;
++    static const int cap31 = std::getenv("SF31_CAP") ? std::atoi(std::getenv("SF31_CAP")) : 0;
++    if (trace31) basalt::log::info("sf31", "rows %d slots %d", R, S);
++    if (cap31 >= 4 && exec_bm_.find(bkey(R)) == exec_bm_.end() &&
++        batch_graph_charge() >= uint64_t(cap31)*kBatchGraphBytes)
++        (void) evict_batch_graph(R);
+     if (!room_for() || !room_for()) return false;
+     if (!refresh_ar(err) || !capture_batch(R, err) || !capture_commit_batch(R, err)) return false;
+     bm_used_[R] = ++bm_tick_;
++    if (rank31) {
++        if (bm_tick_ % 128 == 0) for (auto& it : bm_heat_) it.second >>= 1;
++        ++bm_heat_[R];
++    }
+     const Clock::time_point t0 = Clock::now();
+     const QsaShapes s = shapes_of(g);
+     const int64_t CB = 2 + max_t_;
+--- a/src/models/qwen4exp/decode/verify/record.hpp
++++ b/src/models/qwen4exp/decode/verify/record.hpp
+@@ -25,6 +25,7 @@
+     bool pre(int64_t l);
+     bool gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split);
+     bool qsa(int64_t l, const LayerView& v, bool read_q8);
++    int64_t packed_layer = -1;
+     bool post(int64_t l);
+     bool dense_ffn(int64_t l, const LayerView& v);   // a dense model's feed-forward in place of the router, the experts and the combine
+     bool layer_tail(int64_t l);                       // after the layer's output: the last layer's write, a control vector
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -1,5 +1,6 @@
+ #include "common.hpp"
+ #include "record.hpp"
++#include <cstdlib>
+ #include "expert_plan.hpp"
+ #include "basalt/core/load_progress.hpp"
+ #include "basalt/models/qwen4exp/decode/verify.hpp"
+@@ -376,6 +377,12 @@
+             }
+             if (route_planned) {
+                 ResidentPlanArgs pa;
++                if (N == 2048 && n*K >= 256 && v_.tile_type(l)==40 && v_.xh16_ && std::getenv("SF31_PACK")) {
++                    packed_layer=l;
++                    pa.pack_input=v_.mixed_;
++                    pa.pack_output=reinterpret_cast<uint32_t*>(v_.xh16_);
++                    if (l==0 && std::getenv("SF31_TRACE")) basalt::log::info("sf31","pack %d",n);
++                }
+                 pa.res = v_.hits_.d_res + l * g.n_expert; pa.n_expert = (int) g.n_expert;
+                 pa.cache_base = v_.hits_.cache_base; pa.slot_off = v_.slot_off_d_; pa.blob = (long long) v_.hits_.blob;
+                 pa.plan = v_.plan_; pa.capx = (long long) v_.max_t_ * K; pa.plan_err = v_.m_plan_err_;
+--- a/src/models/qwen4exp/decode/verify/record_moe.cpp
++++ b/src/models/qwen4exp/decode/verify/record_moe.cpp
+@@ -66,7 +66,7 @@
+         ex.hidden = (int) f.n_embd;
+         ex.ff = (int) f.n_ff;
+         ex.type = tty;
+-        const basalt::kernels::moe::TilePlan tp{gp, gs, gn, gd, gt, n * (int) K};
++        const basalt::kernels::moe::TilePlan tp{gp, gs, gn, gd, gt, n * (int) K, packed_layer==l};
+         uint16_t* h16 = static_cast<uint16_t*>(v_.hit_scratch_);
+         basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs);
+         basalt::kernels::moe::down_tile(ex, tp, h16, dst_buf, cs);
+--- a/src/models/qwen4exp/kernels/native_router.cu
++++ b/src/models/qwen4exp/kernels/native_router.cu
+@@ -24,6 +24,7 @@
+ #include "basalt/kernels/pdl.hpp"
+ #include "resident_plan.cuh"
+ #include <cuda_runtime.h>
++#include <cuda_fp16.h>
+ #include <cfloat>
+ #include <cmath>
+ #include <cstddef>
+@@ -114,6 +115,15 @@
+ __global__ void route_plan(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
+                            int n_tok, ResidentPlanArgs p) {
+     pdl_wait();
++    // CTA zero builds the resident plan. Each extra CTA packs one independent row.
++    if (blockIdx.x != 0) {
++        static_assert(kResidentPlanMax == 1024);
++        const int i = (blockIdx.x-1)*1024 + threadIdx.y*32 + threadIdx.x;
++        const int j = (i>>3)*16 + (i&7);
++        const __half2 h = __floats2half2_rn(p.pack_input[j],p.pack_input[j+8]);
++        p.pack_output[i] = *reinterpret_cast<const uint32_t*>(&h);
++        return;
++    }
+     for (int t = (int) threadIdx.y; t < n_tok; t += (int) blockDim.y)
+         route_row<REG, KT, NORM>(logits + (size_t) t * (REG * 32), ids + (size_t) t * KT, weights + (size_t) t * KT,
+                                  threadIdx.x);
+@@ -399,7 +409,7 @@
+         launch_pdl(route_plan_few_fn(n_expert, k, norm), dim3(1), dim3(32, (unsigned) n_tok), 0,
+                    static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
+     } else {
+-        launch_pdl(fn, dim3(1), dim3(32, kResidentPlanMax / 32), 0, static_cast<cudaStream_t>(stream), logits, ids, weights,
++        launch_pdl(fn, dim3(plan.pack_output ? n_tok+1 : 1), dim3(32, kResidentPlanMax / 32), 0, static_cast<cudaStream_t>(stream), logits, ids, weights,
+                    n_tok, plan);
+     }
+     static_assert(kRoutePlanMax == kResidentPlanMax, "the router's plan is resident_plan's block");
+--- a/src/models/qwen4exp/serve/qfn_read.cpp
++++ b/src/models/qwen4exp/serve/qfn_read.cpp
+@@ -656,9 +656,20 @@
+         bool oom = false;
+         if (!rt_.dflash2.lane1_map(e, &oom)) {
+             if (!oom) return false;
+-            e.clear();
+-            if (!rt_.graph_room(rt_.dflash2.lane1_vmm_bytes(), e, "the block drafter's prompt lane") || !rt_.dflash2.lane1_map(e))
+-                return false;
++            // A fixed expert pool may return success from graph_room without freeing anything.
++            // Retry only allocation failures, and only while a real graph can be reclaimed.
++            if (std::getenv("SF31_RECLAIM")) {
++                while (oom && rt_.ver.release_prompt_graph()) {
++                    e.clear();
++                    if (rt_.dflash2.lane1_map(e, &oom)) break;
++                    if (!oom) return false;
++                }
++            }
++            if (oom) {
++                e.clear();
++                if (!rt_.graph_room(rt_.dflash2.lane1_vmm_bytes(), e, "the block drafter's prompt lane") || !rt_.dflash2.lane1_map(e))
++                    return false;
++            }
+             basalt::log::warn("basalt batch", "as04: the block drafter's prompt lane took %.1f MiB the card did not have free",
+                               (double) rt_.dflash2.lane1_vmm_bytes() / 1048576.0);
+         }
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -10,6 +10,8 @@
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "../../../program/serve/session_engine.hpp"
+ #include "qfn_session.hpp"
++#include <sstream>
++#include <cstdlib>
+ 
+ namespace basalt::models::qwen4exp::serve {
+ 
+@@ -105,6 +107,31 @@
+ void QfnEngine::warm_batch_graphs() {
+     basalt::models::qwen4exp::as04::memlog("before the batch window graphs");
+     warm_host_planned_graphs();
++    if (const char* list = std::getenv("SF31_WARM"); list && *list && !solo() && !turns && ver.zero_doorbell() && df_on) {
++        std::istringstream input(list);
++        std::string err;
++        size_t first=0, total=0, fr=0;
++        if (basalt::core::gpu_mem_info(&first,&total) != cudaSuccess) return;
++        const auto start31=std::chrono::steady_clock::now();
++        int r=0,n=0;
++        const int cap=std::getenv("SF31_CAP") ? std::atoi(std::getenv("SF31_CAP")) : 0;
++        const int limit=(cap>=4 && cap<80) ? cap : 80;
++        while (n<limit && input>>r) {
++            if (r<1 || r>ver.max_t()) continue;
++            if (basalt::core::gpu_mem_info(&fr,&total)!=cudaSuccess ||
++                fr < (size_t(o.vram_reserve_mib + 384) << 20) ||
++                first > fr + (352ull<<20)) break;
++            if (!ver.capture_batch_rows(r,err)) {
++                basalt::log::warn("sf31","warm stopped at %d: %s",r,err.c_str());
++                break;
++            }
++            ++n;
++        }
++        basalt::core::gpu_mem_info(&fr,&total);
++        basalt::log::info("sf31","warm %d shapes %.1f MiB %.1f ms",n,
++            double(first>fr?first-fr:0)/1048576.,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start31).count());
++        return;
++    }
+     if (solo() || turns || !ver.zero_doorbell() || ver.max_t() < 2 || o.window_graph_bytes <= 0) return;
+     const auto t0 = Clock::now();
+     size_t f0 = 0, f1 = 0, total_b = 0;
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -52,6 +52,9 @@
+ // the batch windows' row counts captured at the start (QfnEngine::warm_batch_graphs): every count up to
+ // kBatchGraphDense, then multiples of kBatchGraphStep
+ int QfnSession::window_rows_class(int rows) const {
++    static const int step31 = std::getenv("SF31_STEP") ? std::atoi(std::getenv("SF31_STEP")) : 0;
++    if ((step31 == 2 || step31 == 4 || step31 == 8) && rows > 16 && e_.df_on && e_.ver.zero_doorbell())
++        return rows / step31 * step31;
+     if (!e_.batch_graphs_warm || rows <= QfnEngine::kBatchGraphDense) return rows;
+     return std::max(QfnEngine::kBatchGraphDense, rows / QfnEngine::kBatchGraphStep * QfnEngine::kBatchGraphStep);
+ }

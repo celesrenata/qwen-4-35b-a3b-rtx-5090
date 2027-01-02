@@ -1,0 +1,33 @@
+{
+  "repo": "sgl-project/sglang",
+  "n": 55370,
+  "pin": {
+    "repo": "sgl-project/sglang",
+    "n": 55370,
+    "title": "[Perf] [NVIDIA] gdn: Use 8-column value tiles for SM120 target verify",
+    "state": "closed",
+    "merged": true,
+    "merge": "1aa4540dc6805eb907f904d16592c15707f98b76",
+    "updated": "2026-12-12T10:03:39Z",
+    "url": "https://github.com/sgl-project/sglang/pull/55370",
+    "files": 1,
+    "head": "1674f86f2938441ff857021474d57aca6b8632cb",
+    "headRepo": "yz-wqf/sglang",
+    "headRef": "qfv/qwen4-sm120-1-gdn-verify",
+    "base": "b69214f35e86050e9e7663fefb0836c2b630b323",
+    "baseRef": "qwen4",
+    "mergeCandidate": null,
+    "mergedAt": "2026-12-06T16:34:52Z",
+    "draft": false
+  },
+  "returned_files": 1,
+  "expected_files": 1,
+  "nonempty": 1,
+  "patches": [
+    {
+      "filename": "python/sglang/kernels/ops/attention/linear/fused_sigmoid_gating_recurrent.py",
+      "patch": "@@ -23,6 +23,7 @@\n _is_sm90 = is_sm90_supported()\n _is_sm103 = is_cuda() and get_device_sm() == 103\n _is_sm107 = is_cuda() and get_device_sm() == 107\n+_is_sm120 = is_cuda() and get_device_sm() == 120\n \n \n def _select_recurrent_launch_config(\n@@ -85,6 +86,10 @@ def _select_recurrent_launch_config(\n         # with narrow tiles but not bit-identical to BV=32. Only the dense\n         # intermediate-state verify sets target_verify; cache_ring keeps BV=32.\n         return 4, 1\n+    if _is_sm120 and target_verify and not is_kda and n == 1 and k == 128 and v == 128:\n+        # RTX PRO 6000, one request, 32 value heads, 4..8-token verify: BV=8 is 24%\n+        # faster than BV=32 and bit-identical; larger batches are unmeasured.\n+        return 8, 1\n     if (\n         _is_sm103\n         and is_kda"
+    }
+  ],
+  "notice": "Per-file patch hunks as returned by GitHub connector. Counts checked, not a guaranteed complete git diff; confirm against pinned head/base and preserve license/attribution before porting."
+}

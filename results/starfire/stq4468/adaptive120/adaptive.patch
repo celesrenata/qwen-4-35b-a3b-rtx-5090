@@ -1,0 +1,110 @@
+--- /dev/null
++++ b/src/program/serve/adaptive_verify.hpp
+@@ -0,0 +1,28 @@
++#pragma once
++#include "basalt/spec/draft_policy.hpp"
++#include <cstdlib>
++#include <cstring>
++
++namespace basalt::program::serve::adaptive_verify {
++// Opt in only for greedy eight-row neural drafts with a 16-row lookup arena.
++// WideCopy is request-local, reset at admission and copied on solo-to-slot handoff.
++// Sampled and constrained traffic retains its existing policy.
++inline bool enabled(int neural, int capacity) {
++    static const bool on = [] {
++        const char* value = std::getenv("STARFIRE_ADAPTIVE_VERIFY");
++        return value && std::strcmp(value,"1")==0;
++    }();
++    return on && neural==8 && capacity==16;
++}
++inline int limit(const spec::WideCopy& state) {
++    return state.cap(8,16,0);
++}
++inline void observe(spec::WideCopy& state, bool lookup, int rows, int accepted) {
++    // Only a complete block's worth of evidence qualifies. A miss, a short
++    // proposal or a return to neural drafting immediately removes the bonus.
++    state = {};
++    if (lookup && rows>=8 && rows<=16 && accepted<rows && accepted>=0 &&
++        100*accepted >= 85*(rows-1))
++        state.observe(8,16,true,0,rows,accepted);
++}
++}
+--- a/src/program/serve/session_request.cpp
++++ b/src/program/serve/session_request.cpp
+@@ -1,6 +1,7 @@
+ // src/program/serve/session_request.cpp - a session server request's decode: a window's drafts, its run, the accepts and
+ // the commit, and the request flow's hooks.
+ #include "err_line.hpp"
++#include "adaptive_verify.hpp"
+ #include "basalt/core/diag_names.hpp"
+ #include "session_runtime.hpp"
+ #include "park_mount.hpp"
+@@ -56,9 +57,11 @@
+ void SessionRequest::lookup_window(int& T, bool& from_sfx, int& sfx_match) {
+     if (!rt_.sfx || first_window || (ppl != nullptr && req_ppl_force == 0)) return;
+     const int64_t room = most_rows();
+-    const int neural = (int) std::min<int64_t>(max_window(), room), widest = max_lookup_window();
++    const int neural = (int) std::min<int64_t>(max_window(), room);
+     const int64_t available = std::min<int64_t>(room, max_new - produced_n);
+     const bool constrained = ppl != nullptr || (gguard && gguard->on());
++    const bool adaptive = req_sp.greedy && !constrained && adaptive_verify::enabled(max_window(), max_lookup_window());
++    const int widest = adaptive ? adaptive_verify::limit(wide_copy_) : max_lookup_window();
+     // sampled or constrained: as wide as this request's own copies have earned (a replay keeps its verifier's width)
+     int copy_cap = 0, series_cap = 0;
+     if ((!req_sp.greedy || constrained) && ppl == nullptr && widest > neural && available > neural) {
+@@ -239,6 +242,8 @@
+     if (ppl != nullptr) return;   // a quality gate's windows are forced, not drafted
+     if (!req_sp.greedy || (gguard && gguard->on()))
+         wide_copy_.observe(max_window(), max_lookup_window(), from_sfx, sfx_match, T, a);
++    else if (adaptive_verify::enabled(max_window(), max_lookup_window()))
++        adaptive_verify::observe(wide_copy_, from_sfx, T, a);
+     const basalt::model::ModelSession& s = rt_.session();
+     const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - round0).count() - s.window_capture_ms();
+     if (!from_grammar) rt_.policy->observe_round(drafter_before_ && !from_sfx, drafter_after_, T, a + 1, ms);
+--- a/src/program/serve/slot_window.cpp
++++ b/src/program/serve/slot_window.cpp
+@@ -2,6 +2,7 @@
+ #include "slot_window.hpp"
+ #include "batch_plan.hpp"
+ #include "err_line.hpp"
++#include "adaptive_verify.hpp"
+ #include "logprobs.hpp"
+ #include "prompt_parts.hpp"
+ #include "state.hpp"
+@@ -86,7 +87,8 @@
+         const int64_t available = std::min<int64_t>(room, sl.max_new - sl.produced);
+         const bool greedy = sp.greedy || sp.temperature <= 0.0f;
+         const bool constrained = sl.guard && sl.guard->on();
+-        const int widest = s.max_lookup_window();
++        const bool adaptive = greedy && !constrained && adaptive_verify::enabled(s.max_window(), s.max_lookup_window());
++        const int widest = adaptive ? adaptive_verify::limit(sl.wide_copy) : s.max_lookup_window();
+         // sampled or constrained: as wide as this request's own copies have earned, as in the solo loop
+         int copy_cap = 0, series_cap = 0;
+         if ((!greedy || constrained) && widest > most && available > most) {
+@@ -96,7 +98,7 @@
+         }
+         const int lookup = basalt::spec::SuffixDrafter::lookup_rows(most, widest, available, greedy, constrained, copy_cap);
+         const int series_rows = basalt::spec::SuffixDrafter::lookup_rows(most, widest, available, greedy, constrained, series_cap);
+-        const int extra = lone_round && greedy && !constrained
++        const int extra = !adaptive && lone_round && greedy && !constrained
+             ? s.solo_series_rows({sl.windows, sl.solo_windows, sl.drafts_offered, sl.drafts_accepted}) : 0;
+         const int rows = extra > series_rows && extra <= available ? extra : series_rows;
+         if ((size_t) std::max(rows, lookup) > sl.sbuf.size()) sl.sbuf.resize((size_t) std::max(rows, lookup));
+@@ -514,6 +516,8 @@
+         if (const basalt::kernels::SamplerParams& sp = slot_sampling[(size_t) b];
+             !(sp.greedy || sp.temperature <= 0.0f) || (sl.guard && sl.guard->on()))
+             sl.wide_copy.observe(s.max_window(), s.max_lookup_window(), w.from_sfx, w.match, T, a);
++        else if (adaptive_verify::enabled(s.max_window(), s.max_lookup_window()))
++            adaptive_verify::observe(sl.wide_copy, w.from_sfx, T, a);
+         if (w.solo || !w.drafting) {
+             const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count() - s.window_capture_ms();
+             if (!w.from_grammar) {
+@@ -536,6 +540,8 @@
+             };
+             const Clock::time_point tw0 = w.tw0 != Clock::time_point{} ? w.tw0 : w.round0;
+             const Clock::time_point tw1 = w.tw1 != Clock::time_point{} ? w.tw1 : Clock::now();
++            if (adaptive_verify::enabled(s.max_window(), s.max_lookup_window()))
++                std::fprintf(f, "A %d %d %d\n", b, adaptive_verify::limit(sl.wide_copy), fin != nullptr);
+             std::fprintf(f, "W %d %d %d %.3f %.3f %.3f", T, a, w.from_sfx ? 1 : 0, msd(w.round0, tw0), msd(tw0, tw1),
+                          msd(tw1, Clock::now()));
+             for (int i = 0; i < T - 1; ++i)

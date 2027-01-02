@@ -1,0 +1,7 @@
+# S0.34 • segmented GDN verification
+
+The S0.33 detailed GPU profile put GDN recurrence at 0.745 ms of 11.927 ms for a 16-stream window. Test two independent changes. SF34_CHAIN specializes convolution and recurrent split kernels for linear segments of up to eight rows in the batch verifier. Its segment builder sets tree_parent to null. Other callers retain generic dispatch, including tree fixtures. SF34_NORM=128 maps the normalization stage to one four-warp block per head through 128 token rows. The arithmetic retains the original reduction order.
+
+Apply foxfire-s034.patch after S0.33. The fixture in parity.log passed 30 bitwise cases including trees and longer generic widths. In ../S0.33 use bash campaign.sh gdn batch gbase:gbase chain:chain norm:norm both:both with LANE=0 MIN_FREE=1120 and the same model descriptor and offline lock. The batch was run together with the S0.35 pilots. The S0.34 control uses the same binary without either switch. Direct and slim were off across these pilots to isolate GDN relative to the adaptive policy. See ../S0.33/pilots.py, the corresponding raw runs there and results.txt here.
+
+Each case ran 1K prompts with 1, 4, 8 and 16 streams, two warmup mixes then three measured mixes per concurrency, 87 measured sequences and 145 including warmup. All token IDs matched. Chain +0.09%, normalization +0.21% and both +0.13% pooled versus 1705.90 tokens/s. No broad promotion on this evidence. No long-context claim.

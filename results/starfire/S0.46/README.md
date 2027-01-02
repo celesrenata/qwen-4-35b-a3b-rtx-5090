@@ -1,0 +1,9 @@
+# STARFIRE S0.46 · December 29, 2026
+
+Keep experimental. In an isolated build based on S0.45, only grouped direct NVFP4 batches with more than one active segment and 9–31 rows select the two-stage, four-producer gate/up tile. Solo capture, 1–8 rows and wider windows keep the baseline. The CUDA verifier graph key reserves a low bit for single-segment batches in the affected range to avoid aliasing. Both S0.45 environment overrides were zero. See concurrent.patch, audit46.py and the capture logs.
+
+All 176 sequences matched the CLOCK gold output. MoE and GPU KV parity passed. The candidate recorded 15 optimized captures in each launch, with no optimized solo captures. Dedicated solo captures covered 1–8 rows. The workload never entered the one-segment batch fallback in the tuned range, so the extra key remains unexercised. No claim of complete dispatch coverage.
+
+A1 B1 B2 A2 with two prompt mixes, 136 measured sequences and 12648 timed tokens per arm. Pooled throughput moved from 785.066 to 790.248 tok/s (+0.660%). Four-stream throughput went from 913.102 to 920.075 (+0.764%, paired +0.602% and +0.924%). The unchanged solo kernel also moved +0.497%, so attribution is weak. 256K solo was +1.079% in this measurement. 64K x4 had one negative ordering. No production promotion. See paired.csv and grouped.txt.
+
+The isolated geometry used 12 slots, 40960 resident positions, all 10240 experts, 4096 prefill and prompt cache disabled. Excluded the prior 128K x4 Xid case. Across 326 samples peak 81.29 C and minimum free 1162 MiB. Less headroom than S0.45 (1737 MiB). Keep the guard and investigate memory before widening. No Xids. Queue succeeded on attempt one. Original wrapper and engine argument hashes, 16 x 262144, NVFP4, DFlash2, 35260 resident, 8192 prefill, ready status and live 200 OK stop DONE verified.

@@ -1,0 +1,420 @@
+--- a/src/models/qwen4exp/prefill/expert_stq.cpp
++++ b/src/models/qwen4exp/prefill/expert_stq.cpp
+@@ -12,6 +12,9 @@
+ 
+ namespace basalt::prefill {
+ using namespace detail;
++namespace stq {
++void run_half_policy(const Batch&, const RunArgs&, const uint16_t*, void*, bool);
++}
+ 
+ namespace {
+ 
+@@ -26,7 +29,7 @@
+ // each), slicing any single expert whose row count exceeds p.cap_rows so scratch can never overflow under router skew.
+ void run_stq_items(const StqPtrs& p, const basalt::kernels::cpu::ExpertLayout& lay, int64_t l,
+                    const StqItem* items, int n_items, const float* x, const uint16_t* xh, const int32_t* src_ids, float* dm,
+-                   bool need_hf, cudaStream_t cs) {
++                   bool need_hf, cudaStream_t cs, bool large_chunk=false) {
+     stq::RunArgs args;
+     args.n_embd = N;
+     args.n_ff = FF;
+@@ -43,7 +46,7 @@
+     int64_t batch_rows = 0;
+     auto flush_batch = [&]() {
+         if (batch.n == 0) return;
+-        if (xh) stq::run_half(batch, args, xh, cs);
++        if (xh) stq::run_half_policy(batch, args, xh, cs, large_chunk);
+         else stq::run(batch, args, cs);
+         batch.n = 0;
+         batch_rows = 0;
+@@ -154,7 +157,7 @@
+         }
+         core::progress_beat();
+         if (n_items > 0) {
+-            run_stq_items(p, lay, l, items, n_items, x, xh, m.src_dev, m.Dm, chunk.expert_steps, m.cs);
++            run_stq_items(p, lay, l, items, n_items, x, xh, m.src_dev, m.Dm, chunk.expert_steps, m.cs, T > 16384);
+             if (chunk.expert_steps) {
+                 const int64_t batch_rows = (int64_t) off_host[e0 + n_ex] - (int64_t) off_host[e0];
+                 std::vector<int32_t> of((size_t) n_ex);
+--- a/src/models/qwen4exp/prefill/kernels_body_hc.inc
++++ b/src/models/qwen4exp/prefill/kernels_body_hc.inc
+@@ -251,8 +251,12 @@
+     constexpr int RW = LR / 2;                        // a row in 16-bit units
+     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
+     const int wm = warp & 3, wn = warp >> 2;          // a warp: 32 tokens x 16 columns d, all HC streams
+-    const int64_t t0 = (int64_t) blockIdx.y * UM_BM;
+-    const int d0 = (int) blockIdx.x * UM_BD;
++    const unsigned band=blockIdx.y & ~(4u-1);
++    const unsigned index=(blockIdx.y-band)*gridDim.x+blockIdx.x;
++    const bool full=band+4u<=gridDim.y;
++    const int64_t t0=int64_t(full?band+index%4u:blockIdx.y)*UM_BM;
++    unsigned tile=full?index/4u:blockIdx.x;
++    const int d0=int(tile)*UM_BD;
+     const uint16_t* a16 = reinterpret_cast<const uint16_t*>(lq);
+     const uint16_t* w16 = reinterpret_cast<const uint16_t*>(wq);
+     uint16_t* As = um_smem;
+@@ -272,12 +276,6 @@
+         }
+         um_commit();
+     };
+-#pragma unroll
+-    for (int i = 0; i < 2; ++i) {
+-        const int id = tid + i * 256;
+-        const int64_t t = t0 + (id >> 2);
+-        if (t < T) asm volatile("prefetch.global.L2 [%0];\n" ::"l"(R + t * D + (id & 3) * N + d0));
+-    }
+     using Acc = std::conditional_t<F8, float, int>;
+     Acc acc[2][HC][2][4];
+ #pragma unroll
+--- a/src/prefill/moe_stq.cu
++++ b/src/prefill/moe_stq.cu
+@@ -234,6 +234,26 @@
+     for (int j = 0; j < 4; ++j) v[j] *= 0.08838834764831845f;
+ }
+ 
++__device__ __forceinline__ void fwht_fma(float (&v)[4], int lane) {
++    float a0 = v[0] + v[1], a1 = v[0] - v[1];
++    float a2 = v[2] + v[3], a3 = v[2] - v[3];
++    v[0] = a0 + a2;
++    v[1] = a1 + a3;
++    v[2] = a0 - a2;
++    v[3] = a1 - a3;
++#pragma unroll
++    for (int mask = 1; mask < 32; mask <<= 1) {
++        const bool hi = (lane & mask) != 0;
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            const float o = __shfl_xor_sync(0xffffffffu, v[j], mask);
++            v[j] = __fmaf_rn(hi ? -1.f : 1.f, v[j], o);
++        }
++    }
++#pragma unroll
++    for (int j = 0; j < 4; ++j) v[j] *= 0.08838834764831845f;
++}
++
+ __device__ __forceinline__ float warp_max_abs4(const float (&v)[4]) {
+     float mx = fmaxf(fmaxf(fabsf(v[0]), fabsf(v[1])), fmaxf(fabsf(v[2]), fabsf(v[3])));
+ #pragma unroll
+@@ -287,7 +307,7 @@
+ 
+ // ---- Stage 1: dual gate+up input Hadamard-128 (4 warps = 4 tokens in parallel, 1 barrier) + coalesced STG.128 -----
+ 
+-template<int T_TILE, class X>
++template<int T_TILE, class X, int Reuse=1, int Warps=4>
+ __device__ __forceinline__ void in_stage(unsigned bx, unsigned by, unsigned bz, unsigned tx,
+                                          const Expert* __restrict__ descs,
+                                          const TileWork* __restrict__ work, const int32_t* __restrict__ src_ids,
+@@ -297,9 +317,9 @@
+     bk::pdl_launch_dependents();
+     const int tid = (int) by;
+     const TileWork tw = work[tid];
+-    const int lt0 = (int) bz * 4;
+-    if (lt0 >= tw.n_tok) return;
+-    const int cnt = min(4, tw.n_tok - lt0);
++    const int start = (int) bz * Warps * Reuse;
++    if (start >= tw.n_tok) return;
++    const int cnt = min(Warps, tw.n_tok - start);
+ 
+     const int blk = (int) bx;
+     const int warp = (int) (tx >> 5), lane = (int) (tx & 31u);
+@@ -311,11 +331,17 @@
+ 
+         const Expert& d = descs[tw.ex];
+         const __half2* vec2 = (const __half2*) (d.blob + d.vec_off);
+-        const float2 sg0 = __half22float2(vec2[(i0) >> 1]);
+-        const float2 sg1 = __half22float2(vec2[(i0 + 2) >> 1]);
+-        const float2 su0 = __half22float2(vec2[(n_embd + n_ff + i0) >> 1]);
+-        const float2 su1 = __half22float2(vec2[(n_embd + n_ff + i0 + 2) >> 1]);
+-
++        const uint2 gate=*reinterpret_cast<const uint2*>(vec2+i0/2);
++        const uint2 up=*reinterpret_cast<const uint2*>(vec2+(n_embd+n_ff+i0)/2);
++        const float2 sg0=__half22float2(*reinterpret_cast<const __half2*>(&gate.x));
++        const float2 sg1=__half22float2(*reinterpret_cast<const __half2*>(&gate.y));
++        const float2 su0=__half22float2(*reinterpret_cast<const __half2*>(&up.x));
++        const float2 su1=__half22float2(*reinterpret_cast<const __half2*>(&up.y));
++        // Expert signs stay live across several routed tokens.
++#pragma unroll Reuse
++        for(int t=0;t<Reuse;++t) {
++        const int lt0=start+t*Warps;
++        if (lt0+warp>=tw.n_tok) break;
+         const int tok = src_ids[tw.row0 + lt0 + warp];
+         const X* row = x + size_t(tok)*n_embd + i0;
+         float4 xv;
+@@ -328,18 +354,18 @@
+ 
+         float vg[4] = {xv.x * sg0.x, xv.y * sg0.y, xv.z * sg1.x, xv.w * sg1.y};
+         float vu[4] = {xv.x * su0.x, xv.y * su0.y, xv.z * su1.x, xv.w * su1.y};
+-        fwht128_4(vg, lane);
+-        fwht128_4(vu, lane);
++        fwht_fma(vg, lane);
++        fwht_fma(vu, lane);
+ 
+         auto scale_store = [&](const float (&v)[4], int m) {
+             // Absolute finite floats have the same order as their unsigned bits.
+             const float local = fmaxf(fmaxf(fabsf(v[0]), fabsf(v[1])), fmaxf(fabsf(v[2]), fabsf(v[3])));
+-            const float amax = __uint_as_float(__reduce_max_sync(0xffffffffu, isnan(local) ? 0u : __float_as_uint(local)));
++            const float amax = __uint_as_float(__reduce_max_sync(0xffffffffu, __float_as_uint(fmaxf(local,0.0f))));
+             const bool live = amax >= 0x1p-100f;
+-            const int ex = live ? (int) ((__float_as_uint(amax) >> 23) & 0xff) - 126 : 0;
++            const unsigned power = __float_as_uint(amax) & 0x7f800000u;
+             // Scale amax to <= 2^6 = 64 so a 128-element partial dot product with PAIR1 weights (|w| <= 4) stays
+             // strictly below FP16 max (32768 < 65504) for overflow-free FP16-accumulate MMA.
+-            const float s = live ? __uint_as_float((uint32_t) (127 + 6 - ex) << 23) : 0.f;
++            const float s = live ? __uint_as_float((259u << 23) - power) : 0.f;
+             // Exchange half2 fragments between lanes 0/2 and 1/3 of each quad.
+             // Each quad writes one complete 32-byte sector for its K slice.
+             const __half2 lo = __floats2half2_rn(v[0] * s, v[1] * s);
+@@ -354,11 +380,12 @@
+             if (lane == 0) {
+                 const size_t tm = (size_t) tid * 2u + (size_t) m;
+                 inv[(tm * nb + (size_t) blk) * (size_t) T_TILE + (size_t) (lt0 + warp)] =
+-                    live ? __uint_as_float((uint32_t) (127 + ex - 6) << 23) : 0.f;
++                    live ? __uint_as_float(power - (5u << 23)) : 0.f;
+             }
+         };
+         scale_store(vg, 0);
+         scale_store(vu, 1);
++        }
+     }
+ 
+ }
+@@ -385,7 +412,8 @@
+     int n;
+ };
+ 
+-__global__ void __launch_bounds__(128) stq_moe_in_kernel_plan(
++template<int Tokens>
++__global__ void __launch_bounds__(128,10) stq_moe_in_kernel_plan(
+         const __grid_constant__ InputPlan plan, Expert* descs, TileWork* work,
+         const int* ids, const uint16_t* xh, __half* hi, float* inv) {
+     const int tid=blockIdx.z;
+@@ -395,7 +423,14 @@
+         work[tx]=plan.tile[tx];
+         if(tx<plan.n) descs[tx]=plan.ex[tx];
+     }
+-    in_stage<64>(blockIdx.y,tid,blockIdx.x,tx,plan.ex,plan.tile,ids,xh,hi,inv,2048,512);
++    in_stage<64,uint16_t,Tokens,4>(blockIdx.y,tid,blockIdx.x,tx,plan.ex,plan.tile,ids,xh,hi,inv,2048,512);
++}
++// Hints affect cache replacement only. Each operation is a complete activation fragment.
++__device__ __forceinline__ void store_priority_4(float* p, float4 x) {
++    unsigned long long hint;
++    asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(hint));
++    asm volatile("st.global.L2::cache_hint.v4.f32 [%0], {%1,%2,%3,%4}, %5;" ::
++        "l"(p),"f"(x.x),"f"(x.y),"f"(x.z),"f"(x.w),"l"(hint) : "memory");
+ }
+ // ---- Stage 2: 4-warp band-pair WS8 / WS16 / WS32 / WS64 (0 bar.sync inside K-loop) --------------------------------
+ 
+@@ -409,7 +444,7 @@
+     float part[2][kKWarps][kPartTok][16];  // 4 / 8 / 16 KiB after K-loop (WS64 reduces in two 32-token halves)
+ };
+ 
+-template<int G_MAX, int T_TILE, bool IS_DOWN, bool Fixed4, bool Full = false, bool Ready = false>
++template<int G_MAX, int T_TILE, bool IS_DOWN, bool Fixed4, bool Full = false, bool Ready = false, bool Stream = false>
+ __device__ __forceinline__ void ws4_stage(unsigned bx, unsigned by, int warp, int lane, const Expert* __restrict__ descs,
+                                           const TileWork* __restrict__ work, const __half* __restrict__ hi,
+                                           const float* __restrict__ inv, float* __restrict__ out, int K, int rows,
+@@ -586,7 +621,10 @@
+         const int n_part = min(kPartTok, tw.n_tok - tok_base);
+         if constexpr (Fixed4 && T_TILE == 64) {
+             // XOR only permutes groups of eight floats. Four adjacent words stay contiguous.
+-            for (int idx = threadIdx.x; idx < 8 * n_part; idx += 32 * kKWarps) {
++#pragma unroll
++            for (int part=0; part<((kPartTok+15)/16); ++part) {
++                const int idx=threadIdx.x+part*32*kKWarps;
++                if (!Full && idx>=8*n_part) break;
+                 const int c = idx >> 3, o = (idx & 7) * 4;
+                 const int bank = o ^ ((c & 6) << 2);
+                 float4 v = *reinterpret_cast<const float4*>(&sm.striped[0][c][bank]);
+@@ -600,7 +638,8 @@
+                 }
+                 const int row = tw.local_row0 + first + (Full ? 0 : tok_base) + c;
+                 const int col = 32*pb + (Full ? tok_base : 0) + o;
+-                *reinterpret_cast<float4*>(om + size_t(row)*rows + col) = v;
++                if constexpr (Stream) __stcs(reinterpret_cast<float4*>(om + size_t(row)*rows + col),v);
++                else *reinterpret_cast<float4*>(om + size_t(row)*rows + col)=v;
+             }
+         } else
+         for (int idx = (int) threadIdx.x; idx < 32 * n_part; idx += 32 * kKWarps) {
+@@ -648,8 +687,8 @@
+                               hi, inv, out, K, rows, cap_rows, sm);
+ }
+ 
+-template<bool IS_DOWN, bool Fixed4, bool Shape = false>
+-__global__ void __launch_bounds__(32 * kKWarps, 3)
++template<bool IS_DOWN, bool Fixed4, bool Shape = false, bool Stream = false>
++__global__ void __maxnreg__(160)
+ stq_moe_ws64_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
+                     int rows, int cap_rows) {
+     alignas(16) __shared__ Ws4Smem<64> sm;
+@@ -661,25 +700,25 @@
+         // Every thread sees the same tile. Keep the clamped tail path.
+         bk::pdl_wait();
+         if (work[blockIdx.y].n_tok == 64) {
+-            ws4_stage<8, 64, IS_DOWN, Fixed4, true, true>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++            ws4_stage<8, 64, IS_DOWN, Fixed4, true, true, Stream>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+         } else if (work[blockIdx.y].n_tok <= 8) {
+-            ws4_stage<1, 64, IS_DOWN, Fixed4, false, true>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++            ws4_stage<1, 64, IS_DOWN, Fixed4, false, true, Stream>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+         } else if (work[blockIdx.y].n_tok <= 16) {
+-            ws4_stage<2, 64, IS_DOWN, Fixed4, false, true>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++            ws4_stage<2, 64, IS_DOWN, Fixed4, false, true, Stream>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+         } else if (work[blockIdx.y].n_tok <= 24) {
+-            ws4_stage<3, 64, IS_DOWN, Fixed4, false, true>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++            ws4_stage<3, 64, IS_DOWN, Fixed4, false, true, Stream>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+         } else if (work[blockIdx.y].n_tok <= 32) {
+-            ws4_stage<4, 64, IS_DOWN, Fixed4, false, true>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++            ws4_stage<4, 64, IS_DOWN, Fixed4, false, true, Stream>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+         } else if (work[blockIdx.y].n_tok <= 48) {
+-            ws4_stage<6, 64, IS_DOWN, Fixed4, false, true>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++            ws4_stage<6, 64, IS_DOWN, Fixed4, false, true, Stream>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+         } else {
+-            ws4_stage<8, 64, IS_DOWN, Fixed4, false, true>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++            ws4_stage<8, 64, IS_DOWN, Fixed4, false, true, Stream>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+         }
+     } else {
+@@ -756,10 +795,10 @@
+         fwht128_4(dv, lane);
+ 
+         const float local = fmaxf(fmaxf(fabsf(dv[0]),fabsf(dv[1])),fmaxf(fabsf(dv[2]),fabsf(dv[3])));
+-        const float amax = Fast ? __uint_as_float(__reduce_max_sync(0xffffffffu, isnan(local) ? 0u : __float_as_uint(local))) : warp_max_abs4(dv);
++        const float amax = Fast ? __uint_as_float(__reduce_max_sync(0xffffffffu, __float_as_uint(fmaxf(local,0.0f)))) : warp_max_abs4(dv);
+         const bool live = amax >= 0x1p-100f;
+-        const int ex = live ? (int) ((__float_as_uint(amax) >> 23) & 0xff) - 126 : 0;
+-        const float s = live ? __uint_as_float((uint32_t) (127 + 6 - ex) << 23) : 0.f;
++        const unsigned power = __float_as_uint(amax) & 0x7f800000u;
++        const float s = live ? __uint_as_float((259u << 23) - power) : 0.f;
+         if constexpr (Fast) {
+             const __half2 lo = __floats2half2_rn(dv[0] * s, dv[1] * s);
+             const __half2 hi2 = __floats2half2_rn(dv[2] * s, dv[3] * s);
+@@ -778,7 +817,7 @@
+         }
+         if (lane == 0) {
+             inv_d[((size_t) tid * nb + (size_t) blk) * (size_t) T_TILE + (size_t) (lt0 + warp)] =
+-                live ? __uint_as_float((uint32_t) (127 + ex - 6) << 23) : 0.f;
++                live ? __uint_as_float(power - (5u << 23)) : 0.f;
+         }
+     }
+     if constexpr (Fast) return;
+@@ -859,7 +898,7 @@
+     for (int j = 0; j < 4; ++j) v[j] *= 0.08838834764831845f;
+ }
+ 
+-template<int G, int Bands, int Parts, int Step, int U, bool Full>
++template<int G, int Bands, int Parts, int Step, int U, bool Full, bool Stream>
+ __device__ __forceinline__ void down_body(const Expert* descs, const TileWork* work, const __half* hi,
+                                const float* inv, float* dm, float (&sm)[Parts][Step][128]) {
+ 
+@@ -955,14 +994,16 @@
+                 }
+                 float a[4] = {v.x,v.y,v.z,v.w};
+                 down_fwht(a,lane);
+-                *reinterpret_cast<float4*>(dm + size_t(tw.row0+t)*2048 + i0) =
+-                    make_float4(a[0]*v0.x,a[1]*v0.y,a[2]*v1.x,a[3]*v1.y);
++                const float4 act=make_float4(a[0]*v0.x,a[1]*v0.y,a[2]*v1.x,a[3]*v1.y);
++                float* dst=dm + size_t(tw.row0+t)*2048 + i0;
++                if constexpr (Stream) store_priority_4(dst,act);
++                else *reinterpret_cast<float4*>(dst)=act;
+             }
+         }
+     }
+ }
+ 
+-template<int G, int Bands, int Parts, int Step, int U>
++template<int G, int Bands, int Parts, int Step, int U, bool Stream=false>
+ __global__ void __launch_bounds__(128, 3) stq_fused_down(const Expert* descs, const TileWork* work, const __half* hi,
+                                const float* inv, float* dm) {
+     alignas(16) __shared__ float sm[Parts][Step][128];
+@@ -970,11 +1011,11 @@
+     // A CTA owns 8*G rows. Aligned scale pairs are safe for a complete group
+     // even when the following group in the same tile is partial.
+     if (work[blockIdx.y].n_tok >= (int(blockIdx.z) + 1) * 8 * G)
+-        down_body<G,Bands,Parts,Step,U,true>(descs,work,hi,inv,dm,sm);
++        down_body<G,Bands,Parts,Step,U,true,Stream>(descs,work,hi,inv,dm,sm);
+     else if (work[blockIdx.y].n_tok <= 32)
+-        down_body<4,Bands,Parts,Step,U,false>(descs,work,hi,inv,dm,sm);
++        down_body<4,Bands,Parts,Step,U,false,Stream>(descs,work,hi,inv,dm,sm);
+     else
+-        down_body<G,Bands,Parts,Step,U,false>(descs,work,hi,inv,dm,sm);
++        down_body<G,Bands,Parts,Step,U,false,Stream>(descs,work,hi,inv,dm,sm);
+ }
+ 
+ template<class Kernel, class... Args>
+@@ -989,7 +1030,7 @@
+ }
+ 
+ template<int T_TILE, bool Fixed4>
+-void launch_pipeline(const BatchParam& bp, int total_tiles, const ScratchView& sc, const RunArgs& a, const uint16_t* xh, cudaStream_t st) {
++void launch_pipeline(const BatchParam& bp, int total_tiles, const ScratchView& sc, const RunArgs& a, const uint16_t* xh, cudaStream_t st, bool stream_outputs) {
+     constexpr int kBlkPerSm = (T_TILE == 64) ? 3 : ((T_TILE == 32) ? 4 : 6);
+     const int n_embd = (int) a.n_embd;
+     const int n_ff = (int) a.n_ff;
+@@ -1019,7 +1060,7 @@
+             }
+             row+=bp.n_rows[i];
+         }
+-        bk::launch_pdl(stq_moe_in_kernel_plan,grd_in,dim3(kHad),0,st,plan,sc.descs,sc.work,a.src_ids,xh,sc.hi,sc.inv);
++        bk::launch_pdl(stq_moe_in_kernel_plan<2>,dim3(8,16,total_tiles),dim3(128),0,st,plan,sc.descs,sc.work,a.src_ids,xh,sc.hi,sc.inv);
+     } else {
+     stq_moe_write_batch_kernel<<<1, 32, 0, st>>>(bp, sc.descs, sc.work);
+     ck("write_batch");
+@@ -1045,8 +1086,14 @@
+                        sc.u, n_embd, n_ff, cap_rows);
+     } else {
+         if (Fixed4 && n_embd == 2048 && n_ff == 512)
+-            launch_ws_grid(stq_moe_ws64_kernel<false, Fixed4, true>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++        {
++            if (stream_outputs)
++                launch_ws_grid(stq_moe_ws64_kernel<false, Fixed4, true, true>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
+                        sc.u, n_embd, n_ff, cap_rows);
++            else
++                launch_ws_grid(stq_moe_ws64_kernel<false, Fixed4, true>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++                       sc.u, n_embd, n_ff, cap_rows);
++        }
+         else
+             launch_ws_grid(stq_moe_ws64_kernel<false, Fixed4>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
+                        sc.u, n_embd, n_ff, cap_rows);
+@@ -1063,7 +1110,11 @@
+     if constexpr (T_TILE == 64 && Fixed4) {
+         if (n_embd == 2048 && n_ff == 512) {
+             // One CTA spans 64 tokens, reusing each weight across eight MMA groups.
+-            bk::launch_pdl(stq_fused_down<8,2,1,16,8>, dim3(16, total_tiles, 1), dim3(128), 0, st,
++            if (stream_outputs)
++                bk::launch_pdl(stq_fused_down<8,2,1,16,8,true>, dim3(16, total_tiles, 1), dim3(128), 0, st,
++                           sc.descs, sc.work, sc.hi, sc.inv, a.dm);
++            else
++                bk::launch_pdl(stq_fused_down<8,2,1,16,8>, dim3(16, total_tiles, 1), dim3(128), 0, st,
+                            sc.descs, sc.work, sc.hi, sc.inv, a.dm);
+             ck("fused_down");
+             return;
+@@ -1150,7 +1201,12 @@
+     run_half(b,a,nullptr,stream);
+ }
+ 
++void run_half_policy(const Batch&, const RunArgs&, const uint16_t*, void*, bool);
+ void run_half(const Batch& b, const RunArgs& a, const uint16_t* xh, void* stream) {
++    run_half_policy(b,a,xh,stream,xh!=nullptr);
++}
++
++void run_half_policy(const Batch& b, const RunArgs& a, const uint16_t* xh, void* stream, bool stream_outputs) {
+     if (b.n <= 0) return;
+     if (b.n > kMaxGroup || b.n > a.max_group) {
+         basalt::log::error("basalt", "prefill stq: batch size %d exceeds limit %d", b.n,
+@@ -1209,8 +1265,8 @@
+     const ScratchView sc = carve_scratch(a.scratch, a.cap_rows, a.max_group, a.n_embd, a.n_ff, nullptr);
+     const cudaStream_t st = static_cast<cudaStream_t>(stream);
+     auto dispatch = [&]<int Tile>() {
+-        if (fixed4) launch_pipeline<Tile, true>(bp, total_tiles, sc, a, xh, st);
+-        else launch_pipeline<Tile, false>(bp, total_tiles, sc, a, xh, st);
++        if (fixed4) launch_pipeline<Tile, true>(bp, total_tiles, sc, a, xh, st, stream_outputs);
++        else launch_pipeline<Tile, false>(bp, total_tiles, sc, a, xh, st, stream_outputs);
+     };
+     if (t_tile == 8) dispatch.template operator()<8>();
+     else if (t_tile == 16) dispatch.template operator()<16>();

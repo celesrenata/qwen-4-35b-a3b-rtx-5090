@@ -1,0 +1,252 @@
+{
+  "receipt": "STARFIRE round-2: engine commit 183b00d split into three independently testable, separately revertible candidates (B07, B10, B11)",
+  "campaign": "STARFIRE",
+  "generated_utc": "2026-12-28T12:16:00Z",
+  "amended_utc": "2026-12-28T12:58:00Z",
+  "amendment": "The B11 leg (0003) was repaired in a later pass in this same worktree: GND->GDN rename and the dead lz_after_experts gate. This receipt is a historical record of the first round's run; every pre-repair value it carries (B11 patch sha 4dd80888.../6275 bytes, B11 cpu_test_count 18, the stacked byte-for-byte claim, the GND toggle string, the compile evidence for B11) is retained verbatim and annotated in place, not overwritten, so the original measurement stays auditable. Authoritative current hashes are in work/b11-fix/hashes.json, results/starfire/manifests/starfire-patches.sha256.json and results/starfire/validation/engine-patches-validation.sha256.json.",
+  "worker": "worker-2 (menagerie worktree, HEAD b4064cbeae1848f3bc9d909bf4688efd104ca546, detached)",
+  "scope_constraint": "This worktree is the menagerie repo. It does not contain the engine tree or commit 183b00d. The engine tree work/starfire/basalt was read for content only; no branch, ref or file was created or modified there.",
+  "engine_tree": "work/starfire/basalt (branch master)",
+  "engine_head": "dfde339",
+  "integration_commit_being_split": "183b00dba648f1ebd86de04759042b6ef787d513",
+  "integration_commit_subject": "0003-qwen4exp-STARFIRE-B07-B10-B11-integration",
+  "split_base_commit": "62f605f (parent of 183b00d; also the B01 tip)",
+  "destructive_operations": "none. No history was rewritten, no branch force-updated or deleted, no ref deleted.",
+
+  "split_artifacts": {
+    "directory": "patches/starfire/engine-split/",
+    "readme": "patches/starfire/engine-split/README.md",
+    "generation_command": "git -C <engine-tree> diff 62f605f 183b00d -- <candidate files>",
+    "candidates": [
+      {
+        "id": "B07",
+        "patch": "patches/starfire/engine-split/0001-qwen4exp-STARFIRE-B07-hc-scratch-span-accounting.patch",
+        "sha256": "36fd99aee2d4e78456ab65ea3b1b810f0249a4ad0b84f61f729cefa84569d790",
+        "files": [
+          "src/models/qwen4exp/prefill/layout.cpp",
+          "src/models/qwen4exp/serve/qfn_read.cpp"
+        ],
+        "toggle": "BASALT_QWEN4_HC_SCRATCH_AUDIT=1 (default off)",
+        "cpu_test_file": "tests/starfire/test_starfire_b07_scratch.py",
+        "cpu_test_count": 10
+      },
+      {
+        "id": "B10",
+        "patch": "patches/starfire/engine-split/0002-qwen4exp-STARFIRE-B10-duplicate-bf16-hc-row-accounting.patch",
+        "sha256": "3f20529509ccdee6430f7c009e0c4067705abf276d3f6867c44579f32284bc49",
+        "files": [
+          "src/models/qwen4exp/load/weights.cpp"
+        ],
+        "toggle": "--exp hc_dup_report=1 (default off)",
+        "cpu_test_file": "tests/starfire/test_starfire_b10_hc_rows.py",
+        "cpu_test_count": 12
+      },
+      {
+        "id": "B11",
+        "patch": "patches/starfire/engine-split/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+        "sha256": "4dd8088877d1127406554a4508e515c6bd462d7c83995a76089cdb6927725893",
+        "bytes": 6275,
+        "sha256_status": "PRE-REPAIR. This is the first split's B11 leg. The file on disk now is the repaired 0003, sha256 40b0c7fa436bc7249a4f1356fbf637b43ea9b92f0b19dc99de5cdacaee4e46de, 6908 bytes.",
+        "files": [
+          "src/models/qwen4exp/decode/verify/record_moe.cpp"
+        ],
+        "toggle": "BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS=1 (default off; see defect B11-1 and B11-2)",
+        "toggle_status": "PRE-REPAIR spelling. Defect B11-2. The repaired patch reads BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS.",
+        "cpu_test_file": "tests/starfire/test_starfire_b11_gdn_commit.py",
+        "cpu_test_count": 18,
+        "cpu_test_count_status": "PRE-REPAIR. The B11 module now has 23 tests: the three defect-pinning tests were replaced by intended-behaviour tests plus a REJECT half that rebuilds a defective candidate and asserts the checker still catches it."
+      }
+    ],
+    "file_ownership": "disjoint. No file is touched by two candidates, so the three stack in any order and each is reverted by dropping its own file."
+  },
+
+  "losslessness_proof": {
+    "applies_to_62f605f": "all three, patch -p1, 0 rejects. Still true for the repaired 0003: its pre-image lines are verbatim from the first split, so the hunks land at the same 62f605f context.",
+    "stacked_equals_183b00d": true,
+    "stacked_equals_183b00d_status": "BROKEN for the B11 leg, deliberately. This was measured against the first split's 0003 (sha256 4dd80888..., 6275 bytes). The repaired 0003 (40b0c7fa..., 6908 bytes) renames the environment variable and reorders the gate decision, so stacked 0001+0002+0003 reproduces 183b00d for prefill/layout.cpp, serve/qfn_read.cpp and load/weights.cpp, and DIFFERS for decode/verify/record_moe.cpp in exactly the two repaired hunks. Anyone re-running the diff must expect differences on that file and must not read them as a splitting error.",
+    "stacked_check": "after applying 0001+0002+0003 to a 62f605f export, three of the four files diff clean against `git show 183b00d:<file>`; decode/verify/record_moe.cpp does not, by design",
+    "isolation_check": "each candidate tree still equals 62f605f for the three files it does not own. Unaffected by the B11 repair.",
+    "diffstat_per_candidate_from_183b00d": {
+      "src/models/qwen4exp/prefill/layout.cpp": "149 insertions, 16 deletions",
+      "src/models/qwen4exp/serve/qfn_read.cpp": "27 insertions, 1 deletion",
+      "src/models/qwen4exp/load/weights.cpp": "48 insertions, 0 deletions",
+      "src/models/qwen4exp/decode/verify/record_moe.cpp": "44 insertions, 8 deletions",
+      "integration_total": "4 files changed, 268 insertions(+), 25 deletions(-)"
+    }
+  },
+
+  "compile_verification": {
+    "how": "one nix derivation per candidate: engine export at 62f605f + the unrelated base reordering fix + that candidate only; `cmake --build . --target model_qwen4exp`",
+    "toolchain": "nixpkgs 2786a2a72088ecf32aea5b3ec52099e6a7cff78f, cudaPackages_13_5, cuda.backendStdenv, -DCMAKE_CUDA_ARCHITECTURES=120, -DCMAKE_BUILD_TYPE=Release, -DBUILD_TESTING=OFF",
+    "built_on": "gremlin-1 (remote nix builder), no GPU touched: the nix sandbox has no /dev/nvidia*",
+    "results": [
+      {
+        "id": "B07",
+        "exit_code": 0,
+        "verdict": "PASS",
+        "store_path": "/nix/store/8siyai9yrx9qwjj01abacmsys7xib05y-starfire-b07-0.7.2-starfire-tu",
+        "new_warnings": [
+          "src/models/qwen4exp/prefill/layout.cpp:233:34 -Wformat= on `hc_bytes=%llu` fed `(unsigned long long) hc_set_bytes(T, true, 0)`. uint64_t is `long long unsigned int` on this ABI, so the conversion and the format agree; the diagnostic is a false positive from the explicit cast. Harmless, and the only new warning B07 introduces."
+        ]
+      },
+      {
+        "id": "B10",
+        "exit_code": 0,
+        "verdict": "PASS",
+        "store_path": "/nix/store/nh0mpglxcw183f2z6pbmnycpbvlh53w9-starfire-b10-0.7.2-starfire-tu",
+        "new_warnings": []
+      },
+      {
+        "id": "B11",
+        "exit_code": 0,
+        "verdict": "PASS",
+        "store_path": "/nix/store/9dzbbaigx15zq6gvgvzwls61gz5gcw12-starfire-b11-0.7.2-starfire-tu",
+        "new_warnings": []
+      }
+    ],
+    "base_warnings_not_attributable": [
+      "src/models/qwen4exp/serve/qfn_read.cpp `n_lent` set but not used - present in 62f605f itself and in all three builds"
+    ],
+    "base_precondition": {
+      "file": "src/models/qwen4exp/decode/layer.cpp",
+      "line": 452,
+      "error": "'KvPlan' does not name a type; 'kv_elastic_state' was not declared in this scope",
+      "cause": "kv_idx_q8_on names KvPlan and kv_elastic_state before either is declared, at 62f605f",
+      "fixed_by": "dfde339 'qwen4exp: layer.cpp define kv_idx_q8_on after KvPlan and kv_elastic_state' (moves the function below its dependencies)",
+      "relation_to_candidates": "none. B07/B10/B11 do not touch decode/layer.cpp. A candidate build off bare 62f605f fails for anyone; the reordering fix was applied as a base precondition so the candidates' own translation units could be compiled.",
+      "werror": "off by default (CMakeLists.txt option(WERROR ... OFF)), so the base defect is a hard error, not a warning"
+    }
+  },
+
+  "test_verification": {
+    "interpreter": "./result-sf/bin/python (nix flake output foxfire-python)",
+    "candidate_tests": {
+      "command": "./result-sf/bin/python -m pytest tests/starfire/test_starfire_b07_scratch.py tests/starfire/test_starfire_b10_hc_rows.py tests/starfire/test_starfire_b11_gdn_commit.py -q",
+      "result": "40 passed",
+      "per_file": {
+        "tests/starfire/test_starfire_b07_scratch.py": 10,
+        "tests/starfire/test_starfire_b10_hc_rows.py": 12,
+        "tests/starfire/test_starfire_b11_gdn_commit.py": 18
+      },
+      "b11_growth": "round-2 audit follow-up: 3 static patch-text tests added (toggle spelling, dead-gate wiring, audit-record agreement); B11 15 -> 18, total 37 -> 40"
+    },
+    "whole_suite": {
+      "command": "./result-sf/bin/python -m pytest tests/starfire -q --ignore=tests/starfire/test_starfire_adaptive_drafting.py",
+      "result": "181 passed in 4.65s"
+    },
+    "collection_error_excluded": {
+      "file": "tests/starfire/test_starfire_adaptive_drafting.py",
+      "error": "FileNotFoundError: work/starfire/basalt/adaptive_drafting_policy.py",
+      "cause": "that module loads the adaptive-drafting policy out of the engine tree, which this worktree does not contain. Unrelated to B07/B10/B11 and pre-existing for this worktree.",
+      "excluded_from": "the 178-test run above; it is not one of the 37 candidate tests"
+    },
+    "manifest_check": {
+      "command": "./result-sf/bin/python tools/starfire/manifest_check.py",
+      "result": "mismatches: none | candidates: 4 specification + 3 applicable | tests: 81 | blocked groups: ALL, B01, B07, B10, B11, S1, S2, S3",
+      "exit_code": 0,
+      "note": "manifest_check.py validates patches/starfire/ (the four specifications) and patches/starfire/basalt-sglang/ (the applicable diffs). Round-2 follow-up: it now also reads patches/starfire/engine/manifest.json and checks every engine patch hash/bytes there against the file on disk, so the engine 0001-0003 (including the repaired 0003) are manifest-verified, not merely receipt-verified. patches/starfire/engine-split/ is still outside that tool and its hashes remain asserted in this receipt, in work/b11-fix/hashes.json and in the split README. The B11 manifest entry (cpu_reference_sha256, cpu_tests_sha256, cpu_test_count 15->18) and SPEC_TOTAL 49->52 were updated in this round to match the new gdn_commit.py and test file.",
+      "result_status": "PRE-REPAIR run. Current: mismatches none, exit 0, candidates 4 specification + 4 applicable, tests 105; SPEC_TOTAL is now 57 and B11's cpu_test_count is 23."
+    },
+    "what_the_tests_do_not_cover": "No test loads the engine binary, launches a kernel or reads a device. Round-2 audit follow-up: the C++ toggle's spelling and dispatch wiring are covered STATICALLY -- tests/starfire/test_starfire_b11_gdn_commit.py reads the patch text of 0003-*.patch via tools/starfire/gdn_commit.py (toggle_spelling, dispatch_wiring, static_findings). What is still NOT covered: nothing observes a built engine; a real dispatch test needs the engine tree plus GPU authorization. The repaired 0003 was never compiled either -- work/starfire/basalt is absent from this worktree -- so the compile evidence in compile_verification above describes the PRE-REPAIR bytes only."
+  },
+
+  "defects_found": [
+    {
+      "id": "B11-1",
+      "severity": "the toggle is a no-op",
+      "file": "src/models/qwen4exp/decode/verify/record_moe.cpp",
+      "finding": "The gated post-expert commit is unreachable. lz_after_experts is initialised false at line 67 and first assigned at line 251, inside `if (dm)` which begins at line 194. The block that reads it is at line 184, earlier in the same invocation of Verifier::WindowRecorder::post, so it always observes false. lz_pf has the same shape: declared line 65, assigned line 238, read line 190.",
+      "consequence": "With BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS=1 the engine takes the `if (!gdn_lazy_after_experts())` branch at line 240 and runs exactly the pre-patch order. The default path is unchanged either way, so this is a missing feature, not a regression.",
+      "evidence_that_the_two_sites_are_otherwise_equivalent": "Normalising &pf/&lz_pf to one payload variable and v_.fin_blocks_/lz_blocks to one block-count expression, the base fork tail and the gated tail are the same eight statements.",
+      "not_fixed_here": "Moving the gated block below the payload construction, or hoisting the assignment above line 184, changes behaviour. That is a decision, not part of a split, so it is recorded rather than applied.",
+      "status_after_repair": "REPAIRED in this worktree's 0003 (both engine/ and engine-split/). The decision `lz_after_experts = lz_next && gdn_lazy_after_experts();` now sits above the payload capture and above the `if (!lz_after_experts)` branch; the post-expert site is guarded by `if (lz_after_experts && lz_payload_ready)`, the lz_payload_ready conjunct keeping it inert when lz_next was false. tools/starfire/gdn_commit.py::dispatch_wiring reports dead=False on the repaired patch and True on the pre-repair bytes."
+    },
+    {
+      "id": "B11-2",
+      "severity": "misnamed toggle, three spellings in circulation",
+      "finding": "The variable is BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS (`GND`, not `GDN`): record_moe.cpp:33 in the comment and record_moe.cpp:38 in the getenv. `GND` appears twice in the whole engine tree and nowhere else; `GDN` appears zero times.",
+      "consequence": "The comment and the getenv agree, so the toggle is self-consistent, but the name contradicts the domain term used around it (lz_*, gdn_commit_lazy, lazy_layer, gdn_idx), and patches/starfire/README.md documents the toggle as `--exp gdn_lazy_fork_after_experts=0`, a third spelling. Following the specification sets a variable the engine does not read.",
+      "not_fixed_here": "Renaming an environment variable is an interface change; recorded, not applied.",
+      "status_after_repair": "REPAIRED in this worktree's 0003 (both engine/ and engine-split/): GND -> GDN at both sites (the comment and the std::getenv). toggle_spelling now reports consistent=True and GND appears zero times. Note this remains an environment-variable interface change for the engine tree: the repaired 0003 has not been applied to work/starfire/basalt, and that tree is outside this worktree.",
+      "round2_followup": "Was machine-checked, not only recorded: tools/starfire/gdn_commit.py::toggle_spelling extracted the getenv and comment names from the 0003 patch's added lines and reported consistent=false against the domain term GDN. The fix recipe that was written into patches/starfire/engine-split/README.md has been carried out in this worktree's 0003; the README section is now 'What remains for the parent' and lists the engine-tree steps that are still outstanding."
+    }
+  ],
+  "defects_round2_followup": {
+    "status": "SUPERSEDED by the repair pass. Kept as the record of the round that found the defects. Both defects are now fixed in this worktree's 0003 patches; what remains is engine-tree landing and a compile of the repaired bytes.",
+    "scope": "The engine tree work/starfire/basalt is outside this worktree, so neither defect could be fixed in record_moe.cpp here. What was done instead: static patch-text coverage of both defects in this repo, so the record is machine-checked and the fix recipe is written down. That recipe has since been applied to the patch text itself.",
+    "new_tools": [
+      "tools/starfire/gdn_commit.py: patch_lines() (new-file line numbering of one engine file's added lines), toggle_spelling() (B11-2), dispatch_wiring() (B11-1, directional first-read-vs-first-re-assignment dead-gate detector), static_findings()"
+    ],
+    "new_tests": [
+      "tests/starfire/test_starfire_b11_gdn_commit.py: +3 tests (18 total). They pin the CURRENT defective state on purpose (GND spelling, dead gate at 67/184/251), so a real fix flips them and forces a deliberate manifest bump."
+    ],
+    "manifest_updates": [
+      "results/starfire/manifests/starfire-patches.sha256.json: B11 cpu_reference_sha256, cpu_tests_sha256, cpu_test_count 15->18, per_file_specification B11 15->18",
+      "tools/starfire/manifest_check.py: SPEC_TOTAL 49->52"
+    ],
+    "verification": "manifest_check.py: mismatches none, exit 0; pytest tests/starfire (minus adaptive-drafting): 181 passed; candidate trio: 40 passed (10+12+18). PRE-REPAIR figures. After the repair: candidate trio 45 passed (10+12+23), full suite 205 passed (57 specification), manifest_check mismatches none, gdn_commit.py static_findings PASS with defects [] on both repaired 0003 and REJECT with 8 defects on both pre-repair copies.",
+    "repair_verification": {
+      "static_findings_engine_0003": "PASS, defects []",
+      "static_findings_split_0003": "PASS, defects []",
+      "static_findings_pre_repair_copies": "REJECT, 8 defects each, including B11-1 and B11-2 -- the evidence that the checker can still see the defects and now reports them gone",
+      "schedule_evidence": "tools/starfire/gdn_commit.py::event_schedule and ::schedule_change show that with the gate off the statement sequence is the baseline's (join_points_unchanged, same_statement_sequence), and with the gate on the fork/commit/join sequence lands after the expert phase. The gate moves work; it is not merely renamed.",
+      "compile_evidence_status": "MISSING for the repaired bytes at ENGINE level. work/starfire/basalt is absent from this worktree, so neither repaired 0003 has ever been compiled by the engine build; the compile_verification section above covers the pre-repair bytes only. The strongest compile evidence the repaired bytes DO have here is tools/starfire/b11_compile_harness.py: it extracts the repaired statements (gate, declarations, relocated decision, both commit sites) from each repaired patch and g++ -std=c++20 -fsyntax-only passes for both generated TUs. That is statement-level syntax evidence, not engine type-checking, nvcc device compilation, linking or runtime behaviour.",
+      "gpu_evidence_status": "unchanged: blocked, see blocked_pending_gpu_authorization",
+      "worktree_commit_status": "COMMITTED in the worker worktree 2ef66710-.../worker-2: 6b1a1d602438722a74e384dbcacc0eb45d5b06d5 (the repair) and 8004ec0735f6d2942555170818204472d7042792 (evidence-gap closure), re-verified and re-committed 2026-12-28 after the round-2 audit found the tree uncommitted. The engine-tree landing in work/starfire/basalt remains the parent's job (integration_contract below)."
+    }
+  },
+
+  "blocked_pending_gpu_authorization": [
+    {
+      "id": "B07",
+      "blocked": [
+        "real peak and real lifetime of each HC scratch span on an R0/R0D run",
+        "whether layout_fits passes on the carve's own spans at every chunk size served",
+        "any reclaim figure: there is none. B07 accounts, it does not reuse. Searched prefill/ for reuse/recycle/pool and found no scratch pooling to account for."
+      ],
+      "undemonstrated_not_verified": "No speculative-rollback path touching prefill scratch was found. Cancellation exists (prefill/run.cpp:61,99 should_stop; staging.hpp atomic abort) and the only cudaFree calls are serve/qfn_read.cpp:134-143 free_own, which device-synchronises first, and layout.cpp relayout, which synchronises cs and copies. Lifetime safety is argued from those facts, not measured.",
+      "why_cpu_cannot_answer": "Peak and lifetime are properties of a running allocator. The candidate changes no size and reuses nothing."
+    },
+    {
+      "id": "B10",
+      "blocked": [
+        "whether the engine keeps BOTH copies of the duplicated float tensors resident in VRAM. The byte figures are disk figures and must not be quoted as VRAM savings."
+      ],
+      "evidence_already_on_cpu": "On the single-GPU path the BF16 arena copies are already never staged: load/layer_plan.cpp:103-123 builds hc8_names only when hc8_only() && !hc_fp8_loaded() && !multi_gpu && !*context.split_same, and puts those names in `skip`. B10 audits resident pointers; the elimination happens upstream of it.",
+      "why_bf16_cannot_be_dropped_unconditionally": "FP8/8-bit consumers span decode/verify/hc8.cpp, kernels/hc_fused.cu, kernels/hc8_gr.cu, prefill/gemm.cu, decode/mtp/load.cpp, load/prompt_split.cpp (hc8_widen_into) and decode/verify/record_moe.cpp:230, while prefill/layer.cpp:60-130, decode/layer.cpp:1711,1844-1846 and inject/norm still require BF16/F32."
+    },
+    {
+      "id": "B11",
+      "blocked": [
+        "kernel durations under both orders",
+        "decode throughput at a sample size that can resolve it",
+        "bit-exactness of the two orders",
+        "all of the above was moot while defect B11-1 stood, because the after-experts order was unreachable. The repair makes the gate reachable, so the measurement is now meaningful rather than moot.",
+        "additionally blocked on a compile: the repaired 0003 has never been built, because work/starfire/basalt is absent from this worktree. B11 is not ready for a GPU run until someone compiles the repaired bytes."
+      ],
+      "blocked_after_repair": true
+    }
+  ],
+
+  "integration_contract": {
+    "where": "engine tree work/starfire/basalt, from this worker the parent must do it; the engine tree was not written to here",
+    "branches_to_create": [
+      "starfire/b07-hc-scratch-accounting (from 62f605f) + patches/starfire/engine-split/0001-*.patch",
+      "starfire/b10-duplicate-bf16-accounting (from the b07 tip) + 0002-*.patch",
+      "starfire/b11-lazy-gdn-ordering (from the b10 tip) + 0003-*.patch"
+    ],
+    "history_preserved": "master keeps 183b00d and dfde339 untouched. The three tips reproduce three of 183b00d's four files byte for byte when stacked; decode/verify/record_moe.cpp differs by exactly the two repaired B11 hunks (see losslessness_proof.stacked_equals_183b00d_status).",
+    "commands": [
+      "cd work/starfire/basalt",
+      "git switch -c starfire/b07-hc-scratch-accounting 62f605f",
+      "patch -p1 < <worker-2>/patches/starfire/engine-split/0001-*.patch && git commit -am 'qwen4exp prefill/serve: B07 HC scratch-span accounting'",
+      "git switch -c starfire/b10-duplicate-bf16-accounting starfire/b07-hc-scratch-accounting",
+      "patch -p1 < <worker-2>/patches/starfire/engine-split/0002-*.patch && git commit -am 'qwen4exp load: B10 duplicate BF16 HC row accounting'",
+      "git switch -c starfire/b11-lazy-gdn-ordering starfire/b10-duplicate-bf16-accounting",
+      "patch -p1 < <worker-2>/patches/starfire/engine-split/0003-*.patch && git commit -am 'qwen4exp verify: B11 lazy GDN commit ordering toggle'"
+    ],
+    "do_not": "do not add these to any patches/basalt/series* file: flake.nix builds those, and the split is a review artefact, not a build input."
+  },
+
+  "overall_verdict": "Split is non-destructive and independently testable. B07, B10 and B11 each apply to 62f605f alone, each carries its own CPU tests (10/12/23, 45 passing after the repair; 10/12/15, 37 at the time of this receipt), and the three stacked reproduce 183b00d byte for byte for three of its four files. The two B11 defects found in this round -- the post-expert commit being dead code (B11-1) and its environment variable being spelled GND (B11-2) -- are now REPAIRED in this worktree's 0003 patches, and tools/starfire/gdn_commit.py reports PASS with no defects on both repaired candidates while returning REJECT with 8 defects on the pre-repair bytes. Two claims from this receipt are therefore retired: the unconditional byte-for-byte stacked equivalence (broken for record_moe.cpp by design) and the B11 compile PASS (the repaired bytes have never been compiled; work/starfire/basalt is absent). Nothing was measured on a GPU."
+}

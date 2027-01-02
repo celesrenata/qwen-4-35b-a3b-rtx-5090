@@ -1,0 +1,47 @@
+--- a/src/program/serve/session_request_read.cpp
++++ b/src/program/serve/session_request_read.cpp
+@@ -6,6 +6,8 @@
+ #include "prompt_window.hpp"
+ 
+ #include <array>
++#include <cstdlib>
++#include <string_view>
+ #include <exception>
+ #include <iterator>
+ #include <limits>
+@@ -333,13 +335,34 @@
+         at = to;
+         return Flow::proceed;
+     }
+-    const int64_t fold_max = std::min<int64_t>(kWindowReadMax, rt_.session().prompt_fold_read_limit());
++    // Opt in to interleaving medium text reads with existing decode windows.
++    // Leave initial fills, checkpoints, constrained and solo requests unchanged.
++    static const int pace_rows = [] {
++        const char* arg = std::getenv("STARFIRE_PACE_ROWS");
++        if (arg && std::string_view(arg) == "192") return 192;
++        if (arg && std::string_view(arg) == "512") return 512;
++        return 0;
++    }();
++    int64_t fold_limit = kWindowReadMax;
++    if (pace_rows && batch && runtime_.admit_slot >= 0 && fw > 1 && req_sp.greedy &&
++        !req_decode_only && ppl == nullptr && !(gguard && gguard->on()) &&
++        at == 0 && to == n - 1 && blocks_.empty() && n - 1 > fold_limit && n - 1 <= pace_rows) {
++        for (const BSlot& other : rt_.bs) {
++            if (other.active && other.pend.empty() && other.produced > 0) {
++                fold_limit = pace_rows;
++                break;
++            }
++        }
++    }
++    const int64_t fold_max = std::min<int64_t>(fold_limit, rt_.session().prompt_fold_read_limit());
+     if (fw > 1 && to > at && n - 1 - at <= fold_max && next_block_ >= blocks_.size() && ppl == nullptr) {
+         // The slot reads the remaining text in batch windows, stopping at its turn checkpoint before the reply header.
+         if (batch && !req_decode_only &&
+             (to == n - 1 || fold_turn_prefix(at, to, turn_at, rt_.session().prompt_fold_turn_limit(),
+                                              runtime_.bs.size(), runtime_.admit_hold || rt_.batch_running()))) {
+             batch_first = true;
++            if (fold_max > kWindowReadMax && n - 1 - at > kWindowReadMax)
++                std::fprintf(stderr, "STARFIRE paced %d %lld\n", runtime_.admit_slot, (long long) (n - 1 - at));
+             defer_read = at;
+             fold_p0 = at;
+             at = n - 1;

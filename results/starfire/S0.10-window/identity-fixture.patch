@@ -1,0 +1,21 @@
+--- a/tests/deploy/test_restore_supervisor.py
++++ b/tests/deploy/test_restore_supervisor.py
+@@ -255,7 +255,8 @@
+                 "--engine-binary", os.path.join(fakes.fakedir, "engine-bin"),
+                 "--engine-sha256", EXPECTED_SHA,
+                 "--expected-flags", json.dumps(PROFILE_FLAGS),
+-                "--incumbent-match", INCUMBENT_UNIT,
++                "--incumbent-pidfile", os.path.join(fakes.fakedir, "incumbent.pid"),
++                "--incumbent-match", os.path.join(fakes.fakedir, "incumbent-live"),
+                 "--engine-url", f"http://127.0.0.1:{fakes.engine_port}/health",
+                 "--omniroute-url", f"http://127.0.0.1:{fakes.omni_port}/v1/chat/completions",
+                 "--health-timeout-s", "8", "--inference-timeout-s", "6"]
+@@ -357,6 +358,8 @@
+     p = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          start_new_session=True)
+     fakes.procs.append(p)
++    with open(os.path.join(fakes.fakedir, "incumbent.pid"), "w") as fh:
++        fh.write(str(p.pid))
+     assert wait_for(lambda: os.path.exists(os.path.join(fakes.fakedir, "incumbent-live")), 10), \
+         "fake incumbent process did not register"
+     return p

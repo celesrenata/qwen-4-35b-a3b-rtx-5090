@@ -1,0 +1,54 @@
+--- a/include/basalt/models/qwen4exp/prefill/prefill.hpp
++++ b/include/basalt/models/qwen4exp/prefill/prefill.hpp
+@@ -181,6 +181,7 @@
+     /// Called after every chunk with the chunk's final multi-stream residual rows (device,
+     /// T x hc*n_embd, valid until the next chunk) and the chunk's first position; the MTP draft layer builds its
+     /// K/V from them.  The prefill stream is synchronized before the call.
++    bool on_chunk_needs_rows = true; // FOXFIRE 49, conservative default for other readers
+     std::function<bool(const float* R_rows, int64_t T, int64_t pos0, std::string& err)> on_chunk;
+ 
+     /// Called on the host before each layer of a chunk with the layers done so far, the layer count, the chunk's
+--- a/src/models/qwen4exp/prefill/handoff.cpp
++++ b/src/models/qwen4exp/prefill/handoff.cpp
+@@ -6,6 +6,7 @@
+ #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+ #include <string>
+ #include <future>
++#include <cstdio>
+ 
+ namespace basalt::prefill {
+ using namespace detail;
+@@ -20,7 +21,12 @@
+     }
+     owner.stats_.tokens += T;
+     // the rows leave the chunk in FP32: to the next stage, to the chunk callback, or kept for the next run
+-    if (owner.next_ != nullptr || owner.on_chunk) r_widen(m.Rb, T * D, m.cs);
++    if (owner.next_ != nullptr || (owner.on_chunk && (owner.on_chunk_needs_rows || owner.keep_last_))) {
++        r_widen(m.Rb, T * D, m.cs);
++    } else if (owner.on_chunk) {
++        static thread_local bool noted = false;
++        if (!noted) { std::fprintf(stderr, "FF49 skipped unused R widening\n"); noted = true; }
++    }
+     core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);
+     if (owner.next_ != nullptr && owner.keep_last_ && c0 + T >= n) return 0;   // kept: its later layers run on this card next
+     if (owner.next_ != nullptr && owner.keep_last_ && owner.keep_here && owner.keep_here(p0 + T)) return 1;   // kept, and the run ends with it
+--- a/src/models/qwen4exp/serve/qfn_read.cpp
++++ b/src/models/qwen4exp/serve/qfn_read.cpp
+@@ -680,6 +680,9 @@
+     } lane1_back{rt_};
+     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
+     head.on_chunk = on_chunk;
++    const char* skip = std::getenv("FF49_SKIP_WIDEN");
++    head.on_chunk_needs_rows = !(skip && skip[0]=='1' && !skip[1] &&
++        !rt_.multi_gpu && !rt_.mtp_on && rt_.df_on && !rt_.dm_on);
+     const SplitPlan split = split_plan(a0, b0, rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
+     bool ok = lend(b0 - a0, e, split.chunk, split.head);
+     bool ran = true;
+@@ -692,6 +695,7 @@
+             ok = read_part(a0, b0, e);
+         }
+     }
++    head.on_chunk_needs_rows = true;
+     head.on_chunk = nullptr;
+     return ok;
+ }

@@ -1,0 +1,85 @@
+From STARFIRE worker-2 0002: qwen4exp load: duplicate BF16 HC row accounting report
+Base commit: 53ac6f1a9b78dc441561aa40ed745013fce6a8a3
+Base source narHash: sha256-J+SngcGab3wH7/GoPuWZbsLRSv1UFENr6UoM0QKGHEI=
+Status: generated against the pinned basalt 0.6.2 source tree; default-off diagnostic/accounting/ordering changes only.
+
+--- a/src/models/qwen4exp/load/weights.cpp
++++ b/src/models/qwen4exp/load/weights.cpp
+@@ -1,5 +1,6 @@
++#include "basalt/core/diag.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "context.hpp"
+ 
+@@ -89,22 +90,70 @@
+     basalt::log::info("basalt generate", "%llu MiB of weights from %s laid out in %.1f s (%zu tensors "
+                          "skipped: served from the source tensors)",
+                  (unsigned long long) (pool_bytes >> 20), o.model.c_str(), load_s(), skip.size());
+     if (!hc8_names.empty()) {
++        // B10: verify the actual device pointers used by each row before reporting that the
++        // 8-bit form stands in for the BF16 row.  The row metadata is checked against the
++        // adopted table entry, then the live WeightRef pointer is checked against the 8-bit
++        // registry.  No BF16 pointer is discarded by this report.
++        const bool dup_report = basalt::core::exp_flag("hc_dup_report", 0.0) != 0.0;
++        size_t verified = 0, not_resident = 0, no_copy = 0, mismatched = 0;
++        uint64_t checked_bytes = 0, verified_bytes = 0;
+         for (const std::string& n : hc8_names) {
+             const basalt::core::WeightRef* r0 = wt.find(n);
++            const void* before = r0 ? r0->data : nullptr;
++            const bool resident = r0 != nullptr && r0->resident && before != nullptr;
+             const void* q = r0 ? basalt::core::hc8_table_adopt(n, nullptr, (int) r0->ne1, (int) r0->ne0, *context.reads) : nullptr;
+             if (q == nullptr || !wt.rebind(n, q)) {
+                 basalt::log::error("basalt generate", "hc8: no 8-bit copy of %s", n.c_str());
+                 return 1;
+             }
++            const basalt::core::WeightRef* after = wt.find(n);
++            const int8_t* cq = nullptr;
++            const uint16_t* cs = nullptr;
++            size_t copy_bytes = 0;
++            const bool copied = after != nullptr && basalt::kernels::hc8_lookup(after->data, &cq, &cs, &copy_bytes);
++            const bool row_ok = after != nullptr && after->resident && after->data != nullptr &&
++                                after->ne0 == r0->ne0 && after->ne1 == r0->ne1 &&
++                                after->elements == r0->elements && after->bytes == r0->bytes;
++            ++checked_bytes;
++            if (!resident) ++not_resident;
++            if (!copied) ++no_copy;
++            if (!row_ok || !copied || cq == nullptr || cs == nullptr || copy_bytes == 0) ++mismatched;
++            else ++verified;
++            verified_bytes += copied ? copy_bytes : 0;
++            if (dup_report) {
++                basalt::log::info("basalt hc8",
++                    "B10 resident-pointer verification: name=%s before=%p after=%p copy=%p "
++                    "resident=%d rows=%lld cols=%lld elements=%lld bytes=%llu "
++                    "copy_bytes=%llu verified=%d",
++                    n.c_str(), before, after ? after->data : nullptr, after ? after->data : nullptr,
++                    after != nullptr && after->resident ? 1 : 0,
++                    (long long) (r0 ? r0->ne1 : 0), (long long) (r0 ? r0->ne0 : 0),
++                    (long long) (r0 ? r0->elements : 0),
++                    (unsigned long long) (r0 ? r0->bytes : 0),
++                    (unsigned long long) copy_bytes, row_ok && copied ? 1 : 0);
++            }
++        }
++        if (dup_report) {
++            basalt::log::info("basalt hc8",
++                "B10 report: rows=%zu resident=%zu verified=%zu not_resident=%zu no_copy=%zu "
++                "mismatched=%zu checked_bytes=%llu verified_copy_bytes=%llu "
++                "resident_pointer_verification=%s reason=%s",
++                hc8_names.size(), hc8_names.size() - not_resident, verified, not_resident,
++                no_copy, mismatched, (unsigned long long) checked_bytes,
++                (unsigned long long) verified_bytes,
++                mismatched == 0 ? "verified" : "failed",
++                mismatched == 0 ? "adopted pointers and row metadata agree"
++                                : "an adopted row or its 8-bit copy failed verification");
++        }
+         for (const auto& kv : wt.all())   // the injections stay bf16 in the arena, with copies beside them
+             if (kv.first.ends_with("_inject.weight") && kv.first.find(".hc_") != std::string::npos && kv.second.data &&
+                 basalt::core::hc8_table_adopt(kv.first, (const uint16_t*) kv.second.data, (int) kv.second.ne1,
+                                               (int) kv.second.ne0, *context.reads) == nullptr) {
+                 basalt::log::error("basalt generate", "hc8: no 8-bit copy of %s", kv.first.c_str());
+                 return 1;
+             }
+         basalt::log::info("basalt hc8", "%zu hyper-connection matrices held only as 8-bit copies (%.0f MiB of copies) "
+                              "in %.1f s",
+                      hc8_names.size(), (double) basalt::kernels::hc8_bytes() / 1048576.0, load_s());
+     }

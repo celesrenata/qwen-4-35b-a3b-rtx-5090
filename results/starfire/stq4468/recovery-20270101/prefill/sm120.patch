@@ -1,0 +1,208 @@
+diff --git a/include/basalt/prefill/moe_stq.hpp b/include/basalt/prefill/moe_stq.hpp
+index b171be2..487d9cc 100644
+--- a/include/basalt/prefill/moe_stq.hpp
++++ b/include/basalt/prefill/moe_stq.hpp
+@@ -34,6 +34,21 @@ struct Expert {
+     uint32_t d_mult = 0, d_mask0 = 0, d_mask1 = 0, d_cw_mask = 0;
+ };
+ 
++// SM120 uniform W16 N64 fast path, using the rotated mask stored by make_expert.
++// Check the actual codebook as well as the rate to fail closed on future formats.
++inline constexpr uint32_t kN64Mult = 0xe2c7fc0du;
++inline constexpr uint32_t kN64Mask0 = 0x8f408fa0u;
++inline constexpr uint32_t kN64Mask1 = 0x8fc98f11u;
++
++inline bool fixed4_eligible(const Expert& e) {
++    auto matches = [](int n, uint32_t cw, uint32_t mult, uint32_t a, uint32_t b) {
++        return n == 64 && cw == 0xffffu && mult == kN64Mult && a == kN64Mask0 && b == kN64Mask1;
++    };
++    return matches(e.g_n, e.g_cw_mask, e.g_mult, e.g_mask0, e.g_mask1) &&
++           matches(e.u_n, e.u_cw_mask, e.u_mult, e.u_mask0, e.u_mask1) &&
++           matches(e.d_n, e.d_cw_mask, e.d_mult, e.d_mask0, e.d_mask1);
++}
++
+ /// Build one `Expert` descriptor from PAIR1 type IDs (`cpu::stq_pair_supported`) and geometry `(n_embd, n_ff)`.
+ Expert make_expert(int g_type, int u_type, int d_type, int64_t n_embd, int64_t n_ff, const uint8_t* blob);
+ 
+diff --git a/src/prefill/moe_stq.cu b/src/prefill/moe_stq.cu
+index 01b0353..ddd0447 100644
+--- a/src/prefill/moe_stq.cu
++++ b/src/prefill/moe_stq.cu
+@@ -359,7 +359,7 @@ union Ws4Smem {
+     float part[2][kKWarps][kPartTok][16];  // 4 / 8 / 16 KiB after K-loop (WS64 reduces in two 32-token halves)
+ };
+ 
+-template<int G_MAX, int T_TILE, bool IS_DOWN>
++template<int G_MAX, int T_TILE, bool IS_DOWN, bool Fixed4>
+ __device__ __forceinline__ void ws4_stage(unsigned bx, unsigned by, int warp, int lane, const Expert* __restrict__ descs,
+                                           const TileWork* __restrict__ work, const __half* __restrict__ hi,
+                                           const float* __restrict__ inv, float* __restrict__ out, int K, int rows,
+@@ -371,12 +371,12 @@ __device__ __forceinline__ void ws4_stage(unsigned bx, unsigned by, int warp, in
+     const int pbands = rows / 32;
+     const int m = IS_DOWN ? 0 : ((int) bx / pbands);
+     const int pb = IS_DOWN ? (int) bx : ((int) bx % pbands);
+-    const int n = IS_DOWN ? (int) d.d_n : (m ? (int) d.u_n : (int) d.g_n);
++    const int n = Fixed4 ? 64 : IS_DOWN ? (int) d.d_n : (m ? (int) d.u_n : (int) d.g_n);
+     const int W = n >> 1;
+-    const uint32_t mult = IS_DOWN ? d.d_mult : (m ? d.u_mult : d.g_mult);
+-    const uint32_t mask0 = IS_DOWN ? d.d_mask0 : (m ? d.u_mask0 : d.g_mask0);
+-    const uint32_t mask1 = IS_DOWN ? d.d_mask1 : (m ? d.u_mask1 : d.g_mask1);
+-    const uint32_t cw_mask = IS_DOWN ? d.d_cw_mask : (m ? d.u_cw_mask : d.g_cw_mask);
++    const uint32_t mult = Fixed4 ? kN64Mult : IS_DOWN ? d.d_mult : (m ? d.u_mult : d.g_mult);
++    const uint32_t mask0 = Fixed4 ? kN64Mask0 : IS_DOWN ? d.d_mask0 : (m ? d.u_mask0 : d.g_mask0);
++    const uint32_t mask1 = Fixed4 ? kN64Mask1 : IS_DOWN ? d.d_mask1 : (m ? d.u_mask1 : d.g_mask1);
++    const uint32_t cw_mask = Fixed4 ? 0xffffu : IS_DOWN ? d.d_cw_mask : (m ? d.u_cw_mask : d.g_cw_mask);
+ 
+     const int kt_n = K / 16;
+     const int nb = K / kHad;
+@@ -493,39 +493,39 @@ __device__ __forceinline__ void ws4_stage(unsigned bx, unsigned by, int warp, in
+     }
+ }
+ 
+-template<bool IS_DOWN>
++template<bool IS_DOWN, bool Fixed4>
+ __global__ void __launch_bounds__(32 * kKWarps, 6)
+ stq_moe_ws8_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
+                    int rows, int cap_rows) {
+     alignas(16) __shared__ Ws4Smem<8> sm;
+-    ws4_stage<1, 8, IS_DOWN>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++    ws4_stage<1, 8, IS_DOWN, Fixed4>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                              hi, inv, out, K, rows, cap_rows, sm);
+ }
+ 
+-template<bool IS_DOWN>
++template<bool IS_DOWN, bool Fixed4>
+ __global__ void __launch_bounds__(32 * kKWarps, 6)
+ stq_moe_ws16_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
+                     int rows, int cap_rows) {
+     alignas(16) __shared__ Ws4Smem<16> sm;
+-    ws4_stage<2, 16, IS_DOWN>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++    ws4_stage<2, 16, IS_DOWN, Fixed4>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+ }
+ 
+-template<bool IS_DOWN>
++template<bool IS_DOWN, bool Fixed4>
+ __global__ void __launch_bounds__(32 * kKWarps, 4)
+ stq_moe_ws32_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
+                     int rows, int cap_rows) {
+     alignas(16) __shared__ Ws4Smem<32> sm;
+-    ws4_stage<4, 32, IS_DOWN>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++    ws4_stage<4, 32, IS_DOWN, Fixed4>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+ }
+ 
+-template<bool IS_DOWN>
++template<bool IS_DOWN, bool Fixed4>
+ __global__ void __launch_bounds__(32 * kKWarps, 3)
+ stq_moe_ws64_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
+                     int rows, int cap_rows) {
+     alignas(16) __shared__ Ws4Smem<64> sm;
+-    ws4_stage<8, 64, IS_DOWN>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++    ws4_stage<8, 64, IS_DOWN, Fixed4>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
+                               hi, inv, out, K, rows, cap_rows, sm);
+ }
+ 
+@@ -673,7 +673,7 @@ void launch_ws_grid(Kernel kernel, dim3 grd, dim3 blk, int blk_per_sm, cudaStrea
+     }
+ }
+ 
+-template<int T_TILE>
++template<int T_TILE, bool Fixed4>
+ void launch_pipeline(const BatchParam& bp, int total_tiles, const ScratchView& sc, const RunArgs& a, cudaStream_t st) {
+     constexpr int kBlkPerSm = (T_TILE == 64) ? 3 : ((T_TILE == 32) ? 4 : 6);
+     const int n_embd = (int) a.n_embd;
+@@ -696,16 +696,16 @@ void launch_pipeline(const BatchParam& bp, int total_tiles, const ScratchView& s
+     ck("in");
+ 
+     if constexpr (T_TILE == 8) {
+-        launch_ws_grid(stq_moe_ws8_kernel<false>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++        launch_ws_grid(stq_moe_ws8_kernel<false, Fixed4>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
+                        sc.u, n_embd, n_ff, cap_rows);
+     } else if constexpr (T_TILE == 16) {
+-        launch_ws_grid(stq_moe_ws16_kernel<false>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++        launch_ws_grid(stq_moe_ws16_kernel<false, Fixed4>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
+                        sc.u, n_embd, n_ff, cap_rows);
+     } else if constexpr (T_TILE == 32) {
+-        launch_ws_grid(stq_moe_ws32_kernel<false>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++        launch_ws_grid(stq_moe_ws32_kernel<false, Fixed4>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
+                        sc.u, n_embd, n_ff, cap_rows);
+     } else {
+-        launch_ws_grid(stq_moe_ws64_kernel<false>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++        launch_ws_grid(stq_moe_ws64_kernel<false, Fixed4>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
+                        sc.u, n_embd, n_ff, cap_rows);
+     }
+     ck("gu");
+@@ -715,16 +715,16 @@ void launch_pipeline(const BatchParam& bp, int total_tiles, const ScratchView& s
+     ck("swiglu_in");
+ 
+     if constexpr (T_TILE == 8) {
+-        launch_ws_grid(stq_moe_ws8_kernel<true>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
++        launch_ws_grid(stq_moe_ws8_kernel<true, Fixed4>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
+                        n_ff, n_embd, cap_rows);
+     } else if constexpr (T_TILE == 16) {
+-        launch_ws_grid(stq_moe_ws16_kernel<true>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
++        launch_ws_grid(stq_moe_ws16_kernel<true, Fixed4>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
+                        n_ff, n_embd, cap_rows);
+     } else if constexpr (T_TILE == 32) {
+-        launch_ws_grid(stq_moe_ws32_kernel<true>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
++        launch_ws_grid(stq_moe_ws32_kernel<true, Fixed4>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
+                        n_ff, n_embd, cap_rows);
+     } else {
+-        launch_ws_grid(stq_moe_ws64_kernel<true>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
++        launch_ws_grid(stq_moe_ws64_kernel<true, Fixed4>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
+                        n_ff, n_embd, cap_rows);
+     }
+     ck("down");
+@@ -799,6 +799,9 @@ void run(const Batch& b, const RunArgs& a, void* stream) {
+         std::exit(1);
+     }
+     int64_t total_rows = 0;
++    // STARFIRE SM120: specialize only complete W16 N64 batches. Preserve the
++    // original descriptor path for mixed rates, untied projections and W18.
++    bool fixed4 = true;
+     int active_ex = 0;
+     for (int i = 0; i < b.n; ++i) {
+         if (b.n_rows[i] < 0) {
+@@ -806,6 +809,7 @@ void run(const Batch& b, const RunArgs& a, void* stream) {
+             std::exit(1);
+         }
+         if (b.n_rows[i] > 0) {
++            fixed4 &= fixed4_eligible(b.ex[i]);
+             total_rows += b.n_rows[i];
+             ++active_ex;
+         }
+@@ -839,10 +843,14 @@ void run(const Batch& b, const RunArgs& a, void* stream) {
+ 
+     const ScratchView sc = carve_scratch(a.scratch, a.cap_rows, a.max_group, a.n_embd, a.n_ff, nullptr);
+     const cudaStream_t st = static_cast<cudaStream_t>(stream);
+-    if (t_tile == 8) launch_pipeline<8>(bp, total_tiles, sc, a, st);
+-    else if (t_tile == 16) launch_pipeline<16>(bp, total_tiles, sc, a, st);
+-    else if (t_tile == 32) launch_pipeline<32>(bp, total_tiles, sc, a, st);
+-    else launch_pipeline<64>(bp, total_tiles, sc, a, st);
++    auto dispatch = [&]<int Tile>() {
++        if (fixed4) launch_pipeline<Tile, true>(bp, total_tiles, sc, a, st);
++        else launch_pipeline<Tile, false>(bp, total_tiles, sc, a, st);
++    };
++    if (t_tile == 8) dispatch.template operator()<8>();
++    else if (t_tile == 16) dispatch.template operator()<16>();
++    else if (t_tile == 32) dispatch.template operator()<32>();
++    else dispatch.template operator()<64>();
+ }
+ 
+ }  // namespace basalt::prefill::stq
+diff --git a/tests/kernels/moe_stq_test.cpp b/tests/kernels/moe_stq_test.cpp
+index c4cdb87..0571b9e 100644
+--- a/tests/kernels/moe_stq_test.cpp
++++ b/tests/kernels/moe_stq_test.cpp
+@@ -449,6 +449,10 @@ int main() {
+                             2048, 512, 19, 7.0f, true, st);
+     ok &= check_parity_case("Non-mult4 nb (640x384)", type_for(40, 16), type_for(48, 18), type_for(22, 16), 640, 384,
+                             17, 0.f, true, st);
++    for (int rows : {8, 16, 32, 64}) {
++        ok &= check_parity_case("STARFIRE W16 n=64", 212, 212, 212, 2048, 512, rows, 0.f, true, st);
++    }
++    ok &= check_parity_case("W18 n=64 fallback", type_for(64, 18), 212, 212, 2048, 512, 42, 0.f, false, st);
+     ok &= check_row_invariance(st);
+ 
+     cudaStreamDestroy(st);

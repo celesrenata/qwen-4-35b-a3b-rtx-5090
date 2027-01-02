@@ -1,0 +1,40 @@
+--- a/src/models/qwen4exp/kernels/kv_stream.cu
++++ b/src/models/qwen4exp/kernels/kv_stream.cu
+@@ -115,7 +115,7 @@
+ __device__ volatile int* g_ovf_flag = nullptr;
+ // One map's resolve by the whole block (RT threads): resolve_kernel's body, and each block's of resolve_seg_kernel.
+ __device__ void resolve_block(const KvStreamMap& m, const int32_t* __restrict__ ids, const int32_t* __restrict__ steps,
+-                              int n_q, int cap, int page_size) {
++                              int n_q, int cap, int page_size, bool multi) {
+     __shared__ int s_nmiss, s_lookups, s_cut;
+     __shared__ int warp_sums[32];
+     const int epoch = m.ctl[0] + 1;
+@@ -180,7 +180,9 @@
+         if (old >= 0) m.page_table[old] = -1;
+         m.slot_block[sl] = b;
+         m.slot_stamp[sl] = epoch;
+-        m.slot_ref[sl] = 1;
++        // S0.43: retain CLOCK for short and medium solo workloads.
++        const int pos43 = steps[kStepPos];
++        m.slot_ref[sl] = (pos43 >= (multi ? 65536 : 196608)) ? 0 : 1;
+         m.page_table[b] = sl;
+     }
+     if (threadIdx.x == 0) {
+@@ -200,7 +202,7 @@
+ 
+ __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_t* __restrict__ ids,
+                                                      const int32_t* __restrict__ steps, int n_q, int cap, int page_size) {
+-    resolve_block(m, ids, steps, n_q, cap, page_size);
++    resolve_block(m, ids, steps, n_q, cap, page_size, false);
+ }
+ 
+ // Blocks blk, blk + nblk, ... of a copy: each copies one missed block's runs from the host copy into its slot, 16 B
+@@ -228,7 +230,7 @@
+     const KvStreamMap m = t.slots[sg.slot].map;
+     if (m.ctl == nullptr) return;
+     resolve_block(m, ids + (long long) sg.first * cap, steps + (long long) sg.first * kStepCount, sg.len, cap,
+-                  page_size);
++                  page_size, t.n_seg > 1);
+ }
+ 
+ // Grid (copy blocks, segments): segment blockIdx.y's misses into its slot's pool.

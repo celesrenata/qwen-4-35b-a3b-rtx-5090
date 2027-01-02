@@ -1,0 +1,50 @@
+--- a/src/prefill/moe_stq.cu
++++ b/src/prefill/moe_stq.cu
+@@ -323,6 +323,8 @@
+ 
+     const int blk = (int) bx;
+     const int warp = (int) (tx >> 5), lane = (int) (tx & 31u);
++    constexpr int pitch=32;
++    __shared__ uint2 transpose[Reuse==2 ? 16 : 1][pitch];
+     if (warp < cnt) {
+         const int i0 = blk * kHad + 4 * lane;
+         const int kt_loc_w = lane >> 2;
+@@ -372,11 +374,18 @@
+             const __half2 hi2 = __floats2half2_rn(v[2] * s, v[3] * s);
+             const unsigned lower = __half_as_ushort(lo.x) | (unsigned(__half_as_ushort(lo.y)) << 16);
+             const unsigned upper = __half_as_ushort(hi2.x) | (unsigned(__half_as_ushort(hi2.y)) << 16);
++            if constexpr (Reuse==2) {
++                const unsigned base=((t*Warps+warp)*4+(q&1)*2)*2+(q>>1);
++                unsigned* row=reinterpret_cast<unsigned*>(transpose[m*8+kt_loc_w]);
++                row[base]=lower;
++                row[base+2]=upper;
++            } else {
+             const unsigned peer = __shfl_xor_sync(0xffffffffu, q < 2 ? upper : lower, 2);
+             const uint2 pair = q < 2 ? make_uint2(lower, peer) : make_uint2(peer, upper);
+             const int slot = (q & 1) * 2 + (q >> 1);
+             const size_t tile = ((size_t) tid * 2 + m) * (n_embd / 16) + blk * 8 + kt_loc_w;
+             reinterpret_cast<uint2*>(hi)[(tile * T_TILE + lt0 + warp) * 4 + slot] = pair;
++            }
+             if (lane == 0) {
+                 const size_t tm = (size_t) tid * 2u + (size_t) m;
+                 inv[(tm * nb + (size_t) blk) * (size_t) T_TILE + (size_t) (lt0 + warp)] =
+@@ -388,6 +397,19 @@
+         }
+     }
+ 
++    if constexpr (Reuse==2) {
++        static_assert(Warps==4 && T_TILE==64);
++        __syncthreads();
++        // Each warp now writes the eight rows of a K fragment in one contiguous span.
++#pragma unroll
++        for (int step=0;step<4;++step) {
++            const int fragment=step*4+warp;
++            const int m=fragment>>3, kt=fragment&7;
++            const size_t tile=((size_t)tid*2+m)*128+blk*8+kt;
++            if (start+lane/4<tw.n_tok)
++                reinterpret_cast<uint2*>(hi)[(tile*64+start)*4+lane]=transpose[fragment][lane];
++        }
++    }
+ }
+ 
+ template<int T_TILE, class X>

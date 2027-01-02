@@ -1,0 +1,41 @@
+--- a/src/prefill/moe_stq.cu
++++ b/src/prefill/moe_stq.cu
+@@ -506,6 +506,12 @@
+         int stage = 0;
+ #pragma unroll 1
+         for (int b = b0; b < b1; ++b) {
++            float2 scales[4];
++            if constexpr (Full) {
++#pragma unroll
++                for(int g=0;g<4;++g)
++                    scales[g]=__ldg(reinterpret_cast<const float2*>(inv_m+b*T_TILE+first+8*g+2*tig));
++            }
+             uint32_t dh0[G_MAX][2] = {};
+             uint32_t dh1[G_MAX][2] = {};
+ #pragma unroll (Full ? 2 : 1)
+@@ -563,14 +569,21 @@
+                 stage = (stage+1)%stages;
+             }
+             const float* inv_b = inv_m + (size_t) b * (size_t) T_TILE;
++            if constexpr (Full) {
++                // Share each scale between the two channel bands for its tokens.
++#pragma unroll
++                for(int g=0;g<4;++g) {
++                    const float2 scale = scales[g];
++                    fold_f16_block(rh0[g],rh1[g],dh0[g],dh1[g],scale.x,scale.y);
++                    fold_f16_block(rh0[g+4],rh1[g+4],dh0[g+4],dh1[g+4],scale.x,scale.y);
++                }
++            } else {
+ #pragma unroll
+             for (int g = 0; g < G_MAX; ++g) {
+                 const int c0 = min(8 * g + 2 * tig, tw.n_tok - 1);
+                 const int c1 = min(8 * g + 2 * tig + 1, tw.n_tok - 1);
+-                if constexpr (Full) {
+-                    const float2 inv2 = __ldg(reinterpret_cast<const float2*>(inv_b + first + (c0&31)));
+-                    fold_f16_block(rh0[g], rh1[g], dh0[g], dh1[g], inv2.x, inv2.y);
+-                } else fold_f16_block(rh0[g], rh1[g], dh0[g], dh1[g], __ldg(inv_b + c0), __ldg(inv_b + c1));
++                fold_f16_block(rh0[g], rh1[g], dh0[g], dh1[g], __ldg(inv_b + c0), __ldg(inv_b + c1));
++            }
+             }
+         }
+     }

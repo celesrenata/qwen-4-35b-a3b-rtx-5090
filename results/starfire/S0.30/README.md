@@ -1,0 +1,13 @@
+# STARFIRE S0.30 • RTX 5090 • 2026-12-29
+
+Keep PHX FP8H. No production patch. The verifier indexing fast path passed output parity but lost 2.94% pooled decode against the same-order baseline. Stock was faster in 27 of 28 cells. The only measured gain was 0.22% at 256K × 4. Three full passes processed 47,711,232 cold prompt tokens, excluding warmups, screens and retries.
+
+The primary comparison is coldref (stock) and opt (sf30_index=1), both descending. Every wave matched on request hash and number of graph captures. All 217 sequences matched in full. See matrix.csv and results.txt. Reproduce with python3 -B check.py coldref opt and python3 -B captures.py ref coldref opt. The mixed synthetic workloads and short generations give a selection signal only. Each concurrent cell has one wave per arm, and GPU clocks, desktop use and temperature can vary between passes. Even measured cold prefill changed by about 1.6% without a targeted prefill change.
+
+The earlier ascending stock run ref completed as well. See order.csv and order.txt. Comparing ascending against descending confounds graph warmup with performance. At 256K × 16 stock was 469.6 warm and 439.3 starting at that length. The candidate was 438.4. After all requests were admitted there were 1, 42 and 42 captures respectively. The additional pre-admission capture in each descending run is included in captures.csv. Prioritize testing a bounded set of frequently used graph shapes against the available VRAM and prompt mapping requirement. Capture counts alone do not isolate causality.
+
+See METHOD.md for source, build, scope and caveats. The actual runs used PF=4096 bash campaign.sh ref stock full, PF=4096 bash campaign.sh opt index reverse, then PF=4096 bash campaign.sh diagnostics. The latter includes coldref followed by the probe runs. Profile results and live restoration checks are separate from matrix measurements.
+
+At 4K the timing-only probe reported shared verification for slot zero at 4.14 / 9.04 / 10.82 / 15.66 ms per window on stock versus 4.10 / 8.98 / 10.83 / 15.73 on the indexed build at 1 / 4 / 8 / 16 streams. The separate detailed trace attributes about 40% of sampled batch GPU time at 16 streams to routed gate/up plus down. prof used 8192 prefill and tunedprof 4096. Use stocktime and tunedtime for the matched timing comparison. No evidence for a consistent verifier speedup.
+
+FOXFIRE had one 47m36s guarded window. The live Basalt child hash matches stock. Both units active, no temporary drop-ins, lock released, 16 slots and 10240 experts, live completion OK. The startup arena reported 2450 MiB versus the previous S0.29 record of 2444 MiB. No configuration change was persisted.

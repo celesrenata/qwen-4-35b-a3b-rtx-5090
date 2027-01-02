@@ -1,0 +1,42 @@
+qwen35moe expert kernels: hidden 2048, expert width 512, 256 experts, 8 used; blob 1769616 bytes
+router (BF16 rows . x), top_k (softmax, 8 largest, renormalised):
+  router                     vs double dot                         max abs 8.086e-07  max rel to max|ref| 1.212e-07  rms rel 1.041e-07  ok
+  top_k experts: 0 of 96 differ from the CPU's
+  top_k weights              vs double softmax                     max abs 5.966e-08  max rel to max|ref| 5.966e-08  rms rel 9.276e-08  ok
+combine (BF16 residual + routed + sigmoid(gate) shared):
+  values more than half a BF16 step from the double reference: 0 of 24576
+  combine                    vs double, rounded once to BF16       max abs 1.477e-02  max rel to max|ref| 3.305e-03  rms rel 1.659e-03  ok
+group (pairs by expert):
+  runs, token rows, pairs and experts that disagree with the CPU: 0  ok
+window-width invariance (token 5 alone, in 8 rows at row 3, in 12 rows at row 5; bitwise):
+  window of  8 rows, token at row 3: router and top_k rows bitwise equal
+  window of 12 rows, token at row 5: router and top_k rows bitwise equal
+  window of  7 rows, token at row 0: router and top_k rows bitwise equal
+tile gate_up and down (f16 activations, tensor cores):
+  gate_up_tile               vs double, f16 activations            max abs 9.509e-02  max rel to max|ref| 2.868e-04  rms rel 2.029e-04  ok
+  down_tile                  vs double, the kernel's f16 h         max abs 1.144e-04  max rel to max|ref| 2.235e-07  rms rel 1.937e-07  ok
+  experts from 256, window of   8 rows, token at row 3: h and y bitwise equal
+  experts from 256, window of  31 rows, token at row 5: h and y bitwise equal
+  experts from 256, window of  64 rows, token at row 5: h and y bitwise equal
+  experts from 256, window of 128 rows, token at row 5: h and y bitwise equal
+  experts from  12, window of   8 rows, token at row 3: h and y bitwise equal
+  experts from  12, window of  31 rows, token at row 5: h and y bitwise equal
+  experts from  12, window of  64 rows, token at row 5: h and y bitwise equal
+  experts from  12, window of 128 rows, token at row 5: h and y bitwise equal
+microbench, tile (moe_plan included), per call:
+    1 rows, experts from 256:     12.6 us   1125.7 GB/s of expert weights (gate_up 6.6 us 1433 GB/s, down 4.1 us 1161 GB/s)
+    2 rows, experts from 256:     18.6 us   1524.1 GB/s of expert weights (gate_up 10.7 us 1760 GB/s, down 5.9 us 1589 GB/s)
+    8 rows, experts from 256:     46.2 us   2219.3 GB/s of expert weights (gate_up 39.2 us 1745 GB/s, down 13.9 us 2457 GB/s)
+   16 rows, experts from 256:    136.8 us   1397.4 GB/s of expert weights (gate_up 87.7 us 1453 GB/s, down 24.4 us 2606 GB/s)
+   32 rows, experts from 256:    212.2 us   1326.1 GB/s of expert weights (gate_up 123.9 us 1514 GB/s, down 45.2 us 2075 GB/s)
+   64 rows, experts from 256:    311.1 us   1314.0 GB/s of expert weights (gate_up 189.6 us 1437 GB/s, down 91.2 us 1494 GB/s)
+  128 rows, experts from 256:    340.2 us   1310.7 GB/s of expert weights (gate_up 214.3 us 1387 GB/s, down 109.1 us 1362 GB/s)
+   64 rows, experts from  24:     57.3 us    741.1 GB/s of expert weights (gate_up 45.6 us 621 GB/s, down 20.4 us 695 GB/s)
+microbench (RTX power limit as set on the card), per call:
+  router      1 rows       3.5 us   (not weight bound)     0.0 GB/s of expert weights read
+  top_k       1 rows       3.6 us   (not weight bound)     0.0 GB/s of expert weights read
+  router      8 rows       4.0 us   (not weight bound)     0.0 GB/s of expert weights read
+  top_k       8 rows       3.6 us   (not weight bound)     0.0 GB/s of expert weights read
+  router     32 rows       6.2 us   (not weight bound)     0.0 GB/s of expert weights read
+  top_k      32 rows       3.6 us   (not weight bound)     0.0 GB/s of expert weights read
+ok

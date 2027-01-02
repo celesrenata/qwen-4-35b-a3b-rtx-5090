@@ -1,0 +1,57 @@
+--- a/src/kernels/cuda/iq_kernels.cu
++++ b/src/kernels/cuda/iq_kernels.cu
+@@ -1805,6 +1805,26 @@
+     static const bool on = basalt::core::exp_flag("gu_rows2", 0) != 0;
+     return on;
+ }
++
++// --exp gu_lowm40=1 (default 0, off): the NVFP4 (type 40) gate/up at n_embd 2048 runs native_gu_rows2_kernel
++// for a call whose whole entry count is a single row, not only for the <= 16-entry windows gu_rows2 covers.
++// A one-token verify window routes one entry per group, so every group's range [grp_start[g], grp_start[g + 1])
++// is a single row -- the shape rows2 exists for: the group issues both rows' weight loads before the first dot
++// and the launch is half the blocks, about one wave.  The rows are native_gu_rows2_kernel's: for a one-entry
++// group its s0/s1/warp_sum/tail_scale sequence is native_gu_multi_kernel's row_dot_multi<TG, 1, true, false, KC>
++// plus the same tail_scale, so the bits are unchanged.  The n_embd 2304 branch above is untouched.  Off by
++// default like every gu_rows2-style gate.
++static bool gu_lowm40_on() {
++    static const bool on = basalt::core::exp_flag("gu_lowm40", 0) != 0;
++    return on;
++}
++
++// Whether a call may take the rows2 shape: the gate is on and the call's whole entry count is a single row.  The
++// host bound is exact, not a proxy -- cap_entries is this call's total and a group's range is a subset of it, so
++// cap_entries <= 1 forces every group to one entry.  The device does not re-check it: native_gu_rows2_kernel
++// branches on (e1 - e0 == 1) per group and takes its own row_dot_multi loop for any larger group, so a loosened
++// bound would only be slower, never wrong.
++static bool gu_lowm40_eligible(int64_t cap_entries) { return gu_lowm40_on() && cap_entries <= 1; }
+ 
+ // native_gu_multi_kernel<TG, false, KC> with two adjacent rows a warp: a group of one entry (every group of a one-token
+ // window) issues both rows' weight loads before the first dot, half the blocks, so the launch is about one wave
+@@ -3277,7 +3297,7 @@
+ template<int TG>
+ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
+                const int32_t* n_groups, const int32_t* ent_tok, const block_q8_1* X, const NativeExpertLayout& L,
+-               float* gate, float* up, bool allow_mma, bool rows2 = false) {
++               float* gate, float* up, bool allow_mma, bool rows2 = false, int64_t cap_entries = 0) {
+     if constexpr (TG == 18) {
+         if (allow_mma && (g_gu_mma == 1 || (g_gu_mma == 2 && t_gu_mma_hint)) && !g_old_kernels && gu_mma_usable(L)) {
+             const dim3 gm((unsigned) (2 * L.n_ff / kGmRows), grid.y);
+@@ -3303,7 +3323,8 @@
+     }
+     if constexpr (TG == 40) {   // NVFP4 n_embd 2048 (32 blocks * 4 calls = 128): the unrolled row
+         if (!g_old_kernels && L.n_embd == 2048) {
+-            if (rows2 && L.n_ff % 2 == 0) {
++            // rows2, or --exp gu_lowm40=1 on a single-entry call: one token per expert is every group a single row
++            if ((rows2 || gu_lowm40_eligible(cap_entries)) && L.n_ff % 2 == 0) {
+                 const dim3 g2((unsigned) ((L.n_ff + GU_ROWS - 1) / GU_ROWS), grid.y);
+                 native_gu_rows2_kernel<40, 128><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+                 return;
+@@ -3800,7 +3821,7 @@
+         gu_stream<46>(cap_entries, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);   // every row count: its bits
+     } else
+     switch (L.gu_type) {
+-#define GU_CASE(T) case T: launch_gu<T>(ggu, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, !v1, gu_rows2_on() && cap_entries <= 16); break;
++#define GU_CASE(T) case T: launch_gu<T>(ggu, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, !v1, gu_rows2_on() && cap_entries <= 16, cap_entries); break;
+         GU_FMTS(GU_CASE)
+ #undef GU_CASE
+         default: basalt::log::error("basalt", "native_expert_grouped: gate/up type %d", L.gu_type); std::exit(1);

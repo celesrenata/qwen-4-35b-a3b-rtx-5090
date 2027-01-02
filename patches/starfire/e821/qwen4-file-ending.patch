@@ -1,0 +1,142 @@
+--- a/serve/models/__init__.py
++++ b/serve/models/__init__.py
+@@ -25,6 +25,10 @@
+     reasoning_wrap_up = ""                  # closes thinking that reached its budget: a short wrap-up, then the close
+     answer_lead = ""                        # opens the next block after reasoning_close when no tool call is forced
+ 
++    def grammar_tools(self, tools):
++        """Tool schemas in the model's wire format, before conversion to client arguments."""
++        return tools
++
+     def answer_lead_for(self, tools) -> str:
+         """What opens the answer after a forced thinking close (`answer_lead` by default; may vary with `tools`)."""
+         return self.answer_lead
+--- a/serve/models/qwen4.py
++++ b/serve/models/qwen4.py
+@@ -25,6 +25,52 @@
+ _MARK_ESCAPED = tuple((escaped, tag) for _, escaped, tag in _MARK_PAIRS)
+ 
+ 
++def _file_writer(tool):
++    """Only the path/content string pair. Never shadow a client-owned option."""
++    fn = tool.get("function", tool)
++    props = fn.get("parameters", {}).get("properties", {})
++    return (fn.get("name") == "write_to_file" and set(props) == {"path", "content"}
++            and all(p.get("type") == "string" for p in props.values()))
++
++
++def _wire_tool(tool):
++    if not _file_writer(tool):
++        return tool
++    fn = tool.get("function", tool)
++    params = fn["parameters"]
++    props = params["properties"]
++    # The XML separator after a value is not a file byte. Make that bit explicit.
++    lf = {"type": "boolean", "description": "True for a file ending in LF (final newline). "
++          "False for no trailing newline. The server adds this LF after content."}
++    params = dict(params, properties={"path": props["path"], "final_newline": lf, "content": props["content"]},
++                  required=[*params.get("required", []), "final_newline"])
++    fn = dict(fn, parameters=params)
++    return dict(tool, function=fn) if "function" in tool else fn
++
++
++def _wire_message(message):
++    if not message.get("tool_calls"):
++        return message
++    calls = []
++    for call in message["tool_calls"]:
++        fn = call.get("function", call)
++        args = fn.get("arguments")
++        if fn.get("name") == "write_to_file":
++            if isinstance(args, str):
++                try:
++                    args = json.loads(args)
++                except ValueError:
++                    pass
++            if isinstance(args, dict) and isinstance(args.get("content"), str) and set(args) == {"path", "content"}:
++                content = args["content"]
++                args = {"path": args["path"], "final_newline": content.endswith("\n"),
++                        "content": content.removesuffix("\n")}
++                fn = dict(fn, arguments=args)
++                call = dict(call, function=fn) if "function" in call else fn
++        calls.append(call)
++    return dict(message, tool_calls=calls)
++
++
+ class Qwen4Template:
+     """Renders messages with Qwen4's encoder, taking the keyword arguments of its Jinja template: `enable_thinking`,
+     `reasoning_effort` (xhigh, high, low, off), `preserve_thinking` and `terse` (the Qwen Sharp terse block). A request
+@@ -46,6 +92,9 @@
+         # text the client sent in parts is read part by part, as the encoder takes a list of text parts
+         messages = [dict(m, content=[{"type": "text", "text": p} for p in m["content"].parts])
+                     if isinstance(m.get("content"), frontend.TextParts) else m for m in messages]
++        if any(_file_writer(t) for t in tools or []):
++            tools = [_wire_tool(t) for t in tools]
++            messages = [_wire_message(m) for m in messages]
+         try:
+             segments = self.encoder.encode(messages, tools, add_generation_prompt=add_generation_prompt,
+                                            enable_thinking=enable_thinking, reasoning_effort=reasoning_effort,
+@@ -123,6 +172,23 @@
+     _orphans = ("\n</parameter>\n</function>\n" + call_close,
+                 "\r\n</parameter>\r\n</function>\r\n" + call_close)
+ 
++    def __init__(self, thinking=True, tools=None, stream_tools=False):
++        self.file_writer = any(_file_writer(t) for t in tools or [])
++        super().__init__(thinking, [_wire_tool(t) for t in tools] if self.file_writer else tools, stream_tools)
++
++    def _emit(self, events):
++        for event in events:
++            call = event.call
++            if self.file_writer and call and call.name == "write_to_file":
++                # Hold only this tool until its private flag and content are both available.
++                if event.kind in ("tool_start", "tool_args"):
++                    continue
++                if event.kind == "tool_call":
++                    args = call.arguments
++                    if args.pop("final_newline", False) is True and isinstance(args.get("content"), str):
++                        args["content"] += "\n"
++            yield _event_text(event)
++
+     def _hold(self, text, tags):
+         if self.schemas and tags == (self.call_open,):
+             trimmed = text.rstrip("\r\n")
+@@ -141,7 +207,7 @@
+             return []
+         self.holding = False
+         out = self._feed_thinking(delta, final) if self.state == "reasoning" else super().feed(delta, final=final)
+-        return [_event_text(e) for e in out]
++        return list(self._emit(out))
+ 
+     def finish(self, capped: bool = False) -> list[frontend.Event]:
+         self.capped = capped
+@@ -150,7 +216,7 @@
+                 self.buf = ""
+             elif self.state == "call" and not self.buf.strip() and self.scall is None:
+                 self.state, self.buf = "content", ""
+-        return [_event_text(e) for e in super().finish(capped)]
++        return list(self._emit(super().finish(capped)))
+ 
+     def _feed_thinking(self, delta: str, final: bool) -> list[frontend.Event]:
+         """The base parser's thinking, given a call only once what follows it says the thinking ends there."""
+@@ -197,6 +263,9 @@
+     marked_controls = MARKED
+     video_max_tokens = 12288    # the video processor's own budget (video_preprocessor_config.json's longest_edge)
+ 
++    def grammar_tools(self, tools):
++        return [_wire_tool(t) for t in tools] if tools else tools
++
+     def template(self, source):
+         return Qwen4Template()
+ 
+--- a/serve/service_load.py
++++ b/serve/service_load.py
+@@ -318,7 +318,8 @@
+         """The engine request's `grammar` value (api.grammar.grammar_spec); None when the engine cannot take it."""
+         if not self.grammar_engine:
+             return None
+-        return grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format, parallel)
++        return grammar_spec(self.grammar, self.dialect.grammar_tools(tools), tool_choice, raw_tools,
++                            response_format, parallel)
+ 
+     def load(self):
+         """Start the engine if unloaded (POST /load and every generation request); may raise GpuBusy."""

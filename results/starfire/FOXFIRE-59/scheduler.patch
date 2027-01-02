@@ -1,0 +1,82 @@
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -6,6 +6,7 @@
+ import ctypes
+ import inspect
+ import subprocess
++import os
+ import threading
+ import time
+ from pathlib import Path
+@@ -257,6 +258,9 @@
+         self.last_request_at = None                      # last request start or finish
+         self.started_at = time.time()
+         self.status_lock = threading.Lock()
++        self._json_cv = threading.Condition()
++        self._json_active = set()
++        self._json_priority = os.getenv("FOXFIRE_MIXED_JSON") == "1"
+         self.monitor = Monitor(self)
+         self.accounting = self
+         self.live_lock = threading.Lock()               # one combined live line per LIVE_EVERY_S, whichever request is first
+@@ -1680,6 +1684,19 @@
+                 print(line, flush=True)
+         return now
+ 
++    def _yield_to_json(self, cancel):
++        # Snapshot incumbents once. Arrivals never extend a continuation's wait.
++        with self._json_cv:
++            if len(self._json_active) < 4:
++                return
++            pending = self._json_active.copy()
++            deadline = time.monotonic() + 0.75
++            while pending.intersection(self._json_active) and not cancel.is_set():
++                left = deadline - time.monotonic()
++                if left <= 0:
++                    break
++                self._json_cv.wait(min(left, 0.025))
++
+     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
+             live=None, stream_tools: bool = True, pin_session: bool = False) -> Iterator[tuple[str, object]]:
+         """Yield ("event", Event) as text arrives, ("ping", None) as heartbeat, then ("done", {...}).
+@@ -1750,6 +1767,8 @@
+         timings, before = None, None                    # this request's timings; the engine's `last` before it
+         raw_ids = []                                    # every generated id (--debug)
+         tool_lease = None
++        json_ticket = None
++        did_yield = False
+         emb = getattr(self.embeddings, "path", None)
+         # identity token: only a DONE line replaces engine.last, so a request without one records no stale figures
+         engine_last0 = getattr(self.engine, "last", None)
+@@ -1864,6 +1883,11 @@
+                         tool_lease = self.engine.begin_tool_reply(ids)
+                     prompt, thought = ids, 0            # reasoning tokens so far
+                     # answer now stops an engine that takes `stop_soon` at its own pace (see the pass below)
++                    if (par and self._json_priority and not tools and has_grammar
++                            and self.dialect.name == "qwen4"):
++                        json_ticket = object()
++                        with self._json_cv:
++                            self._json_active.add(json_ticket)
+                     soft_stops = "stop_soon" in inspect.signature(self.engine.generate).parameters
+                     closed_early = False                # the thinking was already closed once
+                     quoted, quoted_n, marker = False, 0, ""   # the answer ended inside a quote: its marker is text
+@@ -1893,6 +1917,9 @@
+                             cap = max(1, budget - thought)
+                         if pin_session:
+                             more = {**more, "pin_session": True}
++                        if (tool_lease and tool_lease["suffix"] and self._json_priority and not did_yield):
++                            did_yield = True
++                            self._yield_to_json(cancel)
+                         gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
+                                                    session=session, **more) if emb \
+                             else self.engine.generate(prompt, cap, sampling, cancel, session=session, **more)
+@@ -2360,6 +2387,10 @@
+                                 self.status.pop("tail", None)
+                                 self.status.pop("tool", None)
+         finally:
++            if json_ticket is not None:
++                with self._json_cv:
++                    self._json_active.discard(json_ticket)
++                    self._json_cv.notify_all()
+             if tool_lease is not None:
+                 tool_lease["owner"].end_tool_reply(ids, tool_lease)
+             if emb:

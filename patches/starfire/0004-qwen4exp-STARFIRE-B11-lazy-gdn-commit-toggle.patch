@@ -1,0 +1,79 @@
+STARFIRE B11 candidate — qwen4exp verify window: the lazy GDN commit fork moved after the routed experts, gated off by our own toggle.
+STATUS: CANDIDATE SPECIFICATION, NOT AN APPLICABLE DIFF. This repository carries no engine source tree (no `src/`, no `third_party/`;
+`git ls-files | grep -c '^src/'` is 0), so no hunk in this file could be checked against real context. It states the change, the toggle,
+the provenance and what is blocked, and it must NOT be read as a patch that applies.
+
+Toggle: the environment variable `BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS` (default 0 or unset = OFF = today's schedule, the fork recorded
+before the routed-expert launches). `=1` adopts the #2232 ordering. DEFAULT OFF, and the off path is unchanged.
+
+WHY AN ENVIRONMENT VARIABLE AND NOT `--exp name=value`: this specification is prose, not a diff (see the status line above), so the
+toggle it names must match the byte a reader can actually inspect. The two applicable engine diffs do read the gate with
+`std::getenv("BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS")` (`patches/starfire/engine/0003-...patch` and
+`patches/starfire/engine-split/0003-...patch`), and that is the one name checked by `toggle_spelling()` in
+`tools/starfire/gdn_commit.py`. An earlier revision of this file advertised `--exp gdn_lazy_fork_after_experts=0`, a third spelling
+that no engine byte reads; that spelling is retired here so that exactly one name is in circulation. The `--exp name=value` plumbing
+remains the convention a future in-tree port would use, and it is listed under Applicability item 5 below; it is not what the
+repaired patches gate on. The precedent for gating this feature off is
+upstream's own: `554ddcc8` "qwen4exp: disable lazy GDN commit under --profile" (#1339), listed in
+docs/UPSTREAM_COMMITS_53aa09a6_bd262913.txt — the same feature, gated by the profiler's condition rather than by an explicit flag.
+Revert = drop this file.
+
+Provenance [upstream commit, read in this worktree]:
+  * Upstream PR #2232, "GDN lazy-commit fork", head/merge commit `71995133d91a2f2a571c1702c711e4aece8cfb85`. Our copy of it is in this
+    repository and applies clean at the recorded base: `patches/crown/up2232-gdn-fork/0001-qwen4exp-fork-gdn_commit_lazy-after-routed-
+    experts-t.patch` (author rezin77, commit `001283827c93c20ede9a88de7acdd6c680c5007b`, 5 files, +67/-49:
+    `src/models/qwen4exp/decode/verify/record_layer.cpp`, `.../record_moe.cpp`, `src/models/qwen4exp/kernels/dec_moe_host.cuh`,
+    `.../verify_kernels.cu`, `.../dec_moe_parity.cpp`). The acceptance row is docs/crown/CR04_UPSTREAM.md's table: "accepted ... none;
+    applies clean (record_moe.cpp, record_layer.cpp, dec_moe_host.cuh, verify_kernels.cu, dec_moe_parity.cpp)".
+  * What it changes, from CR04's "#2232 ordering review": in `Verifier::WindowRecorder::post(l)` the fork of `gdn_commit_lazy` for layer
+    l+1 — event `lz_fork_` on `cs`, wait on `lz_s_`, `cudaEventRecord(lz_join_, lz_s_)`, `lz_open = true` — moves from BEFORE the
+    routed-expert launches to AFTER them, inside `if (dm)` once the side streams are joined (`ev_join_`, `ev_ring_join_`). Its grid is
+    capped at `max(1, fin_blocks_ / 2)`. The joins are unchanged and still cover every reader: `pre(l+1)` does
+    `cudaStreamWaitEvent(cs, lz_join_)` for a lazy layer before its mid chain or GDN read and refuses to record the mid chain beside an
+    open branch (`mid_ok && lz_open`); `run()` joins an open branch after the last layer, before the head, the layer-split hand-off and
+    the drafter taps; the destructor synchronizes `lz_s_`. Rollback and checkpoint restore are recorded after `run()` returns, on `cs`,
+    so they sit behind the final join.
+  * The safety argument, and why it is a schedule argument and not a performance one: the fork is recorded LATER on `cs` than before, so
+    it depends on strictly MORE work, and the join points are the same. Moving a fork later cannot expose a reader, because every reader
+    already waits on the join. That is the whole claim; it is checked as a predicate in `tools/starfire/gdn_commit.py`
+    (`fork_later_is_safe`), not asserted in prose.
+  * What is NOT known upstream and is not known here: the size of the effect. CR04 records that on this card, at spec0 c1, "#2232's
+    claimed ~9.5% gain is not visible ... about the size of the 1.5 tok/s spread between rounds of one engine", and that "A small decode
+    regression from #2230 or #2232 on this card is possible and should be checked in the final engine's performance qualification."
+    Neither a gain nor a regression is established. This candidate therefore gates the ordering rather than adopting it.
+  * Not carried: PR #2545 (`--exp gdn_fold`, deferred GDN state commit and lazy GPU waits: `01f42f7fd`, `a7d30fdba`, `3c70f66ba`,
+    `c5a25a914`). docs/crown/CR15_UPSTREAM.md records that it does NOT apply to RC2 — the first commit conflicts in
+    `cmake/core_libs.cmake`, `cmake/tests_runs_kernels.cmake` and `src/models/qwen4exp/kernels/verify_kernels_gdn.cuh`, a file that only
+    exists after upstream's split `cc2da3ef4`. Porting it would mean porting a kernel restructure under a recurrent-state change.
+  * CPU model for this candidate, written in this worktree: `tools/starfire/gdn_commit.py` — a discrete-event model of one verify window
+    (`build`, `is_dag`, `readers_covered`, `coverage_summary`, `fork_later_is_safe`) and its tests
+    `tests/starfire/test_starfire_b11_gdn_commit.py`. It is a MODEL, not a measurement: it carries no durations, so it cannot show a
+    speedup, a numerical change or a deadlock.
+
+Applicability (what a real patch would have to touch, stated so a reviewer can check it against a tree we do not have):
+  1. `src/models/qwen4exp/decode/verify/record_moe.cpp`: the fork block moves from before the routed-expert launches to inside `if (dm)`
+     after `ev_join_` / `ev_ring_join_`. This is exactly the hunk in the local copy of #2232 named above; the toggle wraps it so that
+     `BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS` unset takes the pre-#2232 order and `=1` takes #2232's.
+  2. `src/models/qwen4exp/decode/verify/record_layer.cpp`: no change to the joins. `pre(l)`'s `cudaStreamWaitEvent(cs, lz_join_)` and the
+     `mid_ok && lz_open` refusal are what make the move safe, and they are unchanged.
+  3. `src/models/qwen4exp/kernels/dec_moe_host.cuh` and `verify_kernels.cu`: the grid cap `max(1, fin_blocks_ / 2)` and the `xq == nullptr`
+     plan-only launch, as in the local copy.
+  4. `src/models/qwen4exp/kernels/dec_moe_parity.cpp`: the parity assertion the local copy adds, so the two orders are checked against
+     each other rather than against a claim.
+  5. The gate as landed in the two applicable diffs is `std::getenv("BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS")`, read once into a function-
+     local `static const bool` and defaulting to OFF. If a future port moves it onto the `--exp name=value` convention
+     (`--exp gdn_fold`, `--exp hc_bf16`, `--exp ple_dev` are the in-tree precedents), the name must stay `gdn_lazy_after_experts` and
+     the start banner must print the setting, so a run's schedule stays recoverable from its log. `--exp gdn_lazy_fork_after_experts`
+     is NOT that name and must not be reintroduced.
+  Reverting is removing the file: with the toggle unset the engine records the fork exactly where the baseline records it.
+
+MEASURED SCOPE: [MEASURED-SCOPE: NOT MEASURED — PENDING GPU AUTHORIZATION]
+  No engine was built, no trace was taken, no timing was run for this candidate. Not known, and listed under
+  `blocked_pending_gpu_authorization` in results/starfire/manifests/starfire-patches.sha256.json:
+    - kernel durations for `gdn_commit_lazy_kernel` under both orders, and the tile SM contention the fork is for;
+    - decode throughput for the two orders at a sample size that can resolve it. CR04's own probe found the claimed ~9.5% invisible
+      against a 1.5 tok/s round-to-round spread, so a single ABBA is not sufficient evidence in either direction;
+    - bit-exactness of the two orders' outputs against each other (`dec_moe_parity` at the real geometry, which #1961's reviewer noted was
+      missing in CI at the real 248,320-row geometry — a gap this candidate would have to close, not inherit);
+    - the effect at SPEC_ROWS / HAWKEYE verifier-window shapes, which change which rows a window has but not this stream structure
+      (CR04: "SPEC_ROWS and HAWKEYE change which rows the verifier window has, not this stream structure").

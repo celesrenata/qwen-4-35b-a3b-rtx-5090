@@ -1,0 +1,139 @@
+--- a/include/basalt/kernels/moe_ffn.hpp
++++ b/include/basalt/kernels/moe_ffn.hpp
+@@ -55,6 +55,7 @@
+     const int32_t* dst = nullptr;
+     const int32_t* tok = nullptr;
+     int pairs = 0;
++    int max_rows = 0;  // one occurrence per expert per token, zero if unknown
+ };
+ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh, uint16_t* h, void* stream);
+ void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream);
+--- a/src/kernels/cuda/expert_tile.cuh
++++ b/src/kernels/cuda/expert_tile.cuh
+@@ -177,6 +177,7 @@
+     const int32_t* n_groups = nullptr;
+     const int32_t* dst = nullptr;
+     const int32_t* tok = nullptr;
++    int bound = 0;
+ };
+ 
+ /// Work item `item` of a grid of tiles x nblk: its group, first entry and entries (group -1: past the call's tiles).
+@@ -186,6 +187,15 @@
+     if (lane == 0) s_t[0] = -1;
+     __syncwarp();
+     const int ng = *P.n_groups;
++    // With unique top-k routing a group has at most one entry per row.
++    if (P.bound > 0 && P.bound <= TT) {
++        if (tile < ng && lane == 0) {
++            s_t[0] = tile;
++            s_t[1] = P.start[tile];
++            s_t[2] = P.start[tile+1] - P.start[tile];
++        }
++        return;
++    }
+     int before = 0;
+     for (int g0 = 0; g0 < ng; g0 += 32) {
+         const int gi = g0 + lane;
+@@ -206,6 +216,7 @@
+             s_t[2] = min(TT, cnt - u * TT);
+         }
+         before += __shfl_sync(0xffffffffu, inc, 31);
++        if (P.bound && tile < before) break;
+     }
+ }
+ 
+--- a/src/kernels/cuda/moe_tile.cu
++++ b/src/kernels/cuda/moe_tile.cu
+@@ -8,6 +8,7 @@
+ #include "basalt/kernels/expert_rows.hpp"
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/log.hpp"
++#include "basalt/core/diag.hpp"
+ #include "kernels/cuda/expert_tma.cuh"
+ 
+ #include <cuda_bf16.h>
+@@ -92,6 +93,7 @@
+     x.n_groups = p.n_groups;
+     x.dst = p.dst;
+     x.tok = p.tok;
++    if (basalt::core::exp_flag("sf30_index", 1) != 0) x.bound = p.max_rows;
+     return x;
+ }
+ 
+@@ -192,12 +194,14 @@
+         check("moe gate_up_tile");
+         return;
+     }
+-    if (p.pairs < kWideGateUp) {
++    if (p.pairs < (int) basalt::core::exp_flag("sf30_gate", kWideGateUp)) {
+         gate_up_one<GateUpSmall>(e, p, x, h, s);
+     } else {
+         const int words = rows * kHidden / 2;
+         launch_pdl(rows_kernel, dim3((unsigned) ((words + 255) / 256)), dim3(256), 0, s, x, words, reinterpret_cast<uint32_t*>(xh));
+-        if (p.pairs <= kMidGateUp) gate_up_one<GateUpMid>(e, p, xh, h, s);
++        using GateParallel = xt::TmaCfg<kHidden, 4, 16, 2, false, 512, 4>;
++        if (basalt::core::exp_flag("sf30_pw", 0) && p.pairs <= kMidGateUp) gate_up_one<GateParallel>(e,p,xh,h,s);
++        else if (p.pairs <= kMidGateUp) gate_up_one<GateUpMid>(e, p, xh, h, s);
+         else gate_up_one<GateUp>(e, p, xh, h, s);
+     }
+     check("moe gate_up_tile");
+@@ -225,7 +229,10 @@
+         check("moe down_tile");
+         return;
+     }
+-    if (p.pairs < kWideDown) down_one<Down>(e, p, h, y, (cudaStream_t) stream);
++    using DownMid = xt::TmaCfg<kFf, 8, 8, 2, false, 256, 4>;
++    if (p.pairs >= (int) basalt::core::exp_flag("sf30_down", 2048) && p.pairs < kWideDown)
++        down_one<DownMid>(e,p,h,y,(cudaStream_t) stream);
++    else if (p.pairs < kWideDown) down_one<Down>(e, p, h, y, (cudaStream_t) stream);
+     else down_one<DownWide>(e, p, h, y, (cudaStream_t) stream);
+     check("moe down_tile");
+ }
+--- a/src/models/qwen4exp/decode/verify/profile.cpp
++++ b/src/models/qwen4exp/decode/verify/profile.cpp
+@@ -25,7 +25,7 @@
+                                           "k/v+norm-rope", "kv+idx append", "q+q-idx", "scores+topk", "kv-resolve",
+                                           "attention", "gate", "", "out-proj", "hc-read1+router", "shared+quant",
+                                           "waitA", "VRAM hits", "waitB", "PCIe grp", "waitCPU", "copy+combine",
+-                                          "(gap)", "head", "  hc0 norm", "  hc0 down", "  hc0 up", "", "", ""};
++                                          "(gap)", "head", "  hc0 norm", "  hc0 down", "  hc0 up", "gate_up", "", ""};
+     std::string out;
+     char b[80];
+     double total = 0;
+@@ -264,6 +264,11 @@
+             prof_sum_[kind][i] += (double) (x - prev);
+             prev = x;
+         }
++        if (at(l,30) > at(l,19) && at(l,30) < at(l,20)) {
++            const double gu = gap(at(l,30),at(l,19));
++            prof_sum_[kind][30] += gu;
++            prof_sum_[kind][20] -= gu;
++        }
+         if (l + 1 < L) prof_sum_[kind][25] += gap(at(l + 1, 0), at(l, 24));
+         const double dn = gap(at(l, 27), at(l, 0)), dd = gap(at(l, 28), at(l, 27)), du = gap(at(l, 1), at(l, 28));
+         if (dn > 0 && dd > 0 && du > 0) {   // the split exists: show it split, not twice
+--- a/src/models/qwen4exp/decode/verify/record_moe.cpp
++++ b/src/models/qwen4exp/decode/verify/record_moe.cpp
+@@ -66,9 +66,10 @@
+         ex.hidden = (int) f.n_embd;
+         ex.ff = (int) f.n_ff;
+         ex.type = tty;
+-        const basalt::kernels::moe::TilePlan tp{gp, gs, gn, gd, gt, n * (int) K};
++        const basalt::kernels::moe::TilePlan tp{gp, gs, gn, gd, gt, n * (int) K, n};
+         uint16_t* h16 = static_cast<uint16_t*>(v_.hit_scratch_);
+         basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs);
++        stamp(l, 30);
+         basalt::kernels::moe::down_tile(ex, tp, h16, dst_buf, cs);
+     };
+     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
+--- a/src/models/qwen4exp/serve/batch.cpp
++++ b/src/models/qwen4exp/serve/batch.cpp
+@@ -28,7 +28,7 @@
+     }
+     const Clock::time_point rb0 = Clock::now();
+     if (last_window_end_ != Clock::time_point{}) bt_gap += std::chrono::duration<double, std::milli>(rb0 - last_window_end_).count();
+-    if (bt_windows >= 256) {   // the engine's share of a round and the window's, over the last 256 windows
++    if (bt_windows >= (basalt::core::diagnostics().profile ? 16 : 256)) {   // the engine's share of a round and the window's, over the last 256 windows
+         const double w = (double) bt_windows;
+         basalt::log::info("basalt batch", "%lld windows, %.2f rows each: window %.2f ms (commit %.2f, draft %.2f), between windows %.2f ms, "
+                           "round upkeep %.2f ms", (long long) bt_windows, bt_rows / w, bt_run / w, bt_commit / w, bt_draft / w,

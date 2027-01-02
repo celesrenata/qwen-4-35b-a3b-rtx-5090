@@ -1,0 +1,66 @@
+diff -ruN base/src/models/qwen4exp/load/qfn_run.cpp engine/src/models/qwen4exp/load/qfn_run.cpp
+--- base/src/models/qwen4exp/load/qfn_run.cpp	2026-12-28 20:40:48.932386212 -0800
++++ engine/src/models/qwen4exp/load/qfn_run.cpp	2026-12-28 20:40:48.961545949 -0800
+@@ -459,7 +459,17 @@
+     if (o.pcie_frac < 0.0) {
+         const double base = 0.55;
+         std::string how;
+-        const double bw = link_gbps(o.reproducible, &how);
++        const double probe = link_gbps(o.reproducible, &how);
++        const double forced = basalt::core::exp_flag("sf_stream", 0);
++        if (forced && (o.peer_device >= 1 || split_mode || (forced != 4096 && forced != 5120))) {
++            basalt::log::error("basalt generate", "invalid single-device stream experiment");
++            return 1;
++        }
++        const double bw = forced ? 28.4 : probe;
++        if (forced) {
++            how = "diagnostic fixed";
++            basalt::log::info("basalt generate", "SF probe=%.3f fixed=%.1f", probe, bw);
++        }
+         main_link_gbps = bw;
+         if (bw > 0.0) {
+             o.pcie_frac = pcie_frac_for_gbps(bw, base);
+@@ -479,9 +489,12 @@
+     }
+     // one card: the chunk size from which every expert streams follows the probed link (a second card keeps its own)
+     if (!(o.peer_device >= 1 || split_mode) && main_link_gbps > 0.0) {
+-        const int64_t sam = stream_all_min_for_gbps(main_link_gbps, basalt::prefill::Prefill::kStreamAllMinDefault,
++        const double forced = basalt::core::exp_flag("sf_stream", 0);
++        const int64_t sam = forced ? (int64_t) forced : stream_all_min_for_gbps(main_link_gbps, basalt::prefill::Prefill::kStreamAllMinDefault,
+                                                     basalt::prefill::Prefill::kStreamAllMinCap);
+         basalt::prefill::Prefill::set_stream_all_min(sam);
++        if (forced) basalt::log::info("basalt generate", "SF plan threshold=%lld fraction=%.4f swaps=%d",
++                                     (long long) sam, o.pcie_frac, (int) o.adapt_swaps);
+         if (sam != basalt::prefill::Prefill::kStreamAllMinDefault)
+             basalt::log::info("basalt generate", "prompt chunks stream every expert from %lld tokens on (%.1f GB/s link)",
+                               (long long) sam, main_link_gbps);
+diff -ruN base/src/models/qwen4exp/prefill/run.cpp engine/src/models/qwen4exp/prefill/run.cpp
+--- base/src/models/qwen4exp/prefill/run.cpp	2026-12-28 20:40:48.933386218 -0800
++++ engine/src/models/qwen4exp/prefill/run.cpp	2026-12-28 20:40:48.962311274 -0800
+@@ -1,4 +1,5 @@
+ #include "run.hpp"
++#include "basalt/log.hpp"
+ #include "basalt/models/qwen4exp/prefill/prefill.hpp"
+ #include "basalt/models/qwen4exp/decode/mtp.hpp"
+ #include "basalt/core/progress.hpp"
+@@ -94,6 +95,20 @@
+     ++owner.stats_.chunks;
+     if (!inputs()) return false;
+     if (!start_stream()) return false;
++    if (core::exp_flag("sf_stream", 0)) {
++        uint64_t signature = 14695981039346656037ull;
++        int missing = 0;
++        if (m.host_res) {
++            for (int64_t i = LB * g.n_expert; i < LE * g.n_expert; ++i) {
++                const int32_t slot = m.host_res[i];
++                signature = (signature ^ (uint32_t) slot) * 1099511628211ull;
++                missing += slot < 0;
++            }
++        }
++        basalt::log::info("basalt generate", "SF chunk T=%lld start=%lld ring=%d src=%d all=%d map=%llx missing=%d",
++                          (long long) T, (long long) p0, (int) m.ring, (int) (m.src != nullptr), (int) stream_all,
++                          (unsigned long long) signature, missing);
++    }
+     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
+     for (int64_t l = LB; l < LE; ++l) {
+         if (owner.should_stop && owner.should_stop()) { err = "cancelled"; return false; }

@@ -1,0 +1,105 @@
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -260,6 +260,7 @@
+         self.status_lock = threading.Lock()
+         self._json_cv = threading.Condition()
+         self._json_active = set()
++        self._adaptive_mixed = os.getenv("FOXFIRE_ADAPTIVE_MIXED") == "1"
+         self._json_priority = os.getenv("FOXFIRE_MIXED_JSON") == "1"
+         self.monitor = Monitor(self)
+         self.accounting = self
+@@ -1465,6 +1466,7 @@
+             max_new = ctx - CTX_SLACK
+         prompt = PromptText(self.tok, text + tail, plain, tail, clip=unset or self.fit_max_tokens, cuts=cuts)
+         prompt.max_new = max_new
++        prompt._mixed_effort = kwargs.get("reasoning_effort")
+         return prompt, self.thinking_on(kwargs), max_new
+ 
+     def _check_images(self, messages, images) -> None:
+@@ -1684,6 +1686,34 @@
+                 print(line, flush=True)
+         return now
+ 
++    def _mixed_wait(self, ids, cancel, opening, thought):
++        # Keep the dependency one-way. JSON never waits on a tool.
++        with self._json_cv:
++            count = len(self._json_active)
++            if not count or (not opening and count < 5):
++                return
++            # Before PT the count is a display estimate only. Never use this for
++            # the context limit or grammar offset.
++            scale = min(1., len(ids) / 180000.)
++            if opening:
++                # Long native prompt transfers compete with short JSON reads.
++                budget = min(.72, (.055 + .65 * scale) * min(1., count / 5))
++                remaining = 0
++            else:
++                # Limit the delay on long reasoning paths and at low pressure.
++                low = getattr(ids, "_mixed_effort", None) == "low"
++                budget = (.18 + .33 * scale) * min(1., count / 7)
++                if not low or thought > 96:
++                    budget *= .55
++                remaining = max(2, count // 2)
++            pending = self._json_active.copy()
++            deadline = time.monotonic() + budget
++            while len(pending & self._json_active) > remaining and not cancel.is_set():
++                left = deadline - time.monotonic()
++                if left <= 0:
++                    break
++                self._json_cv.wait(min(left, .02))
++
+     def _yield_to_json(self, cancel):
+         # Snapshot incumbents once. Arrivals never extend a continuation's wait.
+         with self._json_cv:
+@@ -1767,6 +1797,7 @@
+         timings, before = None, None                    # this request's timings; the engine's `last` before it
+         raw_ids = []                                    # every generated id (--debug)
+         tool_lease = None
++        adaptive = self._adaptive_mixed
+         json_ticket = None
+         did_yield = False
+         emb = getattr(self.embeddings, "path", None)
+@@ -1856,7 +1887,7 @@
+                             if isinstance(ids, PromptText) and ids.tail:
+                                 tail_n = len(self.tok.encode(ids.tail, parse_special=True))
+                                 if (par and self.dialect.name == "qwen4" and not emb and tail_n
+-                                        and os.getenv("FOXFIRE_NATIVE_OPENING") == "1"
++                                        and (adaptive or os.getenv("FOXFIRE_NATIVE_OPENING") == "1")
+                                         and hasattr(self.engine, "mark_forced_tail")
+                                         and self.engine.mark_forced_tail(ids, tail_n)):
+                                     # The batched engine sets gprompt after counting the native text.
+@@ -1890,7 +1921,7 @@
+                         tool_lease = self.engine.begin_tool_reply(ids)
+                     prompt, thought = ids, 0            # reasoning tokens so far
+                     # answer now stops an engine that takes `stop_soon` at its own pace (see the pass below)
+-                    if (par and self._json_priority and not tools and has_grammar
++                    if (par and (adaptive or self._json_priority) and not tools and has_grammar
+                             and self.dialect.name == "qwen4"):
+                         json_ticket = object()
+                         with self._json_cv:
+@@ -1924,7 +1955,12 @@
+                             cap = max(1, budget - thought)
+                         if pin_session:
+                             more = {**more, "pin_session": True}
+-                        if (tool_lease and tool_lease["suffix"] and self._json_priority and not did_yield):
++                        continuing = bool(tool_lease and tool_lease["suffix"])
++                        native_open = bool(getattr(ids, "_forced_tail_n", None))
++                        if adaptive and not did_yield and (continuing or native_open):
++                            did_yield = True
++                            self._mixed_wait(ids, cancel, native_open, thought)
++                        elif continuing and self._json_priority and not did_yield:
+                             did_yield = True
+                             self._yield_to_json(cancel)
+                         gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
+--- a/serve/engine/process.py
++++ b/serve/engine/process.py
+@@ -1515,7 +1515,8 @@
+ 
+     def begin_tool_reply(self, prompt):
+         if (not self.batch or not self.info.get("text_prompt") or prompt.tail
+-                or os.getenv("FOXFIRE_TOOL_CONTINUATION") != "1"):
++                or (os.getenv("FOXFIRE_TOOL_CONTINUATION") != "1"
++                    and os.getenv("FOXFIRE_ADAPTIVE_MIXED") != "1")):
+             return None
+         lease = {"owner": self, "suffix": [], "held": None}
+         prompt._tool_reply = lease

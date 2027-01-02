@@ -1,0 +1,46 @@
+--- a/src/models/qwen4exp/kernels/kv_stream.cu
++++ b/src/models/qwen4exp/kernels/kv_stream.cu
+@@ -205,15 +205,33 @@
+ 
+ // Blocks blk, blk + nblk, ... of a copy: each copies one missed block's runs from the host copy into its slot, 16 B
+ // per thread.
++// S0.37 diagnostic build only. Sample one page per nonempty resolve.
++__device__ __forceinline__ unsigned long long sf37_ns() {
++    unsigned long long ns;
++    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(ns) :: "memory");
++    return ns;
++}
+ __device__ void copy_misses(const KvStreamMap& m, const Runs& r, int blk, int nblk) {
+     const int need = m.ctl[2];
+     for (int k = blk; k < need; k += nblk) {
++        const unsigned long long start = k == 0 ? sf37_ns() : 0;
+         const long long b = m.miss_block[k], sl = m.miss_slot[k];
+         for (int a = 0; a < r.n; ++a) {
+             const uint4* src = reinterpret_cast<const uint4*>(r.src[a] + b * r.len[a]);
+             uint4* dst = reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]);
+             for (int i = threadIdx.x; i < r.len[a] / 16; i += blockDim.x) dst[i] = src[i];
+         }
++        if (k == 0) {
++            __syncthreads();
++            if (threadIdx.x == 0) {
++                const unsigned long long elapsed = sf37_ns() - start;
++                // One writer per map, sequenced on the request's stream.
++                auto* counter = reinterpret_cast<unsigned long long*>(m.ctl + 10);
++                counter[0]++;
++                counter[1] += elapsed;
++                if (elapsed > counter[2]) counter[2] = elapsed;
++            }
++        }
+     }
+ }
+ 
+@@ -380,6 +398,9 @@
+     KvStreamCounters r;
+     if (m.ctl == nullptr || basalt::core::device_copy(c, m.ctl, sizeof(c), cudaMemcpyDeviceToHost) != cudaSuccess) return r;
+     const unsigned long long* u = reinterpret_cast<const unsigned long long*>(c + 4);
++    static_assert(kKvCtlInts >= 16);
++    if (u[2]) basalt::log::info("basalt", "sf37: samples=%llu total_ns=%llu max_ns=%llu calls=%llu misses=%llu",
++                                u[3], u[4], u[5], u[2], u[0]);
+     r.misses = u[0];
+     r.lookups = u[1];
+     r.calls = u[2];

@@ -1,0 +1,221 @@
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -6,6 +6,7 @@
+ import ctypes
+ import inspect
+ import subprocess
++import os
+ import threading
+ import time
+ from pathlib import Path
+@@ -257,6 +258,9 @@
+         self.last_request_at = None                      # last request start or finish
+         self.started_at = time.time()
+         self.status_lock = threading.Lock()
++        self._json_cv = threading.Condition()
++        self._json_active = set()
++        self._json_priority = os.getenv("FOXFIRE_MIXED_JSON") == "1"
+         self.monitor = Monitor(self)
+         self.accounting = self
+         self.live_lock = threading.Lock()               # one combined live line per LIVE_EVERY_S, whichever request is first
+@@ -1680,6 +1684,19 @@
+                 print(line, flush=True)
+         return now
+ 
++    def _yield_to_json(self, cancel):
++        # Snapshot incumbents once. Arrivals never extend a continuation's wait.
++        with self._json_cv:
++            if len(self._json_active) < 4:
++                return
++            pending = self._json_active.copy()
++            deadline = time.monotonic() + 0.75
++            while pending.intersection(self._json_active) and not cancel.is_set():
++                left = deadline - time.monotonic()
++                if left <= 0:
++                    break
++                self._json_cv.wait(min(left, 0.025))
++
+     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
+             live=None, stream_tools: bool = True, pin_session: bool = False) -> Iterator[tuple[str, object]]:
+         """Yield ("event", Event) as text arrives, ("ping", None) as heartbeat, then ("done", {...}).
+@@ -1749,6 +1766,9 @@
+         prompt_ms0 = None                               # the first engine run's prompt read time
+         timings, before = None, None                    # this request's timings; the engine's `last` before it
+         raw_ids = []                                    # every generated id (--debug)
++        tool_lease = None
++        json_ticket = None
++        did_yield = False
+         emb = getattr(self.embeddings, "path", None)
+         # identity token: only a DONE line replaces engine.last, so a request without one records no stale figures
+         engine_last0 = getattr(self.engine, "last", None)
+@@ -1835,8 +1855,15 @@
+                         if forced_now and has_grammar:
+                             if isinstance(ids, PromptText) and ids.tail:
+                                 tail_n = len(self.tok.encode(ids.tail, parse_special=True))
+-                                ids, max_new = ids.resolve(max_new, self.engine.max_context)
+-                                gprompt0 = len(ids) - tail_n
++                                if (par and self.dialect.name == "qwen4" and not emb and tail_n
++                                        and os.getenv("FOXFIRE_NATIVE_OPENING") == "1"
++                                        and hasattr(self.engine, "mark_forced_tail")
++                                        and self.engine.mark_forced_tail(ids, tail_n)):
++                                    # The batched engine sets gprompt after counting the native text.
++                                    gprompt0 = None
++                                else:
++                                    ids, max_new = ids.resolve(max_new, self.engine.max_context)
++                                    gprompt0 = len(ids) - tail_n
+                             elif not isinstance(ids, PromptText):
+                                 tail_n = len(self.tok.encode(opening_text, parse_special=True))
+                                 gprompt0 = len(ids) - tail_n
+@@ -1858,8 +1885,16 @@
+                     last_print = time.time()
+                     if live is not None:
+                         live.state = "prompt"
++                    if (force and thinking and not emb and isinstance(ids, PromptText)
++                            and self.dialect.name == "qwen4" and hasattr(self.engine, "begin_tool_reply")):
++                        tool_lease = self.engine.begin_tool_reply(ids)
+                     prompt, thought = ids, 0            # reasoning tokens so far
+                     # answer now stops an engine that takes `stop_soon` at its own pace (see the pass below)
++                    if (par and self._json_priority and not tools and has_grammar
++                            and self.dialect.name == "qwen4"):
++                        json_ticket = object()
++                        with self._json_cv:
++                            self._json_active.add(json_ticket)
+                     soft_stops = "stop_soon" in inspect.signature(self.engine.generate).parameters
+                     closed_early = False                # the thinking was already closed once
+                     quoted, quoted_n, marker = False, 0, ""   # the answer ended inside a quote: its marker is text
+@@ -1889,6 +1924,9 @@
+                             cap = max(1, budget - thought)
+                         if pin_session:
+                             more = {**more, "pin_session": True}
++                        if (tool_lease and tool_lease["suffix"] and self._json_priority and not did_yield):
++                            did_yield = True
++                            self._yield_to_json(cancel)
+                         gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
+                                                    session=session, **more) if emb \
+                             else self.engine.generate(prompt, cap, sampling, cancel, session=session, **more)
+@@ -2241,8 +2279,15 @@
+                         if stops is not None and stops.hit is not None:
+                             finish = "stop"
+                             break
+-                        base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
+-                        prompt = prompt + seg + extra
++                        if tool_lease is not None:
++                            base_len = len(ids) + len(tool_lease["suffix"])
++                            tool_lease["suffix"].extend(seg)
++                            tool_lease["suffix"].extend(extra)
++                            extended_len = len(ids) + len(tool_lease["suffix"])
++                        else:
++                            base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
++                            prompt = prompt + seg + extra
++                            extended_len = len(prompt)
+                         # the engine takes no turn checkpoint inside the reply this prompt now carries
+                         reply_at = base_len if reply_at is None else reply_at
+                         sampling = {**(sampling or {}), REPLY_KEY: reply_at}
+@@ -2253,7 +2298,7 @@
+                                 gprompt0 = base_len + len(seg) + close_n
+                             else:
+                                 gprompt0 = None
+-                            if gprompt0 is not None and 0 < gprompt0 < len(prompt):
++                            if gprompt0 is not None and 0 < gprompt0 < extended_len:
+                                 sampling = {**(sampling or {}), GPROMPT_KEY: gprompt0}
+                             elif sampling and GPROMPT_KEY in sampling:
+                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
+@@ -2349,6 +2394,12 @@
+                                 self.status.pop("tail", None)
+                                 self.status.pop("tool", None)
+         finally:
++            if json_ticket is not None:
++                with self._json_cv:
++                    self._json_active.discard(json_ticket)
++                    self._json_cv.notify_all()
++            if tool_lease is not None:
++                tool_lease["owner"].end_tool_reply(ids, tool_lease)
+             if emb:
+                 Path(emb).unlink(missing_ok=True)
+         last_evs = cut(parser.finish())
+--- a/serve/engine/process.py
++++ b/serve/engine/process.py
+@@ -1503,6 +1503,33 @@
+             return (sum(1 for b in self.slot_busy if not b) >= free and
+                     any(e[0] * 2 <= plen for e in self.wait_lens))
+ 
++    # Only a single Service.run owns a continuation. Never share it between requests.
++    def mark_forced_tail(self, prompt, tail_n):
++        if not self.batch or not self.info.get("text_prompt") or not prompt.tail:
++            return False
++        # Match PromptText.ids() by encoding the forced opening as a separate segment.
++        if len(prompt.body) not in prompt.cuts:
++            prompt.cuts.append(len(prompt.body))
++        prompt._forced_tail_n = tail_n
++        return True
++
++    def begin_tool_reply(self, prompt):
++        if (not self.batch or not self.info.get("text_prompt") or prompt.tail
++                or os.getenv("FOXFIRE_TOOL_CONTINUATION") != "1"):
++            return None
++        lease = {"owner": self, "suffix": [], "held": None}
++        prompt._tool_reply = lease
++        return lease
++
++    def end_tool_reply(self, prompt, lease):
++        prompt._tool_reply = None
++        held, lease["held"] = lease["held"], None
++        if held is not None and held["gen"] == self.gen and self.alive():
++            try:
++                self._send(f"PFREE {held['handle']}")
++            except EngineDied:
++                pass
++
+     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
+                          pin_session=False):
+         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
+@@ -1514,16 +1541,32 @@
+         self.progress = None
+         self._reset_read()
+         self._reset_windows()
+-        handle, n = self._hold_prompt(ids, embeddings)
+-        held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
+-        try:
+-            if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
++        lease = getattr(ids, "_tool_reply", None)
++        held = lease["held"] if lease else None
++        if lease and lease["owner"] is not self:
++            raise EngineDied("engine changed during tool continuation")
++        if held is None or held["gen"] != self.gen:
++            handle, n = self._hold_prompt(ids, embeddings)
++            held = {"handle": handle, "gen": self.gen, "base_n": n}
++            if lease:
++                lease["held"] = held
++        suffix = lease["suffix"] if lease else ()
++        n = held["base_n"] + len(suffix)
++        try:
++            if suffix and ids.n != held["base_n"]:
++                raise EngineError("tool continuation changed prompt length")
++            if isinstance(ids, PromptText) and not suffix:
+                 max_new = ids.settle(n, int(max_new), self.max_context)
++                tail_n = getattr(ids, "_forced_tail_n", None)
++                if tail_n is not None:
++                    if not 0 < tail_n < n or not (sampling or {}).get(GRAMMAR_KEY):
++                        raise EngineError("invalid forced grammar boundary")
++                    sampling = {**sampling, GPROMPT_KEY: n - tail_n}
+                 yield None
+             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
+                                               pin_session=pin_session)
+         finally:
+-            if held["gen"] == self.gen and self.alive():
++            if not lease and held["gen"] == self.gen and self.alive():
+                 try:
+                     self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
+                 except EngineDied:
+@@ -1560,7 +1603,10 @@
+             return n + len(extra)
+ 
+         def ref() -> str:           # where a GEN line has its ids
+-            return f"#{handle}" + ("+" + ",".join(str(int(t)) for t in extra) if extra else "")
++            # n already includes prior reply segments. extra is only this pass's output.
++            lease = getattr(ids, "_tool_reply", None)
++            added = lease["suffix"] + extra if lease else extra
++            return f"#{handle}" + ("+" + ",".join(str(int(t)) for t in added) if added else "")
+ 
+         def meets() -> list[int]:   # what each slot still covers of the prompt: nothing once the slot changed
+             return [m if e == self.slot_epoch[b] else 0 for b, (m, e) in enumerate(zip(meet, epoch))]

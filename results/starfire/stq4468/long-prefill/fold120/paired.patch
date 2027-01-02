@@ -1,0 +1,36 @@
+--- a/src/prefill/moe_stq.cu
++++ b/src/prefill/moe_stq.cu
+@@ -158,6 +158,24 @@
+     rh1[2] = fmaf(p1b.x, s0, rh1[2]);
+     rh1[3] = fmaf(p1b.y, s1, rh1[3]);
+ }
++__device__ __forceinline__ void fold_pair(float (&rh0)[4], float (&rh1)[4], const uint32_t (&dh0)[2],
++                                               const uint32_t (&dh1)[2], float s0, float s1) {
++    const float2 p0a = __half22float2(*reinterpret_cast<const __half2*>(&dh0[0]));
++    const float2 p0b = __half22float2(*reinterpret_cast<const __half2*>(&dh0[1]));
++    const float2 p1a = __half22float2(*reinterpret_cast<const __half2*>(&dh1[0]));
++    const float2 p1b = __half22float2(*reinterpret_cast<const __half2*>(&dh1[1]));
++
++    const float2 scale=make_float2(s0,s1);
++    auto pair = [&](float* a, float2 v) {
++        const float2 prior=make_float2(a[0],a[1]);
++        float2 next;
++        asm("fma.rn.f32x2 %0, %1, %2, %3;" : "=l"(*reinterpret_cast<unsigned long long*>(&next)) :
++            "l"(*reinterpret_cast<const unsigned long long*>(&v)), "l"(*reinterpret_cast<const unsigned long long*>(&scale)), "l"(*reinterpret_cast<const unsigned long long*>(&prior)));
++        a[0]=next.x; a[1]=next.y;
++    };
++    pair(rh0,p0a);pair(rh0+2,p0b);pair(rh1,p1a);pair(rh1+2,p1b);
++}
++
+ 
+ __device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_ptr) {
+     const unsigned smem_addr = (unsigned) __cvta_generic_to_shared(smem_ptr);
+@@ -569,7 +587,7 @@
+                 const int c1 = min(8 * g + 2 * tig + 1, tw.n_tok - 1);
+                 if constexpr (Full) {
+                     const float2 inv2 = __ldg(reinterpret_cast<const float2*>(inv_b + first + (c0&31)));
+-                    fold_f16_block(rh0[g], rh1[g], dh0[g], dh1[g], inv2.x, inv2.y);
++                    fold_pair(rh0[g], rh1[g], dh0[g], dh1[g], inv2.x, inv2.y);
+                 } else fold_f16_block(rh0[g], rh1[g], dh0[g], dh1[g], __ldg(inv_b + c0), __ldg(inv_b + c1));
+             }
+         }

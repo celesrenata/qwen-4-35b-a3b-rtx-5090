@@ -1,0 +1,52 @@
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -307,6 +307,7 @@
+ /// Also puts the MTP drafter's K/V in a ring of its window (`ring_cells` of qsa_state_bytes/init; -1 forces a fully
+ /// resident state).
+ void qsa_set_kv_resident(int64_t cells);
++void qsa_set_small_fp8_window(bool enabled);
+ /// The fewest resident cells a streamed layer may have: one verify window's selections (8 queries x 2,051 cells
+ /// in whole blocks) must fit at once, with room to spare.
+ int64_t qsa_kv_resident_min();
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -569,7 +569,10 @@
+ }  // namespace
+ 
+ void qsa_set_kv_resident(int64_t cells) { g_kv_resident = cells > 0 ? cells : 0; }
+-int64_t qsa_kv_resident_min() { return qsa_indexer_fp8() ? 40960 : 20480; }   // the width follows the budget
++// Configured once at startup. The per-slot verifier still checks the actual geometry.
++static bool small_fp8_window = false;
++void qsa_set_small_fp8_window(bool enabled) { small_fp8_window = enabled; }
++int64_t qsa_kv_resident_min() { return qsa_indexer_fp8() && !small_fp8_window ? 40960 : 20480; }
+ uint64_t qsa_kv_host_bytes() { return g_kv_host_bytes; }
+ namespace {
+ HostKvPool* g_host_pool = nullptr;   // lives for the process (no driver calls at exit)
+--- a/include/basalt/models/qwen4exp/kernels/kv_stream.hpp
++++ b/include/basalt/models/qwen4exp/kernels/kv_stream.hpp
+@@ -72,6 +72,14 @@
+ inline int64_t kv_stream_window_slots(int64_t rows, int64_t selection_cells, int64_t page_size) {
+     return rows * (selection_cells / page_size + 2);
+ }
++// Explicit 12-lane trials only. Never shrink a wide verifier or auto selection.
++inline bool kv_small_fp8_window(int64_t batch, int64_t spec, int64_t cells, bool automatic, bool fp8) {
++    if (!fp8 || automatic || batch != 12 || (spec != 4 && spec != 0) || (cells != 24576 && cells != 20480)) return false;
++    auto shape = qsa_real_shapes();
++    shape.idx_top_k *= 2;
++    const auto width = qsa_selection_width(kTopkMaxCells, shape);
++    return cells / shape.page_size >= kv_stream_window_slots(spec == 0 ? 1 : spec, width, shape.page_size);
++}
+ inline std::string kv_stream_refusal(int64_t n_slots, int64_t rows, int64_t selection_cells, int64_t page_size) {
+     const int64_t need = kv_stream_window_slots(rows, selection_cells, page_size);
+     if (rows < 1 || need <= n_slots) return std::string();
+--- a/src/models/qwen4exp/load/qfn_run.cpp
++++ b/src/models/qwen4exp/load/qfn_run.cpp
+@@ -279,6 +279,8 @@
+     // rows' bytes.  The raw tail and spare key stay FP32, as the official engines' own (bf16) ring does.
+     // With the KV formats above: before any session or drafter state is sized or created.
+     basalt::core::qsa_set_indexer_fp8(o.indexer_fp8);
++    basalt::core::qsa_set_small_fp8_window(basalt::kernels::kv_small_fp8_window(
++        o.batch, o.spec, o.kv_resident, o.kv_resident_auto, o.indexer_fp8));
+     if (o.indexer_fp8)
+         basalt::log::info("basalt generate", "indexer fp8: decode/verify selection budget %lld cells (pack %lld), prompt %lld",
+                           (long long) basalt::core::qsa_idx_top_k_budget(2048), 2048LL, 2048LL);

@@ -1,0 +1,16 @@
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -602,6 +602,13 @@
+     return g_host_pool->commit(rs, (cells + page - 1) / page, &err);
+ }
+ void qsa_kv_host_trim(QsaState& st, int64_t cells) {
++    // S0.37 snapshot before trimming, including the primary slot.
++    if (cells == 0 && basin_stats() && st.kv_mode == 1 && st.map.ctl != nullptr) {
++        const auto obs = basalt::kernels::kv_stream_counters(st.map);
++        if (obs.calls) basalt::log::info("basalt", "sf37trim: calls=%llu misses=%llu lookups=%llu bytes=%llu overflow=%d",
++            (unsigned long long) obs.calls, (unsigned long long) obs.misses, (unsigned long long) obs.lookups,
++            (unsigned long long) (obs.misses * st.kv_block_b), (int) obs.overflow);
++    }
+     if (g_host_pool == nullptr || !st.host_range.valid()) return;
+     const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
+     g_host_pool->trim(st.host_range, (std::max<int64_t>(cells, 0) + page - 1) / page);

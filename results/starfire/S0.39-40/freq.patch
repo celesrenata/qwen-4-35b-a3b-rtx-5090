@@ -1,0 +1,29 @@
+--- a/src/models/qwen4exp/kernels/kv_stream.cu
++++ b/src/models/qwen4exp/kernels/kv_stream.cu
+@@ -133,7 +133,7 @@
+             const int sl = m.page_table[b];
+             if (sl >= 0) {
+                 m.slot_stamp[sl] = epoch;
+-                m.slot_ref[sl] = 1;
++                m.slot_ref[sl] = 2;  // a repeated page earns a second chance beyond insertion
+             } else if (sl == -1 && atomicCAS(&m.page_table[b], -1, -2) == -1) {
+                 const int idx = atomicAdd(&s_nmiss, 1);
+                 if (idx < (int) m.n_slots) m.miss_block[idx] = b;
+@@ -148,7 +148,7 @@
+     const int raw_need = s_nmiss, n = (int) m.n_slots;
+     const int need = raw_need < n ? raw_need : n;
+     int hand = m.ctl[1], got = 0;
+-    for (int scanned = 0; got < need && scanned < 3 * n; scanned += RT) {
++    for (int scanned = 0; got < need && scanned < 4 * n; scanned += RT) {
+         const int j = (int) (((long long) hand + threadIdx.x) % n);
+         const bool mine = m.slot_stamp[j] == epoch;
+         const bool cand = !mine && (m.slot_block[j] < 0 || m.slot_ref[j] == 0);
+@@ -164,7 +164,7 @@
+             m.miss_slot[got + rank] = j;
+             m.slot_stamp[j] = epoch;   // taken: a sweep that wraps around must not take it twice
+         } else if (threadIdx.x < cut && !mine) {
+-            m.slot_ref[j] = 0;
++            if (m.slot_ref[j] > 0) --m.slot_ref[j];
+         }
+         got += total < want ? total : want;
+         hand = (int) (((long long) hand + cut) % n);

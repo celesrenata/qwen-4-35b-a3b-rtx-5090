@@ -1,0 +1,475 @@
+--- /dev/null
++++ b/src/models/qwen4exp/kernels/pool28.cuh
+@@ -0,0 +1,49 @@
++#pragma once
++#include <cuda_runtime.h>
++// Physical layout: 8 consecutive keys' components in 7 words, little endian.
++// The API stride stays in logical FP32 elements, including grouped arenas.
++namespace pool28 {
++__device__ __forceinline__ unsigned encode(float x) {
++    const unsigned u = __float_as_uint(x);
++    const unsigned e = (u >> 23) & 255;
++    const unsigned sign = (u >> 31) << 23;
++    // Exponents -8..6 preserve all 23 fraction bits. The low range
++    // -23..-9 has 19. A sticky bit preserves BF16 round-to-nearest ties.
++    if (e >= 119 && e <= 133)
++        return ((e - 118) << 24) | sign | (u & 0x7fffff);
++    if (e >= 104 && e <= 118)
++        return sign | ((e-103) << 19) | ((u >> 4) & 0x7ffff) | unsigned((u & 15) != 0);
++    // Escaped exponent, including signed zero and nonfinite values.
++    return sign | (e << 11) | ((u >> 12) & 2047) | unsigned((u & 4095) != 0);
++}
++__device__ __forceinline__ float decode(unsigned v) {
++    const unsigned sign = (v & 0x800000) << 8;
++    const unsigned hi = (v >> 24) & 15, lo = (v >> 19) & 15;
++    const unsigned mag = hi ? ((hi + 118) << 23) | (v & 0x7fffff)
++                       : lo ? ((lo + 103) << 23) | ((v & 0x7ffff) << 4)
++                            : (v & 0x7ffff) << 12;
++    return __uint_as_float(sign | mag);
++}
++// All 32 lanes of a participating warp execute this routine. Each group of
++// eight has seven independent word owners. No RMW or cross-warp handoff.
++__device__ __forceinline__ void store(float* base, size_t offset, int d, float x) {
++    unsigned code = encode(x), i = d & 7;
++    unsigned next = __shfl_down_sync(0xffffffffu, code, 1, 8);
++    if (i < 7)
++        reinterpret_cast<unsigned*>(base)[(offset + d) / 8 * 7 + i] =
++            (code >> (4*i)) | (next << (28 - 4*i));
++}
++__device__ __forceinline__ float4 read(const float* base, size_t offset, int group) {
++    const unsigned* p = reinterpret_cast<const unsigned*>(base) + offset/8*7 + group*7/2;
++    unsigned s = (group & 1) * 16;
++    unsigned a = p[0], b = p[1], c = p[2], d = p[3];
++    if (s) return make_float4(decode(__funnelshift_r(a,b,16)), decode(__funnelshift_r(b,c,12)),
++                              decode(__funnelshift_r(c,d,8)), decode(d >> 4));
++    return make_float4(decode(a), decode(__funnelshift_r(a,b,28)),
++                       decode(__funnelshift_r(b,c,24)), decode(__funnelshift_r(c,d,20)));
++}
++__device__ __forceinline__ float one(const float* base, size_t offset, int i) {
++    float4 v = read(base,offset,i/4);
++    return (i&2) ? ((i&1) ? v.w : v.z) : ((i&1) ? v.y : v.x);
++}
++}
+--- a/src/models/qwen4exp/kernels/qsa_select.cu
++++ b/src/models/qwen4exp/kernels/qsa_select.cu
+@@ -1,3 +1,4 @@
++#include "pool28.cuh"
+ // src/models/qwen4exp/kernels/qsa_select.cu - see include/basalt/models/qwen4exp/kernels/qsa_select.hpp.
+ #include <cstdlib>
+ #include <cstring>
+--- a/src/models/qwen4exp/kernels/qsa_topk_part.cu
++++ b/src/models/qwen4exp/kernels/qsa_topk_part.cu
+@@ -1,3 +1,4 @@
++#include "pool28.cuh"
+ // src/models/qwen4exp/kernels/qsa_topk_part.cu - see include/basalt/models/qwen4exp/kernels/qsa_select.hpp
+ // (qsa_block_topk_part).
+ //
+--- a/src/models/qwen4exp/kernels/qsa_dec_fused.cu
++++ b/src/models/qwen4exp/kernels/qsa_dec_fused.cu
+@@ -1,3 +1,4 @@
++#include "pool28.cuh"
+ // src/models/qwen4exp/kernels/qsa_dec_fused.cu - see include/basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp.
+ //
+ // Built with --use_fast_math like native_qsa.cu, native_rope.cu and native_qsa_indexer.cu, whose expressions this
+--- a/src/models/qwen4exp/kernels/native_qsa_indexer.cu
++++ b/src/models/qwen4exp/kernels/native_qsa_indexer.cu
+@@ -1,3 +1,4 @@
++#include "pool28.cuh"
+ // Adapted from llama.cpp 3cf03257f219afbe7334045ff7c6a06ac68c627d:
+ // the qwen4exp graph; ggml/src/ggml-cuda/{set-rows.cu,norm.cu,rope.cu}.
+ // MIT License
+@@ -88,3 +89,12 @@
+ }
+ 
+ }  // namespace basalt::kernels
++
++__global__ void pack_spare(float* p, const float* dead) {
++    int d = threadIdx.x;
++    pool28::store(p, 0, d, dead[d]);
++}
++extern "C" cudaError_t pool28_spare(float* p, const float* dead, void* stream) {
++    pack_spare<<<1,128,0,(cudaStream_t)stream>>>(p,dead);
++    return cudaGetLastError();
++}
+--- a/src/models/qwen4exp/kernels/qsa_select_seg.cuh
++++ b/src/models/qwen4exp/kernels/qsa_select_seg.cuh
+@@ -119,7 +119,7 @@
+         }
+     };
+     const auto issue = [&](float4* dst, int64_t k) {
+-        if (k < top && k < max_blocks) cp_async16(dst, pooled + k * ps + lane * 4);
++        if (k < top && k < max_blocks) *(dst) = pool28::read(pooled,k * ps,lane);
+         cp_async_commit();
+     };
+     float4* my = ring + threadIdx.x;
+@@ -305,22 +305,22 @@
+         float4* my = ring + threadIdx.x;   // slot i at my[i * SCORE_WARPS * 32]
+ #pragma unroll
+         for (int i = 0; i < D; ++i) {
+-            if (b + i * wstride <= lim) cp_async16(my + i * SCORE_WARPS * 32, pooled + (b + i * wstride) * ps + lane * 4);
++            if (b + i * wstride <= lim) *(my + i * SCORE_WARPS * 32) = pool28::read(pooled,(b + i * wstride) * ps,lane);
+             cp_async_commit();
+         }
+         for (int slot = 0; b <= lim; b += wstride, slot = slot + 1 == D ? 0 : slot + 1) {
+             cp_async_wait<D - 1>();   // this block's row has landed
+             score(my[slot * SCORE_WARPS * 32]);
+             // the slot is refilled after the score's store, which waits for the row read from it
+-            if (b + D * wstride <= lim) cp_async16(my + slot * SCORE_WARPS * 32, pooled + (b + D * wstride) * ps + lane * 4);
++            if (b + D * wstride <= lim) *(my + slot * SCORE_WARPS * 32) = pool28::read(pooled,(b + D * wstride) * ps,lane);
+             cp_async_commit();
+         }
+         cp_async_wait<0>();
+     } else {
+-        float4 kp = *reinterpret_cast<const float4*>(pooled + b * ps + lane * 4);
++        float4 kp = pool28::read(pooled,b*ps,lane);
+         for (; b <= lim; b += wstride) {
+             const float4 cur = kp;
+-            if (b + wstride <= lim) kp = *reinterpret_cast<const float4*>(pooled + (b + wstride) * ps + lane * 4);
++            if (b + wstride <= lim) kp = pool28::read(pooled,(b+wstride)*ps,lane);
+             score(cur);
+         }
+     }
+--- a/src/models/qwen4exp/kernels/qsa_select_scores.cuh
++++ b/src/models/qwen4exp/kernels/qsa_select_scores.cuh
+@@ -22,8 +22,8 @@
+     const int64_t b = (int64_t) blockIdx.x * SCORE_WARPS + (threadIdx.x >> 5);
+     if (b > n_bid || b >= max_blocks) return;
+     const int lane = threadIdx.x & 31;
+-    const float* key = (b == n_bid) ? dead : pooled + b * ps;
+-    const float4 k4 = *reinterpret_cast<const float4*>(key + lane * 4);
++
++    const float4 k4 = b == n_bid ? reinterpret_cast<const float4*>(dead)[lane] : pool28::read(pooled,b*ps,lane);
+     const float* q = q_idx + qi * IDX_HEADS * IDX_DIM + lane * 4;
+     float score = 0.0f;
+ #pragma unroll
+@@ -194,7 +194,7 @@
+         for (int i = t; i < TC_NB * IDX_DIM / 4; i += 128) {
+             const int r = i / (IDX_DIM / 4), c = i % (IDX_DIM / 4);
+             float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+-            if (b0 + r < hi_nbid) v = reinterpret_cast<const float4*>(pooled + (b0 + r) * ps)[c];
++            if (b0 + r < hi_nbid) v = pool28::read(pooled,(b0+r)*ps,c);
+             *reinterpret_cast<float4*>(sK + r * TC_KS + c * 4) = v;
+         }
+         __syncthreads();
+@@ -346,7 +346,7 @@
+ #pragma unroll
+         for (int i = 0; i < PF; ++i) {
+             const int e = i * 256 + t, row = e / (IDX_DIM / 4), c = (e % (IDX_DIM / 4)) * 4;
+-            pf[i] = b0 + row < hi ? __ldg(reinterpret_cast<const float4*>(pooled + (b0 + row) * ps + c))
++            pf[i] = b0 + row < hi ? pool28::read(pooled,(b0+row)*ps,c/4)
+                                   : make_float4(0.f, 0.f, 0.f, 0.f);
+         }
+     };
+--- a/src/models/qwen4exp/kernels/qsa_select_two_pass.cuh
++++ b/src/models/qwen4exp/kernels/qsa_select_two_pass.cuh
+@@ -56,7 +56,7 @@
+     const int64_t b = cta * 8 + (threadIdx.x >> 5);
+     if (b >= n_blocks) return;
+     const int lane = threadIdx.x & 31;
+-    const float4 v = reinterpret_cast<const float4*>(pooled + b * ps)[lane];
++    const float4 v = pool28::read(pooled,b*ps,lane);
+     const float x[4] = {v.x, v.y, v.z, v.w};
+     double sh = 0.0, sl = 0.0;
+ #pragma unroll
+@@ -121,7 +121,7 @@
+         for (int i = t; i < TC_NB * IDX_DIM / 4; i += 128) {
+             const int r = i / (IDX_DIM / 4), c = i % (IDX_DIM / 4);
+             float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+-            if (b0 + r < hi_nbid) v = reinterpret_cast<const float4*>(pooled + (b0 + r) * ps)[c];
++            if (b0 + r < hi_nbid) v = pool28::read(pooled,(b0+r)*ps,c);
+             *reinterpret_cast<uint4*>(sK + r * TC_KS + c * 4) =
+                 make_uint4(tf32_hi(v.x), tf32_hi(v.y), tf32_hi(v.z), tf32_hi(v.w));
+         }
+@@ -402,13 +402,13 @@
+     const int* lst = ids + qi * 8 * tp::kResCap;
+     for (int j = warp; j < ntile; j += 4) {
+         const int bcol = j < s_cnt[gid] ? lst[gid * tp::kResCap + j] : -1;   // this lane's column: gid
+-        const float* kr = pooled + (int64_t) (bcol >= 0 ? bcol : 0) * ps;
++
+         float acc[IDX_HEADS][4];
+ #pragma unroll
+         for (int h = 0; h < IDX_HEADS; ++h) acc[h][0] = acc[h][1] = acc[h][2] = acc[h][3] = 0.f;
+ #pragma unroll 4
+         for (int k0 = 0; k0 < IDX_DIM; k0 += 8) {
+-            const float kx0 = bcol >= 0 ? kr[k0 + tig] : 0.f, kx1 = bcol >= 0 ? kr[k0 + tig + 4] : 0.f;
++            const float kx0 = bcol >= 0 ? pool28::one(pooled,bcol*ps,k0 + tig) : 0.f, kx1 = bcol >= 0 ? pool28::one(pooled,bcol*ps,k0 + tig + 4) : 0.f;
+             uint32_t bh[2], bl[2];
+             bh[0] = tf32_hi(kx0);
+             bh[1] = tf32_hi(kx1);
+@@ -491,7 +491,7 @@
+             for (int i = t; i < TC_NB * IDX_DIM / 4; i += 128) {
+                 const int r = i / (IDX_DIM / 4), c = i % (IDX_DIM / 4);
+                 float4 v = make_float4(0.f, 0.f, 0.f, 0.f);
+-                if (b0 + r < hi_nbid) v = reinterpret_cast<const float4*>(pooled + (b0 + r) * ps)[c];
++                if (b0 + r < hi_nbid) v = pool28::read(pooled,(b0+r)*ps,c);
+                 *reinterpret_cast<float4*>(sK + r * TC_KS + c * 4) = v;
+             }
+             __syncthreads();
+--- a/src/models/qwen4exp/kernels/qsa_stream.cuh
++++ b/src/models/qwen4exp/kernels/qsa_stream.cuh
+@@ -131,7 +131,7 @@
+         #pragma unroll
+         for(int i=0;i<4;i++){
+             int b=pos+warp+8*i;
+-            pf[i]=b<hi?__ldg((const float4*)(d.key+LD*physical<P>(b))+lane):make_float4(0,0,0,0);
++            pf[i]=b<hi?pool28::read(d.key,LD*physical<P>(b),lane):make_float4(0,0,0,0);
+         }
+     };
+     auto stash=[&](int buf){
+--- a/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
+@@ -153,9 +153,9 @@
+             const float a = values[pair], z = values[pair + ROT / 2];
+             y = d < ROT / 2 ? a * c - z * sn : a * sn + z * c;
+         }
+-        pooled[std::size_t(b) * ps + d] = y;
++        pool28::store(pooled, std::size_t(b) * ps, d, kv4_e4m3_value(kv4_e4m3_code(y)));
+         if (pos == 0) dead[d] = y;
+-        else pooled[std::size_t(b + 1) * ps + d] = dd;
++        else pool28::store(pooled, std::size_t(b + 1) * ps, d, kv4_e4m3_value(kv4_e4m3_code(dd)));
+         if (d == 0 && pos != 0) *block_pos = rope_pos;
+     }
+     __syncthreads();
+@@ -218,12 +218,12 @@
+             const float a = values[pair], z = values[pair + ROT / 2];
+             y = d < ROT / 2 ? a * c - z * sn : a * sn + z * c;
+         }
+-        pooled[std::size_t(b) * ps + d] = y;
++        pool28::store(pooled, std::size_t(b) * ps, d, kv4_e4m3_value(kv4_e4m3_code(y)));
+         if (pos == 0) {
+             dead[d] = y;
+             dd = y;
+         } else {
+-            pooled[std::size_t(b + 1) * ps + d] = dd;
++            pool28::store(pooled, std::size_t(b + 1) * ps, d, kv4_e4m3_value(kv4_e4m3_code(dd)));
+         }
+         if (d == 0 && pos != 0) *block_pos = rope_pos;
+     }
+--- a/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
++++ b/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
+@@ -69,9 +69,9 @@
+         const float a = values[pair], z = values[pair + ROT / 2];
+         y = d < ROT / 2 ? a * c - z * s : a * s + z * c;
+     }
+-    pooled[std::size_t(b) * ps + d] = y;
++    pool28::store(pooled, std::size_t(b) * ps, d, y);
+     if (pos == 0) dead[d] = y;
+-    else pooled[std::size_t(b + 1) * ps + d] = dead[d];
++    else pool28::store(pooled, std::size_t(b + 1) * ps, d, dead[d]);
+     if (d == 0 && pos != 0) *block_pos = rope_pos;
+ }
+ template <bool TAB>
+@@ -183,7 +183,7 @@
+     if (d >= D) return;
+     const float y = pooled_value<TAB>(values, d, 0, theta_scale, freq_scale, corr_low, corr_high, ext_factor, mscale,
+                                  mtab, true, rt);
+-    pooled[d] = y;
++    pool28::store(pooled, 0, d, y);
+     dead[d] = y;
+ }
+ template <bool TAB>
+@@ -214,10 +214,10 @@
+     __syncthreads();
+     if (d >= D) return;
+     const int rope_pos = pos_base + R * (int) b;
+-    pooled[std::size_t(b) * ps + d] = pooled_value<TAB>(values, d, rope_pos, theta_scale, freq_scale, corr_low, corr_high,
+-                                                  ext_factor, mscale, mtab, false, rt);
++    pool28::store(pooled, std::size_t(b) * ps, d, pooled_value<TAB>(values, d, rope_pos, theta_scale, freq_scale, corr_low, corr_high,
++                                                  ext_factor, mscale, mtab, false, rt));
+     if (b == last_block) {
+-        pooled[std::size_t(b + 1) * ps + d] = dead[d];
++        pool28::store(pooled, std::size_t(b + 1) * ps, d, dead[d]);
+         if (d == 0) *block_pos = rope_pos;
+     }
+ }
+@@ -281,7 +281,7 @@
+         rope_scaling_invalid(scaling) != nullptr)
+         basalt::throw_invalid("native QSA indexer requires fixed geometry, aligned position base, positive capacity/epsilon, valid frequency/scaling and explicit stream");
+     const Span spans[] = {{raw,D*4},{relative_pos_device,4},{gamma,D*4},{b.tail,(R-1)*D*4},
+-        {b.dead,D*4},{b.pooled,(std::size_t(max_cells/R)*std::size_t(b.pooled_stride)+D)*4},{b.block_pos,4}};
++        {b.dead,D*4},{b.pooled,(std::size_t(max_cells/R)*std::size_t(b.pooled_stride)+D)*7/2},{b.block_pos,4}};
+     for (const auto& span : spans) validate(span);
+     for (int i = 0; i < 7; ++i) for (int j = i + 1; j < 7; ++j)
+         if (overlaps(spans[i], spans[j])) basalt::throw_invalid("native QSA indexer buffers overlap");
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -181,7 +181,7 @@
+     }
+     bool grouped = !draft && !kv.empty();
+     for (int64_t n : per) grouped = grouped && n == per[0];
+-    const uint64_t row = (uint64_t) s.idx_dim * 4, rope_row = (uint64_t) (s.n_rot / 2) * 4;
++    const uint64_t row = (uint64_t) s.idx_dim * 7 / 2, rope_row = (uint64_t) (s.n_rot / 2) * 4;
+     const bool pooled_grouped = grouped && s.page_size == s.idx_block;
+     uint64_t b = 0;
+     if (grouped) {
+@@ -231,7 +231,7 @@
+     if (p.mode == 1) n += basalt::kernels::kv_stream_map_bytes(p.slots) + 6 * 16;   // the residency map
+     n += (uint64_t) (s.idx_block - 1) * s.idx_dim * 4;                         // tail
+     n += (uint64_t) s.idx_dim * 4;                                             // dead
+-    if (!elastic) n += (uint64_t) p.pooled_rows * s.idx_dim * 4;               // pooled
++    if (!elastic) n += (uint64_t) p.pooled_rows * s.idx_dim * 7 / 2;               // pooled
+     n += 16;                                                                   // block_pos
+     if (with_rope && !elastic) n += (uint64_t) max_cells * (s.n_rot / 2) * 4 * 2;   // cos + sin tables
+     n += basalt::kernels::qsa_step_bytes();                                    // counts
+@@ -242,6 +242,7 @@
+ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
+                         const QsaState* share_rope, int64_t ring_cells,
+                         basalt::kernels::KvDiskBacking* kv_disk, int kv_disk_layer) {
++    if (kv_disk || g.idx_key_dim != 128) { basalt::log::error("basalt","packed indexer requires 128-wide keys and no disk KV"); return 0; }
+     const QsaShapes s = qsa_shapes(g);
+     const KvPlan p = kv_plan(s, max_cells, ring_cells);
+     const int64_t pages = p.pages;
+@@ -311,7 +312,7 @@
+                     // the layers' pooled indexer keys, a row of each layer every page (two spare rows of each past the last)
+                     const bool pooled_rows = s.page_size == s.idx_block;
+                     if (pooled_rows) {
+-                        const uint64_t prow = (uint64_t) s.idx_dim * 4 * (uint64_t) grp->layers;
++                        const uint64_t prow = (uint64_t) s.idx_dim * 7 / 2 * (uint64_t) grp->layers;
+                         stride.push_back(prow);
+                         tails.push_back(2 * prow);
+                     }
+@@ -350,7 +351,7 @@
+         const bool grouped = grp != nullptr && !grp->refused && grp->arena != nullptr && tenant[0] >= 0;
+         // the indexer's pooled keys (one row per idx_block cells, two spare rows past the last block): a tenant of the
+         // group's interleaved range, or this state's own; then, for the state that owns the rope table, its cos and sin rows
+-        const uint64_t row = (uint64_t) s.idx_dim * 4, rope_row = (uint64_t) (s.n_rot / 2) * 4;
++        const uint64_t row = (uint64_t) s.idx_dim * 7 / 2, rope_row = (uint64_t) (s.n_rot / 2) * 4;
+         const bool pooled_grouped = grouped && grp->pooled >= 0;
+         if (pooled_grouped && grp->pooled_taken >= grp->layers) {
+             basalt::log::error("basalt", "elastic KV: a state's pooled keys do not fit the session's shared range");
+@@ -484,7 +485,7 @@
+     st.idx_dead = c.take<float>((uint64_t) s.idx_dim);
+     st.idx_pooled_rows = p.pooled_rows;
+     if (!elastic) {
+-        st.idx_pooled = c.take<float>((uint64_t) p.pooled_rows * s.idx_dim);
++        st.idx_pooled = c.take<float>((uint64_t) p.pooled_rows * s.idx_dim * 7 / 8);
+         st.idx_pooled_stride = s.idx_dim;
+         st.idx_pooled_arena = nullptr;
+     }
+@@ -681,7 +682,7 @@
+         pooled_in != nullptr ? (pooled_in->cells() > 0 ? std::min(st.idx_pooled_rows, pooled_in->cells() / s.idx_block + 2) : 0)
+                              : st.idx_pooled_rows;
+     if (pooled_rows > 0)
+-        cudaMemset2DAsync(st.idx_pooled, (size_t) st.idx_pooled_stride * 4, 0, (size_t) s.idx_dim * 4, (size_t) pooled_rows, cs);
++        cudaMemset2DAsync(st.idx_pooled, (size_t) st.idx_pooled_stride * 7 / 2, 0, (size_t) s.idx_dim * 7 / 2, (size_t) pooled_rows, cs);
+ }
+ 
+ namespace {
+@@ -740,7 +741,7 @@
+     st.idx_tail = c.take<float>((uint64_t) (s.idx_block - 1) * s.idx_dim);
+     st.idx_dead = c.take<float>((uint64_t) s.idx_dim);
+     st.idx_pooled_rows = max_cells / s.idx_block + 2;
+-    st.idx_pooled = c.take<float>((uint64_t) st.idx_pooled_rows * s.idx_dim);
++    st.idx_pooled = c.take<float>((uint64_t) st.idx_pooled_rows * s.idx_dim * 7 / 8);
+     st.idx_pooled_stride = s.idx_dim;
+     st.idx_block_pos = c.take<int32_t>(1);
+     return c.used;
+@@ -820,13 +821,13 @@
+         }
+     }
+     // the pooled keys of the blocks the cells reach and the spare row after them, the tail, the spare, the block position
+-    const uint64_t row = (uint64_t) s.idx_dim * 4;
++    const uint64_t row = (uint64_t) s.idx_dim * 7 / 2;
+     const int64_t r0 = cell0 / s.idx_block;
+     const int64_t r1 = std::min<int64_t>({cell1 / s.idx_block + 2, dst.idx_pooled_rows, src.idx_pooled_rows});
+     if (r1 > r0) {
+-        float* dp = dst.idx_pooled + (size_t) r0 * dst.idx_pooled_stride;
+-        const float* sp = src.idx_pooled + (size_t) r0 * src.idx_pooled_stride;
+-        const size_t dpitch = (size_t) dst.idx_pooled_stride * 4, spitch = (size_t) src.idx_pooled_stride * 4;
++        float* dp = dst.idx_pooled + (size_t) r0 * dst.idx_pooled_stride * 7 / 8;
++        const float* sp = src.idx_pooled + (size_t) r0 * src.idx_pooled_stride * 7 / 8;
++        const size_t dpitch = (size_t) dst.idx_pooled_stride * 7 / 2, spitch = (size_t) src.idx_pooled_stride * 7 / 2;
+         if (dpitch == row && spitch == row) ok = ok && copy(dp, sp, (uint64_t) (r1 - r0) * row);
+         else if (copy_2d) ok = ok && copy_2d(dp, dpitch, sp, spitch, (size_t) row, (size_t) (r1 - r0));
+         else
+--- a/src/models/qwen4exp/conversation/conversation_state.cpp
++++ b/src/models/qwen4exp/conversation/conversation_state.cpp
+@@ -1,3 +1,5 @@
++#include <cuda_runtime_api.h>
++extern "C" cudaError_t pool28_spare(float*,const float*,void*);
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
+ #include "conversation_checked.hpp"
+@@ -65,7 +67,7 @@
+         if (!st.idx_tail || !st.idx_dead || !st.idx_block_pos || !st.idx_pooled ||
+             st.max_cells < 0 || tokens > (uint64_t) st.max_cells ||
+             (tokens && tokens / (uint64_t) block >= (uint64_t) std::max<int64_t>(0, st.idx_pooled_rows)) ||
+-            !product(pooled_bytes, {tokens / (uint64_t) block + 1, (uint64_t) g.idx_key_dim, sizeof(float)}))
++            !product(pooled_bytes, {tokens / (uint64_t) block + 1, (uint64_t) g.idx_key_dim * 7 / 8, sizeof(float)}))
+             return fail(error, "invalid indexer running-state target");
+     }
+     return true;
+@@ -288,8 +290,7 @@
+         for (size_t j = 0; j < owned_qsa(ss); ++j) {
+             const auto& st = owned(ss, j);
+             if (!z.dead) continue;
+-            if (const auto status = cudaMemcpyAsync(st.idx_pooled + row * st.idx_pooled_stride, st.idx_dead, z.dead,
+-                                                    cudaMemcpyDeviceToDevice, nullptr); status != cudaSuccess) {
++            if (const auto status = pool28_spare(st.idx_pooled + row * st.idx_pooled_stride * 7 / 8, st.idx_dead, nullptr); status != cudaSuccess) {
+                 error = std::string("conversation snapshot running-state copy: ") + cudaGetErrorString(status);
+                 return false;
+             }
+--- a/src/models/qwen4exp/conversation/conversation_snapshot.cpp
++++ b/src/models/qwen4exp/conversation/conversation_snapshot.cpp
+@@ -59,13 +59,13 @@
+     // snapshot or prompt checkpoint taken with the rotation never restores into one without it, nor the reverse.
+     // (NVFP4 is always rotated: nothing to tell apart; without the rotation the format is the one it always was.)
+     const int rotated = st.kv_rot && !st.kv_q4 && !st.kv_hybrid && !st.kv_k8v5 ? 16 : 0;
+-    l = {(st.kv_k8v5 ? 5 : st.kv_hybrid ? 3 : st.kv_fp4 ? 4 : qsa_kv_format(st)) + rotated,
++    l = {(st.kv_k8v5 ? 5 : st.kv_hybrid ? 3 : st.kv_fp4 ? 4 : qsa_kv_format(st)) + rotated + 256,
+          cells, pooled, s.page_size, 0, 0, 0, 0, 0};
+     using conversation_detail::product;
+     if (!product(l.data, {(uint64_t) cells, (uint64_t) g.n_head_kv, per}) ||
+         !product(l.scales, {(uint64_t) cells, (uint64_t) g.n_head_kv,
+                            int8_keys && !st.kv_q4 ? (uint64_t) (g.head_dim / 64) * 2 : 0}) ||
+-        !product(l.pooled, {(uint64_t) pooled, (uint64_t) g.idx_key_dim, sizeof(float)})) {
++        !product(l.pooled, {(uint64_t) pooled, (uint64_t) g.idx_key_dim * 7 / 8, sizeof(float)})) {
+         error = "conversation snapshot: K/V byte count overflow";
+         return false;
+     }
+@@ -190,7 +190,7 @@
+ void page_span(const QsaState& st, const Layout& l, size_t bytes, size_t i, size_t& page, size_t& stride) {
+     if (i == 4) {
+         page = l.pooled_rows > 0 && bytes ? bytes / (size_t) l.pooled_rows : 0;
+-        stride = page != 0 ? (size_t) st.idx_pooled_stride * sizeof(float) : 0;
++        stride = page != 0 ? (size_t) st.idx_pooled_stride * 7 / 2 : 0;
+         return;
+     }
+     page = l.cells > 0 && bytes ? bytes / (size_t) (l.cells / l.page_size) : 0;
+@@ -256,7 +256,7 @@
+     for (size_t i = 0; i < dst.size(); ++i) {
+         // Recopy the partial page and the indexer's moving spare row. Completed
+         // pages/rows strictly before the first rewritten token remain identical.
+-        const size_t keep = i == 4 ? (index ? size_t(unchanged_tokens / basalt::kernels::qsa_real_shapes().idx_block) * g.idx_key_dim * 4 : 0)
++        const size_t keep = i == 4 ? (index ? size_t(unchanged_tokens / basalt::kernels::qsa_real_shapes().idx_block) * g.idx_key_dim * 7 / 2 : 0)
+                                   : l.cells ? (sizes[i] / size_t(l.cells)) * size_t(whole_cells) : 0;
+         if (keep > dst[i]->size()) { error = "conversation snapshot: missing reusable prefix"; return false; }
+         dst[i]->resize_for_overwrite(sizes[i], pool, compact_growth);   // every new byte is copied in below
+--- a/src/models/qwen4exp/serve/slots.cpp
++++ b/src/models/qwen4exp/serve/slots.cpp
+@@ -1,3 +1,5 @@
++#include <cuda_runtime_api.h>
++extern "C" cudaError_t pool28_spare(float*,const float*,void*);
+ // src/models/qwen4exp/serve/slots.cpp - what a slot's session asks of the engine: its state, cells, running state
+ // and the facts the shared server reports.
+ #include "admission.hpp"
+@@ -672,8 +674,7 @@
+         const basalt::core::OnDevice on(k == 0 ? 0 : stages[k - 1]->dev);
+         for (int64_t j = 0; z.dead > 0 && j < t.qsa_alloc; ++j) {
+             const basalt::core::QsaState& st = t.qsa_states[t.qsa_ord0 + j];
+-            if (cudaMemcpyAsync(st.idx_pooled + row * (size_t) st.idx_pooled_stride, st.idx_dead, z.dead, cudaMemcpyDeviceToDevice,
+-                                k == 0 ? nullptr : stages[k - 1]->stream) != cudaSuccess) {
++            if (pool28_spare(st.idx_pooled + row * st.idx_pooled_stride * 7 / 8, st.idx_dead, k == 0 ? nullptr : stages[k - 1]->stream) != cudaSuccess) {
+                 e = std::string("running state: ") + cudaGetErrorString(cudaGetLastError());
+                 return {Status::Error, e};
+             }
+@@ -686,8 +687,7 @@
+         const basalt::core::OnDevice on1(tp.dev);
+         for (int64_t j = 0; z.dead > 0 && j < t.qsa_alloc; ++j) {
+             const basalt::core::QsaState& st = t.qsa_states[t.qsa_ord0 + j];
+-            if (cudaMemcpyAsync(st.idx_pooled + row * (size_t) st.idx_pooled_stride, st.idx_dead, z.dead, cudaMemcpyDeviceToDevice,
+-                                tp.stream) != cudaSuccess) {
++            if (pool28_spare(st.idx_pooled + row * st.idx_pooled_stride * 7 / 8, st.idx_dead, tp.stream) != cudaSuccess) {
+                 e = std::string("running state (TP rank 1): ") + cudaGetErrorString(cudaGetLastError());
+                 return {Status::Error, e};
+             }

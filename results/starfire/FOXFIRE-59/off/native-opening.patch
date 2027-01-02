@@ -1,0 +1,50 @@
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -1855,8 +1855,15 @@
+                         if forced_now and has_grammar:
+                             if isinstance(ids, PromptText) and ids.tail:
+                                 tail_n = len(self.tok.encode(ids.tail, parse_special=True))
+-                                ids, max_new = ids.resolve(max_new, self.engine.max_context)
+-                                gprompt0 = len(ids) - tail_n
++                                if (par and self.dialect.name == "qwen4" and not emb and tail_n
++                                        and os.getenv("FOXFIRE_NATIVE_OPENING") == "1"
++                                        and hasattr(self.engine, "mark_forced_tail")
++                                        and self.engine.mark_forced_tail(ids, tail_n)):
++                                    # The batched engine sets gprompt after counting the native text.
++                                    gprompt0 = None
++                                else:
++                                    ids, max_new = ids.resolve(max_new, self.engine.max_context)
++                                    gprompt0 = len(ids) - tail_n
+                             elif not isinstance(ids, PromptText):
+                                 tail_n = len(self.tok.encode(opening_text, parse_special=True))
+                                 gprompt0 = len(ids) - tail_n
+--- a/serve/engine/process.py
++++ b/serve/engine/process.py
+@@ -1504,6 +1504,15 @@
+                     any(e[0] * 2 <= plen for e in self.wait_lens))
+ 
+     # Only a single Service.run owns a continuation. Never share it between requests.
++    def mark_forced_tail(self, prompt, tail_n):
++        if not self.batch or not self.info.get("text_prompt") or not prompt.tail:
++            return False
++        # Match PromptText.ids() by encoding the forced opening as a separate segment.
++        if len(prompt.body) not in prompt.cuts:
++            prompt.cuts.append(len(prompt.body))
++        prompt._forced_tail_n = tail_n
++        return True
++
+     def begin_tool_reply(self, prompt):
+         if (not self.batch or not self.info.get("text_prompt") or prompt.tail
+                 or os.getenv("FOXFIRE_TOOL_CONTINUATION") != "1"):
+@@ -1548,6 +1557,11 @@
+                 raise EngineError("tool continuation changed prompt length")
+             if isinstance(ids, PromptText) and not suffix:
+                 max_new = ids.settle(n, int(max_new), self.max_context)
++                tail_n = getattr(ids, "_forced_tail_n", None)
++                if tail_n is not None:
++                    if not 0 < tail_n < n or not (sampling or {}).get(GRAMMAR_KEY):
++                        raise EngineError("invalid forced grammar boundary")
++                    sampling = {**sampling, GPROMPT_KEY: n - tail_n}
+                 yield None
+             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
+                                               pin_session=pin_session)

@@ -1,0 +1,2221 @@
+{
+ "receipt": "STARFIRE patch integration \u2014 B01 commits + B07/B10/B11 patches applied to work/starfire/basalt",
+ "campaign": "STARFIRE",
+ "generated_utc": "2026-12-27T19:37:16Z",
+ "updated_utc": "2026-12-28T17:18:00Z",
+ "engine_tree": "work/starfire/basalt",
+ "engine_head": "62f605f5579d5f9026a169012cf2b08ba034c3a3",
+ "integration_commit": "183b00dba648f1ebd86de04759042b6ef787d513",
+ "integration_commit_subject": "0003-qwen4exp-STARFIRE-B07-B10-B11-integration",
+ "integration_commit_message": "Integrates STARFIRE candidates B07 (HC scratch span accounting, #3093), B10 (duplicate BF16 HC row elimination, #1673) and B11 (lazy GDN commit, #3054) into the basalt tree. All three candidate behaviors are gated behind default-off toggles; the integration changes no default-path behavior.",
+ "integration_commit_files": [
+  "src/models/qwen4exp/prefill/layout.cpp",
+  "src/models/qwen4exp/serve/qfn_read.cpp",
+  "src/models/qwen4exp/load/weights.cpp",
+  "src/models/qwen4exp/decode/verify/record_moe.cpp"
+ ],
+ "integration_commit_diffstat": "4 files changed, 268 insertions(+), 25 deletions(-)",
+ "step_1_b01_commits": {
+  "status": "confirmed_present",
+  "head": "62f605f5579d5f9026a169012cf2b08ba034c3a3",
+  "head_subject": "qwen4exp: STARFIRE-B01 i8g16 accuracy-experiment track (NOT lossless)",
+  "parent": "005e4a199ce5630ddfb3b192918cc57636cf7e2f",
+  "parent_subject": "qwen4exp: STARFIRE-B01 fp8 decode QSA selector track (default off)",
+  "git_am_needed": false,
+  "note": "Both SHAs match the requested B01 commits exactly. No git am required; the tree was clean before integration edits."
+ },
+ "step_2_patch_application": {
+  "status": "applied_manually",
+  "git_apply_worked": false,
+  "git_apply_failure_reason": "The B07/B10/B11 patch files were generated against base commit 53ac6f1, not the current engine HEAD 62f605f; the two trees differ in 400+ files, so `git apply` failed on all three. The changes were applied manually via apply_diff against the live engine tree.",
+  "patches": [
+   {
+    "id": "B07",
+    "title": "hc read scratch span accounting and layout_fits (no reuse, no resize)",
+    "source_patch": "worker-2 worktree parallel-tasks/e98de54a-101a-4ca6-aac1-d8717809731a/worker-2/patches/starfire/engine/",
+    "source_patch_sha256": "a06400223dc51bedd11efa177e941ce5f17e87725fbd801c902880007ff607b5",
+    "source_patch_bytes": 9436,
+    "applied_to": [
+     "src/models/qwen4exp/prefill/layout.cpp",
+     "src/models/qwen4exp/serve/qfn_read.cpp"
+    ],
+    "change_summary": "layout.cpp: added HcSpan, hc_arena_bytes, hc_spans, hc_spans_overlap, hc_spans_shared_bytes, HcSpanAudit, hc_span_audit, hc_scratch_audit_enabled, hc_scratch_report; called hc_scratch_report(\"carve\") inside Prefill::carve after the hc row allocations and hc_scratch_report(\"layout_fits\") inside Prefill::layout_fits before the final return. A scoping bug (h out of scope at the call site) was fixed by hoisting the Alloc h block. qfn_read.cpp: added hc_scratch_read_report_enabled and hc_scratch_read_report in the anonymous namespace; added const uint64_t lent_bytes = span; and a call to hc_scratch_read_report(p, tokens, want, true, lent_bytes, lent_bytes) after the relayout call in the cache-slot lending path."
+   },
+   {
+    "id": "B10",
+    "title": "duplicate BF16 hyper-connection rows: identity predicate and byte accounting",
+    "source_patch_sha256": "80c91d9d94ad9bbc27d8f5caea6e9a1c2fdfc02614195e008646538e763756d4",
+    "source_patch_bytes": 5393,
+    "applied_to": [
+     "src/models/qwen4exp/load/weights.cpp"
+    ],
+    "change_summary": "Added #include \"basalt/core/diag.hpp\". Expanded the hc8_names loop to track verified, not_resident, no_copy, mismatched, checked_bytes, verified_bytes counters; added per-row and summary B10 log lines gated by exp_flag(\"hc_dup_report\", 0.0)."
+   },
+   {
+    "id": "B11",
+    "title": "lazy GDN state commit: fork moved after the routed experts, gated by our own flag",
+    "source_patch_sha256": "96b04cb282d5ea5f7f392317557d2864627d73e49a9641e65dfad3e78b5b6d19",
+    "source_patch_bytes": 5480,
+    "applied_to": [
+     "src/models/qwen4exp/decode/verify/record_moe.cpp"
+    ],
+    "change_summary": "Added #include <cstdio> and <cstdlib>; added gdn_lazy_after_experts() gate function; declared lz_pf, lz_payload_ready, lz_after_experts at function scope; wrapped the existing gdn_commit_lazy block in `if (!gdn_lazy_after_experts())`; added a second gdn_commit_lazy block gated by lz_after_experts after the expert-phase joins."
+   }
+  ],
+  "diff_stat": {
+   "src/models/qwen4exp/decode/verify/record_moe.cpp": "52 +++--",
+   "src/models/qwen4exp/load/weights.cpp": "48 +++",
+   "src/models/qwen4exp/prefill/layout.cpp": "165 ++++++++---",
+   "src/models/qwen4exp/serve/qfn_read.cpp": "28 +++-",
+   "total": "4 files changed, 268 insertions(+), 25 deletions(-)"
+  },
+  "reverse_apply_check": "Not run via `git apply --check -R`: the patches were applied manually, not via git apply, so the reverse-apply check is not applicable. The equivalent verification is the syntax-check results (step 3) and the clean 4-file diff scope."
+ },
+ "step_3_syntax_checks": {
+  "command": "g++ -std=c++20 -isystem /nix/store/xh9znrn93n93yfz375biwm21a2v6121h-cuda-merged-13.2/include -fsyntax-only <file>",
+  "cuda_headers": "/nix/store/xh9znrn93n93yfz375biwm21a2v6121h-cuda-merged-13.2/include",
+  "results": [
+   {
+    "file": "src/models/qwen4exp/prefill/layout.cpp",
+    "result": "PASS"
+   },
+   {
+    "file": "src/models/qwen4exp/serve/qfn_read.cpp",
+    "result": "PASS"
+   },
+   {
+    "file": "src/models/qwen4exp/load/weights.cpp",
+    "result": "PASS"
+   },
+   {
+    "file": "src/models/qwen4exp/decode/verify/record_moe.cpp",
+    "result": "PASS"
+   }
+  ],
+  "pre_existing_unrelated_failure": {
+   "file": "src/models/qwen4exp/decode/layer.cpp",
+   "error": "KvPlan does not name a type",
+   "cause": "kv_idx_q8_on at line 452 references KvPlan, which is defined at line 519. This is a pre-existing ordering issue in the engine tree, NOT caused by B07/B10/B11.",
+   "not_caused_by_patched_candidates": true
+  }
+ },
+ "step_7_integration_commit": {
+  "status": "committed",
+  "commit_sha": "183b00dba648f1ebd86de04759042b6ef787d513",
+  "subject": "0003-qwen4exp-STARFIRE-B07-B10-B11-integration",
+  "parent": "62f605f5579d5f9026a169012cf2b08ba034c3a3",
+  "files_committed": [
+   "src/models/qwen4exp/prefill/layout.cpp",
+   "src/models/qwen4exp/serve/qfn_read.cpp",
+   "src/models/qwen4exp/load/weights.cpp",
+   "src/models/qwen4exp/decode/verify/record_moe.cpp"
+  ],
+  "diffstat": "4 files changed, 268 insertions(+), 25 deletions(-)",
+  "message": "Integrates STARFIRE candidates B07 (HC scratch span accounting, #3093), B10 (duplicate BF16 HC row elimination, #1673) and B11 (lazy GDN commit, #3054) into the basalt tree. All three candidate behaviors are gated behind default-off toggles; the integration changes no default-path behavior.",
+  "pushed": false
+ },
+ "step_8_build": {
+  "command": "nix build --print-build-logs --out-link ./result-sf-starfire-engine-candidates '.#basalt-phx-fp8h'",
+  "flake_output_exists": true,
+  "fallback_used": false,
+  "build_succeeded": true,
+  "store_path": "/nix/store/rz4xlqhchivq1b85z0kmv9icxlb9l794-basalt-qwen4-phx-fp8h-0.7.2",
+  "out_link": "./result-sf-starfire-engine-candidates",
+  "nar_hash": "sha256-EFNZAIYWKnpWtAcg0BEMKjYWnGVBpLo2ioLXRVXEb60=",
+  "nar_size_bytes": 176193416,
+  "source_input": "/nix/store/sg52d2gf6y65jm70ywjp5k4dxaz071ky-source (ocU072Src, basalt c696074aa19b348df8efcdf2ce5da31f3a61293e + crownRc2 + patches/phoenix/fp8-budget + patches/phoenix/h-own)",
+  "note": "The build was fully cached (no compilation occurred; exit 0 with no output). IMPORTANT: this flake attribute builds the flake's own pinned source with its own patch series - it does NOT consume the work/starfire/basalt tree. Verified: the derivation's src (/nix/store/sg52d2gf6y65jm70ywjp5k4dxaz071ky-source) contains none of the integration markers (hc_scratch_report, hc_dup_report, gdn_lazy_after_experts: grep count 0 in all four touched files). The committed integration commit 183b00d is therefore NOT compiled by this attribute; compiling the work/starfire/basalt tree would require a new flake attribute or a src override, which was not requested.",
+  "second_build_check": "nix build --print-build-logs --out-link ./result-sf-starfire-engine-candidates-built '.#basalt-phx-fp8h' resolved to the same store path, confirming the cache hit is deterministic"
+ },
+ "step_9_ctest": {
+  "ctest_available": false,
+  "ctest_counts": null,
+  "reason_not_available": "Neither built output ships a ctest suite: basalt-phx-fp8h (BUILD_TESTING=OFF in nix/basalt.nix) and basalt-crown-rc2-tests (installPhase ships only bin/ executables; no CTestTestfile.cmake in either store path) contain no CTest configuration, and no phx-fp8h -tests attribute exists in the flake. The nix/basalt.nix checkPhase runs `ctest -L cpu -E '^(platform_cpu_test|model_layering)$'` inside the sandbox at build time only.",
+  "equivalent_cpu_evidence_run": [
+   {
+    "what": "qsa_dec_q8_parity compiled and run from the committed tree (the CMakeLists.txt registers it as a `cpu`-labelled ctest test)",
+    "command": "g++ -std=c++20 -Iinclude -Isrc -isystem /nix/store/xh9znrn93n93yfz375biwm21a2v6121h-cuda-merged-13.2/include tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp -o /tmp/qsa_dec_q8_parity_sf && /tmp/qsa_dec_q8_parity_sf",
+    "result": "PASS (exit 0): PASS: qsa_dec_q8_parity (160-byte layout, E4M3 codec, int8-g16 bound, selector contract)"
+   },
+   {
+    "what": "STARFIRE CPU test suite against the committed tree",
+    "command": "./result-sf/bin/python -m pytest tests/starfire -q",
+    "result": "149 passed in 3.16s (49 candidate tests: B01 12, B07 10, B10 12, B11 15; 100 pre-existing)"
+   }
+  ]
+ },
+ "step_10_syntax_checks_post_commit": {
+  "command": "g++ -std=c++20 -fsyntax-only -Iinclude -Isrc -isystem /nix/store/xh9znrn93n93yfz375biwm21a2v6121h-cuda-merged-13.2/include <file>",
+  "compiler": "g++ (GCC) 13.5.0",
+  "run_at": "2026-12-27T19:43Z, after integration commit 183b00d",
+  "results": [
+   {
+    "file": "src/models/qwen4exp/prefill/layout.cpp",
+    "result": "PASS"
+   },
+   {
+    "file": "src/models/qwen4exp/serve/qfn_read.cpp",
+    "result": "PASS"
+   },
+   {
+    "file": "src/models/qwen4exp/load/weights.cpp",
+    "result": "PASS"
+   },
+   {
+    "file": "src/models/qwen4exp/decode/verify/record_moe.cpp",
+    "result": "PASS"
+   },
+   {
+    "file": "src/models/qwen4exp/kernels/qsa_dec_q8.cu",
+    "result": "PASS (as C++ with CUDA headers on the include path; the file contains no device-code syntax that g++ rejects in this TU, and its device portions are compiled by nvcc in the nix build)"
+   },
+   {
+    "file": "tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp",
+    "result": "PASS"
+   }
+  ]
+ },
+ "step_4_pytest": {
+  "interpreter": "./result-sf/bin/python (Python 3.14.10, pytest 9.1.1, numpy 2.5.4)",
+  "command": "./result-sf/bin/python -m pytest tests/starfire -q",
+  "result": "149 passed in 2.98s",
+  "total_tests": 149,
+  "candidate_tests": 49,
+  "candidate_per_file": {
+   "tests/starfire/test_starfire_b01_i8g8.py": 12,
+   "tests/starfire/test_starfire_b07_scratch.py": 10,
+   "tests/starfire/test_starfire_b10_hc_rows.py": 12,
+   "tests/starfire/test_starfire_b11_gdn_commit.py": 15
+  },
+  "other_starfire_modules": {
+   "tests/starfire/test_nvfp4_layout.py": 27,
+   "tests/starfire/test_fixtures.py": 23,
+   "tests/starfire/test_qsa.py": 22,
+   "tests/starfire/test_gdn.py": 17,
+   "tests/starfire/test_nvfp4_attention.py": 11
+  },
+  "note": "The 49 candidate tests (12+10+12+15) match the manifest per-file counts exactly. The 100 additional tests are the pre-existing tests/starfire/ modules unrelated to the four STARFIRE candidates."
+ },
+ "step_5_b01_parity_test": {
+  "file": "work/starfire/basalt/tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp",
+  "command": "g++ -std=c++20 -Iwork/starfire/basalt/include -Iwork/starfire/basalt/src -isystem <cuda_headers> qsa_dec_q8_parity.cpp -o /tmp/qsa_parity && /tmp/qsa_parity",
+  "compile": "PASS",
+  "run": "PASS",
+  "exit_code": 0,
+  "output": "PASS: qsa_dec_q8_parity (160-byte layout, E4M3 codec, int8-g16 bound, selector contract)"
+ },
+ "step_6_blocked_pending_gpu_authorization": [
+  {
+   "id": "B01",
+   "blocked": [
+    "selection exactness of `--indexer-repr i8g8` against REAL activations, on CR-03's own harnesses (tools/crown/cr03_selmatch.py, cr03_ctxanalyze.py, Stage 0 overlap and Stage 1 slots) - not on synthetic keys",
+    "kernel time of the 8-group INT8 encode and decode against the 1-scale (i8r) and 4-scale (i8g4) arms",
+    "the memory effect of the extra 16 B/row on the six-session envelope (410.0 B/cell against e4m3g8's 410 and i8g4's 370)",
+    "whether i8g8 clears CR-03's pre-declared rule at all (whole-run overlap >= 0.995, margin <= 4 slots, McNemar p >= 0.05). CR-03's recorded result is that nothing screened clears it, so the prior expectation is that this arm does not either - recorded as a prior, not a measurement"
+   ],
+   "why_cpu_cannot_answer": "The screen in tools/starfire/indexer_i8g8.py is class `synthetic`: its Q/K are not Qwen4 activations. It checks the arithmetic, the byte layout and the ranking; it cannot measure retrieval quality on a real model."
+  },
+  {
+   "id": "B07",
+   "blocked": [
+    "the real peak and the real lifetime of each span on an R0/R0D run (the recorded figures are the repository's, at the sizes they were recorded at, on other builds)",
+    "whether layout_fits on the carve's own spans passes on our pack at every chunk size we serve (upstream's evidence is on upstream's reproducers: RadixArk NVFP4 + DFlash 2 converted with 0.7.0's converter, and MLXBits/Qwen4-35B-A3B-NVFP4-DFlash2-basalt)",
+    "any claim about reclaimable memory - there is none: the only figure computed is R1's upper bound (294.0 MiB), and R1 is rejected"
+   ],
+   "why_cpu_cannot_answer": "Peak and lifetime are properties of a running engine's allocator. The candidate changes no size and reuses nothing, so there is no CPU-side quantity that could stand in for them."
+  },
+  {
+   "id": "B10",
+   "blocked": [
+    "whether the engine keeps BOTH copies of the duplicated float tensors resident in VRAM - recorded [U] in docs/NATIVE_ARTIFACT_INSPECTION.md as 'a question for the first load', and the first thing an authorized GPU run answers",
+    "the wall-clock and VRAM effect of dropping the duplicate on a real R0-shaped load",
+    "re-reading the container headers to confirm the recorded section sizes (809,652,736 B dense, 377,236,736 B hc8, 24,803,921,920 B gguf) in this worktree"
+   ],
+   "why_cpu_cannot_answer": "Until the residency question is answered the byte figures are DISK figures and must not be quoted as VRAM savings. The candidate deliberately rewrites no pack, so no CPU-side run can produce the number."
+  },
+  {
+   "id": "B11",
+   "blocked": [
+    "kernel durations for gdn_commit_lazy_kernel under both orders, and the tile SM contention the fork is for",
+    "decode throughput for the two orders at a sample size that can resolve it (CR04's own probe found the claimed ~9.5% invisible against a 1.5 tok/s round-to-round spread, so a single ABBA is not sufficient evidence in either direction)",
+    "bit-exactness of the two orders' outputs against each other (dec_moe_parity at the real geometry; #1961's reviewer noted the missing GPU parity at the real 248,320-row geometry in CI, a gap this candidate must close, not inherit)",
+    "the effect at SPEC_ROWS / HAWKEYE verifier-window shapes"
+   ],
+   "why_cpu_cannot_answer": "tools/starfire/gdn_commit.py carries no durations by construction: it is a schedule model. It can show that the ordering rule is consistent and that every reader is behind a join; it cannot show a speedup, a numerical change or a deadlock."
+  },
+  {
+   "id": "ALL",
+   "blocked": [
+    "engine rebuilds on the RTX 5090 / esnixi for every candidate: no engine was built in this worktree, so no candidate has been compiled, let alone run",
+    "the pre-existing, unrelated collection failure of `nix build '.#checks.x86_64-linux.foxfire-tests'` (FileNotFoundError: 'git'), which blocks the repository's own check target independently of this work"
+   ],
+   "why_cpu_cannot_answer": "There is no engine source tree in this worktree, so nothing here can be built at all. This is the integration contract to report to the parent: the four candidates are specifications for a tree that must be supplied."
+  }
+ ],
+ "constraints_observed": {
+  "gpu_commands_run": false,
+  "deploy_modified": false,
+  "pins_modified": false,
+  "docs_modified": false,
+  "release_modified": false,
+  "pushed": false,
+  "files_modified": [
+   "work/starfire/basalt/src/models/qwen4exp/prefill/layout.cpp",
+   "work/starfire/basalt/src/models/qwen4exp/serve/qfn_read.cpp",
+   "work/starfire/basalt/src/models/qwen4exp/load/weights.cpp",
+   "work/starfire/basalt/src/models/qwen4exp/decode/verify/record_moe.cpp"
+  ],
+  "note": "Only the four engine source files were modified (B07/B10/B11 manual application) and committed as 183b00dba648f1ebd86de04759042b6ef787d513. No GPU command was run. deploy/, pins/, docs/ and release/ were not touched. Nothing was pushed. The nix build used the flake attribute only; no flake.nix, pins/ or deploy/ file was changed."
+ },
+ "overall_verdict": "B01 commits confirmed; B07/B10/B11 applied manually (git apply failed on base mismatch) to exactly four engine files and committed as 183b00dba648f1ebd86de04759042b6ef787d513 (0003-qwen4exp-STARFIRE-B07-B10-B11-integration, default-off toggles named in the message); `nix build '.#basalt-phx-fp8h'` succeeds from cache at /nix/store/rz4xlqhchivq1b85z0kmv9icxlb9l794-basalt-qwen4-phx-fp8h-0.7.2 but does NOT compile the work/starfire/basalt tree (the attribute builds the flake's pinned ocU072Src with its own patch series; integration markers absent from its src - recorded in step_8_build.note); ctest is not available in either built output (step_9_ctest), with equivalent CPU evidence run instead (qsa_dec_q8_parity PASS, 149 pytest passed); all six syntax checks PASS under g++ -std=c++20 post-commit. GPU-dependent measurement remains blocked pending GPU authorization as recorded in the manifest.",
+ "candidate_build_verification_2026-12-28": {
+  "verified_utc": "2026-12-28T06:38:17Z",
+  "build_attribute": ".#starfire-candidates",
+  "build_from_committed_tree": true,
+  "build_from_committed_tree_evidence": "The flake attribute starfire-candidates (flake.nix:801) is built from starfireSrc = builtins.fetchTree { type = \"git\"; url = \"file:///home/celes/sources/celesrenata/qwen-4-35b-a3b-rtx-5090/work/starfire/basalt\"; rev = starfireSrcRev; } with starfireSrcRev = \"dfde339c7103603941b5c10949a04395b684e482\" (the first committed rev that builds after the 183b00d integration's KvPlan ordering fix). The derivation's src input is /nix/store/fkpv0cm7dvhjx0sig9b15ii4mapz94xg-source, whose src/ and tests/ are byte-identical to work/starfire/basalt/ at HEAD dfde339 (`diff -rq` both return rc=0, full tree including tests/). The three integration markers are present in that store source: hc_scratch_report in src/models/qwen4exp/prefill/layout.cpp (defined at line 225, called at lines 568 and 784), hc_dup_report in src/models/qwen4exp/load/weights.cpp (line 137), gdn_lazy_after_experts in src/models/qwen4exp/decode/verify/record_moe.cpp (defined at line 36, called at lines 240 and 251). The working tree of work/starfire/basalt is clean (`git status --short` empty) and HEAD == dfde339c7103603941b5c10949a04395b684e482.",
+  "store_path": "/nix/store/kf3hgxvg4i2r2187ag0inzqg52fd8zkv-basalt-qwen4-starfire-candidates-0.7.2",
+  "store_src": "/nix/store/fkpv0cm7dvhjx0sig9b15ii4mapz94xg-source",
+  "deriver": "/nix/store/ai0869dcq7lz5xv69zz28g3qpbwcig1h-basalt-qwen4-starfire-candidates-0.7.2.drv",
+  "binary_sha256": "18c11647710510bb79c271f5d3bb0e68293f758e26cb2d094980ac109bdeca72",
+  "nar_hash": "sha256-Y82RUjtlWY5zsmEEkyan1wYCMYirtYriDE33jzU/2YA=",
+  "nar_size_bytes": 204101568,
+  "build_config": "mkCandidate: CUDA 13.5 (cudaPackages_13_5), CMAKE_CUDA_ARCHITECTURES=120-real, Release, BUILD_TESTING=ON, -DBASALT_MODELS=qwen4exp, patches = [ ] (the tree already carries the patch chain), ctestExclude = \"platform_cpu_test|model_layering|pdl_order\"",
+  "ctest_status": "not_shipped_in_store_output",
+  "ctest_reason": "The store output installs only bin/, data/, serve/, tools/, requirements.txt and LICENSE (installPhase in the derivation); no CTestTestfile.cmake exists anywhere in the store path (find -name CTestTestfile.cmake returns nothing). The `ctest -L cpu -E '^(platform_cpu_test|model_layering|pdl_order)$' --output-on-failure -j1` checkPhase ran inside the nix build sandbox at build time, not in the shipped output. The CPU-test suite was therefore run directly from the shipped bin/ executables instead.",
+  "cpu_tests": {
+   "run_from": "result-sf-starfire-candidates/bin (the built store output)",
+   "cwd_note": "Each test was run from a writable mktemp -d directory: the nix store output is read-only and qwen4exp_draft_list_test writes fixture files (draft_list_test_*.bin) into its working directory; run from the read-only store it reported 12 spurious 'cannot write the fixture' failures. From a writable directory: 0 failures.",
+   "results": [
+    {
+     "test": "platform_cpu_test",
+     "exit": 0,
+     "result": "PASS (hybrid-aware ordering found cores; hybrid cases skipped on this host)"
+    },
+    {
+     "test": "qwen4exp_dense_i8_test",
+     "exit": 0,
+     "result": "all passed"
+    },
+    {
+     "test": "qwen4exp_dflash2_checks_test",
+     "exit": 0,
+     "result": "all passed"
+    },
+    {
+     "test": "qwen4exp_dflash2_proposal_test",
+     "exit": 0,
+     "result": "PASS"
+    },
+    {
+     "test": "qwen4exp_draft_list_test",
+     "exit": 0,
+     "result": "0 failures (after the read-only-CWD fix above)"
+    },
+    {
+     "test": "qwen4exp_host_kv_pool_test",
+     "exit": 0,
+     "result": "PASS (0 failures)"
+    },
+    {
+     "test": "qwen4exp_kv_auto_test",
+     "exit": 0,
+     "result": "PASS"
+    },
+    {
+     "test": "qwen4exp_kv_batch_test",
+     "exit": 0,
+     "result": "all passed"
+    },
+    {
+     "test": "qwen4exp_kv_line_test",
+     "exit": 0,
+     "result": "PASS"
+    },
+    {
+     "test": "qwen4exp_kv_stream_refusal_test",
+     "exit": 0,
+     "result": "all passed"
+    },
+    {
+     "test": "qwen4exp_meta_test",
+     "exit": 0,
+     "result": "all passed"
+    },
+    {
+     "test": "qwen4exp_pin_plan_test",
+     "exit": 0,
+     "result": "pin_plan_test: OK"
+    },
+    {
+     "test": "qwen4exp_slot_contexts_test",
+     "exit": 0,
+     "result": "PASS (0 failures)"
+    },
+    {
+     "test": "qwen4exp_slot_read_test",
+     "exit": 0,
+     "result": "PASS"
+    },
+    {
+     "test": "qwen4exp_tier_rank_test",
+     "exit": 0,
+     "result": "1088 ordered parity comparisons passed"
+    },
+    {
+     "test": "qwen4exp_verify_table_puts_test",
+     "exit": 0,
+     "result": "verify table puts: ok"
+    },
+    {
+     "test": "qwen4exp_window_rows_test",
+     "exit": 0,
+     "result": "all passed"
+    }
+   ],
+   "counts": {
+    "total": 17,
+    "passed": 17,
+    "failed": 0
+   },
+   "excluded_gpu_tests": [
+    {
+     "test": "qwen4exp_dmtp_ops_test",
+     "reason": "registered as basalt_gpu_test in CMakeLists.txt (links CUDA::cudart); run it fails with 'CUDA error in malloc: out of memory' because no GPU is available. NOT a cpu-labelled test; not run per the no-GPU constraint."
+    },
+    {
+     "test": "qwen4exp_dmtp_forward_test",
+     "reason": "requires a MINI_PACK.basalt argument (usage error without one); not a cpu-labelled test and needs the pack. Not run."
+    }
+   ]
+  },
+  "syntax_checks": {
+   "command": "g++ -std=c++20 -fsyntax-only -Iinclude -Isrc -isystem /nix/store/427w9izb184j3c5kc2h571i0gg06bi6z-cuda-merged-13.5/include <file>",
+   "compiler": "g++ (GCC) 13.5.0 (host)",
+   "ran_on": "the store source /nix/store/fkpv0cm7dvhjx0sig9b15ii4mapz94xg-source (the exact bytes of the committed tree)",
+   "results": [
+    {
+     "file": "src/models/qwen4exp/prefill/layout.cpp",
+     "result": "PASS"
+    },
+    {
+     "file": "src/models/qwen4exp/serve/qfn_read.cpp",
+     "result": "PASS"
+    },
+    {
+     "file": "src/models/qwen4exp/load/weights.cpp",
+     "result": "PASS"
+    },
+    {
+     "file": "src/models/qwen4exp/decode/verify/record_moe.cpp",
+     "result": "PASS"
+    },
+    {
+     "file": "tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp",
+     "result": "PASS"
+    },
+    {
+     "file": "src/models/qwen4exp/kernels/qsa_dec_q8.cu",
+     "result": "EXPECTED-FAIL under g++: contains CUDA-only syntax (__global__, __launch_bounds__, __float_as_uint, __shfl_xor_sync, __syncthreads) that g++ cannot parse; this file is compiled by nvcc in the nix build, not g++. The .cu file is device code and is not in the six host-compile files."
+    }
+   ],
+   "note": "Five of the six STARFIRE-touched files pass g++ -fsyntax-only. The sixth (qsa_dec_q8.cu) is CUDA device code; the nix build compiles it with nvcc (CUDA 13.5, 120-real) and the build succeeded, which is the authoritative syntax check for that file. The earlier receipt (step_10) recorded this same file as 'PASS (as C++ ...)' which was inaccurate; corrected here.",
+   "the_six_touched_files": [
+    "src/models/qwen4exp/prefill/layout.cpp",
+    "src/models/qwen4exp/serve/qfn_read.cpp",
+    "src/models/qwen4exp/load/weights.cpp",
+    "src/models/qwen4exp/decode/verify/record_moe.cpp",
+    "src/models/qwen4exp/kernels/qsa_dec_q8.cu",
+    "tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp"
+   ]
+  },
+  "constraints_observed": {
+   "gpu_commands_run": false,
+   "deploy_modified": false,
+   "pins_modified": false,
+   "docs_modified": false,
+   "release_modified": false,
+   "pushed": false,
+   "files_modified": [
+    "results/starfire/candidates/receipts.json"
+   ]
+  }
+ },
+ "sglang_stack_candidates_2026-12-28": {
+  "verified_utc": "2026-12-28T07:55:00Z",
+  "requested_commits": [
+   "4f98a74",
+   "ef86b71",
+   "e4453fa"
+  ],
+  "requested_base": "417409e",
+  "step_1_commits": {
+   "status": "confirmed_with_location_correction",
+   "full_shas": {
+    "4f98a74": "4f98a747257f1047d15499fd650a4560d61c0edb",
+    "ef86b71": "ef86b71e4238fd0ceb1ba0607dc1d5b4d57e9791",
+    "e4453fa": "e4453fab996e4bc1a8f4054395da7a1f64b67712",
+    "417409e": "417409e88df9f6563f43bdab17e144cb16b622a7"
+   },
+   "subjects": {
+    "4f98a74": "STARFIRE S1 (#55370): GDN recurrent verify window -- narrow the MAXT bucket",
+    "ef86b71": "STARFIRE S3 (#55373): NVFP4 (type 40) gate/up -- an explicit one-entry host bound",
+    "e4453fa": "STARFIRE S2 (#55371): QSA verify -- the wide shape stages four tiles under a gate",
+    "417409e": "STARFIRE Basalt: remove round-1 simulation files rejected by audit"
+   },
+   "git_log_oneline_minus_5_from_e4453fa": [
+    "e4453fa STARFIRE S2 (#55371): QSA verify -- the wide shape stages four tiles under a gate",
+    "ef86b71 STARFIRE S3 (#55373): NVFP4 (type 40) gate/up -- an explicit one-entry host bound",
+    "4f98a74 STARFIRE S1 (#55370): GDN recurrent verify window -- narrow the MAXT bucket",
+    "417409e STARFIRE Basalt: remove round-1 simulation files rejected by audit",
+    "1b0dffa STARFIRE Basalt: Add integration report for parent repository"
+   ],
+   "ancestry": "git merge-base --is-ancestor 417409e 4f98a74 => true; git log 417409e..e4453fa is exactly the three S commits (4f98a74, ef86b71, e4453fa in that order).",
+   "location_correction": "The commits are NOT in work/starfire/basalt: that directory is a separate nested git repo (.gitignore: work/) whose HEAD is dfde339c7103603941b5c10949a04395b684e482 (STARFIRE B01/B07/B10/B11 lineage) and which does not contain object 417409e at all. The commits live in the OUTER repo (/home/celes/sources/celesrenata/qwen-4-35b-a3b-rtx-5090) but are not on any branch (git branch --contains returns nothing); they are reachable only from menagerie parallel-tasks worktree refs (.git/worktrees/worker-16/HEAD = e4453fa...). Outer main HEAD is 32e806a and does not contain them."
+  },
+  "step_2_patch_files": {
+   "status": "confirmed",
+   "location": "patches/starfire/basalt-sglang/ in the outer repo AT commit e4453fa (not on main; the working tree of the checkout does not contain this directory). Verified with: git show e4453fa:patches/starfire/basalt-sglang/<file> | sha256sum",
+   "patches": [
+    {
+     "file": "0001-gdn-rec-narrow-verify-window.patch",
+     "sha256": "c8385b1b87dce9a7d8a57d5aeb47de54495414ade55c3004bf2dc5e8c5b15941",
+     "expected_prefix": "c8385b1b",
+     "expected_suffix": "5941",
+     "match": true
+    },
+    {
+     "file": "0002-gu-lowm40-nvfp4-rows2-one-token.patch",
+     "sha256": "11de8d765b6560d8b28a4c5e546f40bc692d42e9f822317c62530dcab85d11e3",
+     "expected_prefix": "11de8d76",
+     "expected_suffix": "d1e3",
+     "match": true
+    },
+    {
+     "file": "0003-qsa-verify-deep-stage.patch",
+     "sha256": "dd97946bba42ef7e98c343963fc035fcc2df1c7c8f7553bfb7d0a6e520fc3616",
+     "expected_prefix": "dd97946b",
+     "expected_suffix": "3616",
+     "match": true
+    }
+   ],
+   "base_note": "The three patches are applicable to work/upstream/basalt at a8c99e072946458da9744423202cb2d3795cefa9 (per patches/starfire/basalt-sglang/README.md at e4453fa) and target src/kernels/cuda/{gdn_window,iq_kernels,qsa_dec_attn*} - files the work/starfire/basalt tree does not carry. They are therefore recorded but NOT applied to the combined tree."
+  },
+  "step_3_tests": {
+   "status": "passed",
+   "command_pytest": "./result-sf/bin/python -m pytest tests/starfire -q",
+   "pytest_result": "149 passed in 2.87s (0 failed)",
+   "command_manifest_check": "./result-sf/bin/python tools/starfire/manifest_check.py",
+   "manifest_check_result": "exit 0; 'mismatches: none; candidates: 4 | tests: 49 | blocked groups: [ALL, B01, B07, B10, B11]'",
+   "counts": {
+    "pytest_passed": 149,
+    "pytest_failed": 0,
+    "manifest_candidates": 4,
+    "manifest_tests": 49,
+    "manifest_mismatches": 0
+   },
+   "note": "Run at the current outer-repo checkout (main HEAD 32e806a with untracked work: tests/starfire/, tools/starfire/, results/starfire/). The S1/S2/S3 test files (tests/starfire/test_starfire_s1_gdn_rec_narrow.py etc.) exist only at the dangling commits, not in this checkout, so the 149 passed are the checkout's own suite."
+  },
+  "step_4_compile_script": {
+   "status": "skipped_absent",
+   "command": "sh tmp/compile_patched.sh",
+   "result": "tmp/compile_patched.sh does not exist anywhere in the repository (checked repo root and maxdepth-3 find); no NVCC_OK lines recorded. The task said 'if present'; it is not present."
+  },
+  "step_5_build": {
+   "status": "built",
+   "flake_output": "starfire-candidates-sglang",
+   "flake_change": "flake.nix: added starfireCandidatesSglangCpuTests (alias of starfireCandidatesCpuTests) and packages.x86_64-linux.starfire-candidates-sglang. The output builds work/starfire/basalt at its current rev dfde339c7103603941b5c10949a04395b684e482.",
+   "command": "nix build --out-link ./result-sf-starfire-candidates-sglang '.#starfire-candidates-sglang'",
+   "exit": 0,
+   "store_path": "/nix/store/kf3hgxvg4i2r2187ag0inzqg52fd8zkv-basalt-qwen4-starfire-candidates-0.7.2",
+   "binary_sha256": "18c11647710510bb79c271f5d3bb0e68293f758e26cb2d094980ac109bdeca72",
+   "note": "Store path and binary SHA are IDENTICAL to .#starfire-candidates: the SGLang stack patches are not applicable to this tree (see step_2_patch_files.base_note), so no patch bytes enter the build and the derivation is the same one. This is the honest 'combined tree at the current rev' - the sglang deltas are recorded here, not fused into the binary. No existing derivation identity was changed."
+  },
+  "step_6_receipt": "This section IS the receipt update.",
+  "constraints_observed": {
+   "gpu_commands_run": false,
+   "deploy_modified": false,
+   "pins_modified": false,
+   "docs_modified": false,
+   "release_modified": false,
+   "pushed": false,
+   "files_modified": [
+    "flake.nix (added the starfire-candidates-sglang output; additive only, no existing output changed)",
+    "results/starfire/candidates/receipts.json"
+   ],
+   "uncommitted_note": "Nothing committed and nothing pushed; flake.nix and this receipt are working-tree changes at outer main HEAD 32e806a."
+  }
+ },
+ "sglang_stack_patched_build_2026-12-28": {
+  "verified_utc": "2026-12-28T08:22:13Z",
+  "scope": "Apply the S1/S2/S3 SGLang-stack candidate patches to work/upstream/basalt, compile each touched TU with nvcc, run the CPU test suite and manifest check, build the patched tree through the flake, and record the result here.",
+  "step_1_tree_state": {
+   "engine_tree": "work/upstream/basalt",
+   "nested_git": false,
+   "git_toplevel_resolves_to": "/home/celes/sources/celesrenata/qwen-4-35b-a3b-rtx-5090 (outer repo, main HEAD 32e806a)",
+   "gitignore_status": "work/ is gitignored by the outer repo (.gitignore:8); the engine files are untracked (`git ls-files work/upstream/basalt` returns 0 paths), so `git diff --stat` shows nothing even though the patches ARE applied in the working tree.",
+   "content_base_note": "The patches were authored against tree content a8c99e07 per patches/starfire/basalt-sglang/README.md at outer commit e4453fa. Commit a8c99e07 does not exist as a git object in the outer repo (`git rev-parse a8c99e07` -> fatal: Not a valid object name); applicability was verified directly against the current working tree instead."
+  },
+  "step_2_patch_application": {
+   "status": "applied",
+   "patches_source": "patches/starfire/basalt-sglang/ extracted from outer-repo commit e4453fa via `git show e4453fa:<path>`",
+   "patches": [
+    {
+     "id": "S1",
+     "file": "0001-gdn-rec-narrow-verify-window.patch",
+     "sha256": "c8385b1b87dce9a7d8a57d5aeb47de54495414ade55c3004bf2dc5e8c5b15941",
+     "bytes": 2922,
+     "target": "src/kernels/cuda/gdn_window.cu",
+     "toggle": "--exp gdn_rec_narrow=1",
+     "check": "git apply --check: exit 0",
+     "apply": "git apply: exit 0",
+     "post_apply_marker_grep": "gdn_rec_narrow: 5 hits in src/kernels/cuda/gdn_window.cu"
+    },
+    {
+     "id": "S2",
+     "file": "0002-gu-lowm40-nvfp4-rows2-one-token.patch",
+     "sha256": "11de8d765b6560d8b28a4c5e546f40bc692d42e9f822317c62530dcab85d11e3",
+     "bytes": 3962,
+     "target": "src/kernels/cuda/iq_kernels.cu",
+     "toggle": "--exp gu_lowm40=1",
+     "check": "git apply --check: exit 0",
+     "apply": "git apply: exit 0",
+     "post_apply_marker_grep": "gu_lowm40: 6 hits in src/kernels/cuda/iq_kernels.cu"
+    },
+    {
+     "id": "S3",
+     "file": "0003-qsa-verify-deep-stage.patch",
+     "sha256": "dd97946bba42ef7e98c343963fc035fcc2df1c7c8f7553bfb7d0a6e520fc3616",
+     "bytes": 2743,
+     "target": "src/models/qwen4exp/kernels/qsa_dec_attn.cu (+ qsa_dec_attn_body.inc)",
+     "toggle": "--exp qsa_verify_deep_stage=1",
+     "check": "git apply --check: exit 0",
+     "apply": "git apply: exit 0",
+     "post_apply_marker_grep": "qsa_verify_deep_stage: 4 hits (in src/models/qwen4exp/kernels/qsa_dec_attn_body.inc)"
+    }
+   ],
+   "note": "The S3 marker lives in the .inc file rather than the .cu file; the patch touches both files."
+  },
+  "step_3_compile": {
+   "status": "all_pass",
+   "compiler": "/nix/store/427w9izb184j3c5kc2h571i0gg06bi6z-cuda-merged-13.5/bin/nvcc (nvcc 13.5.79)",
+   "flags": "-std=c++20 -arch=sm_120a --expt-relaxed-constexpr -DBASALT_CUDA_CC=120 -c",
+   "results": [
+    {
+     "file": "src/kernels/cuda/gdn_window.cu",
+     "result": "NVCC_OK",
+     "exit": 0,
+     "object_bytes": 9590544
+    },
+    {
+     "file": "src/kernels/cuda/iq_kernels.cu",
+     "result": "NVCC_OK",
+     "exit": 0,
+     "object_bytes": 9800624
+    },
+    {
+     "file": "src/models/qwen4exp/kernels/qsa_dec_attn.cu",
+     "result": "NVCC_OK",
+     "exit": 0,
+     "object_bytes": 1585400
+    }
+   ]
+  },
+  "step_4_tests": {
+   "status": "pass",
+   "pytest": {
+    "command": "./result-sf/bin/python -m pytest tests/starfire -q",
+    "result": "149 passed in 2.90s (0 failed)"
+   },
+   "manifest_check": {
+    "command": "./result-sf/bin/python tools/starfire/manifest_check.py",
+    "exit": 0,
+    "output": "mismatches: none; candidates: 4 | tests: 49"
+   }
+  },
+  "step_5_build": {
+   "status": "built",
+   "flake_output": "starfire-candidates-sglang-patched",
+   "flake_changes": "flake.nix: added starfireCandidatesSglangPatched (mkCandidate, pname basalt-qwen4-starfire-candidates-sglang-patched, version 0.7.2, withTests true, extraNativeBuildInputs [python3, cuda135.cuda_nvdisasm], ctestExclude platform_cpu_test|model_layering|pdl_order) and packages.x86_64-linux.starfire-candidates-sglang-patched. Additive only; no existing output changed. Kept the older alias starfireCandidatesSglangCpuTests = starfireCandidatesCpuTests.",
+   "src_sourcing": {
+    "problem": "work/upstream/basalt is gitignored by the outer repo, so the flake cannot take it as a path input ('not tracked by Git'); remote builders cannot see local paths (runCommand cp/tar fails); builtins.storePath is forbidden in pure eval; builtins.fetchTree { type = \"path\" } does not accept url; a file:// fetchurl of the nix-store --add'd tar copy produced a NAR hash that does not match the store path's recorded narHash (plain store paths are content-unregistered, NAR serialization differs).",
+    "resolution": "The recorded build was evaluated with the tree temporarily git-visible (git add -f), producing src store path /nix/store/p3pdgyhb530kxqwscyg3g96xk7s1yghb-source (ca fixed:r:sha256:11w5qhdpjqkrii15gczx4vyhp8cbsv2hcva7waq4bv62ci98jixq, narHash sha256-uEeJUmTC7EWw4kdtBsXWi6EL/Sb9s1dCjHlieRvEhYc=, narSize 32649544, deriver null). flake.nix now pins that store path: under --impure it resolves via builtins.storePath; under pure eval it throws with an actionable message instead of building anything unverified. Rebuild procedure is documented in the flake.nix comment. A tar-copy re-import via nix-store --add (store path /nix/store/73h19lvriv70mcvqfc71y81vaqpnwd7b-starfire-sglang-src-stage-2315066) was verified to contain the patch markers but is NOT the src the recorded build used: its qsa_dec_attn.cu has 0 qsa_verify_deep_stage hits while the recorded src carries 4 hits in qsa_dec_attn_body.inc. The recorded build is the evidence of record."
+   },
+   "command": "nix build --impure --print-build-logs --out-link ./result-sf-starfire-candidates-sglang-patched '.#starfire-candidates-sglang-patched'",
+   "exit": 0,
+   "store_path": "/nix/store/xl0a30jzz6bz8mrw2wf683j84p2kysq0-basalt-qwen4-starfire-candidates-sglang-patched-0.7.2",
+   "deriver": "/nix/store/sag8j7mniqgi3rxininxmbh7raprc56h-basalt-qwen4-starfire-candidates-sglang-patched-0.7.2.drv",
+   "nar_hash": "sha256-IJOJMdbE0odAiCaOZgqQneDeWuu3x9iLqad6XZgEtRM=",
+   "nar_size_bytes": 195914720,
+   "binary": "bin/basalt",
+   "binary_sha256": "194bdd10ba3f52751076c3e04dd503b3748a30a12a64c18205af6f31a68fb816",
+   "binary_bytes": 158086040,
+   "src_verification": "The src store path carries the S1/S2/S3 markers: gdn_rec_narrow 5 hits (src/kernels/cuda/gdn_window.cu), gu_lowm40 6 hits (src/kernels/cuda/iq_kernels.cu), qsa_verify_deep_stage 4 hits (src/models/qwen4exp/kernels/qsa_dec_attn_body.inc).",
+   "rerun_note": "The build was rerun after the flake.nix src fix and resolved to the SAME store path (cache hit), confirming the derivation is deterministic and the recorded output is exactly what the current flake attribute produces from the recorded src.",
+   "ctest_status": "checkPhase ran inside the nix build sandbox at build time (ctest -L cpu -E '^(platform_cpu_test|model_layering|pdl_order)$'); the store output ships only bin/, data/, serve/, tools/, requirements.txt, LICENSE - no CTestTestfile.cmake - consistent with the sibling candidate_build_verification_2026-12-28 section."
+  },
+  "constraints_observed": {
+   "gpu_commands_run": false,
+   "deploy_modified": false,
+   "pins_modified": false,
+   "docs_modified": false,
+   "release_modified": false,
+   "pushed": false,
+   "files_modified": [
+    "flake.nix (added starfire-candidates-sglang-patched; additive only, no existing output changed)",
+    "results/starfire/candidates/receipts.json",
+    "work/upstream/basalt/src/kernels/cuda/gdn_window.cu (patched; gitignored, untracked)",
+    "work/upstream/basalt/src/kernels/cuda/iq_kernels.cu (patched; gitignored, untracked)",
+    "work/upstream/basalt/src/models/qwen4exp/kernels/qsa_dec_attn.cu (patched; gitignored, untracked)",
+    "work/upstream/basalt/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc (patched; gitignored, untracked)"
+   ],
+   "uncommitted_note": "Nothing committed and nothing pushed; flake.nix and this receipt are working-tree changes at outer main HEAD 32e806a. The patched engine files live under gitignored work/ and are untracked."
+  }
+ },
+ "s0_3_worker_artifact_integration": {
+  "integrated_utc": "2026-12-28T12:24:27Z",
+  "outer_head": "32e806a5f059bbea7c24ad5614fc8c04429a7f61",
+  "source": "menagerie parallel-tasks batch fc68af4b-98d9-49c1-a938-dd0ac199e41b (workers 1-4)",
+  "scope": "Apply the four worker artifacts into this repository, run the CPU gates, record the result. No GPU command was run; no deploy/, pins/, docs/ or release file was touched; nothing was committed or pushed.",
+  "workers": {
+   "worker-1": {
+    "worker_name": "b01-device-selector",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/fc68af4b-98d9-49c1-a938-dd0ac199e41b/worker-1.patch",
+    "patch_sha256": "06f5c4e9c320274d6e391bbe8bab4bea7742d2a7705a229ea227413737b9cce2",
+    "files_in_patch": 13,
+    "file_list": [
+     ".gitignore",
+     "results/starfire/b01/compile.log",
+     "results/starfire/b01/env.json",
+     "results/starfire/b01/evidence.md",
+     "results/starfire/b01/junit-starfire.xml",
+     "results/starfire/b01/junit.xml",
+     "results/starfire/b01/pinned-constants.json",
+     "results/starfire/b01/pytest-starfire.log",
+     "results/starfire/b01/pytest.log",
+     "tests/starfire/test_starfire_b01_qsa_selector.py",
+     "tools/starfire/b01_qsa_evidence.py",
+     "work/starfire/basalt/adaptive_drafting_policy.py",
+     "work/starfire/basalt/qsa_dec_q8_selector.py"
+    ],
+    "git_apply_check_result": "12 of 13 files clean; 1 blocked (see blocked_files)",
+    "apply_result": "git apply succeeded for every non-blocked file; blocked files resolved as recorded",
+    "blocked_files": [
+     {
+      "path": "work/starfire/basalt/adaptive_drafting_policy.py",
+      "reason": "git apply: 'already exists in working directory'. The patch is a NEW-file hunk; the path was already occupied by a DIFFERENT adaptive_drafting_policy.py (sha256 7bdc47b5..., 1115 lines, no WindowHandle/Guard/cancel_window). This hunk was not taken; worker-4's version of the same path was installed instead (see worker-4 entry)."
+     }
+    ]
+   },
+   "worker-2": {
+    "worker_name": "split-b07-b10-b11",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/fc68af4b-98d9-49c1-a938-dd0ac199e41b/worker-2.patch",
+    "patch_sha256": "911e66e6e8aea64445156fbcc0d4464f45b9a813dbc547f906776ac50567d518",
+    "files_in_patch": 9,
+    "file_list": [
+     "patches/starfire/engine-split/0001-qwen4exp-STARFIRE-B07-hc-scratch-span-accounting.patch",
+     "patches/starfire/engine-split/0002-qwen4exp-STARFIRE-B10-duplicate-bf16-hc-row-accounting.patch",
+     "patches/starfire/engine-split/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+     "patches/starfire/engine-split/README.md",
+     "results/starfire/candidates/round2-split.json",
+     "results/starfire/manifests/starfire-patches.sha256.json",
+     "tests/starfire/test_starfire_b11_gdn_commit.py",
+     "tools/starfire/gdn_commit.py",
+     "tools/starfire/manifest_check.py"
+    ],
+    "git_apply_check_result": "8 of 9 files clean; 1 blocked (see blocked_files)",
+    "apply_result": "git apply succeeded for every non-blocked file; blocked files resolved as recorded",
+    "blocked_files": [
+     {
+      "path": "tools/starfire/manifest_check.py",
+      "reason": "git apply --check FAILED: 'patch failed: tools/starfire/manifest_check.py:23 / patch does not apply'. The hunk rewrites the SPEC_TOTAL=49 line, but worker-3 (applied first) had already inserted its S4 provenance comment block immediately above that line, so the patch's context no longer matched. Resolved by hand: the one-line change SPEC_TOTAL 49 -> 52 was applied with apply_diff against the post-worker-3 file. worker-3's hunk and worker-2's hunk are semantically independent (different concerns, same anchor line)."
+     }
+    ]
+   },
+   "worker-3": {
+    "worker_name": "strata-port",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/fc68af4b-98d9-49c1-a938-dd0ac199e41b/worker-3.patch",
+    "patch_sha256": "88e108ae7d1f993d74f4214bfec3ff33db0f31b68e478bcfee4b90aea2a874a8",
+    "files_in_patch": 6,
+    "file_list": [
+     "patches/starfire/basalt-sglang/0004-pair-tile-ring-depth.patch",
+     "patches/starfire/basalt-sglang/README.md",
+     "results/starfire/manifests/starfire-patches.sha256.json",
+     "tests/starfire/test_starfire_s4_pair_ring.py",
+     "tools/starfire/manifest_check.py",
+     "tools/starfire/pair_ring.py"
+    ],
+    "git_apply_check_result": "clean",
+    "apply_result": "git apply succeeded for every non-blocked file",
+    "blocked_files": []
+   },
+   "worker-4": {
+    "worker_name": "drafting-controller",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/fc68af4b-98d9-49c1-a938-dd0ac199e41b/worker-4.patch",
+    "patch_sha256": "36d09d5f1608d8408362c4df426bde1ffb30d948896e3d986ccc51e7ae7c1775",
+    "files_in_patch": 4,
+    "file_list": [
+     ".gitignore",
+     "patches/starfire/adaptive-drafting-policy.md",
+     "tests/starfire/test_starfire_adaptive_drafting.py",
+     "work/starfire/basalt/adaptive_drafting_policy.py"
+    ],
+    "git_apply_check_result": "2 of 4 files clean; 2 blocked (see blocked_files)",
+    "apply_result": "git apply succeeded for every non-blocked file; blocked files resolved as recorded",
+    "blocked_files": [
+     {
+      "path": ".gitignore",
+      "reason": "git apply --check FAILED: 'patch failed: .gitignore:5'. Identical hunk to worker-1's (same index line bf89f3aa..6f199955, same work/* + !work/starfire/ rewrite); worker-1 had already applied it, so the pre-image no longer matched. No content lost: the hunk was already in place."
+     },
+     {
+      "path": "work/starfire/basalt/adaptive_drafting_policy.py",
+      "reason": "git apply: 'already exists in working directory' (NEW-file hunk over an occupied path). NOT applied as a diff. The patch's file content (1178 lines, sha256 9685f57a...) was extracted from the patch body and installed over the pre-existing 1115-line file (sha256 7bdc47b5...), which had no WindowHandle/Guard/open_window/commit_window/cancel_window/rollback_to/cancel_slot and therefore could not satisfy the 10 tests worker-4 added. Backup of the replaced file: tmp/s03/backup/adaptive_drafting_policy.py.pre-s03."
+     }
+    ]
+   }
+  },
+  "worker_audit_state": {
+   "worker-1": "state=failed, audit outcome=not-successfully-verified",
+   "worker-2": "state=failed, audit outcome=not-successfully-verified",
+   "worker-3": "state=completed, audit outcome=pass",
+   "worker-4": "state=failed, audit outcome=not-successfully-verified",
+   "note": "Three of the four workers ended in a failed verification state. Their patches were applied as instructed and the resulting tree was then measured; the audit states are recorded here so the receipt does not imply the workers' own self-reported verdicts were accepted."
+  },
+  "conflicts_and_resolutions": [
+   "tools/starfire/manifest_check.py: worker-2 and worker-3 both edit the SPEC_TOTAL / basalt_sglang_candidates comment block. worker-3 applied first (clean); worker-2's hunk then failed on context. worker-2's one-line SPEC_TOTAL 49 -> 52 was applied by hand on top. Both workers' intent is preserved: SPEC_TOTAL is 52 and worker-3's S4 provenance rule is intact.",
+   ".gitignore: worker-1 and worker-4 carry a byte-identical hunk (work/ -> work/* + !work/starfire/). worker-1 applied it; worker-4's duplicate failed on the pre-image and was correctly skipped. No content lost.",
+   "work/starfire/basalt/adaptive_drafting_policy.py: worker-1 and worker-4 both carry a NEW-file hunk for a path that already held a different 1115-line implementation (sha256 7bdc47b5...). worker-4's content (1178 lines) is a strict superset of the API the added tests call (WindowHandle, Guard, open_window, commit_window, cancel_window, rollback_to, cancel_slot, token_cursor, window_counts, handle_state); worker-1's 858-line version has none of the window API. worker-4's content was installed. The replaced file is backed up at tmp/s03/backup/adaptive_drafting_policy.py.pre-s03.",
+   "Before the module swap, `pytest tests/starfire -q` was 267 passed / 10 failed, and all 10 failures were the worker-4 tests failing with AttributeError: 'Controller' object has no attribute 'open_window'. That is the evidence the swap was required rather than optional."
+  ],
+  "artifacts": {
+   "worker-3_strata_port": [
+    {
+     "path": "patches/starfire/basalt-sglang/0004-pair-tile-ring-depth.patch",
+     "sha256": "3e79f182e939eaf9417a432ffd685d94f01db362f2d9b670ed99055471efe2bc",
+     "bytes": 16826
+    },
+    {
+     "path": "patches/starfire/basalt-sglang/README.md",
+     "sha256": "2e647e83662361ce94f52467f1db9739b03a282780949621d02e317ed8e904b2",
+     "bytes": 26620,
+     "note": "modified by the patch"
+    },
+    {
+     "path": "tests/starfire/test_starfire_s4_pair_ring.py",
+     "sha256": "d6d8df67ccc59775771848698e93c66b818b3f54379e285d42f14fed6426708b",
+     "bytes": 21823
+    },
+    {
+     "path": "tools/starfire/pair_ring.py",
+     "sha256": "dd6008e73594cd0bb10f17a3e56e86783810326e1ed71b40978bd4839f71d205",
+     "bytes": 21932
+    },
+    {
+     "path": "results/starfire/manifests/starfire-patches.sha256.json",
+     "sha256": "95af48b8b35f927e64b244406c4993c518d5a601acbe94305f610cf7b4339f35",
+     "bytes": 63750,
+     "note": "modified by worker-3 (S4 entry, kind/note/paths_added wording) and then by worker-2 (B11 counts)"
+    }
+   ],
+   "worker-2_split_b07_b10_b11": [
+    {
+     "path": "patches/starfire/engine-split/0001-qwen4exp-STARFIRE-B07-hc-scratch-span-accounting.patch",
+     "sha256": "36fd99aee2d4e78456ab65ea3b1b810f0249a4ad0b84f61f729cefa84569d790",
+     "bytes": 12356
+    },
+    {
+     "path": "patches/starfire/engine-split/0002-qwen4exp-STARFIRE-B10-duplicate-bf16-hc-row-accounting.patch",
+     "sha256": "3f20529509ccdee6430f7c009e0c4067705abf276d3f6867c44579f32284bc49",
+     "bytes": 5277
+    },
+    {
+     "path": "patches/starfire/engine-split/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+     "sha256": "4dd8088877d1127406554a4508e515c6bd462d7c83995a76089cdb6927725893",
+     "bytes": 6275
+    },
+    {
+     "path": "patches/starfire/engine-split/README.md",
+     "sha256": "2b81750ad94d0c60e6422c3ade115630b05dd1c1cae75df5d510fb226c3199dc",
+     "bytes": 13719
+    },
+    {
+     "path": "results/starfire/candidates/round2-split.json",
+     "sha256": "ab88ae60ecb28fc30a1b9d17666f293d3f0261112229ff6e0f4240f4b1a773b9",
+     "bytes": 17206
+    },
+    {
+     "path": "tools/starfire/gdn_commit.py",
+     "sha256": "de85dbd2c4d77fc6a9df8edfcd2be6cb77e0db3f233277b406e84b7547acc759",
+     "bytes": 17308,
+     "note": "modified: +patch_lines/toggle_spelling/dispatch_wiring/static_findings"
+    },
+    {
+     "path": "tests/starfire/test_starfire_b11_gdn_commit.py",
+     "sha256": "b07dcb5af5f48b3dcc2cc2266f754678aad515836f58de73b65d32911d278545",
+     "bytes": 14156,
+     "note": "modified: 15 -> 18 def test_ lines"
+    },
+    {
+     "path": "tools/starfire/manifest_check.py",
+     "sha256": "aec39a65302574f25afa4486ca5bca29ae533c1ca42b4b6fc3cd6fe8ae2dbe14",
+     "bytes": 10377,
+     "note": "modified: worker-3 S4 provenance rule + hand-applied worker-2 SPEC_TOTAL 52"
+    }
+   ],
+   "worker-1_b01_device_selector": [
+    {
+     "path": "tools/starfire/b01_qsa_evidence.py",
+     "sha256": "0b643a5dab948b37296186b397e82dd2a616669a6d0985c40c70cb908a3a3d5b",
+     "bytes": 39344
+    },
+    {
+     "path": "tests/starfire/test_starfire_b01_qsa_selector.py",
+     "sha256": "cde487afc92b763b590442a039df9a86eb2fe268fe734ea466d0b27e1b1a1fb2",
+     "bytes": 40141
+    },
+    {
+     "path": "work/starfire/basalt/qsa_dec_q8_selector.py",
+     "sha256": "adc027e7ee086eb72faca8e4716fbdc135cdaa6d6378b9a0e601d77f0c9fa8b7",
+     "bytes": 39663
+    },
+    {
+     "path": "results/starfire/b01/evidence.md",
+     "sha256": "cc718550a6d344bad3b770673cd79b3b20d14419c3f0d78c1d210ba21c2ecf2e",
+     "bytes": 5970,
+     "note": "REGENERATED by the --check gate run; not the patch's bytes"
+    },
+    {
+     "path": "results/starfire/b01/pinned-constants.json",
+     "sha256": "48a23c8dc8309a87cd78ee978088a72cdc83380e83276fc6f27b0a9cd562f320",
+     "bytes": 4268,
+     "note": "REGENERATED by the --check gate run"
+    },
+    {
+     "path": "results/starfire/b01/env.json",
+     "sha256": "597926f1b990ebbf226a537f048e73681dd8b189b400488ca7a69650ee20e545",
+     "bytes": 780,
+     "note": "REGENERATED by the --check gate run"
+    },
+    {
+     "path": "results/starfire/b01/compile.log",
+     "sha256": "6944a5907e8894785c45370801c6fa0afd4e3c025ee654a4d10bccc88a097f12",
+     "bytes": 539,
+     "note": "REGENERATED by the --check gate run"
+    },
+    {
+     "path": "results/starfire/b01/pytest.log",
+     "sha256": "6dde8259a6e912967f98552a4bbab690ab76288da356a5fef18c3bdde82f6410",
+     "bytes": 4218,
+     "note": "REGENERATED by the --check gate run"
+    },
+    {
+     "path": "results/starfire/b01/pytest-starfire.log",
+     "sha256": "d515556e465bf7753721a9880a95a17ef06f72df80dad190e650d60535abd037",
+     "bytes": 1841,
+     "note": "REGENERATED by the --check gate run"
+    },
+    {
+     "path": "results/starfire/b01/junit.xml",
+     "sha256": "558d957e635ec954892dfdd2bdeb0f8f69c5d8beb255a9c3e69b4b8d8b674af1",
+     "bytes": 4646,
+     "note": "REGENERATED by the --check gate run"
+    },
+    {
+     "path": "results/starfire/b01/junit-starfire.xml",
+     "sha256": "e6700b5f2f6cd9146bb593b3bf42ce9669f9387f64c747bb56618c7af22438f9",
+     "bytes": 38980,
+     "note": "REGENERATED by the --check gate run"
+    },
+    {
+     "path": ".gitignore",
+     "sha256": "deba030a729514e9616b2241e19f3eea81735d94ac92e6466be30489ab7ec1b4",
+     "bytes": 1068,
+     "note": "modified by worker-1: work/ -> work/* + !work/starfire/"
+    }
+   ],
+   "worker-4_adaptive_drafting": [
+    {
+     "path": "patches/starfire/adaptive-drafting-policy.md",
+     "sha256": "31e2aecfe07434e746bb44d5a1dd610fed2224e683c0cf0f6d9d6bb2eceb8e75",
+     "bytes": 15754,
+     "note": "modified by the patch"
+    },
+    {
+     "path": "tests/starfire/test_starfire_adaptive_drafting.py",
+     "sha256": "5db061499128dd3732e9003c2470b4799aa6cd7ba47a3ee5abf5ad09526e65b2",
+     "bytes": 65600,
+     "note": "modified: 37 -> 47 def test_ lines"
+    },
+    {
+     "path": "work/starfire/basalt/adaptive_drafting_policy.py",
+     "sha256": "9685f57ad53630d65e1144e1708f9a796a1d05d3cfb3ecbc0084270391eb1891",
+     "bytes": 70637,
+     "note": "REPLACED (was 1115 lines / 7bdc47b5..., backup at tmp/s03/backup/)"
+    }
+   ]
+  },
+  "verification": {
+   "pytest_tests_starfire": {
+    "command": "./result-sf/bin/python -m pytest tests/starfire -q",
+    "result": "277 passed, 0 failed",
+    "duration_seconds_approx": 6.56,
+    "collected_total": 277,
+    "per_file_collected": {
+     "tests/starfire/test_fixtures.py": 23,
+     "tests/starfire/test_gdn.py": 17,
+     "tests/starfire/test_nvfp4_attention.py": 11,
+     "tests/starfire/test_nvfp4_layout.py": 27,
+     "tests/starfire/test_qsa.py": 22,
+     "tests/starfire/test_starfire_adaptive_drafting.py": 47,
+     "tests/starfire/test_starfire_b01_i8g8.py": 12,
+     "tests/starfire/test_starfire_b01_qsa_selector.py": 30,
+     "tests/starfire/test_starfire_b07_scratch.py": 10,
+     "tests/starfire/test_starfire_b10_hc_rows.py": 12,
+     "tests/starfire/test_starfire_b11_gdn_commit.py": 18,
+     "tests/starfire/test_starfire_s1_gdn_rec_narrow.py": 12,
+     "tests/starfire/test_starfire_s2_qsa_verify_stage.py": 7,
+     "tests/starfire/test_starfire_s3_gu_lowm40.py": 10,
+     "tests/starfire/test_starfire_s4_pair_ring.py": 19
+    },
+    "per_file_sum": 277,
+    "interpreter": "./result-sf/bin/python (Python 3.14.10, pytest 9.1.1, numpy 2.5.4)",
+    "before_module_swap": "267 passed / 10 failed; all 10 failures were the worker-4 speculative-window tests (AttributeError: 'Controller' object has no attribute 'open_window')",
+    "no_ignore_flag_used": "Unlike the manifest's recorded command, this run used no --ignore: the adaptive-drafting module was installed, so its 47 tests collect and pass."
+   },
+   "manifest_check": {
+    "command": "./result-sf/bin/python tools/starfire/manifest_check.py",
+    "exit_code": 0,
+    "stdout": "mismatches: none | candidates: 4 specification + 4 applicable | tests: 100 | blocked groups: ['ALL','B01','B07','B10','B11','S1','S2','S3','S4']",
+    "spec_total": 52,
+    "spec_total_note": "worker-2 raised SPEC_TOTAL 49 -> 52 for the three B11 static-check tests it added. The tool's own printed 'tests: 100' is SPEC_TOTAL(52) + basalt_total(48); it is not the pytest total."
+   },
+   "accelerator_coverage_gate": {
+    "command": "./result-sf/bin/python tools/starfire/b01_qsa_evidence.py --check",
+    "verdict": "PASS",
+    "exit_code": 0,
+    "summary_line": "all evidence checks passed",
+    "checks": {
+     "pytest_b01_selector": "exit=0, 30 passed in 3.96s",
+     "pytest_starfire_dir": "exit=0, 277 passed in 6.33s",
+     "compile": "py_compile=True, bytecode_files=2, import=True",
+     "pinned_A": "pruned=3987 candidates=108 gate=True matches_incumbent=True",
+     "pinned_B": "F=1128.13 8th=1121.87 cands=9 refined=4",
+     "gate_cases": "all expectations hold = True"
+    },
+    "coverage_gate_cases": {
+     "always_fallback": {
+      "expected_ok": false,
+      "ok": false,
+      "reason": "always-fallback: zero accelerated invocations"
+     },
+     "accelerated_pruned_not_timed": {
+      "expected_ok": false,
+      "ok": false,
+      "reason": "accelerated invocations recorded but no accelerated latency sample"
+     },
+     "accelerated_zero_pruning": {
+      "expected_ok": false,
+      "ok": false,
+      "reason": "screen never pruned a block"
+     },
+     "low_accelerated_share": {
+      "expected_ok": false,
+      "ok": false,
+      "reason": "accelerated share 0.100 below required 0.5"
+     },
+     "accelerated_pruned_timed": {
+      "expected_ok": true,
+      "ok": true,
+      "reason": "accelerated path executed, pruned and was timed"
+     }
+    },
+    "artifact_side_effect": "The --check run REWROTE all eight files under results/starfire/b01/. Their sha256 values in artifacts.worker-1_b01_device_selector are the post-run ones, i.e. this gate's output, not worker-1's patch bytes. The gate is reproducible: re-running it regenerates them."
+   }
+  },
+  "blocked_gpu_items": {
+   "gpu_authorized_to_run": false,
+   "gpu_commands_run": false,
+   "hardware_present": "SM120 (nvcc 13.5.79, nvidia-smi reports an RTX 5090 at compute_cap 12.0) \u2014 present but NOT AUTHORIZED",
+   "by_candidate": {
+    "B01": {
+     "count": 4,
+     "items": [
+      "selection exactness of `--indexer-repr i8g8` against REAL activations, on CR-03's own harnesses (tools/crown/cr03_selmatch.py, cr03_ctxanalyze.py, Stage 0 overlap and Stage 1 slots) - not on synthetic keys",
+      "kernel time of the 8-group INT8 encode and decode against the 1-scale (i8r) and 4-scale (i8g4) arms",
+      "the memory effect of the extra 16 B/row on the six-session envelope (410.0 B/cell against e4m3g8's 410 and i8g4's 370)",
+      "whether i8g8 clears CR-03's pre-declared rule at all (whole-run overlap >= 0.995, margin <= 4 slots, McNemar p >= 0.05). CR-03's recorded result is that nothing screened clears it, so the prior expectation is that this arm does not either - recorded as a prior, not a measurement"
+     ],
+     "why_cpu_cannot_answer": "The screen in tools/starfire/indexer_i8g8.py is class `synthetic`: its Q/K are not Qwen4 activations. It checks the arithmetic, the byte layout and the ranking; it cannot measure retrieval quality on a real model."
+    },
+    "B07": {
+     "count": 3,
+     "items": [
+      "the real peak and the real lifetime of each span on an R0/R0D run (the recorded figures are the repository's, at the sizes they were recorded at, on other builds)",
+      "whether layout_fits on the carve's own spans passes on our pack at every chunk size we serve (upstream's evidence is on upstream's reproducers: RadixArk NVFP4 + DFlash 2 converted with 0.7.0's converter, and MLXBits/Qwen4-35B-A3B-NVFP4-DFlash2-basalt)",
+      "any claim about reclaimable memory - there is none: the only figure computed is R1's upper bound (294.0 MiB), and R1 is rejected"
+     ],
+     "why_cpu_cannot_answer": "Peak and lifetime are properties of a running engine's allocator. The candidate changes no size and reuses nothing, so there is no CPU-side quantity that could stand in for them."
+    },
+    "B10": {
+     "count": 3,
+     "items": [
+      "whether the engine keeps BOTH copies of the duplicated float tensors resident in VRAM - recorded [U] in docs/NATIVE_ARTIFACT_INSPECTION.md as 'a question for the first load', and the first thing an authorized GPU run answers",
+      "the wall-clock and VRAM effect of dropping the duplicate on a real R0-shaped load",
+      "re-reading the container headers to confirm the recorded section sizes (809,652,736 B dense, 377,236,736 B hc8, 24,803,921,920 B gguf) in this worktree"
+     ],
+     "why_cpu_cannot_answer": "Until the residency question is answered the byte figures are DISK figures and must not be quoted as VRAM savings. The candidate deliberately rewrites no pack, so no CPU-side run can produce the number."
+    },
+    "B11": {
+     "count": 4,
+     "items": [
+      "kernel durations for gdn_commit_lazy_kernel under both orders, and the tile SM contention the fork is for",
+      "decode throughput for the two orders at a sample size that can resolve it (CR04's own probe found the claimed ~9.5% invisible against a 1.5 tok/s round-to-round spread, so a single ABBA is not sufficient evidence in either direction)",
+      "bit-exactness of the two orders' outputs against each other (dec_moe_parity at the real geometry; #1961's reviewer noted the missing GPU parity at the real 248,320-row geometry in CI, a gap this candidate must close, not inherit)",
+      "the effect at SPEC_ROWS / HAWKEYE verifier-window shapes"
+     ],
+     "why_cpu_cannot_answer": "tools/starfire/gdn_commit.py carries no durations by construction: it is a schedule model. It can show that the ordering rule is consistent and that every reader is behind a join; it cannot show a speedup, a numerical change or a deadlock."
+    },
+    "S1": {
+     "count": 3,
+     "items": [
+      "kernel durations for the narrow bucket (K<3> at max_t == 3) against the wide bucket (K<4> at max_t == 3), i.e. whether removing one dead per-token loop iteration is worth the extra instantiated template",
+      "decode throughput at a sample size that can resolve a difference; the whole affected domain is ONE window width out of 16, so the effect is bounded by that",
+      "bit-exactness of the two bucketings' outputs against each other. rec_rows is identical under both, so the staged rows do not change, but that is a statement about the source's structure and not a measured parity result"
+     ],
+     "why_cpu_cannot_answer": "tools/starfire/gdn_rec_narrow.py carries no durations by construction: it enumerates both bucketings and counts dead tokens. It can prove that exactly one window width changes bucket and that no template is added; it cannot show a speedup, a numerical change or an occupancy effect."
+    },
+    "S2": {
+     "count": 4,
+     "items": [
+      "whether cudaFuncSetAttribute for the 83.0 KiB dynamic shared-memory request (sizeof(VSmem<4>) = 84,992 B) is GRANTED on the target device. opt_in_requested(True) only says the opt-in WOULD be requested; VSmem<1> at 33.5 KiB is below the 48 KiB floor and requests nothing at all, so the flag-on arm is the only one that depends on this",
+      "kernel time for the wide (two-row) verify shape at staging depth 1 against depth 4",
+      "bit-exactness of the two depths. A row's arithmetic is the staged tiles' either way, so the expectation is that the bits are unchanged, but that is unmeasured",
+      "the QSA path cannot be exercised here at all: the local RadixArk checkpoint is absent from this worktree, and Marlin-repacked NVFP4 weights are absent too"
+     ],
+     "why_cpu_cannot_answer": "tools/starfire/qsa_verify_stage.py computes struct sizes from the engine's own constants; it is arithmetic, not a compiled sizeof and not a device property. Shared-memory opt-in success and pipeline depth are properties of a running device."
+    },
+    "S3": {
+     "count": 4,
+     "items": [
+      "kernel time for native_gu_rows2_kernel against native_gu_multi_kernel at one token, on the type-40 / n_embd-2048 NVFP4 shape. The block-count ratio (64 against 1024 at n_ff 512) is arithmetic on GU_ROWS, not a measured speedup",
+      "bit-exactness of the rows2 shape against the multi shape on real expert weights. The per-group (e1 - e0 == 1) branch and its row_dot_multi fallback make a wrong answer unlikely by construction, but that is a reading of the source, not a parity run",
+      "the NVFP4 path cannot be exercised here at all: Marlin-repacked NVFP4 weights are absent from this worktree",
+      "any throughput effect at all -- and note the honest finding above: because the candidate's bound is a strict SUBSET of the pristine bound on the same quantity, the candidate changes no call's outcome. What is blocked is measuring whether the explicit one-entry bound is worth having, not whether it widens coverage"
+     ],
+     "why_cpu_cannot_answer": "tools/starfire/gu_lowm40.py evaluates a host predicate and counts blocks. It proves the subset relation and the grid arithmetic; it cannot show kernel time, a speedup or a numerical change."
+    },
+    "ALL": {
+     "count": 4,
+     "items": [
+      "GPU execution of ANY candidate. The SM120 hardware is present (nvcc 13.5.79, nvidia-smi reports an RTX 5090 at compute_cap 12.0) and it is NOT AUTHORIZED TO RUN. This is an authorization boundary, not a capability gap",
+      "the pre-existing, unrelated collection failure of `nix build '.#checks.x86_64-linux.foxfire-tests'` (FileNotFoundError: 'git'), which blocks the repository's own check target independently of this work",
+      "the full engine build and link for the S1/S2/S3/S4 candidates. What was done is a per-translation-unit `nvcc -c` of the four touched .cu files at -arch=sm_120a, each exiting 0 with an object file. That proves the patches compile in context; it does NOT prove the engine links, boots or serves",
+      "the pre-existing collection failure of tests/starfire/test_starfire_adaptive_drafting.py (FileNotFoundError on the gitignored work/starfire/basalt/adaptive_drafting_policy.py), which the recorded pytest command excludes with --ignore. It is unrelated to S1-S4 and predates this manifest"
+     ],
+     "why_cpu_cannot_answer": "The B candidates are specifications for a tree that had to be supplied; the S candidates are real diffs against that tree and compile, but no kernel can be launched without GPU authorization, and no checkpoint is present to serve. This is the integration contract to report to the parent."
+    },
+    "S4": {
+     "count": 6,
+     "items": [
+      "kernel time for the depth-3 ring against the depth-2 ring on the pair tile kernel, at the shapes the flag-on path actually admits. The ring is arithmetic on i in tools/starfire/pair_ring.py; it carries no durations by construction",
+      "occupancy under the larger request: depth 3 asks for 73.6 KiB on kFlash Q4_K and 60.1 KiB on kMoe/kA3b Q4_K against depth 2's 51.1 and 42.1. Whether the extra shared memory costs a resident block per SM is a device property, not a source reading",
+      "whether cudaFuncSetAttribute GRANTS the 75,392 B / 61,568 B request on the target device. opt_in_check only records that the request WOULD be made, and both depths are above the 48 KiB floor, so the deep arm is the one whose success is genuinely in question",
+      "bit-exactness of depth 3 against depth 2. Every ring site reduces to its pristine expression at ring 2 (the model asserts `i % 2 == i & 1` over i in 0..4095), which is a statement about the source's structure and not a measured parity run; at depth 3 the issue order and the barrier phase differ, so a real parity check is owed",
+      "whether falling back to dense_proj's separate projections for the int8-row shapes at --exp pair_ring=3 is the right trade. dense_tc_pair_supported budgets at the requested depth, so those shapes do not fail and do not launch a kernel whose request was never granted, but they also lose the pair kernel's fusion at exactly the configuration the flag turns on",
+      "the QSA path cannot exercise this candidate at all: record_qsa.cpp issues Q, K and V as three separate dense_proj calls on three PDL streams, so there is no dense_tc_pair for QSA to deepen"
+     ],
+     "why_cpu_cannot_answer": "tools/starfire/pair_ring.py is a schedule model: it enumerates the ring schedule and checks that the issued set equals the consumed set, that no slot is re-issued while its reader is outstanding, and that the barrier phase equals the slot use count. It proves the schedule is consistent at every depth; it cannot show a speedup, a numerical change, an occupancy effect, or whether the device grants the shared-memory request."
+    }
+   },
+   "adaptive_drafting": {
+    "count": 0,
+    "note": "worker-4's module is a CPU control-policy reference. Its own recorded blocked list is engine-side wiring of DraftSession into the serve loop and engine-side KV/activation rollback; neither is a GPU measurement and neither is exercised here."
+   }
+  },
+  "constraints_observed": {
+   "gpu_commands_run": false,
+   "deploy_modified": false,
+   "pins_modified": false,
+   "docs_modified": false,
+   "release_modified": false,
+   "pushed": false,
+   "committed": false,
+   "files_modified_by_this_task": [
+    "patches/starfire/basalt-sglang/0004-pair-tile-ring-depth.patch (new)",
+    "patches/starfire/basalt-sglang/README.md (modified)",
+    "patches/starfire/engine-split/ (4 new files)",
+    "patches/starfire/adaptive-drafting-policy.md (modified)",
+    "results/starfire/b01/ (8 new files, then regenerated by the gate run)",
+    "results/starfire/candidates/round2-split.json (new)",
+    "results/starfire/manifests/starfire-patches.sha256.json (modified)",
+    "results/starfire/candidates/receipts.json (modified: this section)",
+    "tests/starfire/test_starfire_b01_qsa_selector.py (new)",
+    "tests/starfire/test_starfire_s4_pair_ring.py (new)",
+    "tests/starfire/test_starfire_adaptive_drafting.py (modified)",
+    "tests/starfire/test_starfire_b11_gdn_commit.py (modified)",
+    "tools/starfire/b01_qsa_evidence.py (new)",
+    "tools/starfire/pair_ring.py (new)",
+    "tools/starfire/gdn_commit.py (modified)",
+    "tools/starfire/manifest_check.py (modified)",
+    "work/starfire/basalt/qsa_dec_q8_selector.py (new)",
+    "work/starfire/basalt/adaptive_drafting_policy.py (replaced)",
+    ".gitignore (modified: work/ -> work/* + !work/starfire/)"
+   ],
+   "not_modified": [
+    "flake.nix \u2014 already carried an unrelated 58-line working-tree change before this task; left as found",
+    "deploy/, pins/, docs/, releases \u2014 untouched",
+    "work/starfire/basalt tracked engine sources \u2014 untouched; the engine tree's own git status still shows only untracked adaptive_drafting_policy.py, qsa_dec_q8_selector.py and ADAPTIVE_DRAFTING_RECORD.md"
+   ],
+   "gitignore_consequence": "The .gitignore change (work/ -> work/* + !work/starfire/) makes the engine tree visible to the OUTER repository as untracked (git status --porcelain now lists work/starfire/basalt/). The engine tree remains a separate git repository whose own index is unchanged; nothing under it is tracked or committed by the outer repo.",
+   "reproduction": "Every figure above is from a command run in this session on this tree, not carried over from a worker's self-report."
+  }
+ },
+ "production_provenance_20261228": {
+  "verified_utc": "2026-12-28T12:26:39Z",
+  "record": "results/foxfire-production-provenance-20261228.md",
+  "host": "esnixi",
+  "service": {
+   "unit": "foxfire-qwen4.service",
+   "state": "loaded, active, running, enabled",
+   "main_pid_observed": 2659,
+   "description": "FOXFIRE primary inference engine (Qwen4-35B-A3B, profile f8h-hc16x256k); experimental, gate v1/v2 FAIL"
+  },
+  "engine": {
+   "store_path": "/nix/store/rz4xlqhchivq1b85z0kmv9icxlb9l794-basalt-qwen4-phx-fp8h-0.7.2",
+   "binary": "/nix/store/rz4xlqhchivq1b85z0kmv9icxlb9l794-basalt-qwen4-phx-fp8h-0.7.2/bin/basalt",
+   "binary_sha256": "14b9ff527b01aedc89ba93de775f85a227b3022d721e174355aa97bbd159f32b",
+   "binary_sha256_status": "verified_read_only"
+  },
+  "model_pack": {
+   "path": "/var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt",
+   "identity": "kaushikvira/Qwen4-35B-A3B-nvfp4-basalt@3d7ac37200e3fd38219cca163f1fd4c3261b807d",
+   "expected_sha256": "713ac2fbcf8e6a97d252fa55feba7a2c21fd347e4c315ddcbc547cddcd8f646c",
+   "direct_recompute_status": "BLOCKED",
+   "direct_recompute_error": "Permission denied under uid 1000",
+   "required_access": "root read"
+  },
+  "live_configuration": {
+   "drafter": "dflash2",
+   "spec_window": 8,
+   "expert_profile": "/nix/store/r0sqhl7xdhhmy74r6wqcd78vqwr7cpay-basalt-qwen4-upstream-ref-0.6.2/data/profiles/qwen4exp-40x256.prof",
+   "kv_resident_live": 35260,
+   "kv_resident_documented": 40960,
+   "kv_resident_difference": -5700,
+   "kv_resident_status": "mismatch_recorded"
+  },
+  "nixos": {
+   "generation": 520,
+   "current_system": "/nix/store/c574cfcngac02vcsyf0mb4prmx2ilp0k-nixos-system-esnixi-27.05.20261216.23bf328",
+   "flake_checkout": "/home/celes/sources/celesrenata/nix-flakes-refactored",
+   "flake_file": "esnixi/foxfire.nix",
+   "flake_head": "7f5589e2fbd76654ed95f720ff14e551fffd418f",
+   "flake_file_modified_relative_to_head": true,
+   "flake_file_diff_sha256": "63f32f21db740ce3d5191317098d06a503befc3f5bbb3aa9290b8fe6b766539c"
+  },
+  "access": {
+   "identity": "uid=1000(celes), gid=100(users), wheel group present",
+   "sudo_n_true": {
+    "result": "password required",
+    "exit_code": 1,
+    "stderr": "sudo: a password is required"
+   },
+   "exact_requirements": [
+    "root read of /var/lib/foxfire/packs-candidates/kaushikvira-3d7ac372/Qwen4-35B-A3B-NVFP4.basalt to recompute the production pack hash",
+    "root read of /var/lib/foxfire/primary.env to record environment-derived settings",
+    "root or equivalent journal ACL access for a full engine journal export; the recent journal tail was readable by uid 1000 during this check"
+   ]
+  },
+  "accelerator_gate": {
+   "command": "./result-sf/bin/python tools/starfire/b01_qsa_evidence.py --check",
+   "verdict": "PASS",
+   "exit_code": 0,
+   "summary": "all evidence checks passed",
+   "b01_selector_tests": "30 passed in 3.91s",
+   "starfire_suite": "277 passed in 6.89s",
+   "compile": "py_compile=true, bytecode_files=2, import=true",
+   "pinned_A": "pruned=3987 candidates=108 gate=true matches_incumbent=true",
+   "pinned_B": "F=1128.13 8th=1121.87 cands=9 refined=4",
+   "case_table": [
+    {
+     "case": "always_fallback",
+     "expected_ok": false,
+     "ok": false,
+     "reason": "always-fallback: zero accelerated invocations"
+    },
+    {
+     "case": "accelerated_pruned_not_timed",
+     "expected_ok": false,
+     "ok": false,
+     "reason": "accelerated invocations recorded but no accelerated latency sample: pass latency_us to select() so the run is measurable"
+    },
+    {
+     "case": "accelerated_zero_pruning",
+     "expected_ok": false,
+     "ok": false,
+     "reason": "screen never pruned a block (no acceleration work saved)"
+    },
+    {
+     "case": "low_accelerated_share",
+     "expected_ok": false,
+     "ok": false,
+     "reason": "accelerated share 0.100 below required 0.5"
+    },
+    {
+     "case": "accelerated_pruned_timed",
+     "expected_ok": true,
+     "ok": true,
+     "reason": "accelerated path executed, pruned and was timed"
+    }
+   ],
+   "all_case_expectations_hold": true,
+   "evidence_scope": "CPU-side selector evidence only; not GPU kernel timing, real-activation exactness, VRAM measurement, or end-to-end throughput"
+  },
+  "verification_counts": {
+   "pytest_command": "./result-sf/bin/python -m pytest tests/starfire -q",
+   "pytest_total": 277,
+   "pytest_passed": 277,
+   "pytest_failed": 0,
+   "pytest_summary": "277 passed in 6.55s",
+   "manifest_command": "./result-sf/bin/python tools/starfire/manifest_check.py",
+   "manifest_exit_code": 0,
+   "manifest_mismatches": 0,
+   "manifest_specification_candidates": 4,
+   "manifest_applicable_candidates": 4,
+   "manifest_tests": 100,
+   "manifest_blocked_groups": [
+    "ALL",
+    "B01",
+    "B07",
+    "B10",
+    "B11",
+    "S1",
+    "S2",
+    "S3",
+    "S4"
+   ]
+  },
+  "constraints_observed": {
+   "service_restarted_or_stopped": false,
+   "gpu_allocated": false,
+   "routing_changed": false,
+   "pushed": false,
+   "read_only_host_checks": true
+  }
+ },
+ "s0_4_worker_artifact_integration": {
+  "integrated_utc": "2026-12-28T13:31:00Z",
+  "outer_head": "32e806a5f059bbea7c24ad5614fc8c04429a7f61",
+  "outer_head_note": "HEAD is unchanged from s0.3: nothing was committed and nothing was pushed. The 135 files that were already staged before this task are still staged; this task added unstaged working-tree changes on top. `git status --porcelain` reports 142 entries.",
+  "source": "menagerie parallel-tasks batch 2ef66710-7161-4080-81ae-52c03a3e58b1 (workers 1-7; worker-7 is a project-reader contract audit with an empty patch)",
+  "baseline": {
+   "snapshot_commit": "411f459",
+   "snapshot_note": "The staged index tree equals the menagerie snapshot commit 411f459; every worker worktree was branched from it, so each worker patch is a diff against 411f459.",
+   "nested_engine_tree": "work/starfire/basalt (gitignored; a nested git repo, HEAD dfde339 c7103603941b5c10949a04395b684e482 before this task)"
+  },
+  "scope": "Apply the six worker artifacts that carry content into this repository, run the CPU gates, record the result. No GPU command was run; no deploy/, pins/ or docs/release file was touched; nothing was committed or pushed. docs/starfire/GPU_QUALIFICATION_LADDER.md WAS edited -- it is not under docs/release and worker-6's entire artifact is that file (see constraints_observed.docs_modified).",
+  "workers": {
+   "worker-1": {
+    "worker_name": "b01-math-repair",
+    "worker_state": "completed",
+    "audit_outcome": "pass (rounds=0, verifier 01a2bcd0-b13d-73fa-bf58-f58b285a0f8f)",
+    "worker_reported_status": "blocked",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1/worker-1.patch",
+    "patch_sha256": "ae0c7a60670d00f498d1a3fd098520c7ba9d32071239581a07564edfaf0cb9cc",
+    "patch_bytes": 297022,
+    "patch_files": 11,
+    "commit": "c92d0c6737d62410f259f7590d081aa42bdd7dc4 (short c92d0c6), on top of 411f459",
+    "git_apply_check_result": "clean for all 11 paths against the post-worker-4 tree; the patch carries no adaptive_drafting_policy.py hunk (worker-1's worktree has an 858-line local copy of that path but the patch does not touch it), so worker-4's version stands",
+    "apply_result": "git apply succeeded for all 11 files",
+    "blocked_files": [],
+    "files": [
+     "results/starfire/b01/compile.log",
+     "results/starfire/b01/env.json",
+     "results/starfire/b01/evidence.md",
+     "results/starfire/b01/junit-starfire.xml",
+     "results/starfire/b01/junit.xml",
+     "results/starfire/b01/pinned-constants.json",
+     "results/starfire/b01/pytest-starfire.log",
+     "results/starfire/b01/pytest.log",
+     "tests/starfire/test_starfire_b01_qsa_selector.py",
+     "tools/starfire/b01_qsa_evidence.py",
+     "work/starfire/basalt/qsa_dec_q8_selector.py"
+    ],
+    "what_it_changed": "Two independent root causes let the pruning threshold F exceed the true kth-ranked block score: (1) sound_floor_cap() was unsound, now capped at max(kth largest exact block score, max Lb) with SOUND_FLOOR_CAP=False restoring the unsound path so a test pins it; (2) the dominant defect -- the (L,U) threshold pair was indexed by CELL WIDTH while the kernel's band test is over BLOCKS. The pair is now indexed by k_blk = ceil(width/R). exact_rescore_fraction() was added and guarded by MAX_EXACT_RESCORE_FRACTION = 0.5 as coverage-gate clause (d)."
+   },
+   "worker-2": {
+    "worker_name": "b11-fix",
+    "worker_state": "completed",
+    "audit_outcome": "pass (rounds=2, three verifier task ids)",
+    "worker_reported_status": "completed",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1/worker-2.patch",
+    "patch_sha256": "24027ca742fb58a2766a8f1b560d59729cbc0f09e84fbaf632ee9cdfbe2e8a11",
+    "patch_bytes": 186839,
+    "patch_files": 16,
+    "commit": "8f66d1dc7daa55b8e652925c333ae54ad366962b (short 8f66d1d), 3 commits on top of 411f459",
+    "regenerated_patch": {
+     "path": "/tmp/s04-w2/w2.patch",
+     "sha256": "5a36dde21dc4105c9ce0abecbe130bc6b97fe954842fac09c751604b7a46a8c3",
+     "bytes": 185783,
+     "command": "git -C <worker-2 worktree> diff 411f459 8f66d1d",
+     "why": "The taskdir worker-2.patch is a plain git diff with no mail header and is 186,839 B; the regenerated diff is 185,783 B. Both describe the same 16 paths; the regenerated one is the one whose apply result is recorded here."
+    },
+    "git_apply_check_result": "15 of 16 paths clean; 1 blocked (see blocked_files). Applied with git apply on a 14-path subset (the two excluded paths are listed in blocked_files).",
+    "apply_result": "git apply succeeded for all 14 applied files; every one byte-compared against the worker-2 worktree",
+    "blocked_files": [
+     {
+      "path": "results/starfire/manifests/starfire-patches.sha256.json",
+      "reason": "git apply --check FAILED: \"patch failed: ...:5 / patch does not apply\". The hunk's pre-image is the snapshot blob 95af48b8... with a literal em dash; worker-4 (applied first) had already replaced the file with a json.dumps(..., ensure_ascii=False) rewrite (42c2df89...) that added the adaptive_drafting_engine_port section. Resolved by taking worker-2's file BYTE-EXACT from its worktree (2ab4be47...) and re-appending worker-4's two keys (adaptive_drafting_engine_port, adaptive_drafting_engine_port_generated_utc) with the same json round-trip, giving 6e70c4da... (72,140 B). Both workers' content is present: worker-2's B11 repair record and worker-4's AD1 port record.",
+      "intermediate_sha256": "2ab4be47dd939e8cd62e49eb6c1492e8d1c4e4cd2dd86bc2b69d54b82e6bbb1a",
+      "final_sha256": "6e70c4da2dc923b8d27065cfc12dbd7fe78785c5c670ec4ae31367c16262810a"
+     },
+     {
+      "path": "results/starfire/candidates/receipts.json",
+      "reason": "Excluded from the git apply by this task, not by a conflict: worker-6 owns this file for the s0.4 receipt and worker-2's hunk would have been overwritten. worker-2's receipts hunk was NOT taken. Its B11 content is preserved in results/starfire/validation/ and round2-split.json, both of which applied."
+     }
+    ],
+    "files": [
+     "patches/starfire/0004-qwen4exp-STARFIRE-B11-lazy-gdn-commit-toggle.patch",
+     "patches/starfire/README.md",
+     "patches/starfire/engine-split/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+     "patches/starfire/engine-split/README.md",
+     "patches/starfire/engine/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+     "patches/starfire/engine/manifest.json",
+     "results/starfire/candidates/round2-split.json",
+     "results/starfire/validation/README.md",
+     "results/starfire/validation/b11-repair-run.log",
+     "results/starfire/validation/engine-patches-validation.sha256.json",
+     "tests/starfire/test_starfire_b11_gdn_commit.py",
+     "tools/starfire/b11_compile_harness.py",
+     "tools/starfire/gdn_commit.py",
+     "tools/starfire/manifest_check.py"
+    ],
+    "not_taken": [
+     "results/starfire/candidates/receipts.json (excluded, see blocked_files)",
+     "results/starfire/manifests/starfire-patches.sha256.json (byte-copied + merged, see blocked_files)"
+    ],
+    "what_it_changed": "B11 round-2 repair of BOTH 0003 engine candidates: the gate read BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS and now reads BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS; and lz_after_experts was assigned after the guard that reads it (dead code), so the decision is now taken inside the payload block above both sites. gdn_commit.py grew 17,308 -> 45,018 B (patch_hunks, hunk_counts_consistent, patch_statements, site_reachability, event_schedule, schedule_change; dispatch_wiring now decides deadness by payload-REGION membership instead of line-number order). B11 tests 18 -> 23. New tool tools/starfire/b11_compile_harness.py."
+   },
+   "worker-3": {
+    "worker_name": "b10-b07-proof",
+    "worker_state": "completed",
+    "audit_outcome": "pass (rounds=0, verifier 01a2bcc5-6263-737a-b420-fb02d698ccff)",
+    "worker_reported_status": "blocked",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1/worker-3.patch",
+    "patch_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "patch_bytes": 0,
+    "empty_patch_note": "The taskdir patch is 0 bytes (sha256 e3b0c442... is the empty-string hash). The real artifact is a commit in the worker's OWN nested engine tree plus a format-patch exported to /tmp. Neither is in the taskdir patch file, so the artifact had to be located rather than applied from the patch.",
+    "real_artifact": {
+     "engine_commit": "8480894f994babfacbde6fda23d6b588c1b365a2 (short 8480894)",
+     "engine_parent": "dfde339c7103603941b5c10949a04395b684e482",
+     "location": "worker-3/work/starfire/basalt (a nested git repo inside the worker worktree)",
+     "exported_patch": "/tmp/starfire-patches/0004-qwen4exp-STARFIRE-B07-B10-lifetime-facts-duplication.patch",
+     "exported_patch_sha256": "4c18d6eb748ba540f2b92bbf89535de3d61d9feb5cd40fbf2e392c8adb8cc7f4",
+     "exported_patch_bytes": 45190
+    },
+    "git_apply_check_result": "git apply --check CLEAN against work/starfire/basalt at dfde339 (the same parent the worker committed on). Three of the eight paths are NEW files there: include/basalt/models/qwen4exp/prefill/hc_ledger.hpp, tests/models/qwen4exp/load/hc8_name_selection_test.cpp, tests/models/qwen4exp/prefill/hc_span_ledger_test.cpp.",
+    "apply_result": "git apply OK, then git apply -R --check OK (reverse-applies cleanly). All eight paths byte-compared equal to the worker-3 worktree.",
+    "blocked_files": [],
+    "files": [
+     "CMakeLists.txt",
+     "include/basalt/models/qwen4exp/prefill/hc_ledger.hpp (new)",
+     "src/models/qwen4exp/load/layer_plan.cpp",
+     "src/models/qwen4exp/load/weights.cpp",
+     "src/models/qwen4exp/prefill/layout.cpp",
+     "src/models/qwen4exp/serve/qfn_read.cpp",
+     "tests/models/qwen4exp/load/hc8_name_selection_test.cpp (new)",
+     "tests/models/qwen4exp/prefill/hc_span_ledger_test.cpp (new)"
+    ],
+    "what_it_changed": "B07: the hc span ledger arithmetic moved to the CUDA-free header include/basalt/models/qwen4exp/prefill/hc_ledger.hpp so a CPU test holds the same numbers; Prefill::layout_fits now hands the reader spans it already computes (w, slot_dev, Dm, shared, sg) to hc_scratch_report so writer_reader_checked reports 1 with the readers named instead of a permanent 0; Prefill::carve attests four lifetime facts; serve/qfn_read.cpp carries the same lifetimes= field names and the own-memory path reports through hc_scratch_own_report. B10: --exp hc_dup_drop=1 adds the duplicated BF16 hc_{attn,ffn}_inject weights to the one-card 8-bit skip set (ships off; multi_gpu, split_same and hc_fp8_loaded fallbacks keep every BF16 row), and load/weights.cpp MEASURES the duplication per row.",
+    "nested_repo_state_after": "work/starfire/basalt is still at dfde339 with 5 modified and 7 untracked paths; the eight files are UNCOMMITTED working-tree changes, matching the s0.3 precedent (work/ is gitignored at :11, so nothing here can be committed from the outer repo)."
+   },
+   "worker-4": {
+    "worker_name": "drafting-port",
+    "worker_state": "failed",
+    "audit_outcome": "not-successfully-verified (rounds=2; \"Verifier ran but its criteria did not pass.\")",
+    "audit_note": "The audit escalation text records that INDEPENDENT verification passed and all 9 requirements were met; the worker's own state is failed. The patch was applied as instructed and the resulting tree was measured here, so the receipt does not imply the worker's self-reported verdict was accepted.",
+    "worker_reported_status": "blocked",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1/worker-4.patch",
+    "patch_sha256": "307c843ad2bce52365685feb126328d160d9904fab648931b9bfac701a82f33e",
+    "patch_bytes": 171164,
+    "patch_files": 9,
+    "commits": [
+     "a71cb73",
+     "ad0a109",
+     "3fedfe5"
+    ],
+    "git_apply_check_result": "4 of 9 paths were installed byte-exact from the worker worktree instead of by git apply (see blocked_files); the remaining 5 applied cleanly with git apply --exclude=<those four>.",
+    "apply_result": "W4 APPLY OK: 5 paths by git apply, 4 paths byte-exact copies from the worker worktree (the patch-body extraction lost trailing newlines, so copies from the worktree were used for those four).",
+    "blocked_files": [
+     {
+      "path": "patches/starfire/adaptive-drafting/0001-adaptive-drafting-the-STARFIRE-controller-in-the-ser.patch",
+      "reason": "git apply: \"already exists in working directory\". Installed byte-exact from the worker worktree.",
+      "sha256": "ba40e6525f34250cd382522148423f5399fd8166d3a6a4a6612d6e2fdf4c0854",
+      "bytes": 32000
+     },
+     {
+      "path": "patches/starfire/adaptive-drafting/README.md",
+      "reason": "git apply: \"already exists in working directory\". Installed byte-exact from the worker worktree.",
+      "sha256": "3502acdd209a0caf19f3a6baf667bb77c6ae95536ccd36b550ba58908b5bfdb7",
+      "bytes": 8005,
+      "note": "The worktree copy is 8,005 B. The 8,006 B figure carried in the s0.4 task brief counted one byte more; the worktree byte-exact copy is authoritative."
+     },
+     {
+      "path": "work/starfire/basalt/adaptive_drafting_policy.py",
+      "reason": "PRE-EXISTING CONFLICT. The patch carries a NEW-file hunk over a path that already held an older 1,178-line s0.3 version (sha256 9685f57a...). Resolved by replacing it with the worker's version (a38a5266..., 55,417 B) -- the same precedent the s0.3 receipt set for this path. Backup of the replaced file: /tmp/s04-backup/.",
+      "sha256": "a38a52661f86c0c4d552d0ac8de20d44cf96032406123550a90b3074869ac8f4"
+     },
+     {
+      "path": "work/starfire/basalt/serve_loop_wiring.py",
+      "reason": "NEW-file hunk; installed byte-exact from the worker worktree (2564c560..., 19,304 B).",
+      "sha256": "2564c5608bd2494d08577cca3972ffd71bc0d798de303ac60a267e1194df99f2"
+     }
+    ],
+    "files": [
+     ".gitignore",
+     "patches/starfire/adaptive-drafting-policy.md",
+     "patches/starfire/adaptive-drafting/0001-adaptive-drafting-the-STARFIRE-controller-in-the-ser.patch",
+     "patches/starfire/adaptive-drafting/README.md",
+     "results/starfire/manifests/starfire-patches.sha256.json (merged, see worker-2)",
+     "tests/starfire/test_starfire_adaptive_drafting.py",
+     "tests/starfire/test_starfire_serve_loop_wiring.py",
+     "work/starfire/basalt/adaptive_drafting_policy.py",
+     "work/starfire/basalt/serve_loop_wiring.py"
+    ],
+    "file_shas": {
+     ".gitignore": "1cb99b85194919105a5cd7e74e8e66d2569d010e2f82c81516cafb4d74830e2e",
+     "patches/starfire/adaptive-drafting-policy.md": "bab96354210dfdfd612c7fa42a923dcbc634d9841ecaa940e973a99165b1b94b",
+     "patches/starfire/adaptive-drafting/0001-*.patch": "ba40e6525f34250cd382522148423f5399fd8166d3a6a4a6612d6e2fdf4c0854",
+     "patches/starfire/adaptive-drafting/README.md": "3502acdd209a0caf19f3a6baf667bb77c6ae95536ccd36b550ba58908b5bfdb7",
+     "tests/starfire/test_starfire_adaptive_drafting.py": "a4e7a0109c3c7cf4965b2d206d18c3b645360f7d0f996cc90f815d1d5527c327",
+     "tests/starfire/test_starfire_serve_loop_wiring.py": "d99ce47822fc342c41c2bd936ff6534a7baf57dd48968c8315de7ce8a00efa0c",
+     "work/starfire/basalt/adaptive_drafting_policy.py": "a38a52661f86c0c4d552d0ac8de20d44cf96032406123550a90b3074869ac8f4",
+     "work/starfire/basalt/serve_loop_wiring.py": "2564c5608bd2494d08577cca3972ffd71bc0d798de303ac60a267e1194df99f2"
+    },
+    "engine_patch_verification": "The engine patch is a git format-patch (41-line mail header) of engine commit d9874fb, whose parent is a8c99e072946458da9744423202cb2d3795cefa9. Verified independently in a throwaway worktree of a8c99e0: git apply --check OK, git apply OK, git apply -R --check OK; the worktree was then removed. It is therefore NOT byte-identical to a raw `git diff d9874fb^ d9874fb`, as expected for a format-patch.",
+    "engine_commit": "d9874fbf899b4555ba5d2746c1e27e1a2acf3397 (short d9874fb), in worker-4/.scratch-basalt (gitignored)",
+    "what_it_changed": "A real C++ port of the adaptive drafting controller into the Basalt serving runtime against engine commit a8c99e0, gated --exp adapt_draft=1 (default off): new include/basalt/core/adaptive_draft.hpp (AdaptiveDraft, AdaptiveDraftTable, kAdaptiveDraftMaxSlots=64), wiring in qfn_engine.hpp / qfn_serve.cpp / qfn_session.{hpp,cpp}, CMakeLists.txt and two new CPU tests. Manifest section adaptive_drafting_engine_port (AD1) records it."
+   },
+   "worker-5": {
+    "worker_name": "fused-qsa",
+    "worker_state": "completed",
+    "audit_outcome": "pass (rounds=2, three verifier task ids)",
+    "worker_reported_status": "blocked",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1/worker-5.patch",
+    "patch_sha256": "9486255b9d7ab122c30c1ec13b3e212024439e14732cb6fbaa0277aa74cb0658",
+    "patch_bytes": 45057,
+    "patch_files": 3,
+    "commit": "0103e61d444dbf0d0c0b64b4575200e80faae01e (short 0103e61), on top of 411f459",
+    "regenerated_patch": {
+     "path": "/tmp/s04-w5/w5.patch",
+     "sha256": "90a501425fe9b1c6efa310c490cef0c1600f73c55206035083b5137275821fd0",
+     "bytes": 44859,
+     "command": "git -C <worker-5 worktree> diff 411f459 0103e61"
+    },
+    "git_apply_check_result": "clean",
+    "apply_result": "git apply OK; all three files byte-compared equal to the worker-5 worktree",
+    "blocked_files": [],
+    "files": [
+     "docs/starfire/QSA_FUSED_QKV_ANALYSIS.md",
+     "tests/starfire/test_starfire_s5_qsa_qkv_fusion.py",
+     "tools/starfire/qsa_qkv_fusion.py"
+    ],
+    "file_shas": {
+     "docs/starfire/QSA_FUSED_QKV_ANALYSIS.md": "fc1f40e0b4c822315bb57de196acb582bd17fbf5d7d021dfaa49cd52bef767bc",
+     "tests/starfire/test_starfire_s5_qsa_qkv_fusion.py": "863a90a706254128eb4e62c6177fa8b62904b7cd06cc04b3ce2a22b47dd60f73",
+     "tools/starfire/qsa_qkv_fusion.py": "0966faba637026d622727e8b86ea7a25629f38b7270947277da9a130d7782c4e"
+    },
+    "verdict": "DO NOT BUILD the fused QSA Q/K/V projection. Three independent reasons, all CPU-side: (1) weight traffic -- zero bytes saved; all three matrices are read once either way and the workload is weight-bound (attn_q 8192x2048 + attn_k/attn_v 512x2048 = 18,911,232 B/layer = 180.4 MiB across 10 QSA layers); the only removable traffic is the bounded x_q8_1 re-read (<=74,880 B/layer/window at 18 rows, <0.5% of weight bytes) and whether those reads hit L2 is a GPU quantity. (2) launch overhead -- 20 launches/window removed (30->10) but the removable share is unknown without nsys --cuda-graph-trace=node. (3) temporary memory -- WORSE: 104,576 B = 102.1 KiB against a 99 KiB cap, over by 3,200 B. The artifact is an analysis document plus a CPU arithmetic model (evidence class model-not-measurement, timing null), NOT a kernel."
+   },
+   "worker-6": {
+    "worker_name": "cost-pipeline",
+    "worker_state": "completed",
+    "audit_outcome": "pass (rounds=0, verifier 01a2bcac-b1b4-7062-ad95-cc8aaf382864)",
+    "worker_reported_status": "completed",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1/worker-6.patch",
+    "patch_sha256": "13afb9f86ea8d5ab9716fc968e09b5650a1a8df11dcacdc1c1af5c0337f8fb53",
+    "patch_bytes": 48148,
+    "patch_files": 1,
+    "commit": null,
+    "commit_note": "worker-6 made NO commit: its worktree HEAD is still 411f459 and the single changed file is an uncommitted working-tree edit. There is therefore no commit range to diff; the artifact was installed by byte-exact copy.",
+    "git_apply_check_result": "not applicable -- installed by byte-exact copy, not by git apply",
+    "apply_result": "cp from the worker worktree. Before: 3ace6dbd... (== the 411f459 blob, i.e. the workspace file was unmodified). After: 91590034a89837fbb09f7b1627effe18143cb68c382107429bbcdd3a10cb1eb0. 611 lines. Backup of the pre-task file: /tmp/s04-backup/GPU_QUALIFICATION_LADDER-pre-w6.md",
+    "blocked_files": [],
+    "files": [
+     "docs/starfire/GPU_QUALIFICATION_LADDER.md"
+    ],
+    "file_shas": {
+     "docs/starfire/GPU_QUALIFICATION_LADDER.md": "91590034a89837fbb09f7b1627effe18143cb68c382107429bbcdd3a10cb1eb0"
+    },
+    "arithmetic_correction": "The earlier plan's eight stage subtotals (240 + 43 + 438 + 744 + 187 + 1,908 + 4,875 + 5,074) sum to 13,509 min, NOT the 27,929 its summary table claimed. The inflated figure came from the table re-multiplying per-candidate subtotals by candidate counts and mis-recording Stage 1's 240 as per-candidate rather than the 8-candidate total. The error and its cause are recorded in section 8 rather than silently corrected; verified by script (old subtotals -> 13,509; old table rows -> 27,929).",
+    "pipeline": "Seven stages replacing the multi-week plan: Stage 1 static analysis + CPU correctness at zero GPU minutes; Stage 2 kernel-level GPU parity before full model loading (12 min harness path for S1-S4, 22 min single-load path for B01/B07/B10/B11); Stage 3 short-context C1 engine smoke (37 min/candidate, token-exactness gate); Stage 4 representative C1/C4 performance screening (102 min/candidate, paired n=12); Stage 5 mixed C16 screening for survivors (160 min/candidate); Stage 6 full accuracy + capacity qualification, BENEFIT-GATED (entered only by candidates that demonstrated >=3% decode gain with CI excluding zero, or a demonstrated memory-side benefit, in Stages 4-5; 492 min/candidate); Stage 7 combined-candidate qualification against the frozen incumbent."
+   },
+   "worker-7": {
+    "worker_name": "m5-contract-audit",
+    "worker_state": "completed",
+    "audit_outcome": "n/a (project-reader; audit block empty)",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1/worker-7.patch",
+    "patch_bytes": 0,
+    "applied": false,
+    "note": "A project-reader contract audit, not a code worker. Its patch is 0 bytes and it produced no files; its output is prose (cross-worker interface contracts: the losslessness contract must agree across b01-math-repair, b10-b07-proof and b11-fix; Stage 5 rejects any candidate that fails it). Nothing to apply. Recorded here so the receipt accounts for all seven workers rather than six."
+   }
+  },
+  "artifacts": {
+   "worker-1_b01_math_repair": [
+    {
+     "path": "tools/starfire/b01_qsa_evidence.py",
+     "sha256": "6539408fcca5f3025665d361bd6ca1367ae556d61565a3f55d6b4778491408a1",
+     "bytes": 91089
+    },
+    {
+     "path": "tests/starfire/test_starfire_b01_qsa_selector.py",
+     "sha256": "83de0c3374434bb08f1e7fe4e082007957c2a76469b92aed158461f7de807c44",
+     "bytes": 57209
+    },
+    {
+     "path": "work/starfire/basalt/qsa_dec_q8_selector.py",
+     "sha256": "d6897e7a2a29990e5d0392f48bca517ab14c912989cb7111224db9f588b2ec4f",
+     "bytes": 59768
+    },
+    {
+     "path": "results/starfire/b01/evidence.md",
+     "sha256": "f897967d1e73fbc7297b0c23c8de940845d0da2abc2f5605422f9d0ad67da5c3",
+     "bytes": 17568,
+     "note": "REGENERATED by the final `b01_qsa_evidence.py --check` run of this integration (exit 0). These eight files are gate OUTPUT, not worker-1 patch bytes, and they are not deterministic across runs: evidence.md and env.json embed the collected timestamp, pytest.log/junit*.xml embed wall-clock seconds, and compile.log embeds absolute paths. The three SOURCE files above them are byte-stable and were re-verified against the worker-1 worktree after the run."
+    },
+    {
+     "path": "results/starfire/b01/pinned-constants.json",
+     "sha256": "6a42e203212173a1637548ff222f28a41cd5bf278bef0247e36ccf3f629e4028",
+     "bytes": 17581,
+     "note": "REGENERATED by the final `b01_qsa_evidence.py --check` run of this integration (exit 0). These eight files are gate OUTPUT, not worker-1 patch bytes, and they are not deterministic across runs: evidence.md and env.json embed the collected timestamp, pytest.log/junit*.xml embed wall-clock seconds, and compile.log embeds absolute paths. The three SOURCE files above them are byte-stable and were re-verified against the worker-1 worktree after the run."
+    },
+    {
+     "path": "results/starfire/b01/env.json",
+     "sha256": "eba6b3893bf40bc661b32791b8a9434713750c62a163dd63393696a9d25cdfec",
+     "bytes": 780,
+     "note": "REGENERATED by the final `b01_qsa_evidence.py --check` run of this integration (exit 0). These eight files are gate OUTPUT, not worker-1 patch bytes, and they are not deterministic across runs: evidence.md and env.json embed the collected timestamp, pytest.log/junit*.xml embed wall-clock seconds, and compile.log embeds absolute paths. The three SOURCE files above them are byte-stable and were re-verified against the worker-1 worktree after the run."
+    },
+    {
+     "path": "results/starfire/b01/compile.log",
+     "sha256": "84f4549586f4e7964edfe1a3e9e9bf21b1889558de6cca761cd5d3c5da9054b5",
+     "bytes": 539,
+     "note": "REGENERATED by the final `b01_qsa_evidence.py --check` run of this integration (exit 0). These eight files are gate OUTPUT, not worker-1 patch bytes, and they are not deterministic across runs: evidence.md and env.json embed the collected timestamp, pytest.log/junit*.xml embed wall-clock seconds, and compile.log embeds absolute paths. The three SOURCE files above them are byte-stable and were re-verified against the worker-1 worktree after the run."
+    },
+    {
+     "path": "results/starfire/b01/pytest.log",
+     "sha256": "401ee2a8b8d38d9eecd76f7b3e11b6c292e6707bddb53329ddd984258d7f8982",
+     "bytes": 4612,
+     "note": "REGENERATED by the final `b01_qsa_evidence.py --check` run of this integration (exit 0). These eight files are gate OUTPUT, not worker-1 patch bytes, and they are not deterministic across runs: evidence.md and env.json embed the collected timestamp, pytest.log/junit*.xml embed wall-clock seconds, and compile.log embeds absolute paths. The three SOURCE files above them are byte-stable and were re-verified against the worker-1 worktree after the run."
+    },
+    {
+     "path": "results/starfire/b01/pytest-starfire.log",
+     "sha256": "48bbe40e07cb241a862b11d4155eee7ab1b622ca44e9ed5049d978e1690e091d",
+     "bytes": 2001,
+     "note": "REGENERATED by the final `b01_qsa_evidence.py --check` run of this integration (exit 0). These eight files are gate OUTPUT, not worker-1 patch bytes, and they are not deterministic across runs: evidence.md and env.json embed the collected timestamp, pytest.log/junit*.xml embed wall-clock seconds, and compile.log embeds absolute paths. The three SOURCE files above them are byte-stable and were re-verified against the worker-1 worktree after the run."
+    },
+    {
+     "path": "results/starfire/b01/junit.xml",
+     "sha256": "18ddf326aedd44a66dde514b0e9ce4c09fd0a3cf885935c0b380877bdf57a855",
+     "bytes": 5118,
+     "note": "REGENERATED by the final `b01_qsa_evidence.py --check` run of this integration (exit 0). These eight files are gate OUTPUT, not worker-1 patch bytes, and they are not deterministic across runs: evidence.md and env.json embed the collected timestamp, pytest.log/junit*.xml embed wall-clock seconds, and compile.log embeds absolute paths. The three SOURCE files above them are byte-stable and were re-verified against the worker-1 worktree after the run."
+    },
+    {
+     "path": "results/starfire/b01/junit-starfire.xml",
+     "sha256": "9f7cde2c15915e6682b3743cb27dd878229cdcbee25b43e46b59d40ff87669ee",
+     "bytes": 44434,
+     "note": "REGENERATED by the final `b01_qsa_evidence.py --check` run of this integration (exit 0). These eight files are gate OUTPUT, not worker-1 patch bytes, and they are not deterministic across runs: evidence.md and env.json embed the collected timestamp, pytest.log/junit*.xml embed wall-clock seconds, and compile.log embeds absolute paths. The three SOURCE files above them are byte-stable and were re-verified against the worker-1 worktree after the run."
+    }
+   ],
+   "worker-2_b11_fix": [
+    {
+     "path": "patches/starfire/0004-qwen4exp-STARFIRE-B11-lazy-gdn-commit-toggle.patch",
+     "sha256": "fb0feb2904b5494bf678b6f326cdc19d2eedebdb38830c22f7b08b54cd9c7c26",
+     "bytes": 8502
+    },
+    {
+     "path": "patches/starfire/README.md",
+     "sha256": "6c90a68cfa0bb54ba22170f0256237698892e4d51b510ca5df74ca8931758762",
+     "bytes": 10799
+    },
+    {
+     "path": "patches/starfire/engine-split/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+     "sha256": "40b0c7fa436bc7249a4f1356fbf637b43ea9b92f0b19dc99de5cdacaee4e46de",
+     "bytes": 6908
+    },
+    {
+     "path": "patches/starfire/engine-split/README.md",
+     "sha256": "9a87d8af2e3b1e6f6b68a9823412852bbe6397894f0859228e6ab42e2632631f",
+     "bytes": 19198
+    },
+    {
+     "path": "patches/starfire/engine/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+     "sha256": "6676e5678fdb7c094ef91e79b0ce42b30a051d67cd0f9ce679db1bbe69488962",
+     "bytes": 6656
+    },
+    {
+     "path": "patches/starfire/engine/manifest.json",
+     "sha256": "787d7b82e1bd4dac28ee493038a73a9be50a7ca8319fe6f9f9c5aa052c7daa40",
+     "bytes": 2550
+    },
+    {
+     "path": "results/starfire/candidates/round2-split.json",
+     "sha256": "44678804e25f134039fdacd00d5212f73ef8b9720c729a5fa896e2894a5e2be4",
+     "bytes": 24165
+    },
+    {
+     "path": "results/starfire/validation/README.md",
+     "sha256": "ff19317d7b670b0a0b2f7077bf6f196fe4c3a587bcb14620a47c354b51fe422e",
+     "bytes": 9490
+    },
+    {
+     "path": "results/starfire/validation/b11-repair-run.log",
+     "sha256": "4092f88a19d3b41a589dd17e3e8c605dbb64101719eb8c9ed766c3e1cc03a79c",
+     "bytes": 14977
+    },
+    {
+     "path": "results/starfire/validation/engine-patches-validation.sha256.json",
+     "sha256": "b0f725e839db10aee529ffd7c2f3a5070ca249f5821c93860b8e0a9c76bb454d",
+     "bytes": 8359
+    },
+    {
+     "path": "tests/starfire/test_starfire_b11_gdn_commit.py",
+     "sha256": "3932d097573b98c4168ccdbd418cceb6fc550375a29c10c9aba5077d8820f6c7",
+     "bytes": 28673
+    },
+    {
+     "path": "tools/starfire/b11_compile_harness.py",
+     "sha256": "8252a79b151c033409a6ee05e6760e2ee81b63025d43e25cb0168584e68a8ab3",
+     "bytes": 8786
+    },
+    {
+     "path": "tools/starfire/gdn_commit.py",
+     "sha256": "ae56255998ad4ba0e3fc719a9f997fb7cef7bfdd948873a480adecc711693ea7",
+     "bytes": 45018
+    },
+    {
+     "path": "tools/starfire/manifest_check.py",
+     "sha256": "bffcc24b05806e5cd35e63d778fddf803d40ecff9c0e3489189ff8be5bd6019c",
+     "bytes": 12042
+    },
+    {
+     "path": "results/starfire/manifests/starfire-patches.sha256.json",
+     "sha256": "6e70c4da2dc923b8d27065cfc12dbd7fe78785c5c670ec4ae31367c16262810a",
+     "bytes": 72140
+    }
+   ],
+   "worker-3_b07_b10_proof": [
+    {
+     "path": "work/starfire/basalt/CMakeLists.txt",
+     "sha256": "b183444d399a32c3a62536227518574f57ed53b317f53c4f8ce26a153b1478a9",
+     "bytes": 218322,
+     "status": "modified"
+    },
+    {
+     "path": "work/starfire/basalt/include/basalt/models/qwen4exp/prefill/hc_ledger.hpp",
+     "sha256": "1da5af73b6ceda59ae0fa909c8edf0bc258199808c02907dc19ef50862fbf903",
+     "bytes": 3775,
+     "status": "new file"
+    },
+    {
+     "path": "work/starfire/basalt/src/models/qwen4exp/load/layer_plan.cpp",
+     "sha256": "cf5b762bd0cb57fc14d014d7b74fe07751c94fea93e1655750253e01f84856b1",
+     "bytes": 8908,
+     "status": "modified"
+    },
+    {
+     "path": "work/starfire/basalt/src/models/qwen4exp/load/weights.cpp",
+     "sha256": "9183e566207284e3b3e3148eed8580c6bc70d8d08960256a42361c6d4b36f4a1",
+     "bytes": 21102,
+     "status": "modified"
+    },
+    {
+     "path": "work/starfire/basalt/src/models/qwen4exp/prefill/layout.cpp",
+     "sha256": "bcf0c75b82160e6c00ae3ad9ef77bc4be0df5c1171ba3d5b99978384d5e6d045",
+     "bytes": 45608,
+     "status": "modified"
+    },
+    {
+     "path": "work/starfire/basalt/src/models/qwen4exp/serve/qfn_read.cpp",
+     "sha256": "d365d2b4edf04ab732ba91b8fa2b8219387d1c9038761e935ffad4a8a60522e1",
+     "bytes": 46314,
+     "status": "modified"
+    },
+    {
+     "path": "work/starfire/basalt/tests/models/qwen4exp/load/hc8_name_selection_test.cpp",
+     "sha256": "0cc88660d89e582643e5677d172c06853887b5293d550f92551e46cbb78dfb5d",
+     "bytes": 6419,
+     "status": "new file"
+    },
+    {
+     "path": "work/starfire/basalt/tests/models/qwen4exp/prefill/hc_span_ledger_test.cpp",
+     "sha256": "9f8f826eab4c08431c441791d5c92b98baf3ba86add0d8e4199f5af4113e8985",
+     "bytes": 5853,
+     "status": "new file"
+    }
+   ],
+   "worker-4_adaptive_drafting": [
+    {
+     "path": ".gitignore",
+     "sha256": "1cb99b85194919105a5cd7e74e8e66d2569d010e2f82c81516cafb4d74830e2e",
+     "bytes": 1129
+    },
+    {
+     "path": "patches/starfire/adaptive-drafting-policy.md",
+     "sha256": "bab96354210dfdfd612c7fa42a923dcbc634d9841ecaa940e973a99165b1b94b",
+     "bytes": 21365
+    },
+    {
+     "path": "patches/starfire/adaptive-drafting/0001-adaptive-drafting-the-STARFIRE-controller-in-the-ser.patch",
+     "sha256": "ba40e6525f34250cd382522148423f5399fd8166d3a6a4a6612d6e2fdf4c0854",
+     "bytes": 32000
+    },
+    {
+     "path": "patches/starfire/adaptive-drafting/README.md",
+     "sha256": "3502acdd209a0caf19f3a6baf667bb77c6ae95536ccd36b550ba58908b5bfdb7",
+     "bytes": 8005
+    },
+    {
+     "path": "tests/starfire/test_starfire_adaptive_drafting.py",
+     "sha256": "a4e7a0109c3c7cf4965b2d206d18c3b645360f7d0f996cc90f815d1d5527c327",
+     "bytes": 66204
+    },
+    {
+     "path": "tests/starfire/test_starfire_serve_loop_wiring.py",
+     "sha256": "d99ce47822fc342c41c2bd936ff6534a7baf57dd48968c8315de7ce8a00efa0c",
+     "bytes": 17570
+    },
+    {
+     "path": "work/starfire/basalt/adaptive_drafting_policy.py",
+     "sha256": "a38a52661f86c0c4d552d0ac8de20d44cf96032406123550a90b3074869ac8f4",
+     "bytes": 55417
+    },
+    {
+     "path": "work/starfire/basalt/serve_loop_wiring.py",
+     "sha256": "2564c5608bd2494d08577cca3972ffd71bc0d798de303ac60a267e1194df99f2",
+     "bytes": 19304
+    }
+   ],
+   "worker-5_fused_qsa": [
+    {
+     "path": "docs/starfire/QSA_FUSED_QKV_ANALYSIS.md",
+     "sha256": "fc1f40e0b4c822315bb57de196acb582bd17fbf5d7d021dfaa49cd52bef767bc",
+     "bytes": 13560
+    },
+    {
+     "path": "tests/starfire/test_starfire_s5_qsa_qkv_fusion.py",
+     "sha256": "863a90a706254128eb4e62c6177fa8b62904b7cd06cc04b3ce2a22b47dd60f73",
+     "bytes": 8337
+    },
+    {
+     "path": "tools/starfire/qsa_qkv_fusion.py",
+     "sha256": "0966faba637026d622727e8b86ea7a25629f38b7270947277da9a130d7782c4e",
+     "bytes": 21616
+    }
+   ],
+   "worker-6_cost_pipeline": [
+    {
+     "path": "docs/starfire/GPU_QUALIFICATION_LADDER.md",
+     "sha256": "91590034a89837fbb09f7b1627effe18143cb68c382107429bbcdd3a10cb1eb0",
+     "bytes": 37013
+    }
+   ]
+  },
+  "verification": {
+   "pytest_tests_starfire": {
+    "command": "./result-sf/bin/python -m pytest tests/starfire -q",
+    "result": "314 passed, 0 failed",
+    "duration_seconds_approx": 10.16,
+    "collected_total": 314,
+    "baseline_before_this_task": "277 passed in 6.38s (s0.3 receipt)",
+    "delta_from_277_baseline": "+37 = worker-1 +3 (B01 selector 30 -> 33) + worker-2 +5 (B11 18 -> 23) + worker-4 +47 (adaptive drafting, new module) + worker-4 +21 (serve-loop wiring, new module) + worker-5 +8 (S5 QKV fusion, new module).",
+    "per_file_collected": {
+     "tests/starfire/test_fixtures.py": 23,
+     "tests/starfire/test_gdn.py": 17,
+     "tests/starfire/test_nvfp4_attention.py": 11,
+     "tests/starfire/test_nvfp4_layout.py": 27,
+     "tests/starfire/test_qsa.py": 22,
+     "tests/starfire/test_starfire_adaptive_drafting.py": 47,
+     "tests/starfire/test_starfire_b01_i8g8.py": 12,
+     "tests/starfire/test_starfire_b01_qsa_selector.py": 33,
+     "tests/starfire/test_starfire_b07_scratch.py": 10,
+     "tests/starfire/test_starfire_b10_hc_rows.py": 12,
+     "tests/starfire/test_starfire_b11_gdn_commit.py": 23,
+     "tests/starfire/test_starfire_s1_gdn_rec_narrow.py": 12,
+     "tests/starfire/test_starfire_s2_qsa_verify_stage.py": 7,
+     "tests/starfire/test_starfire_s3_gu_lowm40.py": 10,
+     "tests/starfire/test_starfire_s4_pair_ring.py": 19,
+     "tests/starfire/test_starfire_s5_qsa_qkv_fusion.py": 8,
+     "tests/starfire/test_starfire_serve_loop_wiring.py": 21
+    },
+    "per_file_sum": 314,
+    "interpreter": "./result-sf/bin/python (Python 3.14.10, pytest 9.1.1, numpy 2.5.4)",
+    "no_ignore_flag_used": "No --ignore was passed: every module in tests/starfire/ collects and passes, including the three modules worker-2 had to exclude in its own worktree (adaptive drafting, B01 selector, B01 i8g8) because ml_dtypes and the engine-tree inputs were absent there."
+   },
+   "manifest_check": {
+    "command": "./result-sf/bin/python tools/starfire/manifest_check.py",
+    "exit_code": 0,
+    "stdout": "mismatches: none | candidates: 4 specification + 4 applicable | tests: 105 | blocked groups: ['ALL','B01','B07','B10','B11','S1','S2','S3','S4']",
+    "spec_total": 57,
+    "spec_total_note": "worker-2 raised SPEC_TOTAL 52 -> 57: B11's module went 18 -> 23 (three defect-pinning tests replaced by intended-behaviour tests, five added). The tool's printed \"tests: 105\" is SPEC_TOTAL(57) + basalt_total(48); it is not the pytest total.",
+    "merged_manifest": {
+     "sha256": "6e70c4da2dc923b8d27065cfc12dbd7fe78785c5c670ec4ae31367c16262810a",
+     "bytes": 72140,
+     "how": "worker-2's file taken byte-exact (2ab4be47...), then worker-4's two keys (adaptive_drafting_engine_port, adaptive_drafting_engine_port_generated_utc) re-appended with the same json.dumps(ensure_ascii=False, indent=2) round-trip the file already used. Key order of every pre-existing top-level key is preserved; the two new keys are last."
+    }
+   },
+   "b01_evidence_gate": {
+    "command": "./result-sf/bin/python tools/starfire/b01_qsa_evidence.py --check",
+    "verdict": "PASS",
+    "exit_code": 0,
+    "summary_line": "all evidence checks passed",
+    "checks": {
+     "pytest_b01_selector": "exit=0, 33 passed in 6.91s",
+     "pytest_starfire_dir": "exit=0, 314 passed in 9.62s",
+     "compile": "py_compile=True, bytecode_files=2, import=True",
+     "pinned_A": "pruned=3987 candidates=108 gate=True matches_incumbent=True rescore_frac=0.016846",
+     "pinned_B": "F_raw=1128.13 F_cap=1636.95 F=1128.13 kth_blk(score)=1358.56 invariant=True matches_incumbent=True cands=9 refined=3",
+     "sweep": "16 points, invariant=True, match=True, cap=True, under_rescore_limit=True, rescore_frac=[0.000732..0.130859], min_pruned=80.86%",
+     "gate_cases": "all expectations hold = True"
+    },
+    "exact_rescore_fraction": {
+     "workload_A_4096x256": 0.016846,
+     "sweep_range": "0.000732 .. 0.130859",
+     "limit": "MAX_EXACT_RESCORE_FRACTION = 0.5",
+     "under_limit_at_every_point": true
+    },
+    "floor_invariant": "F applied 1128.13 <= kth largest exact block score 1358.56 on workload B, and the 16-point sweep reports invariant=True at every point. This is the repair worker-1 was dispatched to make: F can no longer exceed the true kth-ranked block score.",
+    "artifact_side_effect": "The --check run REWRITES all eight files under results/starfire/b01/ on every invocation. The sha256 values recorded in artifacts.worker-1_b01_math_repair for those eight are the POST-RUN-2 values, i.e. the output of the final gate, not worker-1's patch bytes and not run-1's output. Only the three SOURCE files (tools/starfire/b01_qsa_evidence.py, tests/starfire/test_starfire_b01_qsa_selector.py, work/starfire/basalt/qsa_dec_q8_selector.py) are byte-stable across runs; they were re-verified against the worker-1 worktree after run 2 and are unchanged.",
+    "runs": [
+     {
+      "run": 1,
+      "pytest_b01_selector": "exit=0, 33 passed in 6.91s",
+      "pytest_starfire_dir": "exit=0, 314 passed in 9.62s",
+      "pinned_A": "pruned=3987 candidates=108 gate=True matches_incumbent=True rescore_frac=0.016846",
+      "pinned_B": "F_raw=1128.13 F_cap=1636.95 F=1128.13 kth_blk(score)=1358.56 invariant=True matches_incumbent=True cands=9 refined=3",
+      "sweep": "16 points, invariant=True, match=True, cap=True, under_rescore_limit=True, rescore_frac=[0.000732..0.130859], min_pruned=80.86%",
+      "exit_code": 0
+     },
+     {
+      "run": 2,
+      "when": "after every worker artifact was installed and after receipts.json was written, as the final gate",
+      "pytest_b01_selector": "exit=0, 33 passed in 6.88s",
+      "pytest_starfire_dir": "exit=0, 314 passed in 9.63s",
+      "pinned_A": "pruned=3987 candidates=108 gate=True matches_incumbent=True rescore_frac=0.016846",
+      "pinned_B": "F_raw=1128.13 F_cap=1636.95 F=1128.13 kth_blk(score)=1358.56 invariant=True matches_incumbent=True cands=9 refined=3",
+      "sweep": "16 points, invariant=True, match=True, cap=True, under_rescore_limit=True, rescore_frac=[0.000732..0.130859], min_pruned=80.86%",
+      "gate_cases": "all expectations hold = True",
+      "exit_code": 0,
+      "every_pinned_figure_identical_to_run_1": true
+     }
+    ]
+   },
+   "accelerator_coverage": {
+    "gpu_authorized_to_run": false,
+    "gpu_commands_run": false,
+    "hardware_present": "SM120 (nvcc 13.5, nvidia-smi reports an RTX 5090 at compute_cap 12.0) -- present but NOT AUTHORIZED. This is an authorization boundary, not a capability gap.",
+    "cpu_only_evidence_class": "Every number in this receipt came from a CPU subprocess on this host. No kernel timing, no device compilation, no runtime measurement of any candidate.",
+    "what_the_cpu_gates_do_cover": "Arithmetic invariants (floor cap, threshold-pair rank, hunk arithmetic, statement sequence, join points), static schedule and deadness analysis of both 0003 engine candidates, g++ -std=c++20 -fsyntax-only on the generated translation units, and the full CPU test suite (314 tests).",
+    "blocked_items_recorded_in": "results/starfire/manifests/starfire-patches.sha256.json key blocked_pending_gpu_authorization (ids ALL, B01, B07, B10, B11, S1, S2, S3, S4) and the why_cpu_cannot_answer lists carried in this file's step_6_blocked_pending_gpu_authorization."
+   }
+  },
+  "blocked_gpu_items": {
+   "gpu_authorized_to_run": false,
+   "gpu_commands_run": false,
+   "hardware_present": "SM120 (nvcc 13.5, RTX 5090, compute_cap 12.0) -- present but NOT AUTHORIZED TO RUN. An authorization boundary, not a capability gap.",
+   "by_candidate": {
+    "B01": "kernel latency of the INT8-g16 two-pass screen and any speed claim derived from it; exactness of the accelerated selection against REAL activations (synthetic keys only here); the VRAM effect of the 160 B/row companion on a live KV pool; decode throughput end to end.",
+    "B07": "the real peak and real lifetime of each span on an R0/R0D run; whether layout_fits passes on our pack at every served chunk size; any claim about reclaimable memory (none exists -- the only computed figure is R1's 294.0 MiB upper bound and R1 is rejected).",
+    "B10": "whether the engine keeps BOTH copies of the duplicated float tensors resident in VRAM; the wall-clock and VRAM effect of dropping the duplicate on a real R0-shaped load.",
+    "B11": "nvcc device compilation and runtime measurement of either 0003 engine candidate. worker-2 explicitly EXCLUDED B11 from GPU screening this round; its static scope (one GDN environment spelling, decision precedes both mutually exclusive sites, gate off selects pre-expert and on selects post-expert, statement sequence and join points unchanged) PASSED.",
+    "S1-S4": "device compilation and runtime; the four sglang candidates compiled clean under nvcc 13.5 -arch=sm_120a in an earlier round but were never run.",
+    "S5 (worker-5)": "whether the removable x_q8_1 re-read hits L2, and the non-overlapped launch-gap share inside a captured graph (needs nsys --cuda-graph-trace=node). The worker's verdict is that the fused projection should NOT be built, and the third reason (temporary memory 102.1 KiB against a 99 KiB cap) is CPU-side arithmetic, not a GPU question.",
+    "adaptive drafting (worker-4)": "drafted-token acceptance A/B, on-device latency A/B, and the nvcc device build. The CPU-side evidence that IS recorded: g++ -std=c++20 -fsyntax-only exit 0 on five translation units, 8 behaviour groups in adaptive_draft_test.cpp, and adaptive_draft_overhead 0.4 ns (gate off) vs 142.8 ns (gate on), delta 142.4 ns, mean depth chosen off 0.00 vs on 2.51."
+   },
+   "worker_2_gpu_screening_disposition": "EXCLUDE from GPU screening in this round: engine-tree build, nvcc device compilation and runtime measurement remain blocked by the absent engine tree and the lack of GPU authorization. Recorded in the manifest under candidates[B11].round2_verdict."
+  },
+  "constraints_observed": {
+   "gpu_commands_run": false,
+   "deploy_modified": false,
+   "pins_modified": false,
+   "release_modified": false,
+   "docs_modified": "TRUE, by design and scoped: docs/starfire/GPU_QUALIFICATION_LADDER.md (worker-6, the entire artifact) and docs/starfire/QSA_FUSED_QKV_ANALYSIS.md (worker-5, new file). NO file under docs/release was touched. The constraint as given was \"do not modify deploy/, pins/, docs/release\"; docs/starfire/ is not docs/release and both edits are the workers' stated deliverables.",
+   "pushed": false,
+   "committed": false,
+   "git_state": "Outer HEAD unchanged at 32e806a5f059bbea7c24ad5614fc8c04429a7f61. The 135 files staged before this task are still staged and uncommitted; this task added unstaged working-tree changes on top. Nothing was committed, nothing was pushed, no branch was created or deleted.",
+   "worktrees_left_in_place": "The menagerie worker worktrees under /home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1 were read only; none was removed or modified. The throwaway a8c99e0 worktree used to verify worker-4's engine patch was created and removed by this task.",
+   "nested_engine_tree": "work/starfire/basalt remains a nested git repo at dfde339 with worker-3's eight files as uncommitted working-tree changes. work/ is gitignored (.gitignore:11), so those changes cannot be committed from the outer repo and are recorded here by sha256 instead.",
+   "backups": [
+    "/tmp/s04-backup/manifest-pre-w2.json (the worker-4 manifest before worker-2 was merged)",
+    "/tmp/s04-backup/GPU_QUALIFICATION_LADDER-pre-w6.md (the pre-task ladder)",
+    "/tmp/s04-backup/ (worker-4 conflict backups)"
+   ],
+   "reproduction": "./result-sf/bin/python -m pytest tests/starfire -q  ->  314 passed\n./result-sf/bin/python tools/starfire/manifest_check.py  ->  exit 0, mismatches: none\n./result-sf/bin/python tools/starfire/b01_qsa_evidence.py --check  ->  exit 0, all evidence checks passed"
+  },
+  "conflicts_and_resolutions": [
+   "results/starfire/manifests/starfire-patches.sha256.json -- worker-4 (applied first) rewrote the file with ensure_ascii=False and added the adaptive_drafting_engine_port section, so worker-2's hunk (pre-image = the snapshot blob with a literal em dash) failed on context at line 5. Resolved by taking worker-2's file byte-exact and re-appending worker-4's two keys. Both contents are present and manifest_check.py passes against the merged file (exit 0, mismatches: none).",
+   "work/starfire/basalt/adaptive_drafting_policy.py -- worker-4's NEW-file hunk landed over an existing 1,178-line s0.3 version (9685f57a...). Replaced with worker-4's version (a38a5266...), the same precedent the s0.3 receipt set for this path. Backup in /tmp/s04-backup/.",
+   "patches/starfire/adaptive-drafting/{0001-*.patch,README.md} and work/starfire/basalt/serve_loop_wiring.py -- \"already exists in working directory\" on git apply. Installed byte-exact from the worker worktree rather than by patch-body extraction, because the extraction lost trailing newlines. The README is 8,005 B in the worktree; the 8,006 B figure in the task brief is off by one.",
+   "results/starfire/candidates/receipts.json -- worker-2 carries a hunk for it. Excluded from worker-2's git apply so this receipt is not overwritten; worker-2's B11 content is preserved in results/starfire/validation/ and results/starfire/candidates/round2-split.json, both of which applied.",
+   "worker-3's taskdir patch is 0 bytes. The real artifact is commit 8480894 in the worker's own nested engine tree plus a format-patch in /tmp/starfire-patches/. The format-patch was applied to work/starfire/basalt at dfde339 (its stated parent) with git apply --check clean, git apply OK and git apply -R --check OK.",
+   "worker-4 ended in a FAILED verification state while its audit escalation text records that independent verification passed with all 9 requirements met. Its patch was applied as instructed and the resulting tree was measured here; the receipt records the failed state rather than the worker's self-report."
+  ],
+  "not_applied": [
+   "worker-7 (m5-contract-audit): 0-byte patch, project-reader prose only, nothing to apply.",
+   "worker-3 taskdir patch: 0 bytes; superseded by the nested-repo commit artifact.",
+   "worker-2 hunk for results/starfire/candidates/receipts.json: excluded (see conflicts_and_resolutions)."
+  ],
+  "final_identity": {
+   "manifest_sha256": "6e70c4da2dc923b8d27065cfc12dbd7fe78785c5c670ec4ae31367c16262810a",
+   "manifest_bytes": 72140,
+   "receipts_sha256_before_this_block": null,
+   "note": "A receipt cannot contain its own hash. The manifest hash above is the durable identity of the merged manifest; every other file this task touched is recorded by sha256 under artifacts. The receipts.json hash itself is only meaningful once the file is committed, which this task did not do."
+  },
+  "gates_run": {
+   "order": "pytest -> manifest_check -> b01_qsa_evidence.py --check, each with the exit code observed",
+   "pytest": {
+    "command": "./result-sf/bin/python -m pytest tests/starfire -q",
+    "exit_code": 0,
+    "summary": "314 passed in 9.69s",
+    "runs": 3,
+    "runs_note": "Run 1: 314 passed in 10.16s. Run 2 (final gate): 314 passed in 9.69s. Run 3 (inside the b01 gate, pytest_starfire_dir): 314 passed in 9.63s. No run collected fewer than 314 and none failed."
+   },
+   "manifest_check": {
+    "command": "./result-sf/bin/python tools/starfire/manifest_check.py",
+    "exit_code": 0,
+    "stdout": "mismatches: none | candidates: 4 specification + 4 applicable | tests: 105 | blocked groups: ['ALL','B01','B07','B10','B11','S1','S2','S3','S4']",
+    "runs": 2
+   },
+   "b01_evidence": {
+    "command": "./result-sf/bin/python tools/starfire/b01_qsa_evidence.py --check",
+    "exit_code": 0,
+    "summary_line": "all evidence checks passed",
+    "runs": 2
+   }
+  },
+  "apply_ledger": {
+   "worker-1": {
+    "method": "git apply",
+    "git_apply_check": "clean (11/11)",
+    "files_applied": 11,
+    "files_blocked": 0,
+    "byte_verified_against_worktree": true
+   },
+   "worker-2": {
+    "method": "git apply on a 14-path subset of the 16-path patch, plus one byte-exact copy",
+    "git_apply_check": "15/16 clean; results/starfire/manifests/starfire-patches.sha256.json failed on context",
+    "files_applied": 14,
+    "files_blocked": 2,
+    "blocked": [
+     "results/starfire/manifests/starfire-patches.sha256.json (byte-copied then merged with worker-4 keys)",
+     "results/starfire/candidates/receipts.json (excluded; this receipt owns it)"
+    ],
+    "byte_verified_against_worktree": true
+   },
+   "worker-3": {
+    "method": "git apply into the nested engine tree work/starfire/basalt at dfde339",
+    "git_apply_check": "clean (8/8); git apply -R --check also clean",
+    "files_applied": 8,
+    "files_blocked": 0,
+    "byte_verified_against_worktree": true,
+    "note": "The taskdir patch is 0 bytes; the artifact is commit 8480894 in the worker's nested engine tree, exported to /tmp/starfire-patches/0004-*.patch (45,190 B, sha256 4c18d6eb748ba540f2b92bbf89535de3d61d9feb5cd40fbf2e392c8adb8cc7f4)."
+   },
+   "worker-4": {
+    "method": "5 paths by git apply --exclude, 4 paths byte-exact copies from the worker worktree",
+    "git_apply_check": "4/9 blocked: two \"already exists in working directory\" on the adaptive-drafting patch and README, one NEW-file hunk over an occupied adaptive_drafting_policy.py, one manifest context failure",
+    "files_applied": 9,
+    "files_blocked": 4,
+    "byte_verified_against_worktree": true,
+    "engine_patch_verified_separately": "git apply --check OK, git apply OK, git apply -R --check OK in a throwaway worktree of a8c99e0; the worktree was removed"
+   },
+   "worker-5": {
+    "method": "git apply",
+    "git_apply_check": "clean (3/3)",
+    "files_applied": 3,
+    "files_blocked": 0,
+    "byte_verified_against_worktree": true
+   },
+   "worker-6": {
+    "method": "byte-exact copy (no commit exists to diff)",
+    "git_apply_check": "not applicable",
+    "files_applied": 1,
+    "files_blocked": 0,
+    "byte_verified_against_worktree": true,
+    "before_sha256": "3ace6dbd2c0a5401c1e50e4d78af339b11ac6e52a7be43a4f8bb7e6a1ba56128 (== the 411f459 blob)",
+    "after_sha256": "91590034a89837fbb09f7b1627effe18143cb68c382107429bbcdd3a10cb1eb0"
+   },
+   "worker-7": {
+    "method": "nothing to apply",
+    "files_applied": 0,
+    "files_blocked": 0,
+    "note": "project-reader contract audit; 0-byte patch; prose output only."
+   }
+  },
+  "post_apply_integrity_sweep": {
+   "when": "after every worker artifact was installed AND after all three gates had run",
+   "paths_compared": 29,
+   "mismatches": [],
+   "result": "all 29 paths byte-identical to their worker worktree",
+   "nested_engine_tree": "work/starfire/basalt: all 8 worker-3 paths byte-identical to worker-3/work/starfire/basalt; the tree is still at dfde339 with those 8 paths uncommitted (work/ is gitignored at .gitignore:11, so they cannot be committed from the outer repo)."
+  }
+ },
+ "s0_5_worker_artifact_integration": {
+  "integrated_utc": "2026-12-28T17:18:00Z",
+  "outer_head": "32e806a5f059bbea7c24ad5614fc8c04429a7f61",
+  "outer_head_note": "HEAD unchanged; nothing committed, nothing pushed. All six worker patches applied to the working tree with git apply.",
+  "source": "menagerie parallel-tasks batch 64500614-4edf-4476-9f17-f0c5bd99a8ba (workers 1-6 applied; worker-7 is a project-reader contract audit with an empty patch)",
+  "workers": {
+   "worker-1": {
+    "worker_name": "b01-proof",
+    "worker_reported_status": "blocked",
+    "worker_commit": "da1c0f9f4e14f5d9e0a6f9e0ec46d9ea1cb4bc8e",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/64500614-4edf-4476-9f17-f0c5bd99a8ba/worker-1.patch",
+    "patch_sha256": "e71f5cdb9287f19e66963c00963209280f927f3269800217b3cac702ab5a037c",
+    "patch_bytes": 37810,
+    "git_apply_check_result": "clean (exit 0)",
+    "apply_result": "git apply --check clean (1 file); git apply succeeded: tests/starfire/test_starfire_b01_threshold_invariant.py (+639 lines)",
+    "files": [
+     "tests/starfire/test_starfire_b01_threshold_invariant.py"
+    ]
+   },
+   "worker-2": {
+    "worker_name": "memory-admission",
+    "worker_reported_status": "blocked",
+    "worker_commit": "230bea7 (on d9408b8)",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/64500614-4edf-4476-9f17-f0c5bd99a8ba/worker-2.patch",
+    "patch_sha256": "5681c543525220f908adf6de72eef198b4c428eeb32a19248eb130faa532f789",
+    "patch_bytes": 390187,
+    "git_apply_check_result": "clean (exit 0)",
+    "apply_result": "git apply --check clean (18 files); git apply succeeded (1 whitespace warning: new blank line at EOF in one results file)",
+    "files": [
+     "tools/starfire/companion_admission_check.py",
+     "tools/starfire/companion_memory_budget.py",
+     "tests/starfire/test_starfire_companion_admission_check.py",
+     "tests/starfire/test_starfire_companion_admission.py",
+     "results/starfire/companion/ (15 files: admission.json, calculations.json, compile.log, env.json, evidence.md, junit*.xml x4, pytest*.log x4, run.json, run-records.json)"
+    ]
+   },
+   "worker-3": {
+    "worker_name": "ad1-integration",
+    "worker_reported_status": "blocked",
+    "worker_commit": "d1019ef43f74674563c95a41965b5be000961dc7 (on 887960d)",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/64500614-4edf-4476-9f17-f0c5bd99a8ba/worker-3.patch",
+    "patch_sha256": "b4bd639e5ccc199b97282e74b69e867efdb31eb3d30bf48c529f458e67e84ca6",
+    "patch_bytes": 36654,
+    "git_apply_check_result": "clean (exit 0)",
+    "apply_result": "git apply --check clean (3 files); git apply succeeded (3 trailing-whitespace warnings, cosmetic)",
+    "files": [
+     "patches/starfire/adaptive-drafting/README.md",
+     "patches/starfire/adaptive-drafting/0001-adaptive-drafting-the-STARFIRE-controller-in-the-ser.patch",
+     "patches/starfire/engine/manifest.json"
+    ]
+   },
+   "worker-4": {
+    "worker_name": "final-binary",
+    "worker_reported_status": "blocked",
+    "worker_commit": "2b59925 (on 710273c)",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/64500614-4edf-4476-9f17-f0c5bd99a8ba/worker-4.patch",
+    "patch_sha256": "42860b9a233fd71c03a1ab167088be09d2757b59ecff0caa76536c8dd2c97535",
+    "patch_bytes": 17302,
+    "git_apply_check_result": "clean (exit 0)",
+    "apply_result": "git apply --check clean (2 files: result-sf-screening symlink + results/starfire/screening-build.md); git apply succeeded; screening/eval.nix and screening/screening.nix copied from the worker worktree (work/ is gitignored); flake.nix already carried the needed content (worker-4 flake.nix identical to main)",
+    "files": [
+     "results/starfire/screening-build.md",
+     "result-sf-screening (symlink -> /nix/store/g1lgk64kdab0xqaxpnk48bd3y3ra75sl-basalt-qwen4-starfire-screening-0.7.2)",
+     "work/starfire/basalt/screening/screening.nix",
+     "work/starfire/basalt/screening/eval.nix"
+    ]
+   },
+   "worker-5": {
+    "worker_name": "screening-budget",
+    "worker_reported_status": "completed",
+    "worker_commit": "uncommitted working-tree edit on snapshot c6e4fba",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/64500614-4edf-4476-9f17-f0c5bd99a8ba/worker-5.patch",
+    "patch_sha256": "242a1f56c493ce855194ca3b7708aeccdce76f589223744599cc40592e5386a7",
+    "patch_bytes": 66757,
+    "git_apply_check_result": "clean (exit 0)",
+    "apply_result": "git apply --check clean (1 file); git apply succeeded: docs/starfire/GPU_QUALIFICATION_LADDER.md rewritten to 949 lines",
+    "files": [
+     "docs/starfire/GPU_QUALIFICATION_LADDER.md"
+    ]
+   },
+   "worker-6": {
+    "worker_name": "restoration-watchdog",
+    "worker_reported_status": "completed",
+    "worker_commit": "5995f029da4983f0a84db78e6864f3a2915d66fe",
+    "patch_path": "/home/celes/.config/Code/User/globalStorage/celesrenata.menagerie/parallel-tasks/64500614-4edf-4476-9f17-f0c5bd99a8ba/worker-6.patch",
+    "patch_sha256": "563d45306ee1b20e94260cf0a601cd83cc2457cc6e2e06bf42947c29df0828c4",
+    "patch_bytes": 86900,
+    "git_apply_check_result": "clean (exit 0)",
+    "apply_result": "git apply --check clean (4 files); git apply succeeded",
+    "files": [
+     "deploy/foxfire/watchdog/foxfire-restore-watchdog.py",
+     "deploy/foxfire/watchdog/fake-services.sh",
+     "tests/deploy/test_restore_watchdog.py",
+     "docs/FOXFIRE_RESTORE_WATCHDOG.md"
+    ]
+   }
+  },
+  "artifact_sha256": {
+   "tests/starfire/test_starfire_b01_threshold_invariant.py": "49579d5266d37303916d2ec994d1128717e031731185184adcd1e409fe9985a5",
+   "tools/starfire/companion_admission_check.py": "d9e0ff08a58a2a41f13537ff00f92e2cef70dead933edce80ad94566150b2b5e",
+   "tools/starfire/companion_memory_budget.py": "3aaf318f18b1e6894f2f5020247a3867b40e4430f82539f112188dabc6726263",
+   "tests/starfire/test_starfire_companion_admission_check.py": "09bfefdda38667ee6cb97d6c6162eb91b176ebb90e1e28b36f5f5ad93ff85cef",
+   "tests/starfire/test_starfire_companion_admission.py": "60591cabb263b10b75651792e87ce50b359674c08c0e2406a95a378fe7bf98c8",
+   "patches/starfire/adaptive-drafting/README.md": "4cf05f1188941f28ecbebd142b4aceaff80f9ac909ff3f8281126d0b629fcbe4",
+   "patches/starfire/engine/manifest.json": "10937e56911bb5071366b0624c71f16d92ed0651d6d758ba3bc0ef86375dd13c",
+   "docs/starfire/GPU_QUALIFICATION_LADDER.md": "12e70928b75046a58a3979b2d10dd95847d839c6d0b6476948091330f7892c26",
+   "deploy/foxfire/watchdog/foxfire-restore-watchdog.py": "62b7e8d2bd4d96c3bd9dd7b6e3b9574635a154eaa90de27af3f3efb8c6fdfa75",
+   "tests/deploy/test_restore_watchdog.py": "dfb2f32c97d9b2e56402b5bf4fbe22be3d8c116fd37e88a172e89a910a7ea8d1",
+   "docs/FOXFIRE_RESTORE_WATCHDOG.md": "9cc9b14106ab34dd9296da5d8a6452adf02c5c14e69560755ef0f4006bf03c61",
+   "results/starfire/screening-build.md": "eac1a520ac5daf80b4ac799a5c8838fa6b9c02aabec0946c93c9dff02ecee455"
+  },
+  "verification": {
+   "pytest_tests_starfire": {
+    "command": "result-sf/bin/python3 -m pytest tests/starfire -q",
+    "result": "421 passed in 32.97s",
+    "exit": 0
+   },
+   "manifest_check": {
+    "command": "result-sf/bin/python3 tools/starfire/manifest_check.py",
+    "result": "mismatches: none | candidates: 4 specification + 4 applicable | tests: 105 | blocked groups: [ALL, B01, B07, B10, B11, S1, S2, S3, S4]",
+    "exit": 0
+   },
+   "restore_watchdog_tests": {
+    "command": "python3 tests/deploy/test_restore_watchdog.py",
+    "result": "11/11 scenarios passed (orchestrator_termination, candidate_crash, candidate_startup_timeout, failed_health_endpoint, oom_simulation, interrupted_benchmark, expired_maintenance_lease, failed_first_restore, duplicate_restoration_requests, reserve_before_deadline, refuses_obsolete_primary_env)",
+    "exit": 0
+   },
+   "companion_admission_check": {
+    "command": "result-sf/bin/python3 tools/starfire/companion_admission_check.py --check",
+    "result": "PASS - all evidence checks passed: pytest 24 passed, collector 35 passed, suite 421 passed, arithmetic 67/67 recomputed checks hold, probes 12/12 hold, gate allowed=False with 3 refusals (correct refusal: unmeasured ledger lines + no GPU authorization + no measured VRAM peak)",
+    "exit": 0
+   }
+  },
+  "memory_admission": {
+   "gate": "companion_memory_admission",
+   "allowed": false,
+   "refusals": 3,
+   "probes": "12/12 hold",
+   "arithmetic_checks": "67/67 recomputed hold",
+   "c16_whole_table_mib": 1600.049,
+   "c12_whole_table_mib": 4800.037,
+   "user_anchor_c16_mib": 1600.0,
+   "user_anchor_c12_mib": 4800.0,
+   "config": "C16x262144",
+   "note": "The gate refuses by design: 6 ledger lines are UNMEASURED, GPU execution is not authorized (blocked_pending_gpu_authorization ids B01/ALL), and no measured VRAM peak was supplied. Derived-not-measured class."
+  },
+  "blocked_gpu_items": [
+   "selection exactness of --indexer-repr i8g8 against REAL activations on CR-03 harnesses",
+   "kernel time of the 8-group INT8 encode/decode vs i8r and i8g4 arms",
+   "memory effect of the extra 16 B/row on the six-session envelope",
+   "whether i8g8 clears CR-03 pre-declared rule (prior expectation: no)",
+   "GPU execution of ANY candidate (blocked_pending_gpu_authorization, ids B01, ALL) - SM120 hardware present but NOT AUTHORIZED",
+   "all manifest groups: ALL, B01, B07, B10, B11, S1, S2, S3, S4 (manifest_check.py blocked groups)"
+  ],
+  "constraints_observed": {
+   "no_gpu_commands": true,
+   "no_production_restart": true,
+   "no_push": true,
+   "no_commit": true,
+   "worker_2_verification_note": "worker-2 (memory-admission) ended in failed verification (status blocked, round-3 finding that artifacts were not shown to come from the worker worktree); its patch was still applied per task instruction and re-verified independently here: the --check run above re-derives every figure from this repository."
+  }
+ }
+}

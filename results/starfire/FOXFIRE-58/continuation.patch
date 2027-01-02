@@ -1,0 +1,128 @@
+--- a/serve/engine/process.py
++++ b/serve/engine/process.py
+@@ -1503,6 +1503,24 @@
+             return (sum(1 for b in self.slot_busy if not b) >= free and
+                     any(e[0] * 2 <= plen for e in self.wait_lens))
+ 
++    # Only a single Service.run owns a continuation. Never share it between requests.
++    def begin_tool_reply(self, prompt):
++        if (not self.batch or not self.info.get("text_prompt") or prompt.tail
++                or os.getenv("FOXFIRE_TOOL_CONTINUATION") != "1"):
++            return None
++        lease = {"owner": self, "suffix": [], "held": None}
++        prompt._tool_reply = lease
++        return lease
++
++    def end_tool_reply(self, prompt, lease):
++        prompt._tool_reply = None
++        held, lease["held"] = lease["held"], None
++        if held is not None and held["gen"] == self.gen and self.alive():
++            try:
++                self._send(f"PFREE {held['handle']}")
++            except EngineDied:
++                pass
++
+     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
+                          pin_session=False):
+         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
+@@ -1514,16 +1532,27 @@
+         self.progress = None
+         self._reset_read()
+         self._reset_windows()
+-        handle, n = self._hold_prompt(ids, embeddings)
+-        held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
+-        try:
+-            if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
++        lease = getattr(ids, "_tool_reply", None)
++        held = lease["held"] if lease else None
++        if lease and lease["owner"] is not self:
++            raise EngineDied("engine changed during tool continuation")
++        if held is None or held["gen"] != self.gen:
++            handle, n = self._hold_prompt(ids, embeddings)
++            held = {"handle": handle, "gen": self.gen, "base_n": n}
++            if lease:
++                lease["held"] = held
++        suffix = lease["suffix"] if lease else ()
++        n = held["base_n"] + len(suffix)
++        try:
++            if suffix and ids.n != held["base_n"]:
++                raise EngineError("tool continuation changed prompt length")
++            if isinstance(ids, PromptText) and not suffix:
+                 max_new = ids.settle(n, int(max_new), self.max_context)
+                 yield None
+             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
+                                               pin_session=pin_session)
+         finally:
+-            if held["gen"] == self.gen and self.alive():
++            if not lease and held["gen"] == self.gen and self.alive():
+                 try:
+                     self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
+                 except EngineDied:
+@@ -1560,7 +1589,10 @@
+             return n + len(extra)
+ 
+         def ref() -> str:           # where a GEN line has its ids
+-            return f"#{handle}" + ("+" + ",".join(str(int(t)) for t in extra) if extra else "")
++            # n already includes prior reply segments. extra is only this pass's output.
++            lease = getattr(ids, "_tool_reply", None)
++            added = lease["suffix"] + extra if lease else extra
++            return f"#{handle}" + ("+" + ",".join(str(int(t)) for t in added) if added else "")
+ 
+         def meets() -> list[int]:   # what each slot still covers of the prompt: nothing once the slot changed
+             return [m if e == self.slot_epoch[b] else 0 for b, (m, e) in enumerate(zip(meet, epoch))]
+--- a/serve/service.py
++++ b/serve/service.py
+@@ -1749,6 +1749,7 @@
+         prompt_ms0 = None                               # the first engine run's prompt read time
+         timings, before = None, None                    # this request's timings; the engine's `last` before it
+         raw_ids = []                                    # every generated id (--debug)
++        tool_lease = None
+         emb = getattr(self.embeddings, "path", None)
+         # identity token: only a DONE line replaces engine.last, so a request without one records no stale figures
+         engine_last0 = getattr(self.engine, "last", None)
+@@ -1858,6 +1859,9 @@
+                     last_print = time.time()
+                     if live is not None:
+                         live.state = "prompt"
++                    if (force and thinking and not emb and isinstance(ids, PromptText)
++                            and self.dialect.name == "qwen4" and hasattr(self.engine, "begin_tool_reply")):
++                        tool_lease = self.engine.begin_tool_reply(ids)
+                     prompt, thought = ids, 0            # reasoning tokens so far
+                     # answer now stops an engine that takes `stop_soon` at its own pace (see the pass below)
+                     soft_stops = "stop_soon" in inspect.signature(self.engine.generate).parameters
+@@ -2241,8 +2245,15 @@
+                         if stops is not None and stops.hit is not None:
+                             finish = "stop"
+                             break
+-                        base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
+-                        prompt = prompt + seg + extra
++                        if tool_lease is not None:
++                            base_len = len(ids) + len(tool_lease["suffix"])
++                            tool_lease["suffix"].extend(seg)
++                            tool_lease["suffix"].extend(extra)
++                            extended_len = len(ids) + len(tool_lease["suffix"])
++                        else:
++                            base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
++                            prompt = prompt + seg + extra
++                            extended_len = len(prompt)
+                         # the engine takes no turn checkpoint inside the reply this prompt now carries
+                         reply_at = base_len if reply_at is None else reply_at
+                         sampling = {**(sampling or {}), REPLY_KEY: reply_at}
+@@ -2253,7 +2264,7 @@
+                                 gprompt0 = base_len + len(seg) + close_n
+                             else:
+                                 gprompt0 = None
+-                            if gprompt0 is not None and 0 < gprompt0 < len(prompt):
++                            if gprompt0 is not None and 0 < gprompt0 < extended_len:
+                                 sampling = {**(sampling or {}), GPROMPT_KEY: gprompt0}
+                             elif sampling and GPROMPT_KEY in sampling:
+                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
+@@ -2349,6 +2360,8 @@
+                                 self.status.pop("tail", None)
+                                 self.status.pop("tool", None)
+         finally:
++            if tool_lease is not None:
++                tool_lease["owner"].end_tool_reply(ids, tool_lease)
+             if emb:
+                 Path(emb).unlink(missing_ok=True)
+         last_evs = cut(parser.finish())

@@ -1,0 +1,1002 @@
+--- a/include/basalt/models/qwen4exp/kernels/qsa_select.hpp
++++ b/include/basalt/models/qwen4exp/kernels/qsa_select.hpp
+@@ -12,7 +12,7 @@
+ //   qsa_block_topk   : one block per query; a 4-pass radix select over the query's n_bid + 1 blocks, each
+ //                      weighted by its cell count, then the cells emitted in ascending order with ties to the
+ //                      lowest index - the same selection as topk_kernel, over a quarter of the elements.  On devices with
+-//                      thread-block clusters a call of up to 16 queries runs it on a cluster of 8 CTAs per query: the same ids.
++//                      thread-block clusters a call that fits in one wave runs on a cluster of 8, 4 or 2 CTAs per query: the same ids.
+ //
+ // Queries carry their own step record (pos, n_kv, n_bid, width) as everywhere else in QSA.
+ #pragma once
+@@ -70,11 +70,14 @@ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64
+                                                    ///< chosen by this, not by the capacity max_blocks (a long
+                                                    ///< --max-context otherwise sends every short prompt to the slow one).
+                                                                                                       ///< Omit it for captured graphs whose context can grow after capture.
+-/// The same ids on a thread-block cluster of 8 CTAs per query (needs thread-block clusters). qsa_block_topk takes it for calls
+-/// of up to 16 queries. False (nothing launched) where it cannot run: a device without
+-/// thread-block clusters, or a capacity of more than 65,535 blocks a CTA (16-bit counts between the CTAs). Capturable.
++/// The same ids on a thread-block cluster of 8, 4 or 2 CTAs per query (needs thread-block clusters). qsa_block_topk
++/// picks the widest cluster size that fits `nq` in one active wave on the current device (from
++/// cudaOccupancyMaxActiveClusters), falling back to one CTA per query above that. `cluster_size` 0 chooses the
++/// one-wave cluster size automatically (clamping to the smallest supported cluster for larger direct calls); 8, 4 or 2
++/// forces that size. False (nothing launched) where it cannot run: a device without thread-block clusters, an invalid
++/// `cluster_size`, or a capacity past the cluster's block reach (~2M cells). Capturable.
+ bool qsa_block_topk_cluster(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+-                            const QsaShapes& s, int32_t* ids, void* stream);
++                            const QsaShapes& s, int32_t* ids, void* stream, int cluster_size = 0);
+ /// The original kernel (256 threads, one shared histogram, keys read from memory on every radix pass), for tests and
+ /// The same ids.
+ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+--- a/src/models/qwen4exp/kernels/qsa_select_cluster.cuh
++++ b/src/models/qwen4exp/kernels/qsa_select_cluster.cuh
+@@ -13,13 +13,11 @@
+ namespace basalt::kernels {
+ namespace {
+ // ---- the decode top-k on a thread-block cluster (needs thread-block clusters).  One CTA per query (block_topk_reg_kernel, or
+-// block_topk_kernel above 33,792 blocks: a --max-context over ~135K) makes four radix passes and two scans over up to
+-// 65,538 blocks on ONE SM while the rest of the GPU idles - a decode window has 1-5 queries.  Here a cluster of CL_N
+-// CTAs shares a query: CTA r takes the blocks [r * per, (r + 1) * per), builds the digit
+-// histogram of their keys, and the CTAs total the histograms by a reduce-scatter in distributed shared memory (below), so all
+-// of them take the same digit. The emit pass needs each CTA's cells above / at the threshold: sent the same way, then
+-// each CTA offsets its own by the ranks before it.
+-// The one-CTA kernels' digit search is serial too: one thread over 256 bins per pass.
++// block_topk_wide_kernel above 33,792 blocks: a --max-context over ~135K) leaves most SMs idle when nq is small relative to
++// the GPU's SM count (solo and multi-slot decode windows).  Here a cluster of CL_N in {2, 4, 8} CTAs shares a query: CTA r
++// takes the blocks [r * per, (r + 1) * per), builds the digit histogram of their keys, and the CTAs total the histograms by a
++// reduce-scatter in distributed shared memory (below), so all of them take the same digit. The emit pass needs each CTA's
++// cells above / at the threshold: sent the same way, then each CTA offsets its own by the ranks before it.
+ //
+ // IDENTICAL IDS, by construction rather than by luck: the threshold thr (the width-th largest key, cells counted with
+ // their weights) and `above` (cells with a larger key) are pure functions of the multiset of (key, weight) - integer
+@@ -33,9 +31,22 @@ namespace {
+ // remote store. After that CTAs talk only through st.async stores that add their bytes to the receiver's mbarrier, one
+ // mbarrier per exchange and each used once, so no cluster barrier or fence is needed. A CTA may exit once it has waited
+ // for every exchange it receives; the stores it sent are complete by then at their receivers.
+-constexpr int CL_N = 8;        // CTAs per query (the portable cluster size)
+ constexpr int CL_T = 1024;     // threads per CTA
+-constexpr int CL_MAXQ = 16;    // larger calls (prefill sub-batches) fill the GPU with one CTA per query already
++template <int CL_N>
++__host__ __device__ constexpr int cluster_mask_words() {
++    static_assert(CL_N == 2 || CL_N == 4 || CL_N == 8);
++    return CL_N == 8 ? 1 : (CL_N == 4 ? 2 : 4);
++}
++template <int CL_N>
++constexpr int64_t cluster_max_per_cta() {
++    // CL_N=8 packs 16-bit bin counts (<= 65,535 blocks/CTA, ~2.09M cells); CL_N=4,2 use 32-bit bin counts and
++    // cluster_mask_words<CL_N>() x 64-bit emit masks so all three reach >= 524,280 blocks (~2.09M cells).
++    return CL_N == 8 ? 0xffffll : (int64_t) cluster_mask_words<CL_N>() * 64ll * CL_T;
++}
++template <int CL_N>
++constexpr int64_t cluster_max_blocks() {
++    return (int64_t) CL_N * cluster_max_per_cta<CL_N>();
++}
+ #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+ #define SEL_CLUSTER 1
+ #else
+@@ -114,19 +125,26 @@ __device__ __forceinline__ void st_async2(uint32_t dst, unsigned long long v, ui
+ }
+ #endif
+ 
+-// The top-k of block_topk_kernel on a thread-block cluster, the radix passes exchanged as a reduce-scatter. Each pass: a CTA sends bins
+-// [32 o, 32 o + 32) of its histogram to CTA o as 16-bit block counts. CTA o expands to cells, corrects the partial
+-// tail block, and sends its slice total to every CTA. All see which slice holds the threshold digit, whose owner finds
+-// the digit and sends it (with the cells above it) to every CTA. The stores land on the receiver's mbarrier, so there is
+-// no cluster barrier or release fence per pass. The host checks that each CTA's block count fits in 16 bits. The keys
+-// are read from the scores on every pass: nothing is staged, so the kernel's shared memory does not grow with the
+-// capacity and a long --max-context runs the same kernel as a short one.
++// The top-k of block_topk_kernel on a thread-block cluster of CL_N in {2, 4, 8} CTAs per query, the radix passes
++// exchanged as a reduce-scatter. Each pass: a CTA sends its SLICE = 256 / CL_N bins for CTA o to CTA o (packed 16-bit
++// for CL_N = 8, 32-bit for CL_N = 4, 2). CTA o expands to cells, corrects the partial tail block, and sends its slice
++// total to every CTA. All see which slice holds the threshold digit, whose owner finds the digit and sends it (with the
++// cells above it) to every CTA. The stores land on the receiver's mbarrier, so there is no cluster barrier or release
++// fence per pass. The keys are read from the scores on every pass: nothing is staged, so the kernel's shared memory
++// does not grow with the capacity and a long --max-context runs the same kernel as a short one.
+ // grid (CL_N, nq), cluster (CL_N, 1, 1), CL_T threads
++template <int CL_N>
+ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* __restrict__ scores,
+                                                                   const int32_t* __restrict__ steps, int64_t max_blocks,
+                                                                   int64_t cap, int32_t* __restrict__ ids) {
+ #if SEL_CLUSTER
+-    __shared__ __align__(16) uint32_t hin[4][CL_N][16];   // per pass and sender: its counts for this CTA's 32 bins, 16 bits each
++    static_assert(CL_N == 2 || CL_N == 4 || CL_N == 8);
++    constexpr bool U16 = (CL_N == 8);          // keep CL_N=8 on the 1-store/lane 16-bit path
++    constexpr int SLICE = 256 / CL_N;          // bins owned per CTA: 32 (CL_N=8), 64 (CL_N=4), 128 (CL_N=2)
++    constexpr int BPL = SLICE / 32;            // bins per lane in warp 0: 1, 2, 4
++    constexpr int HIN_W = U16 ? SLICE / 2 : SLICE;
++    constexpr int MASK_W = cluster_mask_words<CL_N>();
++    __shared__ __align__(16) uint32_t hin[4][CL_N][HIN_W];   // per pass and sender: counts for this CTA's SLICE bins
+     __shared__ int stot[4][CL_N];                        // per pass: each CTA's slice total
+     __shared__ __align__(8) int sdig[4][2];              // per pass: the threshold digit, the cells above it in this level
+     __shared__ __align__(8) unsigned long long mbar[13];  // per pass: slices, totals, digit; then the cell counts
+@@ -141,7 +159,7 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
+         for (int i = 0; i < 13; ++i) mbar_init(smem_u32(&mbar[i]), 1);
+         asm volatile("fence.mbarrier_init.release.cluster;\n" ::: "memory");
+         for (int i = 0; i < 4; ++i) {
+-            mbar_expect(smem_u32(&mbar[3 * i]), CL_N * 64);
++            mbar_expect(smem_u32(&mbar[3 * i]), CL_N * HIN_W * 4);
+             mbar_expect(smem_u32(&mbar[3 * i + 1]), CL_N * 4);
+             mbar_expect(smem_u32(&mbar[3 * i + 2]), 8);
+         }
+@@ -168,7 +186,7 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
+     const int tail_i = (wtail > 0 && n_bid >= lo && n_bid < hi) ? (int) (n_bid - lo) : -1;
+     const float* sc = scores + qi * max_blocks;
+     const uint32_t tail_key = wtail > 0 ? order_key(sc[n_bid]) : 0;
+-    for (int i = t; i < 2 * 256; i += CL_T) (&hloc[0][0])[i] = 0;
++    if (t < 256) hloc[0][t] = 0;
+     __syncthreads();
+     uint32_t prefix = 0;
+     int above = 0;                                      // cells strictly above the digits fixed so far
+@@ -193,37 +211,60 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
+         }
+         __syncthreads();
+         if (pass == 0) cl_wait();                       // phase 0 done: every CTA's shared memory is there
+-        for (int i = t; i < 256; i += CL_T) hloc[(pass + 1) & 1][i] = 0;
++        if (pass < 3 && t < 256) hloc[(pass + 1) & 1][t] = 0;
+         if (warp == 0) {
+-            // reduce-scatter: this CTA's 32 bins [32 o, 32 o + 32) go to CTA o as 16-bit counts, 4 int4 stores each
+-            {
++            // reduce-scatter: this CTA's SLICE bins [SLICE * o, SLICE * (o + 1)) go to CTA o
++            if constexpr (U16) {
+                 const int dst = lane >> 2, c = lane & 3;
+-                const int* h = hl + dst * 32 + c * 8;
++                const int* h = hl + dst * SLICE + c * 8;
+                 int4 v;
+                 v.x = (int) ((uint32_t) h[0] | ((uint32_t) h[1] << 16));
+                 v.y = (int) ((uint32_t) h[2] | ((uint32_t) h[3] << 16));
+                 v.z = (int) ((uint32_t) h[4] | ((uint32_t) h[5] << 16));
+                 v.w = (int) ((uint32_t) h[6] | ((uint32_t) h[7] << 16));
+                 st_async4(cl_map32(smem_u32(reinterpret_cast<int4*>(&hin[pass][rank][0]) + c), (unsigned) dst), v,
+                           cl_map32(smem_u32(&mbar[3 * pass]), (unsigned) dst));
++            } else {
++                constexpr int I4_PER_DST = SLICE / 4;   // 64 int4s total across 32 lanes (2 iterations)
++#pragma unroll
++                for (int iter = 0; iter < 2; ++iter) {
++                    const int idx = iter * 32 + lane;
++                    const int dst = idx / I4_PER_DST;
++                    const int c = idx % I4_PER_DST;
++                    const int4 v = reinterpret_cast<const int4*>(hl + dst * SLICE)[c];
++                    st_async4(cl_map32(smem_u32(reinterpret_cast<int4*>(&hin[pass][rank][0]) + c), (unsigned) dst), v,
++                              cl_map32(smem_u32(&mbar[3 * pass]), (unsigned) dst));
++                }
+             }
+             mbar_wait(smem_u32(&mbar[3 * pass]));
+-            // this CTA owns bins 32 rank .. 32 rank + 31: lane j totals bin 32 rank + j over the senders
+-            int tj = 0;
++            // this CTA owns bins [SLICE * rank, SLICE * (rank + 1)): each lane totals BPL consecutive bins
++            int bin_c[BPL];
++            int loc = 0;
++#pragma unroll
++            for (int j = 0; j < BPL; ++j) {
++                const int lb = lane * BPL + j;
++                int tj = 0;
+ #pragma unroll
+-            for (int r = 0; r < CL_N; ++r) tj += (int) ((hin[pass][r][lane >> 1] >> ((lane & 1) * 16)) & 0xffffu);
+-            tj *= R;
+-            // The histogram counted the tail as a full block. Its receiving bin knows the actual weight.
+-            if (wtail > 0 && (tail_key & hmask) == prefix && ((tail_key >> shift) & 255u) == rank * 32u + lane)
+-                tj += wtail - R;
+-            int stotal = tj;
++                for (int r = 0; r < CL_N; ++r) {
++                    if constexpr (U16) tj += (int) ((hin[pass][r][lb >> 1] >> ((lb & 1) * 16)) & 0xffffu);
++                    else tj += (int) hin[pass][r][lb];
++                }
++                tj *= R;
++                // The histogram counted the tail as a full block. Its receiving bin knows the actual weight.
++                if (wtail > 0 && (tail_key & hmask) == prefix &&
++                    ((tail_key >> shift) & 255u) == rank * (unsigned) SLICE + (unsigned) lb)
++                    tj += wtail - R;
++                bin_c[j] = tj;
++                loc += tj;
++            }
++            int stotal = loc;
+ #pragma unroll
+             for (int o = 16; o > 0; o >>= 1) stotal += __shfl_xor_sync(0xffffffffu, stotal, o);
+             if (lane < CL_N)
+                 st_async1(cl_map32(smem_u32(&stot[pass][rank]), (unsigned) lane), stotal,
+                           cl_map32(smem_u32(&mbar[3 * pass + 1]), (unsigned) lane));
+             mbar_wait(smem_u32(&mbar[3 * pass + 1]));
+-            // the slice holding the need-th cell from the top (slice 7 is the top bins)
++            // the slice holding the need-th cell from the top (slice CL_N - 1 is the top bins)
+             const int need = (int) width - above;
+             const int sv = lane < CL_N ? stot[pass][CL_N - 1 - lane] : 0;
+             int incl = sv;
+@@ -241,17 +282,34 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
+             if ((int) rank == owner) {
+                 // within the slice: bin j of the slice, from the top
+                 const int needc = need - excl_s;
+-                int x = tj;
++                int sfx = loc;
+ #pragma unroll
+                 for (int o = 1; o < 32; o <<= 1) {
+-                    const int y = __shfl_down_sync(0xffffffffu, x, o);
+-                    if (lane + o < 32) x += y;
++                    const int y = __shfl_down_sync(0xffffffffu, sfx, o);
++                    if (lane + o < 32) sfx += y;
+                 }
+-                const int ex = x - tj;
+-                const unsigned h2 = __ballot_sync(0xffffffffu, ex < needc && x >= needc);
+-                const int w2 = h2 ? __ffs(h2) - 1 : 0;
+-                const int dig = 32 * owner + w2;
+-                const int add = excl_s + __shfl_sync(0xffffffffu, ex, w2);
++                int cum = sfx - loc;
++                int d_loc = -1, d_above = 0;
++#pragma unroll
++                for (int j = BPL - 1; j >= 0; --j) {
++                    if (cum < needc && cum + bin_c[j] >= needc) {
++                        d_loc = lane * BPL + j;
++                        d_above = cum;
++                    }
++                    cum += bin_c[j];
++                }
++                const unsigned h2 = __ballot_sync(0xffffffffu, d_loc >= 0);
++                int w2 = 0, add_loc = 0;
++                if (h2) {
++                    const int src = __ffs(h2) - 1;
++                    w2 = __shfl_sync(0xffffffffu, d_loc, src);
++                    add_loc = __shfl_sync(0xffffffffu, d_above, src);
++                } else {
++                    w2 = 0;
++                    add_loc = __shfl_sync(0xffffffffu, sfx - bin_c[0], 0);
++                }
++                const int dig = SLICE * owner + w2;
++                const int add = excl_s + add_loc;
+                 if (lane < CL_N)
+                     st_async2(cl_map32(smem_u32(&sdig[pass][0]), (unsigned) lane),
+                               (unsigned long long) (uint32_t) dig | ((unsigned long long) (uint32_t) add << 32),
+@@ -269,16 +327,43 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
+     }
+     const uint32_t thr = prefix;
+     const int64_t eq_budget = width - above;           // cells at thr that fit, lowest index first
+-    // each thread a contiguous run of the CTA's keys (at most 64: the host's 16-bit bound), read once: a bit per key
+-    // above the threshold and a bit per key at it
++    // each thread a contiguous run of the CTA's keys (at most MASK_W * 64: bounded by the host), read once:
++    // a bit per key above the threshold and a bit per key at it
+     const int seg = (n + CL_T - 1) / CL_T;
+     const int s0 = t * seg < n ? t * seg : n, s1 = s0 + seg < n ? s0 + seg : n;
+     uint32_t gt = 0, eq = 0;
+-    unsigned long long m_gt = 0, m_eq = 0;
++    unsigned long long m_gt0 = 0, m_eq0 = 0;
++    unsigned long long m_gt1 = 0, m_eq1 = 0;
++    unsigned long long m_gt2 = 0, m_eq2 = 0;
++    unsigned long long m_gt3 = 0, m_eq3 = 0;
+     for (int i = s0; i < s1; ++i) {
+         const uint32_t k = order_key(sc[lo + i]), w = i == tail_i ? (uint32_t) wtail : (uint32_t) R;
+-        if (k > thr) { gt += w; m_gt |= 1ull << (i - s0); }
+-        else if (k == thr) { eq += w; m_eq |= 1ull << (i - s0); }
++        const int d = i - s0;
++        if (k > thr) {
++            gt += w;
++            if constexpr (MASK_W == 1) { m_gt0 |= 1ull << d; }
++            else if constexpr (MASK_W == 2) {
++                if (d < 64) m_gt0 |= 1ull << d; else m_gt1 |= 1ull << (d - 64);
++            } else {
++                const int bw = d >> 6, bit = d & 63;
++                if (bw == 0) m_gt0 |= 1ull << bit;
++                else if (bw == 1) m_gt1 |= 1ull << bit;
++                else if (bw == 2) m_gt2 |= 1ull << bit;
++                else m_gt3 |= 1ull << bit;
++            }
++        } else if (k == thr) {
++            eq += w;
++            if constexpr (MASK_W == 1) { m_eq0 |= 1ull << d; }
++            else if constexpr (MASK_W == 2) {
++                if (d < 64) m_eq0 |= 1ull << d; else m_eq1 |= 1ull << (d - 64);
++            } else {
++                const int bw = d >> 6, bit = d & 63;
++                if (bw == 0) m_eq0 |= 1ull << bit;
++                else if (bw == 1) m_eq1 |= 1ull << bit;
++                else if (bw == 2) m_eq2 |= 1ull << bit;
++                else m_eq3 |= 1ull << bit;
++            }
++        }
+     }
+     unsigned long long cta;
+     const unsigned long long before =
+@@ -294,15 +379,24 @@ __global__ void __launch_bounds__(CL_T) block_topk_cluster_kernel(const float* _
+     int64_t wpos = gt_off + (int64_t) (before & 0xffffffffu) + (eq_before < eq_budget ? eq_before : eq_budget);
+     int64_t eq_left = eq_budget - eq_before;
+     if (eq_left < 0) eq_left = 0;
+-    for (unsigned long long m = m_gt | m_eq; m != 0; m &= m - 1) {
+-        const int j = __ffsll((long long) m) - 1, i = s0 + j;
+-        const int w = i == tail_i ? wtail : R;
+-        const int64_t b = lo + i;
+-        if ((m_gt >> j) & 1ull) {
+-            for (int c = 0; c < w; ++c) out[wpos++] = (int32_t) (b * R + c);
+-        } else {
+-            for (int c = 0; c < w && eq_left > 0; ++c, --eq_left) out[wpos++] = (int32_t) (b * R + c);
++    auto emit_word = [&](int base_d, unsigned long long mg, unsigned long long me) {
++        for (unsigned long long m = eq_left > 0 ? (mg | me) : mg; m != 0; m &= m - 1) {
++            const int bit = __ffsll((long long) m) - 1;
++            const int i = s0 + base_d + bit;
++            const int w = i == tail_i ? wtail : R;
++            const int64_t b = lo + i;
++            if ((mg >> bit) & 1ull) {
++                for (int c = 0; c < w; ++c) out[wpos++] = (int32_t) (b * R + c);
++            } else {
++                for (int c = 0; c < w && eq_left > 0; ++c, --eq_left) out[wpos++] = (int32_t) (b * R + c);
++            }
+         }
++    };
++    emit_word(0, m_gt0, m_eq0);
++    if constexpr (MASK_W >= 2) emit_word(64, m_gt1, m_eq1);
++    if constexpr (MASK_W >= 4) {
++        emit_word(128, m_gt2, m_eq2);
++        emit_word(192, m_gt3, m_eq3);
+     }
+ #else
+     (void) scores; (void) steps; (void) max_blocks; (void) cap; (void) ids;
+--- a/src/models/qwen4exp/kernels/qsa_select_entry.cuh
++++ b/src/models/qwen4exp/kernels/qsa_select_entry.cuh
+@@ -207,32 +207,111 @@ void qsa_block_topk_ref(const float* scores, const int32_t* steps, int64_t nq, i
+ }
+ 
+ namespace {
+-bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+-                         const QsaShapes& s, int32_t* ids, void* stream) {
+-    if (nq <= 0) return true;
+-    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s) || nq > 65535 || max_blocks <= 0) return false;
+-    const int64_t per_cta = (max_blocks + CL_N - 1) / CL_N;
+-    if (per_cta > 0xffff) return false;   // at most this many blocks can land in a single 16-bit bin
+-    const auto kern = block_topk_cluster_kernel;
+-    // Per device (a layer split runs on several): 1 the cluster kernel runs here, 2 it does not. It needs thread-block clusters (the
+-    // card's) AND code built for it: a build with only older code JIT-compiles their PTX, whose
+-    // copy of this kernel is a trap - the function's PTX version says which.
+-    static std::atomic<int> ok[64];
+-    int dev = 0;
+-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return false; }
+-    int okv = ok[dev].load(std::memory_order_acquire);
+-    if (okv == 0) {
++struct ClusterCaps {
++    int cap8 = 0;
++    int cap4 = 0;
++    int cap2 = 0;
++    int max_cap() const {
++        const int m = cap8 > cap4 ? cap8 : cap4;
++        return m > cap2 ? m : cap2;
++    }
++};
++
++enum class ClusterProbe { kOk, kUnsupported, kTransientError };
++
++// Caller must ensure the target device is the current CUDA device.
++template <int CL_N>
++ClusterProbe query_active_clusters(int& out_cap) {
++    out_cap = 0;
++    cudaFuncAttributes fa{};
++    const auto kern = block_topk_cluster_kernel<CL_N>;
++    const cudaError_t ae = cudaFuncGetAttributes(&fa, kern);
++    if (ae != cudaSuccess) {
++        if (ae == cudaErrorNoKernelImageForDevice || ae == cudaErrorInvalidDeviceFunction) {
++            (void) cudaGetLastError();
++            return ClusterProbe::kUnsupported;
++        }
++        return ClusterProbe::kTransientError;
++    }
++    if (fa.ptxVersion < 90 || fa.binaryVersion < 90) return ClusterProbe::kUnsupported;
++    cudaLaunchConfig_t cfg{};
++    cudaLaunchAttribute at[1];
++    at[0].id = cudaLaunchAttributeClusterDimension;
++    at[0].val.clusterDim.x = CL_N;
++    at[0].val.clusterDim.y = 1;
++    at[0].val.clusterDim.z = 1;
++    cfg.gridDim = dim3(CL_N, 1, 1);
++    cfg.blockDim = dim3(CL_T, 1, 1);
++    cfg.attrs = at;
++    cfg.numAttrs = 1;
++    int max_cl = 0;
++    const cudaError_t oe = cudaOccupancyMaxActiveClusters(&max_cl, kern, &cfg);
++    if (oe != cudaSuccess) {
++        if (oe == cudaErrorInvalidClusterSize || oe == cudaErrorNotSupported) {
++            (void) cudaGetLastError();
++            return ClusterProbe::kUnsupported;
++        }
++        return ClusterProbe::kTransientError;
++    }
++    if (max_cl <= 0) return ClusterProbe::kUnsupported;
++    out_cap = max_cl > 65535 ? 65535 : max_cl;
++    return ClusterProbe::kOk;
++}
++
++// Per device (a layer split runs on several): packs state (bits 0..1: 0=uninit, 1=ok, 2=unsupported) and the
++// one-wave cluster capacities for CL_N=8, 4, 2 (16 bits each). Needs thread-block clusters (major >= 9) AND code
++// compiled for sm_90+ (a build with only older code JIT-compiles PTX whose copy of the kernel is a trap).
++// Transient CUDA errors are never permanently cached; definitive results are published once via CAS.
++ClusterCaps cluster_caps_for_device(int dev) {
++    static std::atomic<uint64_t> packed[64];
++    uint64_t v = packed[dev].load(std::memory_order_acquire);
++    if ((v & 3ull) == 0ull) {
+         int major = 0;
+-        cudaFuncAttributes fa{};
+-        const bool code = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+-                          major >= 9 &&
+-                          cudaFuncGetAttributes(&fa, kern) == cudaSuccess && fa.ptxVersion >= 90 &&
+-                          fa.binaryVersion >= 90;
+-        cudaGetLastError();
+-        okv = code ? 1 : 2;
+-        ok[dev].store(okv, std::memory_order_release);
++        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) return {};
++        int c8 = 0, c4 = 0, c2 = 0;
++        if (major >= 9) {
++            const ClusterProbe p8 = query_active_clusters<8>(c8);
++            const ClusterProbe p4 = query_active_clusters<4>(c4);
++            const ClusterProbe p2 = query_active_clusters<2>(c2);
++            if (p8 == ClusterProbe::kTransientError || p4 == ClusterProbe::kTransientError ||
++                p2 == ClusterProbe::kTransientError)
++                return {};
++        }
++        const uint64_t state = (c8 > 0 || c4 > 0 || c2 > 0) ? 1ull : 2ull;
++        const uint64_t next = state | ((uint64_t) (uint16_t) c8 << 2) | ((uint64_t) (uint16_t) c4 << 18) |
++                              ((uint64_t) (uint16_t) c2 << 34);
++        uint64_t expected = 0ull;
++        if (packed[dev].compare_exchange_strong(expected, next, std::memory_order_release, std::memory_order_acquire))
++            v = next;
++        else
++            v = expected;
++    }
++    if ((v & 3ull) != 1ull) return {};
++    return ClusterCaps{(int) ((v >> 2) & 0xffffu), (int) ((v >> 18) & 0xffffu), (int) ((v >> 34) & 0xffffu)};
++}
++
++// Pure reach- and occupancy-aware cluster size selection (0 = no eligible cluster).
++int select_cluster_size(int64_t nq, int64_t max_blocks, ClusterCaps cc, int cluster_size, bool one_wave_only) {
++    const bool ok8 = cc.cap8 > 0 && max_blocks <= cluster_max_blocks<8>();
++    const bool ok4 = cc.cap4 > 0 && max_blocks <= cluster_max_blocks<4>();
++    const bool ok2 = cc.cap2 > 0 && max_blocks <= cluster_max_blocks<2>();
++    if (cluster_size != 0) {
++        if (cluster_size == 8) return ok8 ? 8 : 0;
++        if (cluster_size == 4) return ok4 ? 4 : 0;
++        if (cluster_size == 2) return ok2 ? 2 : 0;
++        return 0;
+     }
+-    if (okv != 1) return false;
++    if (ok8 && nq <= cc.cap8) return 8;
++    if (ok4 && nq <= cc.cap4) return 4;
++    if (ok2 && nq <= cc.cap2) return 2;
++    if (one_wave_only) return 0;
++    return ok2 ? 2 : (ok4 ? 4 : (ok8 ? 8 : 0));
++}
++
++template <int CL_N>
++bool launch_cluster_size(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
++                         int32_t* ids, void* stream) {
++    if (max_blocks > cluster_max_blocks<CL_N>()) return false;
+     cudaLaunchConfig_t cfg{};
+     cudaLaunchAttribute at[2];
+     at[0].id = cudaLaunchAttributeClusterDimension;
+@@ -249,24 +328,39 @@ bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq,
+         at[1].val.programmaticStreamSerializationAllowed = 1;
+         cfg.numAttrs = 2;
+     }
+-    const cudaError_t e = cudaLaunchKernelEx(&cfg, kern, scores, steps, max_blocks, cap, ids);
++    const cudaError_t e = cudaLaunchKernelEx(&cfg, block_topk_cluster_kernel<CL_N>, scores, steps, max_blocks, cap, ids);
+     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_topk cluster: %s", cudaGetErrorString(e)); core::end_engine(1); }
+     return true;
+ }
++
++bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
++                         const QsaShapes& s, int32_t* ids, void* stream, int cluster_size, bool one_wave_only) {
++    if (nq <= 0) return true;
++    if (s.idx_block != R || cap < qsa_selection_width(kTopkMaxCells, s) || nq > 65535 || max_blocks <= 0) return false;
++    int dev = 0;
++    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) return false;
++    const ClusterCaps cc = cluster_caps_for_device(dev);
++    if (cc.max_cap() == 0) return false;
++    const int pick = select_cluster_size(nq, max_blocks, cc, cluster_size, one_wave_only);
++    if (pick == 8) return launch_cluster_size<8>(scores, steps, nq, max_blocks, cap, ids, stream);
++    if (pick == 4) return launch_cluster_size<4>(scores, steps, nq, max_blocks, cap, ids, stream);
++    if (pick == 2) return launch_cluster_size<2>(scores, steps, nq, max_blocks, cap, ids, stream);
++    return false;
++}
+ }  // namespace
+ 
+ bool qsa_block_topk_cluster(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+-                            const QsaShapes& s, int32_t* ids, void* stream) {
+-    return topk_cluster_launch(scores, steps, nq, max_blocks, cap, s, ids, stream);
++                            const QsaShapes& s, int32_t* ids, void* stream, int cluster_size) {
++    return topk_cluster_launch(scores, steps, nq, max_blocks, cap, s, ids, stream, cluster_size, false);
+ }
+ 
+ void qsa_block_topk(const float* scores, const int32_t* steps, int64_t nq, int64_t max_blocks, int64_t cap,
+                     const QsaShapes& s, int32_t* ids, void* stream, int64_t active_blocks) {
+     // keys in registers when every query's blocks fit (contexts up to ~135K cells), else the same threads reading
+     // them from memory; the same ids
+     if (nq <= 0) return;
+-    // a cluster of CL_N CTAs per query for the calls of a few queries (decode windows); the same ids
+-    if (nq <= CL_MAXQ && qsa_block_topk_cluster(scores, steps, nq, max_blocks, cap, s, ids, stream)) return;
++    // a thread-block cluster of 8, 4 or 2 CTAs per query while the call fits in one active wave on this card; the same ids
++    if (topk_cluster_launch(scores, steps, nq, max_blocks, cap, s, ids, stream, 0, true)) return;
+     const int64_t reach = max_blocks;
+     const int64_t fit = (int64_t) TK_T * TK_PER;
+     constexpr int64_t kWideMinBlocks = 4608;   // a prompt batch below ~18K cells is faster on the reference kernel
+--- a/tests/models/qwen4exp/kernels/decode_cluster_parity.cpp
++++ b/tests/models/qwen4exp/kernels/decode_cluster_parity.cpp
+@@ -17,6 +17,7 @@
+ // The one-CTA references are qsa_block_topk_ref and the one-block greedy kernel (greedy_one_block).
+ #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
++#include "basalt/kernels/pdl.hpp"
+ #include "basalt/kernels/sampler.hpp"
+ 
+ #include <cuda_runtime.h>
+@@ -124,6 +125,7 @@ struct TopkCase {
+     int64_t capacity;    // --max-context: max_blocks = capacity / 4 + 2 (the engine's rule)
+     int nq;
+     int pattern;
++    int cluster_size = 0;   // 0 = auto, or explicit 8 / 4 / 2
+ };
+ 
+ int run_topk_case(const TopkCase& c, std::mt19937& rng, bool verbose) {
+@@ -142,31 +144,31 @@ int run_topk_case(const TopkCase& c, std::mt19937& rng, bool verbose) {
+     }
+     Dev<float> d_sc(sc.size());
+     const size_t n_ids = (size_t) (c.nq * cap);
+-    Dev<int32_t> d_st(steps.size()), d_new(n_ids), d_old(n_ids), d_ref(n_ids);
++    Dev<int32_t> d_st(steps.size()), d_new(n_ids), d_disp(n_ids), d_ref(n_ids);
+     d_sc.put(sc);
+     d_st.put(steps);
+     ck(cudaMemset(d_new.p, 0xA5, d_new.n * 4), "memset");
+-    ck(cudaMemset(d_old.p, 0xA5, d_old.n * 4), "memset");
++    ck(cudaMemset(d_disp.p, 0xA5, d_disp.n * 4), "memset");
+     ck(cudaMemset(d_ref.p, 0xA5, d_ref.n * 4), "memset");
+-    if (!k::qsa_block_topk_cluster(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_new.p, nullptr)) {
+-        std::printf("FAIL topk ctx %lld cap %lld nq %d: the cluster kernel did not run\n", (long long) c.ctx,
+-                    (long long) c.capacity, c.nq);
++    if (!k::qsa_block_topk_cluster(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_new.p, nullptr, c.cluster_size)) {
++        std::printf("FAIL topk ctx %lld cap %lld nq %d cl %d: the cluster kernel did not run\n", (long long) c.ctx,
++                    (long long) c.capacity, c.nq, c.cluster_size);
+         return 1;
+     }
+-    k::qsa_block_topk_ref(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_old.p, nullptr);
++    k::qsa_block_topk(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_disp.p, nullptr);
+     k::qsa_block_topk_ref(d_sc.p, d_st.p, c.nq, max_blocks, cap, s, d_ref.p, nullptr);
+     ck(cudaDeviceSynchronize(), "topk sync");
+-    const std::vector<int32_t> a = d_new.get(), b = d_old.get(), r = d_ref.get();
+-    int64_t diff_old = 0, diff_ref = 0, first = -1;
++    const std::vector<int32_t> a = d_new.get(), b = d_disp.get(), r = d_ref.get();
++    int64_t diff_disp = 0, diff_ref = 0, first = -1;
+     for (size_t i = 0; i < a.size(); ++i) {
+-        if (a[i] != b[i]) { ++diff_old; if (first < 0) first = (int64_t) i; }
+-        if (a[i] != r[i]) ++diff_ref;
++        if (b[i] != r[i]) { ++diff_disp; if (first < 0) first = (int64_t) i; }
++        if (a[i] != r[i]) { ++diff_ref; if (first < 0) first = (int64_t) i; }
+     }
+-    const bool ok = diff_old == 0 && diff_ref == 0;
++    const bool ok = diff_disp == 0 && diff_ref == 0;
+     if (!ok || verbose)
+-        std::printf("%s topk ctx %7lld cap %7lld nq %2d %-11s: %lld ids differ from the one-CTA dispatch, %lld from "
+-                    "the reference%s\n", ok ? "ok  " : "FAIL", (long long) c.ctx, (long long) c.capacity, c.nq,
+-                    pattern_name(c.pattern), (long long) diff_old, (long long) diff_ref,
++        std::printf("%s topk ctx %7lld cap %7lld nq %2d cl %d %-11s: %lld ids differ (dispatch vs ref), %lld (cluster vs "
++                    "ref)%s\n", ok ? "ok  " : "FAIL", (long long) c.ctx, (long long) c.capacity, c.nq,
++                    c.cluster_size, pattern_name(c.pattern), (long long) diff_disp, (long long) diff_ref,
+                     first >= 0 ? (" (first at " + std::to_string(first) + ")").c_str() : "");
+     return ok ? 0 : 1;
+ }
+@@ -266,7 +268,8 @@ int run_graph_case(std::mt19937& rng) {
+         cudaStreamDestroy(cs);
+         return -1;
+     }
+-    if (!l1 || !l2) { std::printf("FAIL graph: one cluster kernel did not run\n"); return 1; }
++    if (!l1) { std::printf("FAIL graph: QSA cluster kernel did not run\n"); if (g) cudaGraphDestroy(g); cudaStreamDestroy(cs); return 1; }
++    if (!l2) { std::printf("FAIL graph: argmax cluster kernel did not run\n"); if (g) cudaGraphDestroy(g); cudaStreamDestroy(cs); return 1; }
+     ck(cudaGraphInstantiate(&ge, g, 0), "instantiate");
+     int fails = 0;
+     for (int rep = 0; rep < 6; ++rep) {
+@@ -322,41 +325,279 @@ template <typename F> float time_us(cudaStream_t cs, F&& f, int reps = 300) {
+     return ms * 1000.f / (float) reps;
+ }
+ 
+-int bench() {
+-    std::mt19937 rng(11);
++// Captures a single qsa_block_topk (or qsa_block_topk_cluster) launch and returns the launched cluster width:
++// 8 / 4 / 2 for a cluster launch, 1 for a one-CTA fallback, 0 if nothing launched.
++int capture_launched_width(const float* sc, const int32_t* st, int64_t nq, int64_t max_blocks, int64_t cap,
++                           const k::QsaShapes& s, int32_t* ids, bool use_dispatch, int cluster_size) {
++    cudaStream_t cs;
++    ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "cap stream");
++    cudaGraph_t g = nullptr;
++    ck(cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal), "cap begin");
++    bool launched = true;
++    if (use_dispatch) k::qsa_block_topk(sc, st, nq, max_blocks, cap, s, ids, cs);
++    else launched = k::qsa_block_topk_cluster(sc, st, nq, max_blocks, cap, s, ids, cs, cluster_size);
++    ck(cudaStreamEndCapture(cs, &g), "cap end");
++    int width = 0;
++    if (launched && g != nullptr) {
++        size_t n_nodes = 0;
++        ck(cudaGraphGetNodes(g, nullptr, &n_nodes), "graph nodes count");
++        if (n_nodes == 1) {
++            cudaGraphNode_t node = nullptr;
++            ck(cudaGraphGetNodes(g, &node, &n_nodes), "graph node");
++            cudaGraphNodeType ntype{};
++            ck(cudaGraphNodeGetType(node, &ntype), "graph node type");
++            if (ntype == cudaGraphNodeTypeKernel) {
++                cudaKernelNodeParams kp{};
++                ck(cudaGraphKernelNodeGetParams(node, &kp), "kernel params");
++                if (nq == 1) width = (int) kp.gridDim.x;
++                else if (kp.gridDim.y == (unsigned) nq) width = (int) kp.gridDim.x;
++                else if (kp.gridDim.y == 1 && kp.gridDim.x == (unsigned) nq) width = 1;
++            }
++        }
++    }
++    if (g) cudaGraphDestroy(g);
++    cudaStreamDestroy(cs);
++    return width;
++}
++
++int run_dispatch_and_edge_tests(std::mt19937& rng, int& cases) {
+     const k::QsaShapes s = k::qsa_real_shapes();
+     const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
+-    cudaStream_t cs;
+-    ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream");
+-    std::printf("QSA top-k, per call (us); capacity = context + 272 as the speed runs set --max-context\n");
+-    for (const int64_t ctx : {32768LL, 131072LL, 262144LL - 272}) {
+-        for (const int nq : {1, 5}) {
+-            const int64_t capacity = ctx + 272, max_blocks = capacity / 4 + 2;
+-            std::vector<float> sc((size_t) (nq * max_blocks), 0.f);
+-            std::vector<int32_t> steps((size_t) nq * k::kStepCount);
+-            for (int i = 0; i < nq; ++i) {
+-                const int64_t n_kv = ctx - (nq - 1 - i);
+-                int32_t* st = steps.data() + (size_t) i * k::kStepCount;
+-                st[k::kStepPos] = (int32_t) (n_kv - 1);
+-                st[k::kStepNKv] = (int32_t) n_kv;
+-                st[k::kStepNBid] = (int32_t) (n_kv / 4);
+-                st[k::kStepWidth] = (int32_t) k::qsa_selection_width(n_kv, s);
+-                fill_row(sc.data() + (size_t) i * max_blocks, n_kv, n_kv / 4, kRandom, rng);
++    int fails = 0;
++    // 1. Verify production qsa_block_topk dispatch transitions across nq (8 -> 4 -> 2 -> 1) via captured grid dims
++    {
++        Dev<float> d_sc(16);
++        Dev<int32_t> d_st(k::kStepCount), d_out((size_t) cap);
++        int cap8 = 0, cap4 = 0, cap2 = 0, prev_w = 8;
++        for (int nq = 1; nq <= 256; ++nq) {
++            const int w = capture_launched_width(d_sc.p, d_st.p, nq, 1024, cap, s, d_out.p, true, 0);
++            if (w != 8 && w != 4 && w != 2 && w != 1) {
++                std::printf("FAIL dispatch nq=%d: unexpected width %d\n", nq, w);
++                ++fails;
++                break;
+             }
++            if (w > prev_w) {
++                std::printf("FAIL dispatch nq=%d: non-monotonic width %d after %d\n", nq, w, prev_w);
++                ++fails;
++            }
++            if (w == 8) cap8 = nq;
++            else if (w == 4) cap4 = nq;
++            else if (w == 2) cap2 = nq;
++            prev_w = w;
++        }
++        ++cases;
++        if (cap8 < 1 || cap4 <= cap8 || cap2 <= cap4) {
++            std::printf("FAIL dispatch caps: cap8=%d cap4=%d cap2=%d\n", cap8, cap4, cap2);
++            ++fails;
++        } else {
++            // Confirm boundary +1 transitions explicitly
++            if (capture_launched_width(d_sc.p, d_st.p, cap8 + 1, 1024, cap, s, d_out.p, true, 0) != 4 ||
++                capture_launched_width(d_sc.p, d_st.p, cap4 + 1, 1024, cap, s, d_out.p, true, 0) != 2 ||
++                capture_launched_width(d_sc.p, d_st.p, cap2 + 1, 1024, cap, s, d_out.p, true, 0) != 1) {
++                std::printf("FAIL dispatch boundary check (cap8=%d cap4=%d cap2=%d)\n", cap8, cap4, cap2);
++                ++fails;
++            }
++            std::printf("ok   dispatch caps: CL8<=%d, CL4<=%d, CL2<=%d, 1-CTA>%d\n", cap8, cap4, cap2, cap2);
++        }
++        ++cases;
++        // 2. Reach-aware boundaries at nq=1: 524,280 -> CL8, 524,281..524,288 -> CL4, 524,289 -> 1-CTA / false
++        const int w_524280 = capture_launched_width(d_sc.p, d_st.p, 1, 524280, cap, s, d_out.p, true, 0);
++        const int w_524281 = capture_launched_width(d_sc.p, d_st.p, 1, 524281, cap, s, d_out.p, true, 0);
++        const int w_524288 = capture_launched_width(d_sc.p, d_st.p, 1, 524288, cap, s, d_out.p, true, 0);
++        const int w_524289 = capture_launched_width(d_sc.p, d_st.p, 1, 524289, cap, s, d_out.p, true, 0);
++        const int d_524281 = capture_launched_width(d_sc.p, d_st.p, 1, 524281, cap, s, d_out.p, false, 0);
++        const int d_524289 = capture_launched_width(d_sc.p, d_st.p, 1, 524289, cap, s, d_out.p, false, 0);
++        const int e8_524281 = capture_launched_width(d_sc.p, d_st.p, 1, 524281, cap, s, d_out.p, false, 8);
++        const int e4_524288 = capture_launched_width(d_sc.p, d_st.p, 1, 524288, cap, s, d_out.p, false, 4);
++        const int e2_524288 = capture_launched_width(d_sc.p, d_st.p, 1, 524288, cap, s, d_out.p, false, 2);
++        if (w_524280 != 8 || w_524281 != 4 || w_524288 != 4 || w_524289 != 1 ||
++            d_524281 != 4 || d_524289 != 0 || e8_524281 != 0 || e4_524288 != 4 || e2_524288 != 2) {
++            std::printf("FAIL reach dispatch: w=%d/%d/%d/%d d=%d/%d e8=%d e4=%d e2=%d\n",
++                        w_524280, w_524281, w_524288, w_524289, d_524281, d_524289, e8_524281, e4_524288, e2_524288);
++            ++fails;
++        }
++        ++cases;
++    }
++    // 3. Exact live capacity (nbe == max_blocks) including mask-word boundaries and CL4/CL2 reach 524,288
++    for (const int64_t mb : {65536LL, 131072LL, 262144LL, 524280LL, 524288LL}) {
++        const int64_t n_kv = mb * 4 - 1;   // n_bid = mb - 1, wtail = 3 -> nbe == mb == max_blocks!
++        for (const int pat : {kRandom, kAllEqual}) {
++            std::vector<float> sc((size_t) mb, 0.f);
++            fill_row(sc.data(), n_kv, n_kv / 4, pat, rng);
++            std::vector<int32_t> st(k::kStepCount);
++            st[k::kStepPos] = (int32_t) (n_kv - 1);
++            st[k::kStepNKv] = (int32_t) n_kv;
++            st[k::kStepNBid] = (int32_t) (n_kv / 4);
++            st[k::kStepWidth] = (int32_t) k::qsa_selection_width(n_kv, s);
+             Dev<float> d_sc(sc.size());
+-            Dev<int32_t> d_st(steps.size()), d_ids((size_t) (nq * cap));
++            Dev<int32_t> d_st(st.size()), d_ref((size_t) cap), d_got((size_t) cap);
+             d_sc.put(sc);
+-            d_st.put(steps);
+-            const float* sp = d_sc.p;
+-            const int32_t* st = d_st.p;
+-            int32_t* ids = d_ids.p;
+-            const float t_old = time_us(cs, [&] { k::qsa_block_topk(sp, st, nq, max_blocks, cap, s, ids, cs); });
+-            const float t_ref = time_us(cs, [&] { k::qsa_block_topk_ref(sp, st, nq, max_blocks, cap, s, ids, cs); });
+-            const float t_new = time_us(cs, [&] { k::qsa_block_topk_cluster(sp, st, nq, max_blocks, cap, s, ids, cs); });
+-            std::printf("  ctx %6lld nq %d: one-CTA dispatch %7.1f  (ref %7.1f)  cluster %6.1f  -> %.1fx\n",
+-                        (long long) ctx, nq, t_old, t_ref, t_new, t_old / t_new);
++            d_st.put(st);
++            k::qsa_block_topk_ref(d_sc.p, d_st.p, 1, mb, cap, s, d_ref.p, nullptr);
++            ck(cudaDeviceSynchronize(), "nbe ref");
++            const auto ref = d_ref.get();
++            for (const int cl : {8, 4, 2}) {
++                if (cl == 8 && mb > 524280) continue;
++                ck(cudaMemset(d_got.p, 0xA5, d_got.n * 4), "memset");
++                if (!k::qsa_block_topk_cluster(d_sc.p, d_st.p, 1, mb, cap, s, d_got.p, nullptr, cl)) {
++                    std::printf("FAIL exact nbe=%lld cl=%d: refused\n", (long long) mb, cl);
++                    ++fails;
++                    continue;
++                }
++                ck(cudaDeviceSynchronize(), "nbe cl");
++                if (d_got.get() != ref) {
++                    std::printf("FAIL exact nbe=%lld pat=%s cl=%d\n", (long long) mb, pattern_name(pat), cl);
++                    ++fails;
++                }
++                ++cases;
++            }
+         }
+     }
++    // 4. 80-row mixed-context batch (identity rows + short/mid/deep rows) through production qsa_block_topk
++    {
++        const int nq = 80;
++        const int64_t mb = 262144 / 4 + 2;
++        std::vector<float> sc((size_t) (nq * mb), 0.f);
++        std::vector<int32_t> st((size_t) nq * k::kStepCount);
++        const int64_t mix_ctx[] = {12, 512, 2048, 2051, 8192, 32769, 131072, 262143};
++        for (int i = 0; i < nq; ++i) {
++            const int64_t n_kv = mix_ctx[i % 8] - (i / 8 % 4);
++            int32_t* p = st.data() + (size_t) i * k::kStepCount;
++            p[k::kStepPos] = (int32_t) (n_kv - 1);
++            p[k::kStepNKv] = (int32_t) n_kv;
++            p[k::kStepNBid] = (int32_t) (n_kv / 4);
++            p[k::kStepWidth] = (int32_t) k::qsa_selection_width(n_kv, s);
++            fill_row(sc.data() + (size_t) i * mb, n_kv, n_kv / 4, i % kPatterns, rng);
++        }
++        Dev<float> d_sc(sc.size());
++        Dev<int32_t> d_st(st.size()), d_ref((size_t) (nq * cap)), d_got((size_t) (nq * cap));
++        d_sc.put(sc);
++        d_st.put(st);
++        ck(cudaMemset(d_ref.p, 0xA5, d_ref.n * 4), "memset");
++        ck(cudaMemset(d_got.p, 0xA5, d_got.n * 4), "memset");
++        k::qsa_block_topk_ref(d_sc.p, d_st.p, nq, mb, cap, s, d_ref.p, nullptr);
++        k::qsa_block_topk(d_sc.p, d_st.p, nq, mb, cap, s, d_got.p, nullptr);
++        ck(cudaDeviceSynchronize(), "mix80");
++        if (d_got.get() != d_ref.get()) {
++            std::printf("FAIL mixed 80-row batch\n");
++            ++fails;
++        }
++        ++cases;
++    }
++    // 5. Captured PDL producer-consumer chain (qsa_block_scores -> qsa_block_topk) across nq = 5, 24, 48
++    {
++        const int64_t ctx = 131072, mb = ctx / 4 + 2;
++        std::normal_distribution<float> nd(0.f, 0.5f);
++        std::vector<float> h_pooled((size_t) (mb * s.idx_dim)), h_dead((size_t) s.idx_dim);
++        for (float& x : h_pooled) x = nd(rng);
++        for (float& x : h_dead) x = nd(rng);
++        Dev<float> d_pooled(h_pooled.size()), d_dead(h_dead.size());
++        d_pooled.put(h_pooled);
++        d_dead.put(h_dead);
++        for (const int nq : {5, 24, 48}) {
++            std::vector<float> h_q((size_t) (nq * s.idx_n_head * s.idx_dim));
++            for (float& x : h_q) x = nd(rng);
++            Dev<float> d_q(h_q.size()), d_sc((size_t) (nq * mb));
++            Dev<int32_t> d_st((size_t) nq * k::kStepCount), d_got((size_t) (nq * cap)), d_ref((size_t) (nq * cap));
++            d_q.put(h_q);
++            ck(cudaMemset(d_got.p, 0, d_got.n * 4), "memset");
++            ck(cudaMemset(d_ref.p, 0, d_ref.n * 4), "memset");
++            cudaStream_t pcs;
++            ck(cudaStreamCreateWithFlags(&pcs, cudaStreamNonBlocking), "pdl stream");
++            cudaGraph_t gr = nullptr;
++            cudaGraphExec_t ge = nullptr;
++            ck(cudaStreamBeginCapture(pcs, cudaStreamCaptureModeThreadLocal), "pdl begin");
++            k::qsa_block_scores(d_pooled.p, s.idx_dim, d_dead.p, d_q.p, d_st.p, nq, mb, s, d_sc.p, pcs);
++            {
++                k::PdlScope ps(true);
++                k::qsa_block_topk(d_sc.p, d_st.p, nq, mb, cap, s, d_got.p, pcs);
++            }
++            ck(cudaStreamEndCapture(pcs, &gr), "pdl end");
++            ck(cudaGraphInstantiate(&ge, gr, 0), "pdl inst");
++            for (int rep = 0; rep < 3; ++rep) {
++                std::vector<int32_t> st((size_t) nq * k::kStepCount);
++                for (int i = 0; i < nq; ++i) {
++                    const int64_t n_kv = 65536 + rep * 21317 - i;
++                    int32_t* p = st.data() + (size_t) i * k::kStepCount;
++                    p[k::kStepPos] = (int32_t) (n_kv - 1);
++                    p[k::kStepNKv] = (int32_t) n_kv;
++                    p[k::kStepNBid] = (int32_t) (n_kv / 4);
++                    p[k::kStepWidth] = (int32_t) k::qsa_selection_width(n_kv, s);
++                }
++                d_st.put(st);
++                ck(cudaGraphLaunch(ge, pcs), "pdl launch");
++                k::qsa_block_scores(d_pooled.p, s.idx_dim, d_dead.p, d_q.p, d_st.p, nq, mb, s, d_sc.p, pcs);
++                k::qsa_block_topk_ref(d_sc.p, d_st.p, nq, mb, cap, s, d_ref.p, pcs);
++                ck(cudaStreamSynchronize(pcs), "pdl sync");
++                if (d_got.get() != d_ref.get()) {
++                    std::printf("FAIL PDL graph nq=%d rep=%d\n", nq, rep);
++                    ++fails;
++                }
++                ++cases;
++            }
++            cudaGraphExecDestroy(ge);
++            cudaGraphDestroy(gr);
++            cudaStreamDestroy(pcs);
++        }
++    }
++    return fails;
++}
++
++int bench() {
++    std::mt19937 rng(11);
++    const k::QsaShapes s = k::qsa_real_shapes();
++    const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++    cudaStream_t cs;
++    ck(cudaStreamCreateWithFlags(&cs, cudaStreamNonBlocking), "stream");
++    auto fmt_us = [](float v, char* buf, size_t n) {
++        if (v < 0.f) std::snprintf(buf, n, "   n/a");
++        else std::snprintf(buf, n, "%6.1f", v);
++    };
++    auto run_row = [&](int64_t capacity, int64_t ctx, int nq) {
++        const int64_t max_blocks = capacity / 4 + 2;
++        std::vector<float> sc((size_t) (nq * max_blocks), 0.f);
++        std::vector<int32_t> steps((size_t) nq * k::kStepCount);
++        for (int i = 0; i < nq; ++i) {
++            const int64_t n_kv = ctx - (nq - 1 - i);
++            int32_t* st = steps.data() + (size_t) i * k::kStepCount;
++            st[k::kStepPos] = (int32_t) (n_kv - 1);
++            st[k::kStepNKv] = (int32_t) n_kv;
++            st[k::kStepNBid] = (int32_t) (n_kv / 4);
++            st[k::kStepWidth] = (int32_t) k::qsa_selection_width(n_kv, s);
++            fill_row(sc.data() + (size_t) i * max_blocks, n_kv, n_kv / 4, kRandom, rng);
++        }
++        Dev<float> d_sc(sc.size());
++        Dev<int32_t> d_st(steps.size()), d_ids((size_t) (nq * cap));
++        d_sc.put(sc);
++        d_st.put(steps);
++        const float* sp = d_sc.p;
++        const int32_t* st = d_st.p;
++        int32_t* ids = d_ids.p;
++        const float t_disp = time_us(cs, [&] { k::qsa_block_topk(sp, st, nq, max_blocks, cap, s, ids, cs); }, 100);
++        const float t_ref = time_us(cs, [&] { k::qsa_block_topk_ref(sp, st, nq, max_blocks, cap, s, ids, cs); }, 100);
++        auto time_cl = [&](int cl) -> float {
++            if (!k::qsa_block_topk_cluster(sp, st, nq, max_blocks, cap, s, ids, cs, cl)) return -1.f;
++            ck(cudaStreamSynchronize(cs), "cl probe");
++            return time_us(cs, [&] {
++                if (!k::qsa_block_topk_cluster(sp, st, nq, max_blocks, cap, s, ids, cs, cl)) {
++                    std::fprintf(stderr, "unexpected cluster refusal cl=%d\n", cl);
++                    std::exit(2);
++                }
++            }, 100);
++        };
++        char b8[16], b4[16], b2[16];
++        fmt_us(time_cl(8), b8, sizeof(b8));
++        fmt_us(time_cl(4), b4, sizeof(b4));
++        fmt_us(time_cl(2), b2, sizeof(b2));
++        std::printf("  cap %6lld ctx %6lld nq %2d: dispatch %6.1f  (ref %7.1f)  cl8 %s  cl4 %s  cl2 %s\n",
++                    (long long) capacity, (long long) ctx, nq, t_disp, t_ref, b8, b4, b2);
++    };
++    std::printf("QSA top-k, per call (us); tight capacity = context + 272\n");
++    for (const int64_t ctx : {32768LL, 131072LL, 262144LL - 272, 450000LL})
++        for (const int nq : {1, 5, 20, 40, 64}) run_row(ctx + 272, ctx, nq);
++    std::printf("QSA top-k, per call (us); fixed --max-context 524288\n");
++    for (const int64_t ctx : {8192LL, 32768LL, 131072LL, 262144LL, 450000LL})
++        for (const int nq : {20, 40, 64, 80}) run_row(524288LL, ctx, nq);
+     std::printf("argmax, per call (us)\n");
+     for (const int nv : {248320, 32768}) {
+         for (const int T : {1, 5}) {
+@@ -391,12 +632,14 @@ int main(int argc, char** argv) {
+         std::printf("SKIP: no thread-block clusters on this card / build (compute capability %d)\n", major);
+         return 0;
+     }
++    if (gfails > 0) return 1;
+     if (do_bench) return bench();
+     int fails = 0, cases = 0;
++    fails += run_dispatch_and_edge_tests(rng, cases);
+     // contexts: below the width (identity), at it, just past it, odd tails, the register kernel's range, past it
+-    // (block_topk_kernel), up to the kernel's reach; capacities: tight (the speed runs), 262,144 and 1,048,576 (a long
+-    // --max-context) and the reach itself
+-    constexpr int64_t kReach = (int64_t) 8 * 65535 * 4 - 8;   // max_blocks = capacity / 4 + 2 = 8 x 65,535
++    // (block_topk_wide_kernel), up to CL_N=8's reach (524,280 blocks; CL_N=4,2 reach 524,288, tested above);
++    // capacities: tight (the speed runs), 262,144 and 1,048,576 (a long --max-context) and kReach itself
++    constexpr int64_t kReach = (int64_t) 8 * 65535 * 4 - 8;   // max_blocks = capacity / 4 + 2 = 8 x 65,535 (CL8 reach)
+     const int64_t ctxs[] = {7, 2050, 2051, 2052, 2053, 2054, 2055, 3001, 9000, 32768, 32769, 65538, 100003,
+                             131072, 135170, 135171, 200001, 262142, 262143, 262144, 524289, 800003, 1048574,
+                             1048575, 1048576, kReach - 273, kReach - 272};
+@@ -406,11 +649,89 @@ int main(int argc, char** argv) {
+             for (int p = 0; p < kPatterns; ++p) {
+                 const int nq = (p % 3 == 0) ? 1 : (p % 3 == 1 ? 5 : 16);
+                 if (nq > ctx) continue;
+-                fails += run_topk_case({ctx, capacity, nq, p}, rng, verbose);
++                const int cl = (p % 4 == 0) ? 0 : (p % 4 == 1 ? 8 : (p % 4 == 2 ? 4 : 2));
++                fails += run_topk_case({ctx, capacity, nq, p, cl}, rng, verbose);
+                 ++cases;
+             }
+         }
+     }
++    // Multi-slot batch query counts exercising CL_N=4, CL_N=2 and auto-dispatch across short, mid and deep contexts
++    for (const int64_t ctx : {2053LL, 32769LL, 131072LL, 262143LL, 524288LL}) {
++        for (const int nq : {20, 40, 64}) {
++            for (const int cl : {0, 8, 4, 2}) {
++                fails += run_topk_case({ctx, ctx + 272, nq, (nq + cl) % kPatterns, cl}, rng, verbose);
++                ++cases;
++            }
++        }
++    }
++    // Graph capture and replay for CL_N=4 (nq=24) and CL_N=2 (nq=48)
++    for (const int cl : {4, 2}) {
++        const k::QsaShapes s = k::qsa_real_shapes();
++        const int nq = cl == 4 ? 24 : 48;
++        const int64_t capacity = 262144 + 272, max_blocks = capacity / 4 + 2;
++        const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++        Dev<float> d_sc((size_t) (nq * max_blocks));
++        Dev<int32_t> d_st((size_t) nq * k::kStepCount), d_new((size_t) (nq * cap)), d_ref((size_t) (nq * cap));
++        ck(cudaMemset(d_new.p, 0, d_new.n * 4), "memset");
++        ck(cudaMemset(d_ref.p, 0, d_ref.n * 4), "memset");
++        cudaStream_t gcs;
++        ck(cudaStreamCreateWithFlags(&gcs, cudaStreamNonBlocking), "stream");
++        cudaGraph_t gr = nullptr;
++        cudaGraphExec_t ge = nullptr;
++        ck(cudaStreamBeginCapture(gcs, cudaStreamCaptureModeThreadLocal), "begin capture");
++        const bool ok_cl = k::qsa_block_topk_cluster(d_sc.p, d_st.p, nq, max_blocks, cap, s, d_new.p, gcs, cl);
++        ck(cudaStreamEndCapture(gcs, &gr), "end capture");
++        if (!ok_cl) { ++fails; }
++        else {
++            ck(cudaGraphInstantiate(&ge, gr, 0), "instantiate");
++            for (int rep = 0; rep < 3; ++rep) {
++                const int64_t ctx = 131072 + rep * 43211 + rep % 4;
++                std::vector<float> sc((size_t) (nq * max_blocks), 0.f);
++                std::vector<int32_t> steps((size_t) nq * k::kStepCount);
++                for (int i = 0; i < nq; ++i) {
++                    const int64_t n_kv = ctx - (nq - 1 - i);
++                    int32_t* st = steps.data() + (size_t) i * k::kStepCount;
++                    st[k::kStepPos] = (int32_t) (n_kv - 1);
++                    st[k::kStepNKv] = (int32_t) n_kv;
++                    st[k::kStepNBid] = (int32_t) (n_kv / 4);
++                    st[k::kStepWidth] = (int32_t) k::qsa_selection_width(n_kv, s);
++                    fill_row(sc.data() + (size_t) i * max_blocks, n_kv, n_kv / 4, rep % 2 ? kFewValues : kRandom, rng);
++                }
++                d_sc.put(sc);
++                d_st.put(steps);
++                ck(cudaGraphLaunch(ge, gcs), "graph launch");
++                k::qsa_block_topk_ref(d_sc.p, d_st.p, nq, max_blocks, cap, s, d_ref.p, gcs);
++                ck(cudaStreamSynchronize(gcs), "graph sync");
++                const auto x = d_new.get(), y = d_ref.get();
++                if (x != y) { ++fails; std::printf("FAIL graph cl=%d rep=%d\n", cl, rep); }
++                ++cases;
++            }
++            cudaGraphExecDestroy(ge);
++        }
++        if (gr) cudaGraphDestroy(gr);
++        cudaStreamDestroy(gcs);
++    }
++    // Rejection checks: invalid cluster_size and capacity past reach return false cleanly
++    {
++        const k::QsaShapes s = k::qsa_real_shapes();
++        const int64_t cap = k::qsa_selection_width(k::kTopkMaxCells, s);
++        Dev<float> d_sc(16);
++        Dev<int32_t> d_st(k::kStepCount), d_out((size_t) cap);
++        for (const int bad_cl : {-1, 1, 3, 16}) {
++            if (k::qsa_block_topk_cluster(d_sc.p, d_st.p, 1, 16, cap, s, d_out.p, nullptr, bad_cl)) {
++                std::printf("FAIL: accepted invalid cluster_size %d\n", bad_cl);
++                ++fails;
++            }
++            ++cases;
++        }
++        for (const int cl : {8, 4, 2}) {
++            if (k::qsa_block_topk_cluster(d_sc.p, d_st.p, 1, 524289, cap, s, d_out.p, nullptr, cl)) {
++                std::printf("FAIL: cl=%d accepted max_blocks=524289 past reach\n", cl);
++                ++fails;
++            }
++            ++cases;
++        }
++    }
+     std::printf("QSA top-k: %d cases, %d failed\n", cases, fails);
+     int afails = 0, acases = 0;
+     for (const int nv : {248320, 248321, 248319, 32771, 24576, 8193, 1000, 33, 1}) {

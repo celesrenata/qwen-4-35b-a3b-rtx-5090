@@ -1,0 +1,127 @@
+--- a/include/basalt/kernels/gdn_window.hpp
++++ b/include/basalt/kernels/gdn_window.hpp
+@@ -99,7 +99,7 @@
+ /// clusters, so several segments run in one wave), then dec_gdn_rec_norm over those rows.  a.o: the raw output, laid out
+ /// as y (it may be a.y: each value is read and then written by one thread).
+ void dec_gdn_rec_seg_split(const DecRecArgs& a, const SegRow* rows, size_t state_off, int n_rows, int max_n, int n_tok,
+-                           void* stream, const SegDst* dst, size_t off_c, size_t off_hv, const float* gates);
++                           void* stream, const SegDst* dst, size_t off_c, size_t off_hv, const float* gates, bool chain_only=false);
+ /// The gates of rows [0, n_tok) and every value head (a.nk = 0): alpha [n_tok][h_v] at `gates`, then beta, the values
+ /// the recurrence kernels compute.  Reads a.x, a.w_alpha, a.w_beta, a.dt, a.ssm_a only.
+ void dec_gdn_gates(const DecRecArgs& a, int n_tok, float* gates, void* stream);
+--- a/src/kernels/cuda/gdn_window.cu
++++ b/src/kernels/cuda/gdn_window.cu
+@@ -569,7 +569,7 @@
+     float x[2][MAXT][S];
+     float part[2][MAXT][RG];
+ };
+-template<int MAXT>
++template<int MAXT, bool CHAIN=false>
+ __global__ void __launch_bounds__(S) seg_conv_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
+                                                      const SegDst* dst, size_t off_c, size_t off_hv, const float* gates,
+                                                      int n_tok) {
+@@ -580,7 +580,7 @@
+     const int T = r.n, tid = threadIdx.x, rg = tid / 32, lane = tid % 32;
+     const int qk = S * a.h_k, C = a.C;
+     const float* hist = a.state + (size_t) S * a.h_v * S;
+-    const bool is_tree = a.tree_parent != nullptr;
++    const bool is_tree = !CHAIN && a.tree_parent != nullptr;
+     const auto conv = [&](const float (&h)[3], const float (&w)[4], const float* xs, int t) {   // conv_silu(_tree)'s sums
+         float v0, v1, v2;
+         if (is_tree) {
+@@ -670,7 +670,7 @@
+     float red_kv[2][RG][32], red_o[2][RG][32];
+     float g[MAXT], b[MAXT], gt[MAXT];
+ };
+-template<int MAXT>
++template<int MAXT, bool CHAIN=false>
+ __global__ void __launch_bounds__(S, 4) rec_split_seg_kernel(const DecRecArgs a0, const SegRow* rows, size_t state_off,
+                                                              const SegDst* dst, size_t off_c, size_t off_hv,
+                                                              const float* gates, int n_tok) {
+@@ -700,7 +700,7 @@
+     cp_async_wait();
+     __syncthreads();
+     float* out = a.o + head * S + col;
+-    if (a.tree_parent != nullptr) {   // rec_block's factorized tree recurrence
++    if (!CHAIN && a.tree_parent != nullptr) {   // rec_block's factorized tree recurrence
+         const auto dot128 = [&](const float* x, const float* y) {
+             float acc = 0.0f;
+ #pragma unroll
+@@ -803,6 +803,21 @@
+ }
+ #endif  // !DM_REC_NO_CLUSTERS
+ 
++// A full CTA handles one head. Preserve the four independent warp reductions and rank order.
++__global__ void __launch_bounds__(128) head_norm34(const DecRecArgs a, int heads) {
++    if(a.early_trigger) pdl_launch_dependents();
++    const int t=blockIdx.x/heads, h=blockIdx.x%heads, rank=threadIdx.x/32, lane=threadIdx.x%32;
++    const size_t off=(size_t)blockIdx.x*S+threadIdx.x;
++    __shared__ float sq[4];
++    pdl_wait();
++    const float v=a.o[off];
++    const float sum=sq32(v);
++    if(!lane) sq[rank]=sum;
++    __syncthreads();
++    const float ss=sq[0]+sq[1]+sq[2]+sq[3];
++    norm_q8(a,t,h,heads,rank,lane,v,ss,a.gamma[threadIdx.x],a.z[off]);
++}
++
+ // one warp per (token, value head): the head's four 32-value sums of squares in rank order, then norm_q8 per rank
+ __global__ void __launch_bounds__(128) rec_norm_kernel(const DecRecArgs a, int T) {
+     if (a.early_trigger) pdl_launch_dependents();   // the out projection may stage its weights
+@@ -904,7 +919,7 @@
+ }
+ 
+ void dec_gdn_rec_seg_split(const DecRecArgs& a, const SegRow* rows, size_t state_off, int n_rows, int max_n, int n_tok,
+-                           void* stream, const SegDst* dst, size_t off_c, size_t off_hv, const float* gates) {
++                           void* stream, const SegDst* dst, size_t off_c, size_t off_hv, const float* gates, bool chain_only) {
+     if (n_rows < 1 || max_n < 1 || max_n > kDecMaxT || n_tok < 1 || n_tok > kDecBatchRows || !rows || !a.o || !gates ||
+         !dec_gdn_rec_supported(a.n_embd) || a.h_k <= 0 || a.h_v % a.h_k != 0 || a.nk != 0) {
+         basalt::log::error("basalt", "dec_gdn_rec_seg_split: invalid arguments");
+@@ -917,7 +932,12 @@
+         launch_pdl(rec, dim3((unsigned) (a.h_v * 4), (unsigned) n_rows), dim3(S), 0, s, a, rows, state_off, dst, off_c, off_hv, gates,
+                    n_tok);
+     };
+-    if (max_n <= 2) launch(seg_conv_kernel<2>, rec_split_seg_kernel<2>);
++    // Only callers guaranteeing a linear draft may opt into the chain kernel.
++    if (chain_only && std::getenv("SF34_CHAIN") && max_n<=8) {
++        if(max_n<=2) launch(seg_conv_kernel<2,true>, rec_split_seg_kernel<2,true>);
++        else if(max_n<=4) launch(seg_conv_kernel<4,true>, rec_split_seg_kernel<4,true>);
++        else launch(seg_conv_kernel<8,true>, rec_split_seg_kernel<8,true>);
++    } else if (max_n <= 2) launch(seg_conv_kernel<2>, rec_split_seg_kernel<2>);
+     else if (max_n <= 4) launch(seg_conv_kernel<4>, rec_split_seg_kernel<4>);
+     else if (max_n <= 8) launch(seg_conv_kernel<8>, rec_split_seg_kernel<8>);
+     else launch(seg_conv_kernel<16>, rec_split_seg_kernel<16>);
+@@ -941,7 +961,9 @@
+ 
+ void dec_gdn_rec_norm(const DecRecArgs& a, int n_tok, void* stream) {
+     const unsigned blocks = (unsigned) ((n_tok * mapped_heads(a) + 3) / 4);
+-    launch_pdl(rec_norm_kernel, dim3(blocks), dim3(128), 0, (cudaStream_t) stream, a, n_tok);
++    if (const char* x=std::getenv("SF34_NORM"); x && n_tok<=std::atoi(x))
++        launch_pdl(head_norm34,dim3(n_tok*mapped_heads(a)),dim3(128),0,(cudaStream_t)stream,a,mapped_heads(a));
++    else launch_pdl(rec_norm_kernel, dim3(blocks), dim3(128), 0, (cudaStream_t) stream, a, n_tok);
+     const cudaError_t e = cudaGetLastError();
+     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec_norm: %s", cudaGetErrorString(e)); std::exit(1); }
+ }
+--- a/src/models/qwen4exp/decode/verify/record_gdn.cpp
++++ b/src/models/qwen4exp/decode/verify/record_gdn.cpp
+@@ -75,7 +75,7 @@
+         }
+         stamp(l,2);
+         dec_gdn_rec_seg_split(ra, v_.segf_, (size_t) gi * gdn_floats, std::min(n, v_.segf_cap_), std::min(n, kVerifySegMaxT), n, cs, nullptr, 0, 0,
+-                              v_.gab_);
++                              v_.gab_, true);
+         stamp(l,6);
+         out_proj();
+         return true;
+--- a/tests/kernels/gdn_seg_split_parity.cpp
++++ b/tests/kernels/gdn_seg_split_parity.cpp
+@@ -130,7 +130,7 @@
+         else {
+             b.o = o[p].o;
+             dec_gdn_gates(b, rows, gates, S0);
+-            dec_gdn_rec_seg_split(b, d_rows, 0, (int) seg.size(), max_n, rows, S0, dd[1], 0, 0, gates);
++            dec_gdn_rec_seg_split(b, d_rows, 0, (int) seg.size(), max_n, rows, S0, dd[1], 0, 0, gates, !tree);
+         }
+     }
+     bool ok = cudaStreamSynchronize(S0) == cudaSuccess;

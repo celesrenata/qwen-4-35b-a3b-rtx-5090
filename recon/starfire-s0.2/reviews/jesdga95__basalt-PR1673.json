@@ -1,0 +1,49 @@
+{
+  "repo": "jesdga95/basalt",
+  "n": 1673,
+  "pin": {
+    "repo": "jesdga95/basalt",
+    "n": 1673,
+    "title": "qwen4exp: a pack with hc_fp8 keeps the BF16 hyper-connection rows out of the dense pool",
+    "state": "closed",
+    "merged": false,
+    "merge": null,
+    "updated": "2026-12-26T18:07:09Z",
+    "url": "https://github.com/jesdga95/basalt/pull/1673",
+    "files": 5,
+    "head": "2c723e400de63e24db8d1c6624c5c43dbfed5561",
+    "headRepo": "fortun8te/basalt",
+    "headRef": "pr-hc-fp8-pool",
+    "base": "2bbb8ef2f9a8a1ec5773c1b1cd8c8c97c05ec6e4",
+    "baseRef": "main",
+    "mergeCandidate": "75308b7c6602b97e9bf3fde3e2af750ee567cffb",
+    "mergedAt": null,
+    "draft": true
+  },
+  "returned_files": 5,
+  "expected_files": 5,
+  "nonempty": 5,
+  "patches": [
+    {
+      "filename": "include/basalt/core/weights.hpp",
+      "patch": "@@ -155,7 +155,7 @@ class WeightTable {\n     bool rebind(const std::string& name, const void* data);\n     /// Add a row the dense pool does not hold: an E4M3 matrix with its codes [ne1][ne0] at `codes` and its BF16 row\n     /// scales [ne1] at `scales` (WeightRef::fp8_scales), both on the table's device; both null: a row this device does\n-    /// not hold (resident false).  False when the row exists.\n+    /// not hold (resident false). An existing row must be skipped metadata with the same shape.\n     bool add_fp8(const std::string& name, int64_t ne0, int64_t ne1, const void* codes, const void* scales);\n     /// Attach a row's int8 form (WeightRef::i8).  False when there is no such row.\n     bool set_i8(const std::string& name, const void* codes, const void* scales);"
+    },
+    {
+      "filename": "src/core/weights.cpp",
+      "patch": "@@ -483,7 +483,12 @@ bool WeightTable::rebind(const std::string& name, const void* data) {\n }\n \n bool WeightTable::add_fp8(const std::string& name, int64_t ne0, int64_t ne1, const void* codes, const void* scales) {\n-    if (table_.count(name) != 0 || (codes == nullptr) != (scales == nullptr)) return false;\n+    const auto it = table_.find(name);\n+    if ((codes == nullptr) != (scales == nullptr)) return false;\n+    if (it != table_.end()) {\n+        const WeightRef& row = it->second;\n+        if (row.resident || row.data || row.ne0 != ne0 || row.ne1 != ne1) return false;\n+    }\n     WeightRef& r = table_[name];\n     r.data = codes;\n     r.resident = codes != nullptr;"
+    },
+    {
+      "filename": "src/models/qwen4exp/load/helpers.cpp",
+      "patch": "@@ -40,6 +40,11 @@ bool arena_skip(const std::vector<std::string>& shards, const basalt::core::Json\n         if (const basalt::core::Json* t = di->get(\"tensors\"))\n             for (const auto& kv : t->members)\n                 if (basalt::core::NativeDense::projection_name(kv.first)) skip.insert(kv.first);\n+    // Each stage binds these rows from hc_fp8. The drafter places its own matrices separately.\n+    if (const auto* fp8 = meta.get(\"hc_fp8\"))\n+        if (const auto* tensors = fp8->get(\"tensors\"))\n+            for (const auto& kv : tensors->members)\n+                if (!kv.first.starts_with(\"mtp.\")) skip.insert(kv.first);\n     skip.insert(\"output.weight\");\n     // a PLE key the dense index holds in BF16 stays in the arena\n     if (!basalt::core::NativeDense::keep_unquantized_ple_key(pack, skip, err)) return false;"
+    },
+    {
+      "filename": "src/models/qwen4exp/load/helpers.hpp",
+      "patch": "@@ -39,7 +39,7 @@ void checkpoint_parts(const basalt::core::ModelGeometry& g, const basalt::core::\n                       const std::vector<std::unique_ptr<GpuStage>>& stages, uint64_t& bytes, std::vector<uint64_t>& parts);\n bool for_each_index_name(const basalt::core::FileRange& index, const std::function<void(const std::string&)>& f);\n /// The tensors the weight arena leaves out because another copy serves them: the native shards' projections, those the pack\n-/// holds as int8 copies (meta.dense_i8), the head and the token embedding; a PLE key the dense index holds in BF16 stays.\n+/// holds as int8 or FP8 copies (meta.dense_i8 and meta.hc_fp8), the head and the token embedding. BF16 PLE keys stay.\n /// The start's arena and --gpu-plan's count.\n bool arena_skip(const std::vector<std::string>& shards, const basalt::core::Json& meta, const basalt::core::PackFiles& pack,\n                 std::set<std::string>& skip, std::string& err);"
+    },
+    {
+      "filename": "tests/core/layout_check_test.cpp",
+      "patch": "@@ -80,6 +80,22 @@ int main() {\n     build(t, g);\n     check(check_all(t, g, err), \"the canonical table was refused\");\n \n+    {\n+        WeightTable skipped;\n+        const std::string name = \"blk.0.hc_attn_down.weight\";\n+        WeightTableFixture::put(skipped, name, 4, 2, WeightKind::Verbatim);\n+        WeightRef* row = WeightTableFixture::row(skipped, name);\n+        row->resident = false;\n+        uint8_t codes[8]{};\n+        uint16_t scales[2]{};\n+        check(!skipped.add_fp8(name, 2, 4, codes, scales), \"a transposed FP8 copy replaced the dense shape\");\n+        check(!skipped.add_fp8(name, 4, 2, codes, nullptr), \"an FP8 copy without scales passed\");\n+        check(skipped.add_fp8(name, 4, 2, codes, scales), \"an FP8 copy could not bind a skipped dense row\");\n+        check(row->resident && row->data == codes && row->fp8_scales == scales && row->bytes == sizeof codes,\n+              \"the FP8 row did not bind its codes and scales\");\n+        check(!skipped.add_fp8(name, 4, 2, codes, scales), \"an FP8 copy replaced a resident row\");\n+    }\n+\n     // one wrong dimension in a QSA layer's projection\n     WeightRef* r = WeightTableFixture::row(t, \"blk.7.attn_k.weight\");\n     r->ne1 += 1;"
+    }
+  ],
+  "notice": "Per-file patch hunks as returned by GitHub connector. Counts checked, not a guaranteed complete git diff; confirm against pinned head/base and preserve license/attribution before porting."
+}

@@ -1,0 +1,15 @@
+--- a/session_request.cpp
++++ b/session_request.cpp
+@@ -9,6 +9,12 @@
+ namespace basalt::program::serve {
+ 
+ void SessionRequest::decode_state_begin() {
++    // Experiment only: isolate the solo draft policy at each independent request.
++    if (!in_slot && rt_.o.batch == 1 && rt_.session().max_window() == 8) {
++        rt_.policy.emplace(rt_.session().max_lookup_window(), 0.03,
++                           rt_.session().timed_windows() && !rt_.o.reproducible,
++                           rt_.session().off_card_expert_share(), false);
++    }
+     draws_ = (uint64_t) reply_drawn();
+     forced_ = 0;
+     n_draft_ = 0;

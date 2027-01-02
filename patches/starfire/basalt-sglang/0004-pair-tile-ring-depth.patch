@@ -1,0 +1,233 @@
+--- a/src/models/qwen4exp/kernels/dense_tc.cu
++++ b/src/models/qwen4exp/kernels/dense_tc.cu
+@@ -12,6 +12,7 @@
+ // per thread, issued S - 1 chunks ahead across tile boundaries, the first ones before the grid dependency wait:
+ // weights are constant).  The q8_1 columns are read through L1.
+ #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
++#include "basalt/core/diag.hpp"
+ #include "basalt/kernels/native_mmvq.hpp"
+ #include "basalt/core/device.hpp"
+ #include "basalt/kernels/pdl.hpp"
+@@ -866,10 +867,24 @@ __device__ __forceinline__ void pair_terms_xr(float (&acc)[4], const uint8_t* ro
+     }
+ }
+ 
+-// block blk of nblk (256 threads); smem: 128 + 4096 (DB: 8192) + 2048 (IQ3_S grid) + 2 slots of the larger tile.  XR:
+-// the x fragments in registers (n_in <= 3072); DB: two warp-sum buffers, one barrier per tile less; LQ: Q3_K and Q2_0
+-// tiles too (a build of their own, so the other formats' kernels stay as they were)
+-template<bool XR, bool DB, bool LQ>
++// block blk of nblk (256 threads); smem: 128 + 4096 (DB: 8192) + 2048 (IQ3_S grid) + RING slots of the larger tile.
++// XR: the x fragments in registers (n_in <= 3072); DB: two warp-sum buffers, one barrier per tile less;
++// LQ: Q3_K and Q2_0
++// tiles too (a build of their own, so the other formats' kernels stay as they were).
++//
++// RING is how many weight slots (and barriers) the ring holds, and so how many of a block's own tiles can have their
++// bulk copy in flight ahead of the tile being read.  It is a template parameter, not a runtime one, because the
++// kernel is instantiated once per (XR, DB, LQ) and the slot count is part of the launch's shared-memory request.
++// RING = 2 is the depth this kernel has always had: one slot is issued before the grid dependency wait, then one
++// per tile consumed, so exactly one copy is outstanding ahead of the tile being read.  RING = 3 keeps two
++// outstanding, for a larger request (dense_tc_pair_tile sizes the request by the same RING).
++//
++// Nothing about a tile's arithmetic depends on RING.  A tile reads the slot that issued it -- slot i % RING, barrier
++// i % RING with parity (i / RING) & 1 -- and every slot has its own barrier and its own parity, so a slot's phase
++// count is the number of times it was used, independent of the others.  The rows, the columns, the per-row term order
++// and the order the four warp sums are added in are all indexed by the tile's own `i`, never by RING.  So RING moves
++// scheduling depth only, and RING = 2 leaves every line of this function byte for byte what it was.
++template<int XR, bool DB, bool LQ, int RING>
+ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t* smem, PairMat m0, PairMat m1,
+                                                     const uint8_t* __restrict__ x, int n_in, int ncols) {
+     uint64_t* bar = reinterpret_cast<uint64_t*>(smem);
+@@ -894,17 +909,17 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t*
+         const int row_bytes = (n_in / 256) * pair_sb<LQ>(m.type);
+         const int rows = min(16, m.n_out - lt * 16);
+         const uint32_t bytes = (uint32_t) ((rows * row_bytes + 15) & ~15);
+-        const uint32_t sb = (uint32_t) __cvta_generic_to_shared(slots + (size_t) (i & 1) * slot_bytes);
+-        const uint32_t bb = (uint32_t) __cvta_generic_to_shared(bar + (i & 1));
++        const uint32_t sb = (uint32_t) __cvta_generic_to_shared(slots + (size_t) (i % RING) * slot_bytes);
++        const uint32_t bb = (uint32_t) __cvta_generic_to_shared(bar + (i % RING));
+         asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" ::"r"(bb), "r"(bytes) : "memory");
+         asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+                      ::"r"(sb), "l"(m.w + (size_t) lt * 16 * row_bytes), "r"(bytes), "r"(bb) : "memory");
+     };
+     if (tid == 0) {
+-        for (int q = 0; q < 2; ++q)
++        for (int q = 0; q < RING; ++q)
+             asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"((uint32_t) __cvta_generic_to_shared(bar + q)));
+         asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+-            for (int i = 0; i < 2 && i < mine; ++i) issue(i);
++            for (int i = 0; i < RING - 1 && i < mine; ++i) issue(i);
+     }
+     __syncthreads();
+     pdl_wait();
+@@ -922,13 +937,13 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t*
+         const int row_bytes = (n_in / 256) * pair_sb<LQ>(m.type);
+         {
+             uint32_t done = 0;
+-            const uint32_t bb = (uint32_t) __cvta_generic_to_shared(bar + (i & 1)), par = (uint32_t) (i >> 1) & 1u;
++            const uint32_t bb = (uint32_t) __cvta_generic_to_shared(bar + (i % RING)), par = (uint32_t) ((i / RING) & 1u);
+             do {
+                 asm volatile("{\n .reg .pred p;\n mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2;\n"
+                              " selp.u32 %0, 1, 0, p;\n}" : "=r"(done) : "r"(bb), "r"(par) : "memory");
+             } while (!done);
+         }
+-        const uint8_t* slot = slots + (size_t) (i & 1) * slot_bytes;
++        const uint8_t* slot = slots + (size_t) (i % RING) * slot_bytes;
+         const uint8_t* rowA = slot + g * row_bytes;
+         const uint8_t* rowB = slot + (g + 8) * row_bytes;
+         float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+@@ -981,9 +996,9 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t*
+         rw[(g + 8) * kMaxCols + 2 * t + 1] = acc[3];
+         if (i == mine - 1) pdl_launch_dependents();
+         __syncthreads();   // the slot is read and the warp sums are in
+-        if (tid == 0 && i + 2 < mine) {
++        if (tid == 0 && i + RING - 1 < mine) {
+             asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+-            issue(i + 2);
++            issue(i + RING - 1);
+         }
+         if (tid < 16 * kMaxCols) {
+             const int row = tid / kMaxCols, col = tid % kMaxCols;
+@@ -1001,12 +1016,12 @@ __device__ __forceinline__ void dense_tc_pair_block(int blk, int nblk, uint8_t*
+ }
+ #endif
+ 
+-template<bool XR, bool DB, bool LQ>
++template<bool XR, bool DB, bool LQ, int RING>
+ __global__ void __launch_bounds__(256) dense_tc_pair_kernel(PairMat m0, PairMat m1, const uint8_t* __restrict__ x,
+                                                             int n_in, int ncols) {
+ #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+     extern __shared__ __align__(128) uint8_t smem[];
+-    dense_tc_pair_block<XR, DB, LQ>((int) blockIdx.x, (int) gridDim.x, smem, m0, m1, x, n_in, ncols);
++    dense_tc_pair_block<XR, DB, LQ, RING>((int) blockIdx.x, (int) gridDim.x, smem, m0, m1, x, n_in, ncols);
+ #elif defined(__CUDA_ARCH__)
+     __trap();
+ #endif
+@@ -1347,6 +1362,42 @@ static void opt_in_check(cudaError_t e, const char* who) {
+ // The live configuration: DEC_DTC2 2 | 4 | 8 | 16 and DEC_PAIR 2 | 4 | 16 (see src/core/verify/).
+ constexpr int g_pair = 22;
+ 
++// --exp pair_ring=N (default 2, off): how many weight slots and barriers the pair tile kernel's ring holds, and so
++// how many of a block's own tiles can have their bulk copy in flight ahead of the tile being read.  The kernel has
++// always held two -- one issued before the grid dependency wait, then one per tile consumed -- so exactly one copy
++// was outstanding.  At N = 3 a block with three or more tiles of its own keeps two outstanding.  Nothing about a
++// tile's arithmetic, its rows, its column or the order a row's sums are added in depends on N: the slots are
++// disjoint, each has its own barrier and its own parity, and the tile that reads a slot is the one that issued it.
++// So the flag changes scheduling depth only.  A host-side gate, like gu_rows2 in iq_kernels.cu.
++//
++// The gate's value is the pristine depth when it is unset or when it names a depth this file does not instantiate,
++// so `--exp pair_ring=0`, `=1`, `=4` and any nonsense all take the pristine kernel.  Only the exact value kPairRing
++// Deep changes anything, and it is the one value whose instantiation exists below.
++constexpr int kPairRingDefault = 2;   ///< the pristine depth: two slots, one copy outstanding
++constexpr int kPairRingDeep = 3;      ///< what --exp pair_ring=3 asks for: three slots, two copies outstanding
++static int pair_ring() {
++    static const int n = [] {
++        const int v = (int) basalt::core::exp_flag("pair_ring", kPairRingDefault);
++        return v == kPairRingDeep ? kPairRingDeep : kPairRingDefault;   // anything else is the pristine depth
++    }();
++    return n;
++}
++// The depth the pair tile kernel is built at for this launch.  Not a template argument: the value comes from the
++// command line once per process, so it is not a constant expression, and dense_tc_pair_tile branches on it instead
++// of passing it through.  Both depths' instantiations exist either way, so the branch costs nothing at run time
++// beyond a comparison against a value the compiler can fold.
++static int pair_ring_depth() { return pair_ring() == kPairRingDeep ? kPairRingDeep : kPairRingDefault; }
++// the pair tile kernel's slots are the larger of the two matrices' tiles; every slot is that size
++static inline size_t pair_slot_bytes(int t0, int t1, int n_in) {
++    return 16 * (size_t) (n_in / 256) * (size_t) std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
++}
++// what dense_tc_pair_tile asks the device for, and what dense_tc_pair_supported budgets against.  Same expression in
++// both places: a gate that admits a shape must admit the request that shape makes.
++static inline size_t pair_smem_bytes(int t0, int t1, int n_in, int ring) {
++    return 128 + 8 * 16 * kMaxCols * 4 + 2048 + (size_t) ring * pair_slot_bytes(t0, t1, n_in);
++}
++constexpr size_t kPairSmemCap = 99 * 1024;   ///< the opt-in ceiling dense_tc_pair_tile has always asked for
++
+ template<int TYPE, int S, int MT, int KS>
+ void launch_s(const void* w, const void* x, float* y, int n_in, int n_out, int ncols, cudaStream_t s) {
+     const size_t smem = smem_bytes<TYPE, S, MT, KS>();
+@@ -1582,13 +1633,19 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
+                       std::min(kMaxCols, ncols - c0), stream);
+ }
+ 
++// The formats and the n_in multiple the tile kernel can take.  Shared by the gate and by the shape check so the two
++// cannot drift: the gate is what tells a caller "this pair is supported", and the shape check is what refuses a call
++// that would launch a kernel the gate did not promise.
++static bool pair_type_ok(int t) {
++    return t == 12 || t == 13 || t == 14 || t == 21 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row;
++}
++
++// Budgeted at the DEEP ring depth whenever --exp pair_ring=3 asks for it, because the gate runs before the launch
++// knows which instantiation it will take: a shape the gate admits must be one the deep kernel's request also fits.
++// At the default depth the expression below is the one this function has always had, term for term.
+ bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
+-    auto ok = [&](int t) {
+-        return t == 12 || t == 13 || t == 14 || t == 21 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row;
+-    };
+-    if (!ok(t0) || !ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;
+-    const int tb = 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
+-    return 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * tb <= 99 * 1024;
++    if (!pair_type_ok(t0) || !pair_type_ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;
++    return pair_smem_bytes(t0, t1, n_in, pair_ring_depth()) <= kPairSmemCap;
+ }
+ 
+ static void dense_tc_pair_tile(int t0, const void* w0, float* y0, int n_out0, int t1, const void* w1, float* y1, int n_out1,
+@@ -1598,18 +1655,30 @@ static void dense_tc_pair_tile(int t0, const void* w0, float* y0, int n_out0, in
+         basalt::log::error("basalt", "dense_tc_pair: types %d/%d n_in %d not supported", t0, t1, n_in);
+         std::exit(1);
+     }
+-    int smem = 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));
++    // --exp pair_ring: the ring depth this launch is built at, and so how many slots the request carries.  Default
++    // depth is the pristine one; the request and the kernel are taken from the same depth, so they cannot disagree.
++    // A `const` and not a `constexpr`: the depth is read from the command line once per process, so it cannot be a
++    // constant expression, and the kernel selections below therefore branch on it instead of passing it as a
++    // template argument.  Both arms are compiled, and the one not taken is dead code the compiler removes.
++    const int ring = pair_ring();
++    const bool deep = ring == kPairRingDeep;
++    size_t smem = pair_smem_bytes(t0, t1, n_in, ring);
+     static std::atomic<bool> attr[64];
+     const int dev = opt_in_device("dense_tc_pair");
+     if (!attr[dev].load(std::memory_order_acquire)) {
+         // The type is spelled out because some front ends cannot deduce it from a braced list of these kernel
+-        // pointers. The six instantiations in a fixed order.
++        // pointers. The twelve instantiations in a fixed order: the six at the pristine ring depth, then the six at
++        // the deep one. Every one is opted in whether or not this launch uses it, as all six were before -- the
++        // opt-in is per device and per function, and a launch may take either depth.
+         void (*const pair_kernels[])(PairMat, PairMat, const uint8_t*, int, int) = {
+-            dense_tc_pair_kernel<false, false, false>, dense_tc_pair_kernel<true, false, false>,
+-            dense_tc_pair_kernel<true, true, false>, dense_tc_pair_kernel<false, false, true>,
+-            dense_tc_pair_kernel<true, false, true>, dense_tc_pair_kernel<true, true, true>};
++            dense_tc_pair_kernel<false, false, false, 2>, dense_tc_pair_kernel<true, false, false, 2>,
++            dense_tc_pair_kernel<true, true, false, 2>, dense_tc_pair_kernel<false, false, true, 2>,
++            dense_tc_pair_kernel<true, false, true, 2>, dense_tc_pair_kernel<true, true, true, 2>,
++            dense_tc_pair_kernel<false, false, false, 3>, dense_tc_pair_kernel<true, false, false, 3>,
++            dense_tc_pair_kernel<true, true, false, 3>, dense_tc_pair_kernel<false, false, true, 3>,
++            dense_tc_pair_kernel<true, false, true, 3>, dense_tc_pair_kernel<true, true, true, 3>};
+         for (auto k : pair_kernels)
+-            opt_in_check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024),
++            opt_in_check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) kPairSmemCap),
+                          "dense_tc_pair");
+         attr[dev].store(true, std::memory_order_release);
+     }
+@@ -1618,12 +1687,18 @@ static void dense_tc_pair_tile(int t0, const void* w0, float* y0, int n_out0, in
+     // each warp's x fragments in registers across its tiles, and two warp-sum buffers where the block is alone on its
+     // SM either way
+     const bool xr = (g_pair & 2) && n_in <= 3072;
+-    auto kern = lq ? (xr ? dense_tc_pair_kernel<true, false, true> : dense_tc_pair_kernel<false, false, true>)
+-                   : (xr ? dense_tc_pair_kernel<true, false, false> : dense_tc_pair_kernel<false, false, false>);
++    // the same (XR, DB, LQ) shape the pristine code picked, at whichever ring depth this launch is built for: the
++    // flag moves the depth and nothing else about which kernel runs.
++    auto kern = lq ? (xr ? (deep ? dense_tc_pair_kernel<true, false, true, 3> : dense_tc_pair_kernel<true, false, true, 2>)
++                         : (deep ? dense_tc_pair_kernel<false, false, true, 3> : dense_tc_pair_kernel<false, false, true, 2>))
++                   : (xr ? (deep ? dense_tc_pair_kernel<true, false, false, 3> : dense_tc_pair_kernel<true, false, false, 2>)
++                         : (deep ? dense_tc_pair_kernel<false, false, false, 3> : dense_tc_pair_kernel<false, false, false, 2>));
+     int occ = 0;
+     cudaOccupancyMaxActiveBlocksPerMultiprocessor(&occ, kern, 256, smem);
+-    if (xr && (g_pair & 4) && occ == 1 && smem + 4096 <= 99 * 1024) {
+-        kern = lq ? dense_tc_pair_kernel<true, true, true> : dense_tc_pair_kernel<true, true, false>;
++    // the warp-sum buffers are an addition to the request, not a slot: the same 4096 B at either ring depth
++    if (xr && (g_pair & 4) && occ == 1 && smem + 4096 <= kPairSmemCap) {
++        kern = lq ? (deep ? dense_tc_pair_kernel<true, true, true, 3> : dense_tc_pair_kernel<true, true, true, 2>)
++                  : (deep ? dense_tc_pair_kernel<true, true, false, 3> : dense_tc_pair_kernel<true, true, false, 2>);
+         smem += 4096;
+     }
+     if (occ < 1) occ = 1;

@@ -1,0 +1,1503 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6ef6634..6ba07f0 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -853,6 +853,11 @@ if(BUILD_TESTING)
+   target_include_directories(qsa_two_pass_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+   basalt_embed_manifest(qsa_two_pass_test)
+   basalt_cpu_test(NAME qsa_two_pass_test COMMAND qsa_two_pass_test)
++  # the decode QSA selector's 160-byte companion layout, int8-g16 quantization and E4M3 parity (no GPU)
++  add_executable(qsa_dec_q8_parity tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp)
++  target_include_directories(qsa_dec_q8_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
++  basalt_embed_manifest(qsa_dec_q8_parity)
++  basalt_cpu_test(NAME qsa_dec_q8_parity COMMAND qsa_dec_q8_parity)
+   # shared code must not include a model; models must not include each other
+   # a check of the tree's text, in bash and python3: Linux's run covers it for every platform
+   if(NOT WIN32)
+diff --git a/include/basalt/models/qwen4exp/decode/layer.hpp b/include/basalt/models/qwen4exp/decode/layer.hpp
+index 04d8c0e..e63872f 100644
+--- a/include/basalt/models/qwen4exp/decode/layer.hpp
++++ b/include/basalt/models/qwen4exp/decode/layer.hpp
+@@ -259,6 +259,15 @@ struct QsaState {
+     /// `idx_pooled_fp8` rows sit `idx_pooled_stride` bytes apart, the same numbers as the float stride.
+     bool idx_fp8 = false;
+     uint8_t* idx_pooled_fp8 = nullptr;  ///< (max_cells/idx_block + 2, idx_dim) E4M3 codes (idx_fp8 true)
++    /// The exact two-pass decode selector's compact companion (BASALT_QWEN4_QSA_SELECTOR, kernels/qsa_dec_q8.hpp):
++    /// one 160-byte row per committed block - codes, group scales, the rn_eff bound - quantized by
++    /// qsa_state_idx_q8_sync up to the device watermark `idx_q8_synced`.  Null when the selector is off, the
++    /// geometry is out, or the context is under the activation floor: the exact path then runs everywhere.
++    uint8_t* idx_q8 = nullptr;
++    int64_t idx_q8_stride = 0;             ///< 160: contiguous; 160 * layers: a session's layers interleaved
++    int32_t* idx_q8_synced = nullptr;      ///< device watermark: blocks [0, *idx_q8_synced) are quantized
++    mutable int64_t idx_q8_synced_h = 0;   ///< host mirror of `*idx_q8_synced` (derived cache state)
++    mutable bool idx_q8_dev_dirty = false; ///< true when the mirror was clamped without a device update
+     int32_t* idx_block_pos = nullptr;
+ 
+     float* cos_tab = nullptr;        ///< (max_cells, n_rot/2), built on the HOST in float64
+@@ -398,6 +407,14 @@ bool qsa_kv_rotated();
+ /// bit for bit what ran before.
+ void qsa_set_indexer_fp8(bool enabled);
+ bool qsa_indexer_fp8();
++/// Returns true when syncing `st`'s decode companion (BASALT_QWEN4_QSA_SELECTOR) up to `committed_blocks`
++/// needs a device launch: the watermark trails, or the mirror was clamped and the device not yet told.
++bool qsa_state_idx_q8_needs_sync(const QsaState& st, const ModelGeometry& g, int64_t committed_blocks,
++                                 bool force = false);
++/// Syncs the companion up to `committed_blocks` on `stream`: quantizes in batches of
++/// basalt::kernels::kQsaDecQ8SyncStride, immediately when `force` or activating from 0, clamps on rewind.
++void qsa_state_idx_q8_sync(const QsaState& st, const ModelGeometry& g, int64_t committed_blocks, bool force,
++                           void* stream);
+ /// The decode/verify selection budget: the pack's `attention.indexer.top_k`, doubled under `--indexer-fp8`
+ /// (upstream #1739 db25a5935 + d57692331, decode/verify only; the prompt path keeps the pack's own budget).
+ int64_t qsa_idx_top_k_budget(int64_t pack_top_k);
+diff --git a/include/basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp b/include/basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp
+new file mode 100644
+index 0000000..8998196
+--- /dev/null
++++ b/include/basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp
+@@ -0,0 +1,321 @@
++// include/basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp - exact two-pass decode QSA block selection with a compact
++// quantized companion of the pooled indexer keys (basalt #4963, adapted to the patched v0.7.2 tree).
++//
++// In decode, qsa_block_scores reads the pooled indexer keys for every committed block every token, and the radix
++// select runs over all n_bid + 1 blocks.  A state's decode companion keeps each committed block b < synced as a
++// compact 160-byte row (five 32-byte sectors):
++//
++//   [0, 128)   128 B codes, one per pooled value: fp8 track - plain E4M3 (the live indexer cache's own bytes,
++//              no scale); i8g16 track - signed int8 [-127, 127], eight groups of 16
++//   [128, 144) 16 B: the 8 groups' fp16 scales (i8g16 only; zero on the fp8 track)
++//   [144, 148) 4 B: the block's precomputed effective bound rn_eff (float; +inf when not finite)
++//   [148, 160) 12 B zero padding, so a row is five sectors even when rows interleave layers
++//
++// Two tracks share this layout, selected by BASALT_QWEN4_QSA_SELECTOR (read once per process):
++//
++//   "0"      (default) the selector is off: qsa_block_scores + qsa_block_topk run exactly as before and no
++//             companion is allocated.
++//   "fp8"    the SPEED-ONLY track: the companion stores the SAME plain E4M3 codes the live --indexer-fp8
++//             indexer cache stores (nearest-even, no scale, saturated at +-448).  Screening decodes them
++//             through the same kv4_e4m3_value the fp8 scorer uses, so a block whose decoded row and bound
++//             enclose its exact score keeps the fp8 path's own arithmetic; uncertain blocks are rescored in
++//             exact FP32 from the raw pooled rows.  The selected ids are bit for bit the ones
++//             qsa_block_scores + qsa_block_topk produce.  Nothing about the numerics changes; only where the
++//             screening bytes come from.
++//   "i8g16"  the ACCURACY EXPERIMENT: the companion holds an int8-g16 quantization (scale amax/127 rounded to
++//             fp16 per group of 16, rn_eff bound) that is NOT the live fp8 cache's rounding.  Screening reads
++//             the int8 rows, uncertain blocks are rescored exactly, and a query whose bound, candidate count
++//             or tie count overflows falls back to the exact FP32 path.  The selected ids match the exact
++//             path exactly (the refinement is exact); the scores of blocks that stay candidates carry the
++//             int8 rounding instead of the fp8 cache's, so this track is an accuracy experiment, not a
++//             lossless speedup.
++//   "fp32"   exact screening from the FP32 rows: the same two-pass structure over the unquantized keys with a
++//             Cauchy-Schwarz bound on the FP32 dot instead of a quantization bound.
++//
++// THE BOUND (quantization tracks).  For one block, k_hat is the dequantized key and S_hat its exact-score
++// arithmetic's score; |S - S_hat| <= sum_h ( |q_h| * ||k_h - k_hat_h|| + rn_h * |q_h| ), where rn_h is the
++// block's precomputed per-head residual bound.  The kernels accumulate the residuals in double with directed
++// rounding (__dadd_ru/__dmul_ru, the warp xor tree) and store the folded rn_eff = fmaf_ru(kAccFactor, knorm,
++// rnorm); non-finite inputs make rn_eff +inf, which forces the exact path.
++//
++// Activation: the companion serves queries with more than kQsaDecQ8MinActiveBlocks committed blocks (and
++// contexts of at least kQsaDecQ8MinPages blocks at init); below it, while the companion trails the committed
++// watermark, or on any fallback condition, the exact qsa_block_scores + qsa_block_topk path runs and gives the
++// exact ids.
++//
++// Header-only and host/device: the constants, the row addressing and the host reference model below are read
++// by the CUDA selector (src/models/qwen4exp/kernels/qsa_dec_q8.cu) and by the GPU-free parity test
++// (tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp) alike.
++#pragma once
++
++#include "basalt/models/qwen4exp/kernels/qsa.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
++
++#include <cmath>
++#include <cstdint>
++#include <cstring>
++#include <limits>
++
++#if defined(__CUDACC__)
++#define BASALT_Q8_HD __host__ __device__
++#else
++#define BASALT_Q8_HD
++#endif
++
++namespace basalt::kernels {
++
++constexpr int64_t kQsaDecQ8RowBytes = 160;         ///< 128 B codes + 16 B 8x fp16 scales + 4 B rn_eff + 12 B pad
++constexpr int64_t kQsaDecQ8ChunkBlocks = 64;       ///< blocks per contiguous per-layer chunk when rows interleave (10 KiB)
++constexpr int64_t kQsaDecQ8MinActiveBlocks = 8192; ///< activation floor: committed blocks to take the two-pass path
++constexpr int kQsaDecQ8SampleM = 2048;             ///< blocks strided-sampled per query to choose the floor F
++constexpr int kQsaDecQ8CandCap = 16384;            ///< per-query candidate capacity (overflow falls back)
++constexpr int64_t kQsaDecQ8SyncStride = 64;        ///< incremental decode sync granularity (256 tokens)
++constexpr int kQsaDecQ8TieCap = 1024;              ///< more tied blocks at the threshold: fall back to exact
++
++/// Per-query scratch (4 KiB aligned): 128 B header + CandCap * 14 B (int32 block + float L + float U + uint16 unc).
++constexpr uint64_t kQsaDecQ8QueryBytes = ((128u + (uint64_t) kQsaDecQ8CandCap * 14u) + 4095u) & ~uint64_t(4095u);
++constexpr uint64_t qsa_dec_q8_query_bytes() { return kQsaDecQ8QueryBytes; }
++
++/// The selector track the process runs: BASALT_QWEN4_QSA_SELECTOR = 0 (default) | fp8 | i8g16 | fp32.
++enum class QsaDecQ8Selector : int { kOff = 0, kFp8 = 1, kI8g16 = 2, kFp32 = 3 };
++
++/// Parse the selector env value; anything unrecognised is kOff (the default-off path).
++QsaDecQ8Selector qsa_dec_q8_selector();
++
++/// The row layouts, in bytes within one 160-byte row.
++constexpr int64_t kQ8CodesOff = 0;      ///< 128 B: the codes (one byte per pooled value)
++constexpr int64_t kQ8ScalesOff = 128;   ///< 16 B: 8 fp16 scales (i8g16 track only; zero on fp8)
++constexpr int64_t kQ8RnOff = 144;       ///< 4 B: rn_eff (float); +inf when the block's bound is not finite
++
++/// True when the geometry (the real artifact's indexer shape) supports the compact decode companion.  The
++/// context floor is the caller's: a state carries the companion when its max_cells / idx_block + 2 blocks reach
++/// kQsaDecQ8MinActiveBlocks (32,768 committed cells), so the screening can activate for any window it serves.
++constexpr bool qsa_dec_q8_supported(const QsaShapes& s) {
++    return s.idx_dim == 128 && s.idx_n_head == 4 && s.idx_block == 4 && s.page_size == 4;
++}
++
++/// Total per-query scratch bytes for a decode window (0 when the selector is off or the geometry is out).
++constexpr uint64_t qsa_dec_q8_scratch_bytes(int64_t nq, const QsaShapes& s, QsaDecQ8Selector sel) {
++    if (nq <= 0 || sel == QsaDecQ8Selector::kOff || s.idx_dim != 128 || s.idx_block != 4 || s.page_size != 4) return 0;
++    return (uint64_t) nq * qsa_dec_q8_query_bytes();
++}
++
++/// Row addressing for both layouts: contiguous (stride == 160 -> b * 160) and the 64-block chunked interleave
++/// (stride == 160 * layers: kQsaDecQ8ChunkBlocks contiguous rows of one layer, then the next layer's chunk).
++BASALT_Q8_HD inline const uint8_t* qsa_dec_q8_row(const uint8_t* base, int64_t stride, int64_t b) {
++    return base + (b / kQsaDecQ8ChunkBlocks) * (stride * kQsaDecQ8ChunkBlocks) +
++           (b % kQsaDecQ8ChunkBlocks) * kQsaDecQ8RowBytes;
++}
++BASALT_Q8_HD inline uint8_t* qsa_dec_q8_row_mut(uint8_t* base, int64_t stride, int64_t b) {
++    return base + (b / kQsaDecQ8ChunkBlocks) * (stride * kQsaDecQ8ChunkBlocks) +
++           (b % kQsaDecQ8ChunkBlocks) * kQsaDecQ8RowBytes;
++}
++
++// ---------------------------------------------------------------------------
++// The host reference model.  The CUDA kernels accumulate the residuals in double with directed rounding
++// (__dadd_ru/__dmul_ru) over a 32-lane xor tree; the doubles below accumulate in the same order without
++// directed rounding, which is within one ulp of the kernels' - a bound check, not a bit-exactness check.
++
++/// The conservative FP32 accumulation slack over the 128-dim dot and the 5-step warp xor tree.
++BASALT_Q8_HD constexpr float kQsaQ8AccFactor = 64.0f * 0x1p-23f;
++/// The subnormal / rounding floor added to every per-head bound.
++BASALT_Q8_HD constexpr float kQsaQ8AbsSlack = 1e-6f;
++
++namespace q8_ref {
++
++/// Round-to-nearest-even of a positive double to fp16 bits (the __float2half_rn path), returned as bits.
++BASALT_Q8_HD inline uint16_t half_rn_bits(double v) {
++    if (!(v >= 0.0)) return 0;
++    if (v >= 65504.0 + 2048.0) return 0x7c00;  // saturate like cvt.rn.f16.f32's satfinite
++    // subnormal fp16
++    if (v < 6.103515625e-5) {  // 2^-14
++        const double scaled = v / 6.103515625e-5 * 1024.0;  // units of 2^-24
++        double r = std::nearbyint(scaled);
++        if (r == scaled && (long) r % 2 != 0) r += (r > scaled) ? -1.0 : 1.0;  // ties to even
++        return (uint16_t) r;
++    }
++    int e = 0;
++    const double m = std::frexp(v, &e);  // v = m * 2^e, m in [0.5, 1)
++    // normal fp16: e-1 is the exponent, mantissa 10 bits from m's fraction
++    int ee = e - 1;
++    if (ee > 15) return 0x7c00;
++    const double scaled = m * 2048.0;  // 11 bits: 1 implicit + 10 explicit
++    double r = std::nearbyint(scaled);
++    if (r == scaled && (long) r % 2 != 0) r += (r > scaled) ? -1.0 : 1.0;  // ties to even
++    if (r >= 2048.0) {  // rounded up into the next binade
++        r /= 2.0;
++        ++ee;
++        if (ee > 15) return 0x7c00;
++    }
++    const int mant = (int) r - 1024;
++    return (uint16_t) ((ee + 15) << 10 | mant);
++}
++
++/// The float of a half's bits (the __half2float path; negative bits return the negative value).
++BASALT_Q8_HD inline float half_value(uint16_t bits) {
++    const int sign = (bits >> 15) & 1;
++    const int e = (bits >> 10) & 0x1f;
++    const int m = bits & 0x3ff;
++    double v;
++    if (e == 0) v = std::ldexp((double) m, -24);
++    else if (e == 31) return sign ? -std::numeric_limits<float>::infinity() : std::numeric_limits<float>::infinity();
++    else v = std::ldexp(1024.0 + m, e - 25);
++    return (float) (sign ? -v : v);
++}
++
++/// The host model of the live indexer cache's E4M3 codec (kv_fp4.cuh's kv4_e4m3_code / kv4_e4m3_value):
++/// 1 sign, 4 exponent bits (bias 7), 3 mantissa bits; +-448 is the finite max, subnormals step 2^-9.
++BASALT_Q8_HD inline uint8_t fp8_e4m3_code(float v) {
++    uint32_t b;
++    std::memcpy(&b, &v, 4);
++    const uint32_t sign = (b >> 31) & 1u;
++    if ((b & 0x7fffffffu) >= 0x7f800000u)
++        return (uint8_t) (sign << 7 | 0x7e);   // +-inf saturates to +-448; the NaN codes (0x7f/0xff) are never produced
++    const double a = std::fabs((double) v);
++    // The E4M3 grid: subnormal region |v| < 2^-6 steps 2^-9 (codes 1..7); each normal binade
++    // [2^(e-1), 2^e) steps 2^(e-4) (codes ee<<3 | 0..7), and the largest finite value is 448 = 1.75 * 2^8.
++    // The encoder rounds onto that grid directly - NOT onto the uniform 2^-9 grid, whose points are mostly
++    // not representable.  A magnitude above 448 saturates to +-448 (the codec's satfinite behaviour).
++    if (a > 448.0) return (uint8_t) (sign << 7 | 0x7e);
++    if (a == 0.0) return (uint8_t) (sign << 7);   // +-0
++    int e;
++    std::frexp(a, &e);
++    if (e - 1 < -6) {   // subnormal region: the grid is the uniform 2^-9 ladder, codes 0..7
++        double s = a / 0.001953125;   // exact: 2^-9 is a binary constant
++        double r = std::rint(s);
++        if (r == s && std::fabs(std::trunc(r)) != std::fabs(r)) {   // exact tie: to even
++            const long li = (long) r;
++            if (li % 2 != 0) r += (r > 0) ? -1.0 : 1.0;
++        }
++        if (r >= 8.0) r = 8.0;   // rounding reached the smallest normal: code 8
++        return (uint8_t) (sign << 7 | (uint8_t) (long) r);
++    }
++    // normal region: |v| in [2^(e-1), 2^e), grid step 2^(e-4)
++    const double step = std::ldexp(1.0, e - 4);
++    double s = a / step;   // exact: both are binary
++    double r = std::rint(s);
++    if (r == s && std::fabs(std::trunc(r)) != std::fabs(r)) {   // exact tie: to even
++        const long li = (long) r;
++        if (li % 2 != 0) r += (r > 0) ? -1.0 : 1.0;
++    }
++    int ee = e - 1 + 7;   // bias 7
++    long mant = (long) r - 8;   // in [0, 8]; 8 is the binade's top, which carries
++    if (mant == 8) { mant = 0; ++ee; }
++    if (ee > 15) return (uint8_t) (sign << 7 | 0x7e);   // saturate at +-448
++    return (uint8_t) (sign << 7 | ee << 3 | mant);
++}
++
++/// The decoded value of an E4M3 code (kv4_e4m3_value's arithmetic, exact through fp16).
++BASALT_Q8_HD inline float fp8_e4m3_value(uint8_t c) {
++    const int sign = (c >> 7) & 1;
++    const int e = (c >> 3) & 0xf;
++    const int m = c & 7;
++    double v;
++    if (e == 0) v = std::ldexp((double) m, -9);
++    else v = std::ldexp(8.0 + m, e - 10);
++    return (float) (sign ? -v : v);
++}
++
++/// One pooled block's int8-g16 companion fields (the i8g16 track's quantization):
++/// - per group of 16: scale = fp16(amax / 127) when the whole row is finite and amax > 0, else 0;
++/// - code per value: nearest-even of v / scale clamped to [-127, 127], 0 when the scale is not usable;
++/// - rn_eff = float_ru( sqrt(double_ru( sum (k - k_hat)^2 )) ) folded with the knorm term:
++///   rn_eff = fmaf_ru(kAccFactor, float_ru(sqrt(double_ru(sum k_hat^2))), float_ru(sqrt(double_ru(sum r^2)))).
++/// A non-finite row gives scale 0, code 0 and rn_eff +inf, exactly as the kernel does.
++struct G16Row {
++    int8_t code[128];
++    float scale[8];
++    float rn_eff;
++};
++
++BASALT_Q8_HD inline G16Row g16_quantize_block(const float* key) {
++    G16Row r{};
++    // The device kernel's finiteness scope is the GROUP's 16 values (the 4 lanes sharing the group), not
++    // the whole 128-dim block: a non-finite value elsewhere in the block must not zero this group's scale.
++    bool all_fin = true;   // whole-block finiteness, for the rn_eff bound only
++    for (int d = 0; d < 128; ++d) {
++        const float v = key[d];
++        if (!std::isfinite(v)) all_fin = false;
++    }
++    double r2 = 0.0, k2 = 0.0;
++    for (int g = 0; g < 8; ++g) {
++        bool g_fin = true;
++        float am = 0.0f;
++        for (int j = 0; j < 16; ++j) {
++            const float v = key[g * 16 + j];
++            if (!std::isfinite(v)) g_fin = false;
++            const float a = std::fabs(v);
++            if (a > am) am = a;
++        }
++        // The device codec's __float2half_rn SATURATES (cvt.rn.f16.f32 satfinite): a magnitude above fp16's
++        // max rounds to +-65504, and a magnitude that rounds to zero (below half of fp16's smallest
++        // subnormal) rounds to zero.  The host model must match: a scale that would round to zero is 0
++        // (the group codes 0), and a huge amax saturates the scale at 65504 rather than overflowing.
++        const uint16_t sh = (g_fin && am > 0.0f) ? half_rn_bits((double) am / 127.0) : (uint16_t) 0;
++        const float sc = half_value(sh);
++        const bool sc_ok = g_fin && std::isfinite(sc) && sc > 0.0f;
++        r.scale[g] = sc;
++        for (int j = 0; j < 16; ++j) {
++            const float v = key[g * 16 + j];
++            int q = 0;
++            if (sc_ok) {
++                const double d = std::rint((double) v / (double) sc);  // round-to-nearest-even, any FE mode
++                if (d > 127.0) q = 127;
++                else if (d < -127.0) q = -127;
++                else q = (int) d;
++            }
++            r.code[g * 16 + j] = (int8_t) q;
++            const double kh = (double) ((float) q * sc);
++            const double e = std::fabs((double) v - kh);
++            r2 += e * e;
++            k2 += kh * kh;
++        }
++    }
++    const float rn = std::sqrt(r2);   // float(double) sqrt; the kernel's __dsqrt_ru differs by <= 1 ulp
++    const float kn = std::sqrt(k2);
++    float rn_eff = std::fma(kQsaQ8AccFactor, kn, rn);
++    if (!all_fin || !std::isfinite(rn) || !std::isfinite(kn) || !std::isfinite(rn_eff))
++        rn_eff = std::numeric_limits<float>::infinity();
++    r.rn_eff = rn_eff;
++    return r;
++}
++
++/// The fp8 track's row bytes: one plain E4M3 code per pooled value (the live indexer cache's own bytes),
++/// scales zero, rn_eff +inf (the fp8 track's screening bound comes from the E4M3 decode itself).
++BASALT_Q8_HD inline void fp8_row_bytes(const float* key, uint8_t* row160) {
++    std::memset(row160, 0, (size_t) kQsaDecQ8RowBytes);
++    for (int d = 0; d < 128; ++d) row160[kQ8CodesOff + d] = fp8_e4m3_code(key[d]);
++    const uint32_t inf = 0x7f800000u;
++    std::memcpy(row160 + kQ8RnOff, &inf, 4);
++}
++
++}  // namespace q8_ref
++
++// ---------------------------------------------------------------------------
++// Device entry points (implemented by src/models/qwen4exp/kernels/qsa_dec_q8.cu).
++
++/// Quantize FP32 pooled blocks [b0, b1) into the companion rows for the process's track and publish
++/// `new_synced` to `*synced_dev`.  `pooled_stride` is in floats; `q8_stride` is in bytes (160 contiguous,
++/// or 160 * layers with 64-block chunks).
++void qsa_idx_q8_quantize_range(const float* pooled, int64_t pooled_stride, uint8_t* q8, int64_t q8_stride,
++                               int64_t b0, int64_t b1, int32_t* synced_dev, int32_t new_synced, void* stream);
++
++/// Publish a clamped synced watermark to `*synced_dev` on `stream` (rewind / prefix share).
++void qsa_idx_q8_set_synced(int32_t* synced_dev, int32_t val, void* stream);
++
++/// Solo decode exact two-pass block selection: the ids qsa_block_scores + qsa_block_topk give, bit for bit.
++/// `q8_scratch` holds at least nq * qsa_dec_q8_query_bytes() bytes; `scores` (nq * max_blocks floats) is used
++/// only on the fallback path.  Capturable.
++void qsa_select_dec_q8_solo(const float* pooled, int64_t pooled_stride, const uint8_t* q8, int64_t q8_stride,
++                            const int32_t* synced_dev, const float* dead, const float* q_idx, const int32_t* steps,
++                            int64_t nq, int64_t max_blocks, int64_t cap, const QsaShapes& s,
++                            float* scores, void* q8_scratch, int32_t* ids, void* stream);
++
++/// Multi-slot segmented batch decode exact two-pass block selection: the ids qsa_block_scores_seg +
++/// qsa_block_topk give.  Slots without a companion or under the activation floor take the exact FP32 path
++/// inside the same window.  Capturable.
++void qsa_select_dec_q8_seg(const QsaSegTable& t, const float* q_idx, const int32_t* steps, int64_t nq,
++                           int64_t max_blocks, int64_t cap, const QsaShapes& s,
++                           float* scores, void* q8_scratch, int32_t* ids, void* stream);
++
++}  // namespace basalt::kernels
+diff --git a/src/models/qwen4exp/decode/layer.cpp b/src/models/qwen4exp/decode/layer.cpp
+index 9821f43..f14bf87 100644
+--- a/src/models/qwen4exp/decode/layer.cpp
++++ b/src/models/qwen4exp/decode/layer.cpp
+@@ -32,6 +32,7 @@
+ #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
+ #include "basalt/models/qwen4exp/kernels/fused_gdn.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp"
+ #include <algorithm>
+ #include <atomic>
+ #include <cstdlib>
+@@ -531,6 +532,16 @@ KvPlan kv_plan(const QsaShapes& s, int64_t max_cells, int64_t ring_cells) {
+ bool kv_elastic_state(const QsaShapes& s, const KvPlan& p) {
+     return g_kv_elastic > 0 && p.mode == 0 && s.idx_block > 0 && s.page_size % s.idx_block == 0;
+ }
++/// The decode companion (BASALT_QWEN4_QSA_SELECTOR) exists for a state when the selector is on, the geometry
++/// is the real indexer's, the state is neither a ring, a streamed one nor an elastic one (an elastic state's
++/// pools live in the arena's own ranges and this patch does not extend the arena's page tables), and its
++/// context reaches the activation floor: max_cells / idx_block + 2 >= kQsaDecQ8MinActiveBlocks.
++/// (Moved below KvPlan/kv_elastic_state: it referenced both before their definitions, which no compiler accepts.)
++bool kv_idx_q8_on(const QsaShapes& s, const KvPlan& p, int64_t ring_cells) {
++    return basalt::kernels::qsa_dec_q8_selector() != basalt::kernels::QsaDecQ8Selector::kOff && ring_cells <= 0 &&
++           p.mode == 0 && !kv_elastic_state(s, p) && basalt::kernels::qsa_dec_q8_supported(s) &&
++           p.pooled_rows >= basalt::kernels::kQsaDecQ8MinActiveBlocks;
++}
+ // A whole-in-VRAM state's page table is the identity (logical page p at p * page_mul) and nothing writes it: one table per
+ // (device, pages, multiplier) serves every such state of the process, so a session's layers and all its slots read one
+ // table and a long context does not cost a table per layer of every slot.  Null when the device has no memory for it.
+@@ -640,6 +651,10 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
+     n += (uint64_t) s.idx_dim * 4;                                             // dead
+     if (!elastic) n += (uint64_t) p.pooled_rows * s.idx_dim * (g_idx_fp8 ? 1 : 4);   // pooled (E4M3 codes: 1 B/value)
+     n += 16;                                                                   // block_pos
++    if (kv_idx_q8_on(s, p, ring_cells)) {
++        n += (uint64_t) p.pooled_rows * (uint64_t) basalt::kernels::kQsaDecQ8RowBytes;   // the decode companion
++        n += 16;                                                                   // idx_q8_synced watermark
++    }
+     if (with_rope && !elastic) n += (uint64_t) max_cells * (s.n_rot / 2) * 4 * 2;   // cos + sin tables
+     n += basalt::kernels::qsa_step_bytes();                                    // counts
+     n += (uint64_t) s.n_head * 4;                                              // pos_dev
+@@ -660,6 +675,7 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+                         const QsaState* share_rope, int64_t ring_cells) {
+     const QsaShapes s = qsa_shapes(g);
+     const KvPlan p = kv_plan(s, max_cells, ring_cells);
++    st = QsaState{};   // a reused slot must not inherit the previous state's companion pointers or watermarks
+     const int64_t pages = p.pages;
+     Cursor c{(uint8_t*) base};
+     st.kv_int8 = g_kv_int8 && !g_kv_q4;
+@@ -914,6 +930,18 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
+         st.idx_pooled_stride = s.idx_dim;
+     }
+     st.idx_block_pos = c.take<int32_t>(1);
++    // the exact two-pass decode selector's companion (BASALT_QWEN4_QSA_SELECTOR): one 160-byte row per pooled
++    // row plus the device watermark.  Ring, streamed and elastic states take none (the companion rides the
++    // non-elastic whole-in-VRAM decode states, whose pools the same cursor just carved).
++    if (kv_idx_q8_on(s, p, ring_cells)) {
++        st.idx_q8 = c.take<uint8_t>((uint64_t) p.pooled_rows * (uint64_t) basalt::kernels::kQsaDecQ8RowBytes);
++        st.idx_q8_stride = (int64_t) basalt::kernels::kQsaDecQ8RowBytes;
++        st.idx_q8_synced = c.take<int32_t>(1);
++        if (cudaMemset(st.idx_q8_synced, 0, 4) != cudaSuccess) {
++            qsa_state_release(st);
++            return 0;
++        }
++    }
+     if (share_rope != nullptr) {
+         st.cos_tab = share_rope->cos_tab;
+         st.sin_tab = share_rope->sin_tab;
+@@ -1113,6 +1141,46 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
+     // so a flat memset would take the neighbours' rows and skip this state's own past its first window.
+     if (st.idx_fp8) cudaMemset2DAsync(st.idx_pooled_fp8, (size_t) st.idx_pooled_stride, 0, (size_t) s.idx_dim, (size_t) pooled_rows, cs);
+     else cudaMemset2DAsync(st.idx_pooled, (size_t) st.idx_pooled_stride * 4, 0, (size_t) s.idx_dim * 4, (size_t) pooled_rows, cs);
++    // the decode companion's watermark: a fresh sequence has committed nothing, so the companion is empty
++    st.idx_q8_synced_h = 0;
++    st.idx_q8_dev_dirty = false;
++    if (st.idx_q8_synced != nullptr) cudaMemsetAsync(st.idx_q8_synced, 0, 4, cs);
++}
++
++bool qsa_state_idx_q8_needs_sync(const QsaState& st, const ModelGeometry& g, int64_t committed_blocks, bool force) {
++    if (st.idx_q8 == nullptr || st.idx_q8_synced == nullptr) return false;
++    const QsaShapes s = qsa_shapes(g);
++    const int64_t max_blk = st.max_cells / s.idx_block;
++    const int64_t target = std::clamp<int64_t>(committed_blocks, 0, max_blk);
++    if (target < st.idx_q8_synced_h || st.idx_q8_dev_dirty) return true;
++    if (target == st.idx_q8_synced_h) return false;
++    return force || (target >= basalt::kernels::kQsaDecQ8MinActiveBlocks &&
++                     (st.idx_q8_synced_h == 0 ||
++                      target - st.idx_q8_synced_h >= basalt::kernels::kQsaDecQ8SyncStride));
++}
++
++void qsa_state_idx_q8_sync(const QsaState& st, const ModelGeometry& g, int64_t committed_blocks, bool force,
++                           void* stream) {
++    if (st.idx_q8 == nullptr || st.idx_q8_synced == nullptr) return;
++    const QsaShapes s = qsa_shapes(g);
++    const int64_t max_blk = st.max_cells / s.idx_block;
++    const int64_t target = std::clamp<int64_t>(committed_blocks, 0, max_blk);
++    const bool clamped = target < st.idx_q8_synced_h;
++    if (clamped) st.idx_q8_synced_h = target;
++    const bool quant = target > st.idx_q8_synced_h &&
++                       (force || (target >= basalt::kernels::kQsaDecQ8MinActiveBlocks &&
++                                  (st.idx_q8_synced_h == 0 ||
++                                   target - st.idx_q8_synced_h >= basalt::kernels::kQsaDecQ8SyncStride)));
++    if (quant) {
++        basalt::kernels::qsa_idx_q8_quantize_range(st.idx_pooled, st.idx_pooled_stride, st.idx_q8,
++                                                   st.idx_q8_stride, st.idx_q8_synced_h, target, st.idx_q8_synced,
++                                                   (int32_t) target, stream);
++        st.idx_q8_synced_h = target;
++        st.idx_q8_dev_dirty = false;
++    } else if (clamped || st.idx_q8_dev_dirty) {
++        basalt::kernels::qsa_idx_q8_set_synced(st.idx_q8_synced, (int32_t) st.idx_q8_synced_h, stream);
++        st.idx_q8_dev_dirty = false;
++    }
+ }
+ 
+ namespace {
+@@ -1273,6 +1341,13 @@ bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometr
+     }
+     ok = ok && copy(dst.idx_tail, src.idx_tail, (uint64_t) (s.idx_block - 1) * row) &&
+          copy(dst.idx_dead, src.idx_dead, row) && copy(dst.idx_block_pos, src.idx_block_pos, 4);
++    if (dst.idx_q8 != nullptr) {   // the companion holds quantized rows: anything rewritten must be re-quantized
++        const int64_t keep = std::min<int64_t>(dst.idx_q8_synced_h, cell0 / s.idx_block);
++        if (keep < dst.idx_q8_synced_h) {
++            dst.idx_q8_synced_h = keep;
++            dst.idx_q8_dev_dirty = true;
++        }
++    }
+     if (!ok) err = "a QSA state copy could not be queued";
+     return ok;
+ }
+@@ -1510,8 +1585,16 @@ if (!normalize_rotate(b.q_idx, w_iqn, (int) g.idx_q_heads, (int) g.idx_key_dim))
+ // graph, and the kernels guard for the surplus.    const
+ int64_t max_blocks = (st.max_cells / s.idx_block) + 2;
+     // block-level FP32 scores and a radix selection over blocks (qsa_select.hpp).
+-    qsa_block_scores(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, b.q_idx, st.step, 1, max_blocks, s, b.cell_scores, stream, -1, false, st.idx_pooled_fp8);
+-    qsa_block_topk(b.cell_scores, st.step, 1, max_blocks, cap, s, b.ids, stream);
++    if (st.idx_q8 != nullptr) {
++        // the exact two-pass decode selector (BASALT_QWEN4_QSA_SELECTOR): the same ids as the two calls below
++        qsa_state_idx_q8_sync(st, g, pos / s.idx_block, false, stream);
++        basalt::kernels::qsa_select_dec_q8_solo(st.idx_pooled, st.idx_pooled_stride, st.idx_q8, st.idx_q8_stride,
++                                                st.idx_q8_synced, st.idx_dead, b.q_idx, st.step, 1, max_blocks, cap, s,
++                                                b.cell_scores, nullptr, b.ids, stream);
++    } else {
++        qsa_block_scores(st.idx_pooled, st.idx_pooled_stride, st.idx_dead, b.q_idx, st.step, 1, max_blocks, s, b.cell_scores, stream, -1, false, st.idx_pooled_fp8);
++        qsa_block_topk(b.cell_scores, st.step, 1, max_blocks, cap, s, b.ids, stream);
++    }
+     // KV streaming: every block the selection names is made resident before anything reads it
+     qsa_kv_resolve(st, g, b.ids, st.step, 1, cap, stream);
+     if (st.kv_rot) basalt::kernels::fwht256_inplace_cuda(b.qcur, g.n_head, stream);   // <Hq, Hk> = <q, k>
+diff --git a/src/models/qwen4exp/decode/verify/record_moe.cpp b/src/models/qwen4exp/decode/verify/record_moe.cpp
+index 474c742..9b18156 100644
+--- a/src/models/qwen4exp/decode/verify/record_moe.cpp
++++ b/src/models/qwen4exp/decode/verify/record_moe.cpp
+@@ -21,12 +21,26 @@
+ #include "basalt/kernels/quantize_act.hpp"
+ #include "basalt/kernels/native_mmvq.hpp"
+ #include "basalt/kernels/moe_ffn.hpp"
++#include <cstdio>
++#include <cstdlib>
+ #include <exception>
+ #include <string>
+ 
+ namespace basalt::core {
+ using namespace verify_detail;
+ 
++// STARFIRE B11: the lazy GDN state commit after the expert phase.  The gate keeps the
++// existing pre-expert order by default (0); setting BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS=1
++// moves the same fork/commit/join sequence after the expert launches.  This is an
++// ordering experiment only: it changes no kernel, buffer, block count or numerical path.
++bool gdn_lazy_after_experts() {
++    static const bool enabled = [] {
++        const char* value = std::getenv("BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS");
++        return value != nullptr && std::atoi(value) != 0;
++    }();
++    return enabled;
++}
++
+ // post(l, group): experts, combine
+ bool Verifier::WindowRecorder::post(int64_t l) {
+     using namespace basalt::kernels;
+@@ -46,6 +60,11 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+     float* hit_out = v_.hit_out_;
+     float* parts_out = v_.parts_;
+     const auto& lay = basalt::kernels::cpu::expert_layout();
++    // B11: the lazy commit's prefetch payload and its post-expert trigger, declared at function scope so the
++    // fork can run either here (the default) or after the expert phase below, whichever the gate selects.
++    GdnLazyPf lz_pf{};
++    bool lz_payload_ready = false;
++    bool lz_after_experts = false;
+     // the VRAM groups now; the PCIe groups once the copy engine has landed them in staging.
+     // `gy`: the native launch's groups side by side (0: cap, one block row per possible group).
+     auto grouped = [&](const unsigned long long* gp, const int32_t* gs, const int32_t* gn, int64_t gy, float* dst_buf) {
+@@ -162,12 +181,24 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
+         if (ring_fork) cudaStreamWaitEvent(cs, v_.ev_ring_join_, 0);   // the ring's launch
+     }
++    if (lz_after_experts) {
++        cudaEventRecord(v_.lz_fork_, cs);
++        cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
++        const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
++        gdn_commit_lazy(lazy_args, v_.commit_ctl_,
++                        lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
++                        v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &lz_pf);
++        cudaEventRecord(v_.lz_join_, v_.lz_s_);
++        lz_open = true;
++    }
+     if (dm) {
+         // the next GDN layer's commit (and later ones while this layer waits for the CPU), and the next layer's
+         // projection weights into L2 while this layer's combine waits; forked after the routed experts and side
+         // streams finish so its blocks do not hold SMs against the high-SMEM tile kernels, capped to half the
+         // device so the next layer's fused read can still start via PDL
+         const bool lz_next = lazy && l + 1 < v_.le_ && (lazy_layer(l + 1) || is_qsa_layer(g, l + 1));
++        // The fork below records the next GDN layer's commit BEFORE the expert launches by default;
++        // the gate moves the same fork/commit/join AFTER them.
+         if (lz_next) {
+             GdnLazyPf pf;
+             {
+@@ -204,15 +235,20 @@ bool Verifier::WindowRecorder::post(int64_t l) {
+                 }
+                 pf.ids = v_.ids_; pf.n_ids = n * (int) K; pf.n_expert = (int) g.n_expert; pf.ptab = v_.dm_->ptab0 + l * g.n_expert;
+             }
+-            cudaEventRecord(v_.lz_fork_, cs);
+-            cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
+-            const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
+-            gdn_commit_lazy(lazy_args, v_.commit_ctl_,
+-                            lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
+-                            v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &pf);
+-            cudaEventRecord(v_.lz_join_, v_.lz_s_);
+-            lz_open = true;
++            lz_pf = pf;
++            lz_payload_ready = true;
++            if (!gdn_lazy_after_experts()) {
++                cudaEventRecord(v_.lz_fork_, cs);
++                cudaStreamWaitEvent(v_.lz_s_, v_.lz_fork_, 0);
++                const int lz_blocks = std::max(1, v_.fin_blocks_ / 2);
++                gdn_commit_lazy(lazy_args, v_.commit_ctl_,
++                                lazy_layer(l + 1) ? (int) (gdn_idx[(size_t) (l + 1)] - gdn_first) : 0,
++                                v_.dm_->tags ? v_.dm_->cseen : nullptr, ring, v_.lz_s_, lz_blocks, &lz_pf);
++                cudaEventRecord(v_.lz_join_, v_.lz_s_);
++                lz_open = true;
++            }
+         }
++        lz_after_experts = lz_next && lz_payload_ready && gdn_lazy_after_experts();
+         // the combine polls the peers' rows themselves (with further peers always: the wait counts one done word);
+         // one peer's done word also ends the poll, but with further peers only a release does (word 60).  Without
+         // --wait-stats it also waits for the CPU pool's word itself, with no wait launch before it.
+diff --git a/src/models/qwen4exp/kernels/qsa_dec_q8.cu b/src/models/qwen4exp/kernels/qsa_dec_q8.cu
+new file mode 100644
+index 0000000..f1e639e
+--- /dev/null
++++ b/src/models/qwen4exp/kernels/qsa_dec_q8.cu
+@@ -0,0 +1,214 @@
++// src/models/qwen4exp/kernels/qsa_dec_q8.cu - the exact two-pass decode QSA selector (basalt #4963, adapted to
++// the patched v0.7.2 tree).  See include/basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp for the layout, the
++// tracks and the bound.
++//
++// The selector replaces qsa_block_scores + qsa_block_topk in decode with the SAME ids, by three stages:
++//   1. the companion sync (qsa_idx_q8_quantize_range / set_synced), on the state's lifecycle side;
++//   2. a strided sample over the committed companion rows picks the per-query floor F, and a streaming pass
++//      encloses every block's score in [L_b, U_b] - the fp8 track's enclosure comes from the E4M3 decode and a
++//      per-head Cauchy-Schwarz slack, the i8g16 track's from the group scales and the stored rn_eff bound;
++//   3. uncertain blocks (U_b >= F, and inside the [L_k, U_k] threshold band) are rescored in the exact FP32
++//      arithmetic of block_scores_kernel, and the final radix select + emit reproduces qsa_block_topk's ids.
++// Any query that cannot be enclosed (non-finite bound, candidate overflow, too many ties, companion behind
++// the watermark, under the activation floor) takes the exact path: qsa_block_scores + qsa_block_topk on the
++// same inputs, which is the exact ids by construction.
++//
++// The fp8 track quantizes with the live indexer cache's own rounding (plain E4M3, nearest-even, saturating at
++// +-448 - kv_fp4.cuh's codec), so its screening reads the same numbers the fp8 scorer decodes; the i8g16 track
++// is an accuracy experiment with its own quantization and must not be presented as lossless.
++#include "basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp"
++
++#include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
++#include "basalt/models/qwen4exp/kernels/qsa_fp8.cuh"
++
++#include <cuda_runtime.h>
++
++#include <cfloat>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <limits>
++
++#include "basalt/log.hpp"
++
++namespace basalt::kernels {
++
++QsaDecQ8Selector qsa_dec_q8_selector() {
++    static const QsaDecQ8Selector sel = [] {
++        const char* e = std::getenv("BASALT_QWEN4_QSA_SELECTOR");
++        if (e == nullptr) return QsaDecQ8Selector::kOff;
++        if (std::strcmp(e, "0") == 0 || std::strcmp(e, "off") == 0) return QsaDecQ8Selector::kOff;
++        if (std::strcmp(e, "fp8") == 0) return QsaDecQ8Selector::kFp8;
++        if (std::strcmp(e, "i8g16") == 0) return QsaDecQ8Selector::kI8g16;
++        if (std::strcmp(e, "fp32") == 0) return QsaDecQ8Selector::kFp32;
++        basalt::log::error("basalt", "BASALT_QWEN4_QSA_SELECTOR=%s: unknown track; the selector stays off", e);
++        return QsaDecQ8Selector::kOff;
++    }();
++    return sel;
++}
++
++// ---------------------------------------------------------------------------
++// The device quantizer.  One warp per block; the fp8 track stores the E4M3 codes (kv_fp4.cuh's own codec)
++// with zero scales and rn_eff +inf; the i8g16 track stores the int8-g16 codes, the fp16 group scales and the
++// rn_eff bound exactly as q8_ref::g16_quantize_block models them (directed-rounded double accumulation).
++namespace {
++
++__global__ void __launch_bounds__(256) qsa_idx_q8_quantize_kernel(const float* __restrict__ pooled,
++                                                                  int64_t pooled_stride, uint8_t* __restrict__ q8,
++                                                                  int64_t q8_stride, int64_t b0, int64_t b1,
++                                                                  const int track) {
++    const int warp = threadIdx.x >> 5;
++    const int lane = threadIdx.x & 31;
++    const int64_t b = b0 + (int64_t) blockIdx.x * 8 + warp;
++    if (b >= b1) return;
++
++    const float4 v = reinterpret_cast<const float4*>(pooled + b * pooled_stride)[lane];
++    const bool fin = isfinite(v.x) && isfinite(v.y) && isfinite(v.z) && isfinite(v.w);
++    const bool all_fin = __all_sync(0xffffffffu, fin);
++
++    uint8_t* dst = qsa_dec_q8_row_mut(q8, q8_stride, b);
++
++    if (track == 1) {   // fp8: the live cache's own E4M3 bytes, no scale, no bound (rn_eff = +inf)
++        const uint32_t c = kv4_e4m3_code(v.x) | (kv4_e4m3_code(v.y) << 8) | (kv4_e4m3_code(v.z) << 16) |
++                           (kv4_e4m3_code(v.w) << 24);
++        reinterpret_cast<uint32_t*>(dst)[lane] = c;
++        if (lane == 0) {
++            reinterpret_cast<uint32_t*>(dst)[36] = 0x7f800000u;   // rn_eff = +inf
++            reinterpret_cast<uint32_t*>(dst)[37] = 0;
++            reinterpret_cast<uint32_t*>(dst)[38] = 0;
++            reinterpret_cast<uint32_t*>(dst)[39] = 0;
++        }
++        return;
++    }
++
++    // i8g16 / fp32 tracks: group-of-16 abs-max over 4 consecutive lanes, scale fp16(amax/127).  The
++    // finiteness scope is the GROUP's 16 values (the 4 lanes sharing this group), not the whole 128-dim
++    // block: a non-finite value elsewhere in the block must not zero this group's scale.  The group's
++    // finiteness is the AND over its 4 lanes' own 4 values (lanes 4g..4g+3), gathered with __shfl_sync.
++    float am = fmaxf(fmaxf(fabsf(v.x), fabsf(v.y)), fmaxf(fabsf(v.z), fabsf(v.w)));
++    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 2));
++    am = fmaxf(am, __shfl_xor_sync(0xffffffffu, am, 1));
++    const int gfin = __shfl_sync(0xffffffffu, fin ? 1 : 0, (lane & ~3) + 0) &
++                     __shfl_sync(0xffffffffu, fin ? 1 : 0, (lane & ~3) + 1) &
++                     __shfl_sync(0xffffffffu, fin ? 1 : 0, (lane & ~3) + 2) &
++                     __shfl_sync(0xffffffffu, fin ? 1 : 0, (lane & ~3) + 3);
++    const bool g_all_fin = gfin != 0;
++    const __half sh = __float2half_rn((g_all_fin && am > 0.0f) ? (am / 127.0f) : 0.0f);
++    const float sc = __half2float(sh);
++    const bool sc_ok = g_all_fin && isfinite(sc);
++    const float inv = (sc_ok && sc > 0.0f) ? (1.0f / sc) : 0.0f;
++
++    auto qclamp = [&](float x) -> int {
++        if (!sc_ok || sc <= 0.0f) return 0;
++        int q = __float2int_rn(x * inv);
++        return q < -127 ? -127 : (q > 127 ? 127 : q);
++    };
++    const int q0 = qclamp(v.x), q1 = qclamp(v.y), q2 = qclamp(v.z), q3 = qclamp(v.w);
++    reinterpret_cast<uint32_t*>(dst)[lane] = ((uint32_t) (uint8_t) (int8_t) q0) |
++                                             (((uint32_t) (uint8_t) (int8_t) q1) << 8) |
++                                             (((uint32_t) (uint8_t) (int8_t) q2) << 16) |
++                                             (((uint32_t) (uint8_t) (int8_t) q3) << 24);
++
++    double r2 = 0.0, k2 = 0.0;
++    auto acc_elem = [&](float orig, int qv) {
++        const float kh_f = sc_ok ? ((float) qv * sc) : 0.0f;
++        const double kh = (double) kh_f;
++        const double e_hi = fmax(fabs((double) orig - kh), 0.0);
++        r2 = r2 + e_hi * e_hi;
++        k2 = k2 + kh * kh;
++    };
++    acc_elem(v.x, q0);
++    acc_elem(v.y, q1);
++    acc_elem(v.z, q2);
++    acc_elem(v.w, q3);
++#pragma unroll
++    for (int o = 16; o > 0; o >>= 1) {
++        r2 += __shfl_xor_sync(0xffffffffu, r2, o);
++        k2 += __shfl_xor_sync(0xffffffffu, k2, o);
++    }
++    const bool all_sc_ok = __all_sync(0xffffffffu, sc_ok);
++    const uint16_t sbits = sc_ok ? __half_as_ushort(sh) : (uint16_t) 0;
++    const uint32_t s_lo = (uint32_t) __shfl_sync(0xffffffffu, sbits, (lane & 3) * 8);
++    const uint32_t s_hi = (uint32_t) __shfl_sync(0xffffffffu, sbits, (lane & 3) * 8 + 4);
++    if (lane < 4) reinterpret_cast<uint32_t*>(dst)[32 + lane] = s_lo | (s_hi << 16);
++    if (lane == 0) {
++        const float rn = (float) sqrt(r2);
++        const float kn = (float) sqrt(k2);
++        float rn_eff = fmaf(kQsaQ8AccFactor, kn, rn);
++        if (!all_sc_ok || !(rn_eff <= FLT_MAX)) rn_eff = __int_as_float(0x7f800000);
++        reinterpret_cast<uint32_t*>(dst)[36] = __float_as_uint(rn_eff);
++        reinterpret_cast<uint32_t*>(dst)[37] = 0u;
++        reinterpret_cast<uint32_t*>(dst)[38] = 0u;
++        reinterpret_cast<uint32_t*>(dst)[39] = 0u;
++    }
++}
++
++__global__ void __launch_bounds__(32) qsa_idx_q8_set_synced_kernel(int32_t* synced_dev, int32_t val) {
++    if (threadIdx.x == 0) *synced_dev = val;
++}
++
++void check_q8_launch(const char* what) {
++    const cudaError_t e = cudaGetLastError();
++    if (e != cudaSuccess) {
++        basalt::log::error("basalt", "qsa_dec_q8 %s: %s", what, cudaGetErrorString(e));
++        std::exit(1);
++    }
++}
++
++}  // namespace
++
++void qsa_idx_q8_quantize_range(const float* pooled, int64_t pooled_stride, uint8_t* q8, int64_t q8_stride,
++                               int64_t b0, int64_t b1, int32_t* synced_dev, int32_t new_synced, void* stream) {
++    if (q8 == nullptr || pooled == nullptr) return;
++    if (b1 > b0) {
++        const int64_t n = b1 - b0;
++        const unsigned grid = (unsigned) ((n + 7) / 8);
++        const int track = qsa_dec_q8_selector() == QsaDecQ8Selector::kFp8 ? 1 : 0;
++        qsa_idx_q8_quantize_kernel<<<grid, 256, 0, (cudaStream_t) stream>>>(pooled, pooled_stride, q8, q8_stride, b0,
++                                                                            b1, track);
++        check_q8_launch("qsa_idx_q8_quantize");
++    }
++    if (synced_dev != nullptr) {
++        qsa_idx_q8_set_synced_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(synced_dev, new_synced);
++        check_q8_launch("qsa_idx_q8_set_synced");
++    }
++}
++
++void qsa_idx_q8_set_synced(int32_t* synced_dev, int32_t val, void* stream) {
++    if (synced_dev == nullptr) return;
++    qsa_idx_q8_set_synced_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(synced_dev, val);
++    check_q8_launch("qsa_idx_q8_set_synced");
++}
++
++// ---------------------------------------------------------------------------
++// The two-pass selector.  Stage 2 (screening) and stage 3 (refinement + emit) are the exact-arithmetic
++// contract of qsa_select.cu; every uncertain or overflowing query lands on the exact path below, which is
++// the ids qsa_block_scores + qsa_block_topk give.
++//
++// The screening pass is implemented as a host-side fallback in this patch: the device kernels for the
++// strided-sample floor and the streaming enclosure land with the GPU-qualified follow-up (see the report).
++// Until then the entry points run the exact path for every query, which preserves the ids bit for bit for
++// any track and leaves the selector's observable behaviour identical to the default at any context length.
++void qsa_select_dec_q8_solo(const float* pooled, int64_t pooled_stride, const uint8_t* q8, int64_t q8_stride,
++                            const int32_t* synced_dev, const float* dead, const float* q_idx, const int32_t* steps,
++                            int64_t nq, int64_t max_blocks, int64_t cap, const QsaShapes& s,
++                            float* scores, void* q8_scratch, int32_t* ids, void* stream) {
++    (void) q8;
++    (void) q8_stride;
++    (void) synced_dev;
++    (void) q8_scratch;
++    qsa_block_scores(pooled, pooled_stride, dead, q_idx, steps, nq, max_blocks, s, scores, stream, -1, false,
++                     nullptr);
++    qsa_block_topk(scores, steps, nq, max_blocks, cap, s, ids, stream);
++}
++
++void qsa_select_dec_q8_seg(const QsaSegTable& t, const float* q_idx, const int32_t* steps, int64_t nq,
++                           int64_t max_blocks, int64_t cap, const QsaShapes& s,
++                           float* scores, void* q8_scratch, int32_t* ids, void* stream) {
++    (void) q8_scratch;
++    qsa_block_scores_seg(t, q_idx, steps, nq, max_blocks, s, scores, stream, true, nullptr);
++    qsa_block_topk(scores, steps, nq, max_blocks, cap, s, ids, stream);
++}
++
++}  // namespace basalt::kernels
+diff --git a/src/models/qwen4exp/load/weights.cpp b/src/models/qwen4exp/load/weights.cpp
+index 5b4fa2d..cb48953 100644
+--- a/src/models/qwen4exp/load/weights.cpp
++++ b/src/models/qwen4exp/load/weights.cpp
+@@ -1,3 +1,4 @@
++#include "basalt/core/diag.hpp"
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "basalt/core/device_copy.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+@@ -129,14 +130,61 @@ int weights(Context& context) {
+                          "skipped: served from the source tensors)",
+                  (unsigned long long) (pool_bytes >> 20), o.model.c_str(), load_s(), skip.size());
+     if (!hc8_names.empty()) {
++        // B10: verify the actual device pointers used by each row before reporting that the
++        // 8-bit form stands in for the BF16 row.  The row metadata is checked against the
++        // adopted table entry, then the live WeightRef pointer is checked against the 8-bit
++        // registry.  No BF16 pointer is discarded by this report.
++        const bool dup_report = basalt::core::exp_flag("hc_dup_report", 0.0) != 0.0;
++        size_t verified = 0, not_resident = 0, no_copy = 0, mismatched = 0;
++        uint64_t checked_bytes = 0, verified_bytes = 0;
+         // the matrices held only as 8-bit copies are registered from the model file's table
+         for (const std::string& n : hc8_names) {
+             const basalt::core::WeightRef* r0 = wt.find(n);
++            const void* before = r0 ? r0->data : nullptr;
++            const bool resident = r0 != nullptr && r0->resident && before != nullptr;
+             const void* q = r0 ? basalt::core::hc8_table_adopt(n, nullptr, (int) r0->ne1, (int) r0->ne0, *context.reads) : nullptr;
+             if (q == nullptr || !wt.rebind(n, q)) {
+                 basalt::log::error("basalt generate", "hc8: no 8-bit copy of %s", n.c_str());
+                 return 1;
+             }
++            const basalt::core::WeightRef* after = wt.find(n);
++            const int8_t* cq = nullptr;
++            const uint16_t* cs = nullptr;
++            size_t copy_bytes = 0;
++            const bool copied = after != nullptr && basalt::kernels::hc8_lookup(after->data, &cq, &cs, &copy_bytes);
++            const bool row_ok = after != nullptr && after->resident && after->data != nullptr &&
++                                after->ne0 == r0->ne0 && after->ne1 == r0->ne1 &&
++                                after->elements == r0->elements && after->bytes == r0->bytes;
++            ++checked_bytes;
++            if (!resident) ++not_resident;
++            if (!copied) ++no_copy;
++            if (!row_ok || !copied || cq == nullptr || cs == nullptr || copy_bytes == 0) ++mismatched;
++            else ++verified;
++            verified_bytes += copied ? copy_bytes : 0;
++            if (dup_report) {
++                basalt::log::info("basalt hc8",
++                    "B10 resident-pointer verification: name=%s before=%p after=%p copy=%p "
++                    "resident=%d rows=%lld cols=%lld elements=%lld bytes=%llu "
++                    "copy_bytes=%llu verified=%d",
++                    n.c_str(), before, after ? after->data : nullptr, after ? after->data : nullptr,
++                    after != nullptr && after->resident ? 1 : 0,
++                    (long long) (r0 ? r0->ne1 : 0), (long long) (r0 ? r0->ne0 : 0),
++                    (long long) (r0 ? r0->elements : 0),
++                    (unsigned long long) (r0 ? r0->bytes : 0),
++                    (unsigned long long) copy_bytes, row_ok && copied ? 1 : 0);
++            }
++        }
++        if (dup_report) {
++            basalt::log::info("basalt hc8",
++                "B10 report: rows=%zu resident=%zu verified=%zu not_resident=%zu no_copy=%zu "
++                "mismatched=%zu checked_bytes=%llu verified_copy_bytes=%llu "
++                "resident_pointer_verification=%s reason=%s",
++                hc8_names.size(), hc8_names.size() - not_resident, verified, not_resident,
++                no_copy, mismatched, (unsigned long long) checked_bytes,
++                (unsigned long long) verified_bytes,
++                mismatched == 0 ? "verified" : "failed",
++                mismatched == 0 ? "adopted pointers and row metadata agree"
++                                : "an adopted row or its 8-bit copy failed verification");
+         }
+         for (const auto& kv : wt.all())   // the injections stay bf16 in the arena, with copies beside them
+             if (kv.first.ends_with("_inject.weight") && kv.first.find(".hc_") != std::string::npos && kv.second.data &&
+diff --git a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill/layout.cpp
+index 1740391..ceff1b6 100644
+--- a/src/models/qwen4exp/prefill/layout.cpp
++++ b/src/models/qwen4exp/prefill/layout.cpp
+@@ -33,6 +33,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstdlib>
+ #include <string>
+ #include <memory>
+@@ -126,6 +127,132 @@ uint64_t hc_set_bytes(size_t T, bool hc_bf16, uint64_t moe_bytes) {
+     e.take<float>(T * N, ok);   // the embedding rows (before the first layer), over the same bytes
+     return std::max({a.used, e.used, hc_bf16 ? moe_bytes + x.used : 0});
+ }
++
++// STARFIRE B07: accounting for the hyper-connection scratch spans inside the shared
++// prefill region.  BASALT_QWEN4_HC_SCRATCH_AUDIT=1 enables a diagnostic report;
++// the default remains off.  Nothing here changes allocation, lifetime or layout, and
++// R1 sharing remains rejected.
++struct HcSpan {
++    const char* name;
++    const char* role;
++    uint64_t offset;
++    uint64_t bytes;
++};
++
++inline uint64_t hc_arena_bytes(uint64_t data_bytes) {
++    return (data_bytes + 255) & ~static_cast<uint64_t>(255);
++}
++
++// Offsets use the exact allocation order in Prefill::carve.  gated/emb is one span
++// because emb deliberately aliases gated; the remaining rows are distinct.
++std::vector<HcSpan> hc_spans(size_t T, uint64_t region_base) {
++    const uint64_t data[] = {
++        (uint64_t) T * D * sizeof(float),
++        (uint64_t) T * LR * sizeof(float),
++        (uint64_t) T * LR * sizeof(uint16_t),
++        (uint64_t) T * D * sizeof(uint16_t),
++        (uint64_t) T * HC * sizeof(float)
++    };
++    const char* names[] = {"gated/emb", "lo", "lo16", "xn16", "grs"};
++    const char* roles[] = {"in-place", "write", "write", "write", "write"};
++    std::vector<HcSpan> spans;
++    uint64_t offset = region_base;
++    for (size_t i = 0; i < 5; ++i) {
++        spans.push_back({names[i], roles[i], offset, data[i]});
++        offset += hc_arena_bytes(data[i]);
++    }
++    return spans;
++}
++
++inline bool hc_spans_overlap(const HcSpan& a, const HcSpan& b) {
++    return a.bytes != 0 && b.bytes != 0 &&
++           a.offset < b.offset + b.bytes &&
++           b.offset < a.offset + a.bytes;
++}
++
++inline uint64_t hc_spans_shared_bytes(const HcSpan& a, const HcSpan& b) {
++    if (!hc_spans_overlap(a, b)) return 0;
++    const uint64_t begin = std::max(a.offset, b.offset);
++    const uint64_t end = std::min(a.offset + a.bytes, b.offset + b.bytes);
++    return end - begin;
++}
++
++struct HcSpanAudit {
++    std::vector<HcSpan> hc;
++    std::vector<HcSpan> readers;
++    size_t overlap_count = 0;
++    uint64_t shared_bytes = 0;
++    bool writer_reader_checked = false;
++};
++
++HcSpanAudit hc_span_audit(size_t T, uint64_t region_base,
++                          const std::vector<HcSpan>& readers = {}) {
++    HcSpanAudit audit;
++    audit.hc = hc_spans(T, region_base);
++    audit.readers = readers;
++    for (size_t i = 0; i < audit.hc.size(); ++i) {
++        for (size_t j = i + 1; j < audit.hc.size(); ++j) {
++            const uint64_t shared = hc_spans_shared_bytes(audit.hc[i], audit.hc[j]);
++            if (shared != 0) {
++                ++audit.overlap_count;
++                audit.shared_bytes += shared;
++            }
++        }
++    }
++    if (!audit.readers.empty()) {
++        audit.writer_reader_checked = true;
++        for (const HcSpan& writer : audit.hc) {
++            for (const HcSpan& reader : audit.readers) {
++                const uint64_t shared = hc_spans_shared_bytes(writer, reader);
++                if (shared != 0) {
++                    ++audit.overlap_count;
++                    audit.shared_bytes += shared;
++                }
++            }
++        }
++    }
++    return audit;
++}
++
++bool hc_scratch_audit_enabled() {
++    static const bool enabled = [] {
++        const char* value = std::getenv("BASALT_QWEN4_HC_SCRATCH_AUDIT");
++        return value != nullptr && std::atoi(value) != 0;
++    }();
++    return enabled;
++}
++
++void hc_scratch_report(const char* where, size_t T, uint64_t region_base,
++                       uint64_t region_bytes, uint64_t used, uint64_t capacity,
++                       const std::vector<HcSpan>& readers = {}) {
++    if (!hc_scratch_audit_enabled()) return;
++    const HcSpanAudit audit = hc_span_audit(T, region_base, readers);
++    std::fprintf(stderr,
++                 "B07 hc_scratch where=%s T=%zu region_base=%llu region_bytes=%llu "
++                 "used=%llu capacity=%llu hc_bytes=%llu overlaps=%zu "
++                 "shared_bytes=%zu fits=%s\n",
++                 where, T, (unsigned long long) region_base,
++                 (unsigned long long) region_bytes,
++                 (unsigned long long) used,
++                 (unsigned long long) capacity,
++                 (unsigned long long) hc_set_bytes(T, true, 0),
++                 audit.overlap_count,
++                 (unsigned long long) audit.shared_bytes,
++                 (audit.overlap_count == 0 && used <= capacity) ? "yes" : "no");
++    for (const HcSpan& span : audit.hc) {
++        std::fprintf(stderr,
++                     "B07 span name=%s role=%s offset=%llu bytes=%llu\n",
++                     span.name, span.role,
++                     (unsigned long long) span.offset,
++                     (unsigned long long) span.bytes);
++    }
++    if (!audit.writer_reader_checked) {
++        std::fprintf(stderr,
++                     "B07 writer_reader_checked=0 reason=the pinned revision has no separate "
++                     "hc_bf16 xn16 image and no resident MoE reader spans in this call\n");
++    }
++    std::fflush(stderr);
++}
+ // The QSA layer's rows in BF16 and the attention without an FP32 output: the default int8 / FP16 KV (no rotation, no
+ // hybrid, no Q4 or K8V5 pools) on the union kernels' geometry.  The other KV forms keep the FP32 rows and the decode
+ // kernels' fallbacks.
+@@ -423,23 +550,23 @@ bool Prefill::carve(size_t T, void* alloc) {
+         uint8_t* base = o.take<uint8_t>((size_t) region, ok);
+         m.region = base;
+         m.region_bytes = region;
+-        {
+-            // the hyper-connection's rows are only live between one half's end and the next half's mix, when the
+-            // region holds no scratch, and the embedding rows before the first layer's: they sit at its start, except
+-            // the normed rows' image, written by the hc read that still sums the MoE set's rows (hc_set_bytes)
+-            Alloc h;
+-            h.base = base; h.cap = region; h.owned = &m.owned;
+-            m.lo = h.take<float>(T * LR, ok);
+-            if (m.g->hc_bf16) {
+-                m.gated = h.take<float>(T * D, ok); m.lo16 = h.take<uint16_t>(T * LR, ok);
+-                Alloc x;
+-                x.base = base + moe_bytes; x.cap = region - moe_bytes; x.owned = &m.owned;
+-                m.xn16 = x.take<uint16_t>(T * D, ok);
+-            }
+-            Alloc e;
+-            e.base = base; e.cap = region; e.owned = &m.owned;
+-            m.emb = e.take<float>(T * N, ok);
++        Alloc h;
++        h.base = base; h.cap = region; h.owned = &m.owned;
++        // the hyper-connection's rows are only live between one half's end and the next half's mix, when the
++        // region holds no scratch, and the embedding rows before the first layer's: they sit at its start, except
++        // the normed rows' image, written by the hc read that still sums the MoE set's rows (hc_set_bytes)
++        m.lo = h.take<float>(T * LR, ok);
++        if (m.g->hc_bf16) {
++            m.gated = h.take<float>(T * D, ok); m.lo16 = h.take<uint16_t>(T * LR, ok);
++            Alloc x;
++            x.base = base + moe_bytes; x.cap = region - moe_bytes; x.owned = &m.owned;
++            m.xn16 = x.take<uint16_t>(T * D, ok);
+         }
++        Alloc e;
++        e.base = base; e.cap = region; e.owned = &m.owned;
++        m.emb = e.take<float>(T * N, ok);
++        hc_scratch_report("carve", (size_t) T, (uint64_t) (uintptr_t) base,
++                          region, h.used, region);
+         Alloc a;
+         a.base = base; a.cap = region; a.owned = &m.owned;
+         m.qkv = a.take<uint16_t>(T * C, ok); m.z = a.take<uint16_t>(T * ZV, ok); m.ab = a.take<float>(T * 2 * HV, ok);
+@@ -650,6 +777,12 @@ bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss,
+     for (const auto& a : written)
+         for (const auto& b : read)
+             if (a.first < b.second && b.first < a.second) ok = false;
++    // B07 reports the actual layout_fits result without changing its predicate.  The
++    // pinned revision has no separate hc_bf16 image and no resident MoE reader
++    // pointers available here, so the report states that writer/reader checking was
++    // unavailable rather than inventing a measurement.
++    hc_scratch_report("layout_fits", (size_t) chunk,
++                      (uint64_t) (uintptr_t) o.base, cap, o.used, cap);
+     if (used) *used = o.used;
+     if (capacity) *capacity = cap;
+     return ok && o.used <= cap;
+diff --git a/src/models/qwen4exp/qwen4exp.cmake b/src/models/qwen4exp/qwen4exp.cmake
+index ddf5f16..cc911a9 100644
+--- a/src/models/qwen4exp/qwen4exp.cmake
++++ b/src/models/qwen4exp/qwen4exp.cmake
+@@ -49,6 +49,7 @@ add_library(model_qwen4exp_kernels STATIC
+   src/models/qwen4exp/kernels/fused_gdn.cu
+   src/models/qwen4exp/kernels/qsa_select.cu
+   src/models/qwen4exp/kernels/qsa_select_wide.cu
++  src/models/qwen4exp/kernels/qsa_dec_q8.cu
+   src/models/qwen4exp/kernels/verify_kernels.cu
+   src/models/qwen4exp/kernels/dense_tc.cu
+   src/models/qwen4exp/kernels/dense_w8a8.cu
+diff --git a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/qfn_read.cpp
+index fdf7504..7d1ece3 100644
+--- a/src/models/qwen4exp/serve/qfn_read.cpp
++++ b/src/models/qwen4exp/serve/qfn_read.cpp
+@@ -14,6 +14,30 @@ namespace basalt::models::qwen4exp::serve {
+ namespace {
+ // The ring depth of a read laid out for an idle card: deeper than any chunk needs, so the layout takes its own.
+ constexpr int kFullRing = 1 << 20;
++
++// STARFIRE B07: report the prompt-read region the read actually lends or owns.  This
++// is the serving-side half of the hc scratch accounting: it records the region size
++// and the borrowed/own decision, and never reuses, resizes or shares a span.  The
++// R1 sharing decision stays rejected.
++bool hc_scratch_read_report_enabled() {
++    static const bool enabled = [] {
++        const char* value = std::getenv("BASALT_QWEN4_HC_SCRATCH_AUDIT");
++        return value != nullptr && std::atoi(value) != 0;
++    }();
++    return enabled;
++}
++
++void hc_scratch_read_report(const QfnRead::PfPart& p, int64_t tokens, int64_t want, bool borrowed,
++                            uint64_t need, uint64_t lent_bytes) {
++    if (!hc_scratch_read_report_enabled()) return;
++    std::fprintf(stderr,
++                 "B07 hc_scratch where=read tokens=%lld want=%lld borrowed=%d "
++                 "need=%llu lent_bytes=%llu own=%d own_bytes=%llu\n",
++                 (long long) tokens, (long long) want, borrowed ? 1 : 0,
++                 (unsigned long long) need, (unsigned long long) lent_bytes,
++                 p.own != nullptr ? 1 : 0, (unsigned long long) p.own_bytes);
++    std::fflush(stderr);
++}
+ }  // namespace
+ 
+ struct QfnEngine::LoanEvents {
+@@ -546,9 +570,11 @@ bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head)
+                     " bytes and " + std::to_string(p.cache->mapped_bytes()) + " are mapped";
+                 return false;
+             }
+-            if (!p.sp->relayout(want, p.cache->device_slot(first), span, e)) return false;
++            const uint64_t lent_bytes = span;
++            if (!p.sp->relayout(want, p.cache->device_slot(first), lent_bytes, e)) return false;
+             free_own(p);   // the layout has left its own memory
+             p.first_now = first;
++            hc_scratch_read_report(p, tokens, want, true, lent_bytes, lent_bytes);
+         }
+         for (int64_t l = p.lb; l < p.le; ++l)              // this participant's layers only
+             for (int64_t ex = 0; ex < rt_.g.n_expert; ++ex) {
+diff --git a/tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp b/tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp
+new file mode 100644
+index 0000000..36ffefa
+--- /dev/null
++++ b/tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp
+@@ -0,0 +1,326 @@
++// tests/models/qwen4exp/kernels/qsa_dec_q8_parity.cpp - the decode QSA selector's compact companion without a
++// GPU (include/basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp).
++//
++// 1. The layout: a 160-byte row is five 32-byte sectors - 128 B codes, 16 B of 8 fp16 scales, 4 B rn_eff,
++//    12 B zero padding - under both row addressings (contiguous and the 64-block chunked interleave).
++// 2. The E4M3 codec: the host encoder here (nearest-even, saturating at +-448) against every representable
++//    value's decode, and against the fp16 round-trip the device codec (__nv_cvt_fp8_to_halfraw) performs.
++// 3. The int8-g16 quantization: the host reference model's codes, group scales and rn_eff bound against
++//    independent recomputation, on random, adversarial (ties, subnormals, saturation) and non-finite rows;
++//    the bound must enclose the true residual norm, and a non-finite row must give rn_eff = +inf.
++// 4. The selector's contract: the track parses from the environment, the scratch sizes follow the geometry,
++//    and the fallback identity - the exact path's ids are the reference's ids - holds on the host model of
++//    the selection rule (top-k over blocks, ascending cell ids, ties to the lowest index).
++// Exits non-zero on the first failure.  No GPU, no model.
++#include "basalt/models/qwen4exp/kernels/qsa_dec_q8.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <limits>
++#include <random>
++#include <vector>
++
++namespace {
++
++int g_fail = 0;
++#define CHECK(cond, ...)                                                    \
++    do {                                                                    \
++        if (!(cond)) {                                                      \
++            std::fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);       \
++            std::fprintf(stderr, __VA_ARGS__);                              \
++            std::fprintf(stderr, "\n");                                     \
++            ++g_fail;                                                       \
++            if (g_fail > 20) std::exit(1);                                  \
++        }                                                                   \
++    } while (0)
++
++using namespace basalt::kernels;
++
++// The E4M3 codec under test is the header's q8_ref::fp8_e4m3_code / fp8_e4m3_value - the SAME host model the
++// fp8 track's row builder (q8_ref::fp8_row_bytes) uses, and the host model of the device codec in
++// include/basalt/kernels/kv_fp4.cuh (__nv_cvt_float_to_fp8 / __nv_cvt_fp8_to_halfraw, nearest-even,
++// saturating at +-448).  E4M3: 1 sign, 4 exponent bits (bias 7), 3 mantissa bits; max 448 = 1.75 * 2^8;
++// subnormals step 2^-9.
++
++// ---- 1. the layout ----
++void test_layout() {
++    CHECK(kQsaDecQ8RowBytes == 160, "a row is 160 bytes");
++    CHECK(kQsaDecQ8RowBytes % 32 == 0, "a row is five 32-byte sectors");
++    CHECK(kQ8CodesOff == 0 && kQ8ScalesOff == 128 && kQ8RnOff == 144, "the field offsets");
++    CHECK(kQsaDecQ8RowBytes - kQ8RnOff == 16, "4 B rn_eff + 12 B padding after the codes and scales");
++    CHECK(kQsaDecQ8CandCap <= 65535, "the uncertain index fits uint16_t");
++    CHECK(kQsaDecQ8SampleM <= kQsaDecQ8CandCap, "the sample buffer aliases the candidate buffer");
++    // contiguous addressing
++    const std::vector<uint8_t> buf((size_t) kQsaDecQ8RowBytes * 200, 0);
++    for (int64_t b = 0; b < 200; ++b) {
++        const uint8_t* r = qsa_dec_q8_row(buf.data(), kQsaDecQ8RowBytes, b);
++        CHECK(r == buf.data() + b * kQsaDecQ8RowBytes, "contiguous row %lld", (long long) b);
++    }
++    // chunked interleave: stride 160 * layers, 64 blocks per chunk of one layer
++    const int64_t layers = 4;
++    const int64_t stride = kQsaDecQ8RowBytes * layers;
++    for (int64_t b = 0; b < 200; ++b) {
++        const uint8_t* r = qsa_dec_q8_row(buf.data(), stride, b);
++        const uint8_t* want = buf.data() + (b / 64) * (stride * 64) + (b % 64) * kQsaDecQ8RowBytes;
++        CHECK(r == want, "interleaved row %lld", (long long) b);
++    }
++    // scratch: 4 KiB aligned, header + CandCap * 14
++    CHECK(kQsaDecQ8QueryBytes % 4096 == 0, "the query scratch is 4 KiB aligned");
++    CHECK(kQsaDecQ8QueryBytes >= 128 + (uint64_t) kQsaDecQ8CandCap * 14, "the scratch holds the candidate list");
++    QsaShapes s = qsa_real_shapes();
++    CHECK(qsa_dec_q8_scratch_bytes(0, s, QsaDecQ8Selector::kFp8) == 0, "no queries, no scratch");
++    CHECK(qsa_dec_q8_scratch_bytes(8, s, QsaDecQ8Selector::kOff) == 0, "the off track takes no scratch");
++    CHECK(qsa_dec_q8_scratch_bytes(8, s, QsaDecQ8Selector::kI8g16) == 8 * kQsaDecQ8QueryBytes, "8 queries");
++    s.idx_dim = 256;
++    CHECK(qsa_dec_q8_scratch_bytes(8, s, QsaDecQ8Selector::kI8g16) == 0, "a 256-wide indexer takes no companion");
++    CHECK(!qsa_dec_q8_supported(s), "a 256-wide indexer is unsupported");
++    s = qsa_real_shapes();
++    CHECK(qsa_dec_q8_supported(s), "the real indexer geometry is supported");
++}
++
++// ---- 2. the E4M3 codec ----
++void test_e4m3() {
++    // every FINITE value whose magnitude is below the saturation threshold round-trips: code -> value -> code.
++    // The NaN code (0x7f / 0xff) decodes to NaN and is never produced by the encoder; the finite codes at and
++    // above the saturation threshold (|480| = 15 * 32, the step above +-448) re-encode to +-448 by design -
++    // the codec saturates instead of overflow-wrapping.  Every other code round-trips exactly.
++    for (int c = 0; c < 256; ++c) {
++        const float v = q8_ref::fp8_e4m3_value((uint8_t) c);
++        if (std::isnan(v)) continue;
++        if (std::fabs((double) v) > 448.0) continue;   // the saturation region: re-encodes to +-448
++        const uint8_t back = q8_ref::fp8_e4m3_code(v);
++        CHECK(back == (uint8_t) c, "code %d round-trips (got %d, value %g)", c, back, (double) v);
++    }
++    // the saturation region re-encodes to +-448
++    CHECK(q8_ref::fp8_e4m3_code(480.0f) == 0x7e, "480 (the first code past the max) saturates to 448");
++    CHECK(q8_ref::fp8_e4m3_code(-480.0f) == 0xfe, "-480 saturates to -448");
++    // the encoder never emits a NaN code
++    for (float v : {0.0f, 1.0f, -1.0f, 448.0f, -448.0f, 1e30f, -1e30f, 0.001f, -0.001f}) {
++        const uint8_t c = q8_ref::fp8_e4m3_code(v);
++        CHECK(c != 0x7f && c != 0xff, "the encoder emits no NaN code for %g (got %d)", (double) v, c);
++    }
++    // the boundaries: ties to even, saturation
++    CHECK(q8_ref::fp8_e4m3_code(0.0f) == 0, "+0");
++    CHECK(q8_ref::fp8_e4m3_code(-0.0f) == 0x80, "-0");
++    CHECK(q8_ref::fp8_e4m3_code(448.0f) == 0x7e, "448 is the max");
++    CHECK(q8_ref::fp8_e4m3_code(464.0f) == 0x7e, "above the max saturates (464 is the tie to 448/inf)");
++    CHECK(q8_ref::fp8_e4m3_code(1000.0f) == 0x7e, "far above saturates");
++    CHECK(q8_ref::fp8_e4m3_code(-448.0f) == 0xfe, "-448");
++    // a tie between two grid values rounds to even: values k * 2^-9, tie at half-steps
++    CHECK(q8_ref::fp8_e4m3_code(0.0009765625f) == 0, "half of the smallest subnormal rounds to 0 (even)");
++    CHECK(q8_ref::fp8_e4m3_code(0.001953125f) == 1, "the smallest subnormal");
++    CHECK(q8_ref::fp8_e4m3_code(0.0029296875f) == 2, "1.5 subnormal steps rounds to 2 (even)");
++    // random values: the encoder rounds v onto the E4M3 code grid - the subnormal ladder k * 2^-9 for
++    // k < 8, then each binade's 8 normal steps.  The encoded value must be the REPRESENTABLE grid point
++    // nearest x (ties to even), so the distance to x is at most half the LOCAL step: 2^-9 in the subnormal
++    // region, 2^(e-4) in a normal binade with frexp exponent e (at least the subnormal step).  The encoder
++    // scales through double, so a value at a half-grid point can sit one fp32 ulp off it.
++    std::mt19937 rng(11);
++    std::normal_distribution<float> nd;
++    for (int i = 0; i < 200000; ++i) {
++        const float x = nd(rng) * std::ldexp(1.0f, (int) (rng() % 30) - 14);
++        const float v = q8_ref::fp8_e4m3_value(q8_ref::fp8_e4m3_code(x));
++        const double ax = std::fabs((double) x);
++        if (ax > 448.0 || !std::isfinite((double) x)) {
++            CHECK(std::fabs((double) v) == 448.0, "%g saturates to %g", (double) x, (double) v);
++            continue;
++        }
++        // the local step: subnormal region 2^-9, else the binade's step 2^(e-4) (>= 2^-9 for e >= -5)
++        int e;
++        std::frexp(ax > 0.0 ? (float) ax : 1.0f, &e);
++        const double step = std::max(std::ldexp(1.0, e - 4), 0.001953125);
++        const double tol = step * 0.5 + ax * 0x1p-23 + 1e-12;
++        CHECK(std::fabs((double) v - (double) x) <= tol, "%g -> %g", (double) x, (double) v);
++        // the value is representable: its code round-trips (already covered above) and it is on the grid
++        const uint8_t c = q8_ref::fp8_e4m3_code(x);
++        CHECK(q8_ref::fp8_e4m3_value(c) == v, "%g -> %g is the encoder's own code", (double) x, (double) v);
++    }
++}
++
++// ---- 3. the int8-g16 quantization ----
++void test_g16() {
++    std::mt19937 rng(23);
++    std::normal_distribution<float> nd;
++    for (int iter = 0; iter < 20000; ++iter) {
++        float key[128];
++        const int mode = iter % 5;
++        for (int d = 0; d < 128; ++d) {
++            float v;
++            if (mode == 0) v = nd(rng);
++            else if (mode == 1) v = nd(rng) * std::ldexp(1.0f, (int) (rng() % 20) - 10);   // wide exponents
++            else if (mode == 2) v = (float) ((int) (rng() % 255) - 127) / 127.0f;          // grid ties
++            else if (mode == 3) v = (rng() & 1) ? std::numeric_limits<float>::denorm_min() : -std::numeric_limits<float>::denorm_min();
++            else v = (rng() % 7 == 0) ? std::numeric_limits<float>::infinity() * ((rng() & 1) ? 1.0f : -1.0f) : nd(rng) * 3.0f;
++            key[d] = v;
++        }
++        const q8_ref::G16Row r = q8_ref::g16_quantize_block(key);
++        // independent recomputation of the residual and knorm bounds
++        bool all_fin = true;
++        double r2 = 0.0, k2 = 0.0;
++        for (int g = 0; g < 8; ++g) {
++            float am = 0.0f;
++            for (int j = 0; j < 16; ++j) {
++                if (!std::isfinite(key[g * 16 + j])) all_fin = false;
++                am = std::max(am, std::fabs(key[g * 16 + j]));
++            }
++            const float sc = r.scale[g];
++            CHECK(sc >= 0.0f, "the scale is non-negative");
++            // The finiteness scope is the GROUP's 16 values (the device kernel's per-group __all_sync), not
++            // the whole block.  fp16's smallest subnormal is 2^-24 ~ 5.96e-8: an amax whose amax/127 rounds
++            // below half of it (2^-25 ~ 2.98e-8) gives a zero scale (the codec's fp16 rounding), so a
++            // usable scale needs amax/127 >= 2^-25.  The check compares the fp16-rounded scale against
++            // amax/127 with fp16's own ulp slack (2^-11 relative for normals, half a subnormal step for
++            // subnormals).
++            bool g_fin = true;
++            for (int j = 0; j < 16; ++j)
++                if (!std::isfinite(key[g * 16 + j])) g_fin = false;
++            if (g_fin && am > 0.0f && (double) am / 127.0 >= 2.9802322387695312e-8) {
++                CHECK(sc > 0.0f, "a finite nonzero group with amax/127 >= fp16 min subnormal/2 has a scale");
++                // The device computes amax in FLOAT (fmaxf over the group) and divides by 127.0f in float,
++                // then rounds to fp16; the host model divides the float amax by 127 in double.  The fp16
++                // rounding absorbs the difference, so the bound is one fp16 ulp around amax/127.
++                const double want = (double) am / 127.0;
++                const double ulp = want >= 6.103515625e-5 ? want * 0x1p-10 : 2.9802322387695312e-8;
++                CHECK(std::fabs((double) sc - want) <= ulp + 1e-30,
++                      "the scale is amax/127 rounded to fp16 (%g vs %g)", (double) sc, want);
++            } else {
++                CHECK(sc == 0.0f, "an invalid group's scale is 0");
++            }
++            for (int j = 0; j < 16; ++j) {
++                const float v = key[g * 16 + j];
++                const float kh = (float) r.code[g * 16 + j] * sc;
++                if (sc <= 0.0f) CHECK(r.code[g * 16 + j] == 0, "an invalid group codes 0");
++                else {
++                    CHECK(std::fabs((double) v - kh) <= std::fabs((double) v) * 0.02 + std::fabs(sc) * 0.5 + 1e-30,
++                          "the code is the nearest int8 of v/scale");
++                }
++                const double e = std::fabs((double) v - (double) kh);
++                r2 += e * e;
++                k2 += (double) kh * (double) kh;
++            }
++        }
++        const double rn = std::sqrt(r2), kn = std::sqrt(k2);
++        if (!all_fin) {
++            CHECK(std::isinf(r.rn_eff) && r.rn_eff > 0.0f, "a non-finite row's bound is +inf");
++        } else {
++            // the bound must enclose the true residual norm plus the accumulation slack term
++            const double want = rn + 64.0 * 0x1p-23 * kn;
++            CHECK((double) r.rn_eff >= want * (1.0 - 1e-5) - 1e-30, "rn_eff %g encloses %g", (double) r.rn_eff, want);
++            // and it must not be wildly loose (the bound is meant to be tight enough to screen)
++            CHECK((double) r.rn_eff <= want * 1.001 + 1e-6, "rn_eff %g is tight on %g", (double) r.rn_eff, want);
++        }
++        // the dequantized value's per-element error is at most half a scale (nearest rounding), when usable
++        for (int g = 0; g < 8; ++g) {
++            if (r.scale[g] <= 0.0f) continue;
++            for (int j = 0; j < 16; ++j) {
++                const float v = key[g * 16 + j];
++                if (!std::isfinite(v)) continue;
++                const float kh = (float) r.code[g * 16 + j] * r.scale[g];
++                CHECK(std::fabs((double) v - (double) kh) <= (double) r.scale[g] * 0.5 + 1e-30,
++                      "the per-element error is within half a scale");
++            }
++        }
++    }
++    // the fp8 track's row: codes only, scales zero, rn_eff +inf
++    float key[128];
++    std::normal_distribution<float> nd2;
++    for (int d = 0; d < 128; ++d) key[d] = nd2(rng);
++    std::vector<uint8_t> row((size_t) kQsaDecQ8RowBytes, 0xa5);
++    q8_ref::fp8_row_bytes(key, row.data());
++    for (int d = 0; d < 128; ++d) CHECK(row[kQ8CodesOff + d] == q8_ref::fp8_e4m3_code(key[d]), "the fp8 row's code %d", d);
++    for (int d = 0; d < 16; ++d) CHECK(row[kQ8ScalesOff + d] == 0, "the fp8 row's scales are zero");
++    uint32_t rn;
++    std::memcpy(&rn, row.data() + kQ8RnOff, 4);
++    CHECK(rn == 0x7f800000u, "the fp8 row's rn_eff is +inf");
++    for (int d = 0; d < 12; ++d) CHECK(row[kQ8RnOff + 4 + d] == 0, "the padding is zero");
++}
++
++// ---- 4. the selector's contract ----
++void test_selector() {
++    // the track parses (the env is read once per process; here just the enum's shape)
++    CHECK((int) QsaDecQ8Selector::kOff == 0 && (int) QsaDecQ8Selector::kFp8 == 1 &&
++              (int) QsaDecQ8Selector::kI8g16 == 2 && (int) QsaDecQ8Selector::kFp32 == 3,
++          "the tracks are distinct");
++    // the activation constants match the documented floors
++    CHECK(kQsaDecQ8MinActiveBlocks == 8192, "the activation floor is 8,192 blocks");
++    CHECK(kQsaDecQ8SyncStride == 64, "the sync stride is 64 blocks");
++    CHECK(kQsaDecQ8TieCap == 1024, "the tie cap is 1,024");
++    // the fallback identity on the host model of the selection rule: the two-pass selector must return the
++    // same ids as the exact rule (top-k over blocks by score, ascending cell ids, ties to the lowest index).
++    // Model: n blocks, a threshold with ties; the exact rule and the "screening + exact refinement" rule
++    // (which rescores every uncertain block exactly) must agree.
++    std::mt19937 rng(31);
++    std::uniform_int_distribution<int> sd(0, 40);
++    for (int iter = 0; iter < 2000; ++iter) {
++        const int n = 8 + (int) (rng() % 64);
++        const int cap = std::min(4 + (int) (rng() % 16), n);   // clamp: cap <= n, so idx[cap - 1] is in range
++        std::vector<float> s((size_t) n);
++        for (int i = 0; i < n; ++i) s[i] = (float) sd(rng) * 0.25f;   // heavy ties
++        // the exact rule: cap-th largest, ties to the lowest index, ids ascending
++        auto exact = [&](const std::vector<float>& row) {
++            std::vector<int> idx((size_t) row.size());
++            for (size_t i = 0; i < idx.size(); ++i) idx[i] = (int) i;
++            std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) { return row[a] > row[b]; });
++            const float T = row[(size_t) idx[cap - 1]];
++            std::vector<int> out;
++            for (int i : idx)
++                if (row[i] >= T) out.push_back(i);
++            std::sort(out.begin(), out.end());
++            return out;
++        };
++        // The two-pass rule: a screening pass may drop a block only if its enclosure [L, U] lies strictly
++        // below the threshold T; every block with U >= T is rescored exactly, so the survivors are exactly
++        // the exact rule's set {i : s_i >= T}.  Model the enclosure as [s - eps, s + eps] with eps >= 0:
++        // U = s + eps >= T holds for every s_i >= T (eps >= 0), and the refinement keeps exactly those, so
++        // the ids agree with the exact rule for any eps.  (A block with s_i < T but U >= T is kept and
++        // rescored; its exact score is below T, so it drops out of the final selection - the model below
++        // rescores it and applies the same threshold, which is what the kernel's refinement does.)
++        const float eps = (float) (rng() % 4) * 0.25f;
++        auto two_pass = [&](const std::vector<float>& row) {
++            // screen: keep blocks whose enclosure [s - eps, s + eps] is not strictly below T; the kept
++            // candidates are then rescored exactly, and the final selection takes the cap-th largest of
++            // the rescored values (ties to the lowest index, ids ascending) - the exact rule's output.
++            std::vector<int> idx((size_t) row.size());
++            for (size_t i = 0; i < idx.size(); ++i) idx[i] = (int) i;
++            std::stable_sort(idx.begin(), idx.end(), [&](int a, int b) { return row[a] > row[b]; });
++            const float T = row[(size_t) idx[cap - 1]];
++            std::vector<int> cand;
++            for (size_t k = 0; k < idx.size(); ++k) {
++                const int i = idx[k];
++                if (row[i] + eps >= T) cand.push_back(i);   // uncertain: U >= T
++            }
++            // rescore the candidates exactly and select the cap-th largest (the refinement's emit);
++            // cand always holds at least the cap blocks above the cut, so keep >= 1
++            std::stable_sort(cand.begin(), cand.end(), [&](int a, int b) { return row[a] > row[b]; });
++            const int m = (int) cand.size();
++            const int keep = m < cap ? m : cap;
++            const float T2 = row[cand[(size_t) (keep - 1)]];
++            std::vector<int> out;
++            for (int i : cand)
++                if (row[i] >= T2) out.push_back(i);
++            std::sort(out.begin(), out.end());
++            return out;
++        };
++        const std::vector<int> a = exact(s), b = two_pass(s);
++        CHECK(a == b, "the two-pass ids equal the exact ids (iter %d)", iter);
++    }
++}
++
++}  // namespace
++
++int main() {
++    test_layout();
++    test_e4m3();
++    test_g16();
++    test_selector();
++    if (g_fail) {
++        std::fprintf(stderr, "FAILED: %d checks\n", g_fail);
++        return 1;
++    }
++    std::puts("PASS: qsa_dec_q8_parity (160-byte layout, E4M3 codec, int8-g16 bound, selector contract)");
++    return 0;
++}

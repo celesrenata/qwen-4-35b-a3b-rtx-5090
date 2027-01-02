@@ -1,0 +1,51 @@
+#!/run/current-system/sw/bin/bash
+set -eu
+export PATH=/run/current-system/sw/bin
+exec 9>/run/foxfire-gpu.lock
+flock -n 9
+systemctl is-active --quiet foxfire-front
+systemctl is-active --quiet foxfire-qwen4
+t=$(date +%s)
+function run_screen() {
+ runuser -u celes -- env PATH=/run/current-system/sw/bin:/etc/profiles/per-user/celes/bin /etc/profiles/per-user/celes/bin/python3 -B -u test-exact.py "$1" "$t"
+}
+touch /run/sf24/started2
+systemctl stop foxfire-front
+systemctl stop foxfire-qwen4
+sleep 6
+systemd-run --unit=sf24-exact -p RuntimeMaxSec=3000 /run/current-system/sw/bin/bash /run/sf24/exact
+for i in $(seq 1 150); do
+ systemctl is-failed --quiet sf24-exact && exit 1
+ systemctl is-active --quiet sf24-exact
+ if curl -fs --max-time 3 http://127.0.0.1:18084/metrics | grep -q '"tail_role_token": 846'; then
+  run_screen candidate
+  touch /run/sf24/fit
+  exit 0
+ fi
+ sleep 1
+done
+exit 1
+#!/run/current-system/sw/bin/bash
+export PATH=/run/current-system/sw/bin
+test -f /run/sf24/started2 || exit 0
+systemctl stop sf24-exact.service || :
+f=/run/systemd/system/foxfire-qwen4.service.d/85-sf24-once.conf
+cleanup(){
+ rm -f "$f"
+ systemctl daemon-reload
+}
+if test -f /run/sf24/fit && ! test -e "$f"; then
+ mkdir -p "$(dirname "$f")"
+ trap cleanup EXIT
+ printf '%s\n' '[Service]' 'ExecStart=' 'ExecStart=/run/sf24/resident' 'Restart=no' > "$f"
+ systemctl daemon-reload && systemctl start foxfire-qwen4
+ for t in $(seq 1 60); do
+  systemctl is-active --quiet foxfire-qwen4 || break
+  if curl -fs --max-time 2 localhost:18083/metrics | grep -q '"expert_slots": 10240'; then break; fi
+  sleep 1
+ done
+ cleanup
+ trap - EXIT
+fi
+systemctl start foxfire-qwen4
+systemctl start foxfire-front

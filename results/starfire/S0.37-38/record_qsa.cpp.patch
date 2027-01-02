@@ -1,0 +1,66 @@
+--- a/src/models/qwen4exp/decode/verify/record_qsa.cpp
++++ b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+@@ -1,4 +1,5 @@
+ #include "common.hpp"
++#include "basalt/log.hpp"
+ #include "basalt/core/diag.hpp"
+ #include "record.hpp"
+ #include "expert_plan.hpp"
+@@ -100,6 +101,11 @@
+     // RoPE on another (before V, which only the attention waits for), then the scores and the top-k. They need neither
+     // the query projection nor K/V, so they run beside them (the query projection takes the longest). The K/V appends
+     // gate the attention chunks; all join before them.
++    // S0.38. Both branches must finish before the map can be populated.
++    // Top-k is ordered on qs_[2]. Event 3 includes K and V appends.
++    // Leave the query projection and its postprocessing independent.
++    const bool overlap_kv = qsaf_wide && (v_.batch_rec_ ? v_.batch_stream_ : st.kv_mode == 1)
++                            && basalt::core::exp_flag("sf38_overlap", 0) != 0;
+     if (qsaf_wide) {
+         {
+             PdlScope ps(pdl);   // after the hc read
+@@ -164,7 +170,7 @@
+             PdlScope pt(pdl);   // after the scores kernel
+             qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s, v_.sel_, v_.qs_[2]);
+         }
+-        cudaEventRecord(v_.qev_[2], v_.qs_[2]);
++        if (!overlap_kv) cudaEventRecord(v_.qev_[2], v_.qs_[2]);
+         if (kv_after_q) cudaStreamWaitEvent(v_.qs_[0], v_.qev_[0], 0);
+         {
+             PdlScope pz(pdl, true);
+@@ -178,6 +184,18 @@
+             kv_post(ka, v_.qs_[0]);
+         }
+         cudaEventRecord(v_.qev_[3], v_.qs_[0]);
++        if (overlap_kv) {
++            if (qi == 0)
++                basalt::log::info("basalt", "sf38: recording KV fork batch=%d rows=%d", (int) v_.batch_rec_, n);
++            cudaStream_t gather = v_.qs_[2];
++            cudaStreamWaitEvent(gather, v_.qev_[3], 0);
++            if (v_.batch_rec_)
++                kv_stream_resolve_seg(seg_tab, v_.sel_, v_.step_, v_.cap_, s, gather);
++            else
++                qsa_kv_resolve(st, *v_.g_, v_.sel_, v_.step_, n, v_.cap_, gather);
++            // The existing main-stream join now includes the selected pages.
++            cudaEventRecord(v_.qev_[2], gather);
++        }
+         if (!kv_after_q) launch_wq();
+         for (int i = 7; i <= 9; ++i) stamp(l, i);
+         {
+@@ -308,7 +326,7 @@
+         }
+         stamp(l, 11);
+         // KV streaming: each streamed slot's selections resident in its own pool (device-side, in the graph)
+-        if (v_.batch_stream_) kv_stream_resolve_seg(seg_tab, v_.sel_, v_.step_, v_.cap_, s, cs);
++        if (v_.batch_stream_ && !overlap_kv) kv_stream_resolve_seg(seg_tab, v_.sel_, v_.step_, v_.cap_, s, cs);
+         stamp(l, 12);
+         if (st.kv_k8v5) {
+             qsa_decode_attn_seg_k8v5(v_.qcur_, seg_tab, v_.sel_, v_.step_, v_.cap_, s, v_.attn_scratch_, v_.attn_, n, cs);
+@@ -334,7 +352,7 @@
+     }
+     stamp(l, 11);
+     // KV streaming: the n selections' blocks resident (device-side, inside the graph)
+-    qsa_kv_resolve(st, *v_.g_, v_.sel_, v_.step_, n, v_.cap_, cs);
++    if (!overlap_kv) qsa_kv_resolve(st, *v_.g_, v_.sel_, v_.step_, n, v_.cap_, cs);
+     stamp(l, 12);
+     const QsaAttnPools pools = qsa_attn_pools(st);
+     // staged chunks and the gate in the merge, the same bits. A `--kv q4_0`/nvfp4 cache has rotated keys: the

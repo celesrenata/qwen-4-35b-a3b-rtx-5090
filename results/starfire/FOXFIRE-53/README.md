@@ -1,0 +1,5 @@
+# FOXFIRE 53 controlled graph prewarming
+
+Keep production unchanged. One successful queue window, ABBA BAAB, fixed A and adaptive B, four paired repeats on the same 4/8 stream matrix. The prior comes from FOXFIRE 51. The shape selector and fixed list both prewarmed 30 graphs, about 152 MiB. Each launch followed a five second pause and a stable free-memory check. All eight loads took 6.31–6.47 seconds. No outlier exclusions. Both parity checks passed, 672 sequences including warmups, 588 matched the first launch. Compare.py also checked all measured token IDs, counts and admission lengths. Production restored with original argument hashes and HTTP 200 through DONE.
+
+Across 55,248 measured decode tokens per arm fixed reached 1116.36 tok/s and adaptive 1122.46 (+0.55%). Paired changes ranged from −0.37% to +1.55% with both signs. Total measured request time fell 0.10%. These repeats do not support a meaningful speed advantage. Late captures were 6 vs 2 every pair. Adaptive consistently missed widths 30 and 34. Future trials should hold out a different prompt mix when changing priorities. The queue health log shows a peak of 80.33 C and a minimum of 1692 MiB free.

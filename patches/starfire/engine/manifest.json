@@ -1,0 +1,57 @@
+{
+  "patches/starfire/engine/0001-qwen4exp-STARFIRE-B07-hc-scratch-span-accounting.patch": {
+    "sha256": "a06400223dc51bedd11efa177e941ce5f17e87725fbd801c902880007ff607b5",
+    "bytes": 9436,
+    "files": [
+      "src/models/qwen4exp/prefill/layout.cpp",
+      "src/models/qwen4exp/serve/qfn_read.cpp"
+    ],
+    "subject": "qwen4exp prefill: HC scratch-span accounting and prompt-read report",
+    "base_commit": "53ac6f1a9b78dc441561aa40ed745013fce6a8a3",
+    "base_narhash": "sha256-J+SngcGab3wH7/GoPuWZbsLRSv1UFENr6UoM0QKGHEI="
+  },
+  "patches/starfire/engine/0002-qwen4exp-STARFIRE-B10-duplicate-bf16-hc-row-accounting.patch": {
+    "sha256": "80c91d9d94ad9bbc27d8f5caea6e9a1c2fdfc02614195e008646538e763756d4",
+    "bytes": 5393,
+    "files": [
+      "src/models/qwen4exp/load/weights.cpp"
+    ],
+    "subject": "qwen4exp load: duplicate BF16 HC row accounting report",
+    "base_commit": "53ac6f1a9b78dc441561aa40ed745013fce6a8a3",
+    "base_narhash": "sha256-J+SngcGab3wH7/GoPuWZbsLRSv1UFENr6UoM0QKGHEI="
+  },
+  "patches/starfire/engine/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch": {
+    "sha256": "6676e5678fdb7c094ef91e79b0ce42b30a051d67cd0f9ce679db1bbe69488962",
+    "bytes": 6656,
+    "repaired": "2026-12-28, worker-2. Supersedes sha256 96b04cb282d5ea5f7f392317557d2864627d73e49a9641e65dfad3e78b5b6d19 / 5480 bytes. Two defects fixed in the same hunks at the same base 53ac6f1: (1) the gate read BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS, now BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS; (2) lz_after_experts was assigned after the post-expert guard that reads it, so the gated path was dead code -- the decision is now taken inside the payload block, above both commit sites.",
+    "compile_evidence": "Patch-text evidence for 6676e567: git apply --check, git apply and git apply -R pass against a pre-image reconstructed from the patch's own context; tools/starfire/b11_compile_harness.py extracts the repaired statements and both engine/split translation units pass g++ -std=c++20 -fsyntax-only. These checks do not establish engine type-checking, nvcc device compilation, linking or runtime behaviour because work/starfire/basalt is absent and GPU authorization is withheld. Full log: results/starfire/validation/b11-repair-run.log.",
+    "files": [
+      "src/models/qwen4exp/decode/verify/record_moe.cpp"
+    ],
+    "subject": "qwen4exp verify: lazy GDN commit ordering toggle",
+    "base_commit": "53ac6f1a9b78dc441561aa40ed745013fce6a8a3",
+    "base_narhash": "sha256-J+SngcGab3wH7/GoPuWZbsLRSv1UFENr6UoM0QKGHEI="
+  },
+  "patches/starfire/adaptive-drafting/0001-adaptive-drafting-the-STARFIRE-controller-in-the-ser.patch": {
+    "sha256": "8ad873d9f3f99b08d3642a2bf8fcd646c32aaae7e8f41213713339d7c5097055",
+    "bytes": 42105,
+    "files": [
+      "CMakeLists.txt",
+      "include/basalt/core/adaptive_draft.hpp",
+      "src/models/qwen4exp/serve/qfn_engine.hpp",
+      "src/models/qwen4exp/serve/qfn_serve.cpp",
+      "src/models/qwen4exp/serve/qfn_session.cpp",
+      "src/models/qwen4exp/serve/qfn_session.hpp",
+      "src/models/qwen4exp/serve/qfn_slots.cpp",
+      "src/models/qwen4exp/serve/qfn_solo.cpp",
+      "tests/core/adaptive_draft_overhead.cpp",
+      "tests/core/adaptive_draft_test.cpp"
+    ],
+    "subject": "qwen4exp: adaptive drafting controller wired into real serving + speculative verification loop",
+    "base_commit": "a8c99e072946458da9744423202cb2d3795cefa9",
+    "commit": "2fe547cb05b862262cdddff2dc5e024d4018d7c7",
+    "repaired": "2026-12-28, worker-3. Supersedes sha256 96b04cb282d5ea5f7f392317557d2864627d73e49a9641e65dfad3e78b5b6d19 / 5480 bytes candidate. Defects fixed in the same base a8c99e0: (1) QfnSession::reset() was dead code -- no caller anywhere, no reset virtual on ModelSession or BatchSession; real per-request boundary is zero_slot -> slot_retired which is already hit on every pos==0 path; (2) solo path unwired: decode_window routes solo slots to solo_window which had no controller hooks; (3) kMoveMargin changed from int to double (candidate had -Wliteral-conversion silently zeroing 0.08); (4) band input in round_ms was declared but never used, now tilts round cost by +5% per band step.",
+    "compile_evidence": "Full engine build: 939/939 edges, 0 errors, 0 link failures (gcc 13.5.0, nvcc 13.5, cuda_cudart 13.5.76). configure: CMAKE_CUDA_COMPILER=/nix/store/427w9izb184j3c5kc2h571i0gg06bi6z-cuda-merged-13.5/bin/nvcc CMAKE_C_COMPILER=/run/current-system/sw/bin/gcc CMAKE_CXX_COMPILER=/run/current-system/sw/bin/g++ CMAKE_CUDA_HOST_COMPILER=/run/current-system/sw/bin/g++ -DBASALT_MODELS=qwen4exp -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release. Build dir: work/starfire/basalt/build-adaptC. adaptive_draft_test: all checks passed (exit 0). ctest cpu subset: 115/116 pass (loader_test fails on cudaMalloc from GPU contention at 98% utilization / 31 GB used, not from our code).",
+    "blocked_pending_gpu_authorization": true
+  }
+}

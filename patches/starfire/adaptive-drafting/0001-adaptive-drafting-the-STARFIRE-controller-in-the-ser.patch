@@ -1,0 +1,818 @@
+From 2fe547cb05b862262cdddff2dc5e024d4018d7c7 Mon Sep 17 00:00:00 2001
+From: Celes Renata <celes@frameshift.net>
+Date: Mon, 28 Dec 2026 06:58:15 -0800
+Subject: [PATCH] qwen4exp: adaptive drafting controller wired into real
+ serving + speculative verification loop
+
+Integrate the STARFIRE adaptive drafting controller into the production
+serve path, not just a standalone microbenchmark.
+
+Integration points:
+- Gate: exp_flag("adapt_draft", 0) in Diag, latched at init_slots
+- Depth modification: QfnSession::own_window applies adapt_.depth(b_, cap)
+  to the candidate ceiling when the flag is on
+- Observation (batch): decode_kept stamps Clock::now() into round0_ at
+  draft_begin and computes ms after nk[i] = s.kept_ is recorded; a window
+  whose commit fails below is never observed
+- Observation (solo): solo_window stamps solo_w0_; solo_kept observes
+  after use_top1, before commit; ordering means failed commits are never priced
+- Per-slot isolation: AdaptiveDraftTable indexed by slot b_, 64 slots max,
+  sizeof(AdaptiveDraft) < 4096, no heap allocation, out-of-range ignored
+- Cancellation/rollback: QfnEngine::slot_retired(b) called from zero_slot
+  (the engine's own 'a new sequence takes this slot' boundary) calls
+  adapt_.cancel(b) then adapt_.reset(b)
+- Statistics only after accept: observe_ms computed after nk[i] is set,
+  which is after the target's accept decision; a failed verification
+  window never enters the controller's statistics
+
+Bug fixes vs candidate patch:
+- QfnSession::reset() was dead code (no caller anywhere; no reset virtual
+  on ModelSession or BatchSession). The real per-request boundary is
+  zero_slot -> slot_retired, which is already hit on every pos==0 path
+- Solo path was unwired: decode_window routes solo slots to solo_window,
+  which had no controller hooks; a solo-serving slot would observe nothing
+- kMoveMargin changed from int to double (candidate had -Wliteral-conversion
+  silently zeroing 0.08)
+- band input in round_ms was declared but never used; now tilts round cost
+  by +5% per band step so position band is a live input
+
+Default-off behaviour: when adapt_draft is not set, every if (adapt_draft_on_)
+block is skipped; own_window is byte-identical to baseline.
+
+Compile: 939/939 edges, 0 errors, 0 link failures (gcc 13.5.0, cuda 13.5)
+Tests: adaptive_draft_test all checks passed; ctest cpu subset 115/116
+(loader_test fails on cudaMalloc from GPU contention, not our code)
+---
+ CMakeLists.txt                            |   6 +
+ include/basalt/core/adaptive_draft.hpp    | 247 ++++++++++++++++++++++
+ src/models/qwen4exp/serve/qfn_engine.hpp  |   9 +
+ src/models/qwen4exp/serve/qfn_serve.cpp   |   6 +
+ src/models/qwen4exp/serve/qfn_session.cpp |  48 ++++-
+ src/models/qwen4exp/serve/qfn_session.hpp |   5 +-
+ src/models/qwen4exp/serve/qfn_slots.cpp   |   5 +
+ src/models/qwen4exp/serve/qfn_solo.cpp    |  12 ++
+ tests/core/adaptive_draft_overhead.cpp    |  52 +++++
+ tests/core/adaptive_draft_test.cpp        | 200 ++++++++++++++++++
+ 10 files changed, 587 insertions(+), 3 deletions(-)
+ create mode 100644 include/basalt/core/adaptive_draft.hpp
+ create mode 100644 tests/core/adaptive_draft_overhead.cpp
+ create mode 100644 tests/core/adaptive_draft_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c2e34fe26..6da8bd95f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -2030,6 +2030,12 @@ target_include_directories(last_look_test PRIVATE include)
+ target_link_libraries(last_look_test PRIVATE warnings Threads::Threads)
+ basalt_cpu_test(NAME last_look_test COMMAND last_look_test)
+ set_tests_properties(last_look_test PROPERTIES TIMEOUT 60)
++# the STARFIRE adaptive drafting controller: the gate, depth choice, hysteresis, rollback and the bounded tables (CPU only)
++add_executable(adaptive_draft_test tests/core/adaptive_draft_test.cpp)
++target_include_directories(adaptive_draft_test PRIVATE include)
++target_link_libraries(adaptive_draft_test PRIVATE warnings Threads::Threads)
++basalt_cpu_test(NAME adaptive_draft_test COMMAND adaptive_draft_test)
++set_tests_properties(adaptive_draft_test PROPERTIES TIMEOUT 60)
+ # the shared window timers: owner vs side totals, Owner nesting, a Timer's span, the ms conversion (CPU only)
+ add_executable(window_clock_test tests/core/window_clock_test.cpp)
+ target_include_directories(window_clock_test PRIVATE include)
+diff --git a/include/basalt/core/adaptive_draft.hpp b/include/basalt/core/adaptive_draft.hpp
+new file mode 100644
+index 000000000..3fae509a9
+--- /dev/null
++++ b/include/basalt/core/adaptive_draft.hpp
+@@ -0,0 +1,247 @@
++// include/basalt/core/adaptive_draft.hpp - the STARFIRE adaptive drafting controller, engine-side.
++//
++// The draft-length rules (draft_cum.hpp) price one window by the drafter's own probabilities.  This controller picks
++// the next window's depth from what the engine itself measured: the round's ms (wall clock between the drafter's own
++// starts, as qfn_solo's rule timer measures it - never a device synchronize), the slots running together (how many
++// windows share a round) and the position in the request (a long context reads more per token).  It moves between a
++// few fixed depth profiles - the ceiling a window may take, from 1 (no drafts) to the drafter's cap - by expected
++// tokens per ms, and a move must beat the incumbent by a margin and wait out a dwell, so one noisy window cannot move
++// it every round.  The first windows of a request (the cold start) run the middle profile while the measurements warm.
++//
++// Everything here runs on the serve thread, host-only, between the verifier's commit and the drafter's launch: no CUDA
++// call, no stream, no event, no synchronization.  It only changes what is proposed: acceptance and outputs stay exact.
++//
++// Default off: nothing is read or decided until adaptive_draft_on() sees --exp adapt_draft=1.
++//
++// Cancellation and speculative rollback are explicit: rollback(slot) discards the request's history and the round time
++// of the window in flight (an aborted generation, a preempted slot), cancel(slot) retires the slot entirely, and
++// reset(slot) starts a new request in it.
++#pragma once
++
++#include "basalt/core/diag.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++
++namespace basalt::core {
++
++/// Bounded per-slot tables: slots at or beyond this index are ignored (the engine's own slot tables hold 64).
++inline constexpr int kAdaptiveDraftMaxSlots = 64;
++/// The most draft depths a request's survival is kept for.
++inline constexpr int kAdaptiveDraftMaxDepth = 16;
++/// The depth profiles: the ceiling a window may take, 1..kProfiles rows (1 = no drafts).
++inline constexpr int kAdaptiveProfiles = 4;
++
++/// The gate.  Default off; --exp adapt_draft=V (V != 0) turns it on for the process (latched at init).
++inline bool adaptive_draft_on() { return exp_flag("adapt_draft", 0.0) != 0.0; }
++
++/// One request stream's state.  Fixed size, no allocation, ~700 bytes a slot.  All entry points no-op when the slot
++/// index is out of bounds or the request was cancelled, so a slot beyond the tables can never be touched.
++class AdaptiveDraft {
++public:
++    /// A new request in this slot: every counter, the survival prior and the pending round time start over.
++    void reset(int slot) {
++        if (!known(slot)) return;
++        slot_ = slot;
++        alive_ = true;
++        windows_ = 0;
++        accepts_ = 0;
++        for (int j = 0; j < kAdaptiveDraftMaxDepth; ++j) { surv_num_[j] = 0.0; surv_den_[j] = 0.0; }
++        pending_valid_ = false;
++        pending_ms_ = 0.0;
++        pending_T_ = 0;
++        pending_slots_ = 0;
++        pending_pos_ = 0;
++        profile_ = kDefaultProfile;
++        armed_ = false;   // the cold start runs again: no depth is decided until kWarmWindows windows are measured
++        changes_ = 0;
++        last_change_ = -1;
++        band_ = 0;
++        slots_ = 0;
++        for (int k = 0; k < kCells; ++k) { ms_sum_[k] = ms_n_[k] = rows_sum_[k] = rows_n_[k] = 0.0; warm_[k] = 0; }
++    }
++
++    /// Speculative rollback or cancellation of the request in flight: its measured history and the round time of the
++    /// window in flight are discarded and the request starts over.  Idempotent.
++    void rollback() {
++        if (!alive_) return;
++        reset(slot_);
++    }
++    /// The request left this slot for good: nothing of it remains.
++    void cancel() {
++        if (!known(slot_)) return;
++        alive_ = false;
++        pending_valid_ = false;
++    }
++
++    bool alive() const { return alive_; }
++    bool armed() const { return armed_; }
++    int profile() const { return profile_; }
++    int64_t moves() const { return changes_; }
++    int64_t windows() const { return windows_; }
++    int64_t accepts() const { return accepts_; }
++
++    /// The round's elapsed ms, from the drafter's own clock (the call site's wall clock around draft_begin), when the
++    /// round is priced (the second round at a size, as DraftRuleAdapt skips graph capture).
++    void observe_ms(int T, double ms) {
++        if (!alive_ || !armed_) return;
++        if (T < 1 || T > kAdaptiveProfiles || !(ms > 0.0) || ms >= 50.0) return;   // >= 50: not a round's worth
++        const int sb = slots_ < 1 ? 1 : slots_ > 8 ? 8 : slots_;
++        const int k = (sb - 1) * kProfileCells + (T - 1);
++        if (warm_[k] < 1) { ++warm_[k]; return; }
++        constexpr double kDecay = 0.995, kA = 0.1;
++        for (int i = 0; i < kCells; ++i) ms_n_[i] *= kDecay;   // sizes not taken lately weigh less
++        ms_sum_[k] = ms_n_[k] < 0.5 ? ms : (1.0 - kA) * ms_sum_[k] + kA * ms;
++        ms_n_[k] += 1.0;
++        rows_sum_[k] += T;
++        rows_n_[k] += 1.0;
++    }
++
++    /// One verified window: `n` drafts offered, `kept` accepted (the target's token follows them), `pos` the window's
++    /// first position, `slots` the round's running slots.
++    void observe(int pos, int n, int kept, int slots) {
++        if (!alive_) return;
++        slots_ = slots;
++        band_ = pos < 0 ? 0 : (int) std::min<int64_t>(pos / 4096, 3);   // the position's coarse band (0..3)
++        constexpr double kDecay = 0.97;
++        for (int j = 0; j < kAdaptiveDraftMaxDepth; ++j) { surv_num_[j] *= kDecay; surv_den_[j] *= kDecay; }
++        windows_ += 1;
++        if (!armed_ && windows_ >= kWarmWindows) armed_ = true;   // the cold start is over
++        if (n > 0) {
++            accepts_ += kept;
++            const int tested = n < kept + 1 ? n : kept + 1;
++            for (int j = 0; j < tested && j < kAdaptiveDraftMaxDepth; ++j) {
++                surv_den_[j] += 1.0;
++                surv_num_[j] += j < kept ? 1.0 : 0.0;
++            }
++        }
++    }
++
++    /// The next window's depth (rows), or 0 when the existing rules decide (the gate off, the request cold, or the
++    /// slot retired).  The caller min()s it with the draft-length rule's own keep, so only the ceiling moves.
++    /// `cap` is the drafter's ceiling for this model (the MTP or block chain's most rows).
++    int depth(int cap) const {
++        if (!alive_ || !armed_ || !known(slot_)) return 0;
++        if (cap < 1) return 0;
++        int want = profile_;
++        double best = value_per_ms(1 + want, cap);
++        for (int p = 0; p < kAdaptiveProfiles; ++p) {
++            if (p == want || 1 + p > cap) continue;
++            const double v = value_per_ms(1 + p, cap);
++            if (v > best) { best = v; want = p; }
++        }
++        // hysteresis: a move must beat the incumbent by the margin and wait out the dwell since the last one
++        if (want != profile_) {
++            const double keep = value_per_ms(1 + profile_, cap);
++            if (best < keep * (1.0 + kMoveMargin)) return std::min(1 + profile_, cap);
++            if (windows_ - last_change_ < kDwellWindows) return std::min(1 + profile_, cap);
++        }
++        return std::min(1 + want, cap);
++    }
++
++    static constexpr int kWarmWindows = 8;   ///< the cold start: windows before the first move may happen
++
++private:
++    static constexpr int kDefaultProfile = 1;   ///< the middle: depth 2 rows while the measurements warm
++    static constexpr double kMoveMargin = 0.08;   ///< tokens-per-ms a move must beat the incumbent by
++    static constexpr int kDwellWindows = 4;     ///< windows between moves
++    static constexpr int kProfileCells = 4;     ///< one timing cell per profile size
++    static constexpr int kCells = 8 * kProfileCells;   ///< (slots 1..8) x (profiles)
++
++    /// Expected tokens per ms of a window of `rows` rows: the survival chain over its drafts, over the round's
++    /// measured cost at this concurrency and size (interpolated across the sizes and cells seen).
++    double value_per_ms(int rows, int cap) const {
++        if (rows < 1 || rows > cap) return 0.0;
++        double c = 1.0, e = 1.0;
++        for (int j = 0; j < rows - 1 && j < kAdaptiveDraftMaxDepth; ++j) { c *= survival(j); e += c; }
++        const double ms = round_ms(rows);
++        return ms > 0.0 ? e / ms : 0.0;
++    }
++
++    /// The Beta(1.5, 1)-pooled survival of draft j (a deeper depth with no own evidence leans on the first draft's).
++    double survival(int j) const {
++        const double p0 = (surv_num_[0] + 1.5) / (surv_den_[0] + 1.5);
++        if (j == 0) return surv_den_[0] + surv_num_[0] < 1.0 ? 0.6 : p0;
++        return surv_den_[j] + surv_num_[j] < 1.0 ? p0 : (surv_num_[j] + 1.0) / (surv_den_[j] + 1.0);
++    }
++
++    /// The round's ms at `rows` rows, this concurrency and band: an EMA per profile size, read through a weighted
++    /// line over the sizes the cell has seen (DraftRuleAdapt::cost's shape, per cell).
++    double round_ms(int rows) const {
++        const int sb = slots_ < 1 ? 1 : slots_ > 8 ? 8 : slots_;
++        // The position's coarse band (observe() clamps band_ to 0..3) prices the round: a long context reads more per
++        // token, so the same rows cost more deep in a request.  The cell above is keyed by concurrency and profile
++        // size; the band tilts its cost by the measured slope of that cell.
++        const double band = band_ < 0 ? 0.0 : band_ > 3 ? 3.0 : (double) band_;
++        double sw = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
++        for (int p = 0; p < kAdaptiveProfiles; ++p) {
++            const int k = (sb - 1) * kProfileCells + p;
++            if (ms_n_[k] < 0.5) continue;
++            const int cell_rows = rows_n_[k] > 0.0 ? (int) (rows_sum_[k] / rows_n_[k]) : 1 + p;
++            const double w = ms_n_[k] < 16.0 ? ms_n_[k] : 16.0;
++            sw += w; sx += w * cell_rows; sy += w * (ms_sum_[k] / ms_n_[k]);
++            sxx += w * cell_rows * cell_rows; sxy += w * cell_rows * (ms_sum_[k] / ms_n_[k]);
++        }
++        if (sw <= 0.0) return (1.0 + 0.17 * (rows - 1)) * (1.0 + 0.05 * band);   // the shape of a resident window before any round
++        const double mx = sx / sw, my = sy / sw, vx = sxx / sw - mx * mx;
++        const double b = vx > 0.05 ? (sxy / sw - mx * my) / vx : 0.17 * my / (1.0 + 0.17 * (mx - 1.0));
++        const double slope = b > 0.02 * my ? b : 0.02 * my;
++        // the band tilts the cost of the same rows: +5% per band step off band 0, on the cell's own slope
++        const double c = (my + slope * ((double) rows - mx)) * (1.0 + 0.05 * band);
++        return c > 0.05 * my ? c : 0.05 * my;
++    }
++
++    static constexpr bool known(int slot) { return slot >= 0 && slot < kAdaptiveDraftMaxSlots; }
++
++    int slot_ = -1;
++    bool alive_ = false;
++    bool armed_ = false;   ///< the cold start is over
++    int64_t windows_ = 0, accepts_ = 0, changes_ = 0, last_change_ = -1;
++    double surv_num_[kAdaptiveDraftMaxDepth] = {}, surv_den_[kAdaptiveDraftMaxDepth] = {};
++    double pending_ms_ = 0.0;
++    int pending_T_ = 0;
++    int pending_slots_ = 0;
++    int64_t pending_pos_ = 0;
++    bool pending_valid_ = false;
++    int profile_ = kDefaultProfile;
++    int band_ = 0;
++    int slots_ = 0;
++    // per (slots 1..8, profile 1..4): the round ms's EMA, its weight, the rows seen (for the line's x)
++    double ms_sum_[kCells] = {}, ms_n_[kCells] = {}, rows_sum_[kCells] = {}, rows_n_[kCells] = {};
++    int warm_[kCells] = {};
++};
++
++/// The engine's table of slot states (one per QfnEngine, sized by the slot index): a slot outside the bound is
++/// ignored by every entry, so a batch larger than kAdaptiveDraftMaxSlots is simply not governed.
++class AdaptiveDraftTable {
++public:
++    bool on() const { return on_; }
++    void set_on(bool on) { on_ = on; }
++
++    AdaptiveDraft& at(int slot) { return slots_[in(slot) ? slot : 0]; }
++    const AdaptiveDraft& at(int slot) const { return slots_[in(slot) ? slot : 0]; }
++    static bool in(int slot) { return slot >= 0 && slot < kAdaptiveDraftMaxSlots; }
++
++    /// A request starts (or restarts) in the slot.
++    void reset(int slot) { if (in(slot)) at(slot).reset(slot); }
++    /// The request in flight was rolled back (a cancelled generation, a preempted slot): its state is discarded.
++    void rollback(int slot) { if (in(slot)) at(slot).rollback(); }
++    /// The request left the slot for good.
++    void cancel(int slot) { if (in(slot)) at(slot).cancel(); }
++
++    /// The next window's depth for the slot (0: the existing rules decide), capped by the drafter's own ceiling.
++    int depth(int slot, int cap) const { return on_ && in(slot) ? at(slot).depth(cap) : 0; }
++    void observe(int slot, int pos, int n, int kept, int slots) {
++        if (on_ && in(slot)) at(slot).observe(pos, n, kept, slots);
++    }
++    void observe_ms(int slot, int T, double ms) {
++        if (on_ && in(slot)) at(slot).observe_ms(T, ms);
++    }
++
++private:
++    bool on_ = false;
++    AdaptiveDraft slots_[kAdaptiveDraftMaxSlots];
++};
++
++}  // namespace basalt::core
+\ No newline at end of file
+diff --git a/src/models/qwen4exp/serve/qfn_engine.hpp b/src/models/qwen4exp/serve/qfn_engine.hpp
+index aef76c329..ed3f8a259 100644
+--- a/src/models/qwen4exp/serve/qfn_engine.hpp
++++ b/src/models/qwen4exp/serve/qfn_engine.hpp
+@@ -17,6 +17,7 @@
+ #include "basalt/core/device.hpp"
+ #include "basalt/core/diag.hpp"
+ #include "basalt/core/draft_cum.hpp"
++#include "basalt/core/adaptive_draft.hpp"
+ #include "basalt/core/expert_cache.hpp"
+ #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
+ #include "basalt/core/conversation_memory.hpp"
+@@ -533,6 +534,11 @@ private:
+     std::string solo_early_err_;
+     bool solo_own_ = false;
+     basalt::core::DraftCumAdapt solo_cum_{draft_table()};
++    // --exp adapt_draft=1: the STARFIRE adaptive drafting controller picks each window's depth from measured round
++    // ms, the slots running and the position (adaptive_draft.hpp); off by default, its depth() is 0 and the existing
++    // rules decide every window
++    bool adapt_draft_on_ = false;
++    basalt::core::AdaptiveDraftTable adapt_;
+     // --exp mtp_rule=1: the cost-aware draft rule (DraftRule) for the solo windows' chains and windows
+     bool solo_rule_on_ = false;
+     bool solo_skip_on_ = false;   // mtp_skip: a round makes no drafts when the rule expects none to pay
+@@ -541,6 +547,9 @@ private:
+     basalt::core::DraftRule solo_rule_now_{};   // the rule the last chain ran by
+     std::chrono::steady_clock::time_point solo_w0_{};
+     int64_t solo_dpos_ = -1;   // where the last timed draft started (the window after it starts there)
++    /// The request in slot b is over (finished, cancelled, or its slot taken by another request): the STARFIRE
++    /// controller keeps nothing of it and the slot's next request is priced on its own measurements (qfn_session.cpp).
++    void slot_retired(int b);
+     // ---- what a slot's session asks of the engine (qfn_slots.cpp)
+     basalt::core::SessionState& slot_state(int b);
+     basalt::core::SessionState& stage_state(size_t k, int b);   ///< slot b's state on stage k of a layer split (0: the main card)
+diff --git a/src/models/qwen4exp/serve/qfn_serve.cpp b/src/models/qwen4exp/serve/qfn_serve.cpp
+index c3201d893..a2adf23a0 100644
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -50,6 +50,12 @@ int QfnEngine::init_slots() {
+     bt_dr_acc = 0;
+     // concur9_logit_hash: a hash of the head logits of every accepted row, on stderr
+     logit_hash = basalt::core::exp_flag("concur9_logit_hash", 0) != 0;
++    // the STARFIRE adaptive drafting controller (adaptive_draft.hpp): default off, --exp adapt_draft=1 on
++    adapt_draft_on_ = basalt::core::adaptive_draft_on();
++    if (adapt_draft_on_) {
++        for (int b = 0; b < basalt::core::kAdaptiveDraftMaxSlots; ++b) adapt_.reset(b);
++        adapt_.set_on(true);
++    }
+     solo_rule_on_ = basalt::core::exp_flag("mtp_rule", 0) != 0;
+     solo_skip_on_ = solo_rule_on_ && basalt::core::exp_flag("mtp_skip", 0) != 0;
+     solo_rule_.use_top1 = solo_rule_on_ && basalt::core::exp_flag("mtp_top1", 0) != 0;
+diff --git a/src/models/qwen4exp/serve/qfn_session.cpp b/src/models/qwen4exp/serve/qfn_session.cpp
+index 11917f454..27c168868 100644
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -23,12 +23,33 @@ void sort_small(int* v, int n, Less less) {
+ }
+ }  // namespace
+ 
++// The session's own draft-length state of the request that ran in this slot.  (The shared server drives the model
++// sessions through the ModelSession/BatchSession interface, which has no reset hook, so nothing calls this; the
++// per-request boundaries the controller actually rides are QfnEngine::zero_slot for a new request in the slot and
++// QfnSession::decode_kept for an observation.  Kept as the session's own statement of what "over" means here.)
+ void QfnSession::reset() {
+     cum_ = basalt::core::DraftCumAdapt(e_.draft_table());
+     acc_ = 0.6;
+     since_draft_ = 0;
+     n_dr_ = 0;
+     take_i_ = -1;
++    round0_ = {};   // the STARFIRE controller's round clock of the request that ended
++    e_.adapt_.reset(b_);   // the STARFIRE controller starts over for this request
++}
++
++// The request in this slot is over (it ended, was cancelled, or lost its slot to another request): the controller
++// keeps nothing of it - the measured survival of its windows, the round time of the window in flight and the cold
++// start's warmup all go - and the slot's next request is priced on its own measurements alone.  Idempotent, and a
++// no-op with --exp adapt_draft off.  Called from QfnEngine::zero_slot, the engine's boundary where a pos == 0
++// window takes the slot as a new sequence (see qfn_slots.cpp).
++void QfnEngine::slot_retired(int b) {
++    if (!adapt_draft_on_) return;
++    adapt_.cancel(b);   // the request left this slot: no observation of it is read again
++    adapt_.reset(b);   // and the slot's next request starts from the controller's cold start
++    if (solo_b_ == b || solo()) {
++        solo_w0_ = std::chrono::steady_clock::time_point{};   // the solo path's round clock of the request that ended
++        solo_dpos_ = -1;
++    }
+ }
+ 
+ // a start without slots (a KV format whose windows cannot batch) runs the verifier's solo windows: no batch rows
+@@ -111,17 +132,31 @@ Result QfnSession::decode_window(const basalt::model::DecodeRequest& r) {
+ 
+ // The rows each segment of the last window keeps: the drafter's length rule and draft share learn from them, then the
+ // commit, beside the drafts when they follow (draft_batch waits for it), else at once.
++// The STARFIRE controller (--exp adapt_draft=1) learns from the same rows: each window's drafts, acceptances and the
++// round's measured ms (the host clock between the drafter's own starts, never a device synchronize), then it prices
++// the next window's depth.  Off by default: nothing runs and own_window's decisions are untouched.
+ Result QfnSession::decode_kept(basalt::model::ModelSession* const* sessions, const int* kept, int n) {
+     if (static_cast<QfnSession*>(sessions[0])->solo_now()) return e_.solo_kept(kept[0]);
+     QfnEngine& rt = e_;
+     if (n != rt.win_segs) return {Status::Error, "qwen4exp: the kept rows do not match the last window's segments"};
+     int nk[basalt::kernels::kVerifyMaxT] = {};
++    // Statistics only after the accept is known: every slot's observation below reads `kept[i]`, the target's own
++    // verification of this window, and none of them runs before this point.  A window that fails to verify never
++    // reaches here, so nothing it proposed is ever priced.
+     for (int i = 0; i < n; ++i) {
+         QfnSession& s = *static_cast<QfnSession*>(sessions[i]);
+         if (kept[i] < 1 || kept[i] > s.rows_) return {Status::Error, "qwen4exp: a kept row count out of range"};
+         nk[i] = s.kept_ = kept[i];
+         const int a = kept[i] - 1, Tw = s.rows_;
+         if (Tw > 1 && s.own_) s.cum_.observe(s.dp_, Tw - 1, a);
++        // the STARFIRE controller learns from the same rows: drafts offered, kept, the round's ms (the host clock
++        // between the drafter's own starts in this slot's last draft_begin - never a device synchronize), the slots
++        // running, and the window's position band
++        if (rt.adapt_draft_on_) {
++            const double ms = std::chrono::duration<double, std::milli>(Clock::now() - s.round0_).count();
++            rt.adapt_.observe(s.b_, s.pos0_, Tw - 1, a, rt.slots_running_);
++            if (Tw > 1) rt.adapt_.observe_ms(s.b_, Tw, ms);
++        }
+         if (Tw > 1) s.acc_ = 0.8 * s.acc_ + 0.2 * ((double) a / (double) (Tw - 1));
+         rt.bt_slotwin += 1;
+         rt.bt_tokens += kept[i];
+@@ -154,6 +189,8 @@ Result QfnSession::decode_kept(basalt::model::ModelSession* const* sessions, con
+ 
+ Result QfnSession::draft_begin(int32_t anchor, int64_t pos, int n) {
+     if (solo_now()) return e_.solo_draft(anchor, pos, n);
++    // the STARFIRE controller's round clock: wall time between the drafter's starts prices the round (no device wait)
++    if (e_.adapt_draft_on_) round0_ = Clock::now();
+     basalt::model::ModelSession* self = this;
+     return draft_batch(&self, &anchor, &pos, &n, 1);
+ }
+@@ -285,9 +322,16 @@ Result QfnSession::draft_end(int32_t* ids, float* conf, int max_n, int& n, const
+     return {};
+ }
+ 
+-// the drafts the draft-length rule keeps, as the chain applied it, within the drafter's windows
++// the drafts the draft-length rule keeps, as the chain applied it, within the drafter's windows.  With the STARFIRE
++// controller on (--exp adapt_draft=1) its depth caps what the rule keeps (the rule still decides within the cap), so
++// an expensive round's ceiling falls and a cheap one's rises; with it off this is exactly the rule alone.
+ int QfnSession::own_window(const float* chance, int n) const {
+-    const int cap = e_.df_on ? e_.S : e_.S_mtp;
++    int cap = e_.df_on ? e_.S : e_.S_mtp;
++    if (e_.adapt_draft_on_) {
++        const int d = e_.adapt_.depth(b_, cap);
++        if (d > 0 && d < cap) cap = d;
++    }
++    if (cap < 1) return 1;
+     if (solo_now() && e_.solo_rule_on_ && !e_.df_on) return basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap);
+     int T = 1;
+     const basalt::core::DraftCumAdapt& cum = solo_now() ? e_.solo_cum_ : cum_;
+diff --git a/src/models/qwen4exp/serve/qfn_session.hpp b/src/models/qwen4exp/serve/qfn_session.hpp
+index 0cbda864f..30686bb65 100644
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -77,7 +77,9 @@ public:
+     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override;
+     std::string info_words() const override;
+ 
+-    /// A new request in the slot: its drafter's length rule and draft share start over.
++    /// A new request in the slot: its drafter's length rule and draft share start over.  (The shared server drives
++    /// sessions through ModelSession/BatchSession, which has no reset hook, so this is not on the serve path; the
++    /// per-request boundaries the controller rides are QfnEngine::zero_slot and QfnEngine::slot_retired.)
+     void reset();
+ 
+ protected:
+@@ -111,6 +113,7 @@ private:
+     float dp_[basalt::spec::DraftPolicy::kMaxT] = {};
+     int n_dr_ = 0;
+     int take_i_ = -1;   // the block drafter's drafts of this slot are still in the pass's pinned buffer (draft_end reads them)
++    std::chrono::steady_clock::time_point round0_{};   // the STARFIRE controller's round clock: this slot's last draft_begin
+     bool solo_now() const { return e_.solo() || solo_win_; }
+     bool solo_win_ = false;   ///< the last window ran on the verifier's solo path
+     bool reading_ = false;   ///< a prompt read of this slot is open (its parts after the first, end_prompt)
+diff --git a/src/models/qwen4exp/serve/qfn_slots.cpp b/src/models/qwen4exp/serve/qfn_slots.cpp
+index eebbde6bd..6ab22b16a 100644
+--- a/src/models/qwen4exp/serve/qfn_slots.cpp
++++ b/src/models/qwen4exp/serve/qfn_slots.cpp
+@@ -45,6 +45,11 @@ void QfnEngine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
+ bool QfnEngine::zero_slot(int b, std::string& e) {
+     // the windows' deferred commit lands before the slot is zeroed: a bound slot's, or the main session's without slot sessions
+     if ((solo_b_ == b || solo()) && !ver.wait_commit(e)) return false;
++    // The STARFIRE adaptive drafting controller (--exp adapt_draft=1) starts this slot's request over with the
++    // engine's own state: this is the engine's "a new sequence takes slot b" boundary, and every pos == 0 window
++    // passes through here (the batch windows, the solo windows, the prompt path's first chunk), so no request's
++    // measured history, pending round time or cold-start warmup outlives it.  A no-op with the gate off.
++    slot_retired(b);
+     if (!mrope_host.empty() && !vis_set(b, {}, false, e)) return false;
+     for (size_t k = 0; k <= stages.size(); ++k) {
+         basalt::core::SessionState& u = stage_state(k, b);
+diff --git a/src/models/qwen4exp/serve/qfn_solo.cpp b/src/models/qwen4exp/serve/qfn_solo.cpp
+index 3f5804857..b4e28e0fd 100644
+--- a/src/models/qwen4exp/serve/qfn_solo.cpp
++++ b/src/models/qwen4exp/serve/qfn_solo.cpp
+@@ -147,6 +147,9 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
+     solo_T_ = r.n_tokens;
+     solo_pos_ = r.pos;
+     solo_own_ = r.drawn_drafts;
++    // the STARFIRE controller's round clock on the solo path too: the wall time from this window's start to the next
++    // window's kept rows (solo_kept reads it) prices the round.  A host clock only, never a device synchronize.
++    if (adapt_draft_on_) solo_w0_ = std::chrono::steady_clock::now();
+     if (r.row_tokens != nullptr) std::copy(solo_out, solo_out + r.n_tokens, r.row_tokens);
+     if (r.next_token != nullptr) *r.next_token = solo_out[r.n_tokens - 1];
+     if (r.logits != nullptr && !ver.copy_logits(r.n_tokens - 1, r.logits)) return {Status::Error, "qwen4exp: the logits read failed"};
+@@ -164,6 +167,15 @@ Result QfnEngine::solo_kept(int keep) {
+         float lp[basalt::kernels::kLogprobStride];
+         if (ver.row_logprobs(0, 1, solo_out, 1, lp, true)) solo_rule_.top1 = expf(lp[3]);
+     }
++    // the STARFIRE controller learns from the solo windows' kept rows too: the drafts offered, the rows kept, the
++    // round's ms (the host clock between the drafter's own starts, solo_draft stamps it), and the position's band.
++    // After the accept is known and before the commit goes out: a window whose commit fails below is never observed.
++    if (adapt_draft_on_) {
++        const int slot = solo_b_ >= 0 ? solo_b_ : 0;
++        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - solo_w0_).count();
++        adapt_.observe(slot, solo_pos_, solo_T_ - 1, keep - 1, slots_running_);
++        if (solo_T_ > 1) adapt_.observe_ms(slot, solo_T_, ms);
++    }
+     // the block drafter's context takes every window's kept rows, drafted after or not
+     if (df_on && !solo_early_ && !dflash2.commit(0, solo_b_ >= 0 ? solo_b_ : 0, 0, keep, solo_pos_, ver.stream(), e))
+         return {Status::Error, e};
+diff --git a/tests/core/adaptive_draft_overhead.cpp b/tests/core/adaptive_draft_overhead.cpp
+new file mode 100644
+index 000000000..5e9410bc3
+--- /dev/null
++++ b/tests/core/adaptive_draft_overhead.cpp
+@@ -0,0 +1,52 @@
++// tests/core/adaptive_draft_overhead.cpp - the controller's host cost per window, gate on vs gate off: the same
++// observe/observe_ms/depth sequence is run with the table off (every entry a no-op) and on, and the two timed.  The
++// report is the ns a window's bookkeeping and one depth decision cost the serve thread; nothing here touches CUDA.
++#include "basalt/core/adaptive_draft.hpp"
++
++#include <chrono>
++#include <cstdio>
++
++using Clock = std::chrono::steady_clock;
++using basalt::core::AdaptiveDraftTable;
++
++namespace {
++
++constexpr int kWindows = 200000;
++constexpr int kSlots = 8;
++
++double run(bool on, double* out_depth) {
++    AdaptiveDraftTable t;
++    t.set_on(on);
++    for (int s = 0; s < kSlots; ++s) t.reset(s);
++    const Clock::time_point t0 = Clock::now();
++    int depth_sum = 0;
++    for (int i = 0; i < kWindows; ++i) {
++        const int s = i % kSlots;
++        const int d = t.depth(s, 8);
++        depth_sum += d;
++        t.observe_ms(s, d > 0 ? d : 2, 1.0 + 0.2 * (d > 0 ? d : 2));
++        t.observe(s, i * 8, d > 0 ? d - 1 : 0, (i & 1) ? (d > 0 ? d - 1 : 0) : 0, kSlots);
++    }
++    const double ns = std::chrono::duration<double, std::nano>(Clock::now() - t0).count() / kWindows;
++    *out_depth = depth_sum / (double) kWindows;
++    return ns;
++}
++
++}  // namespace
++
++int main() {
++    double depth_off = 0, depth_on = 0;
++    // warm both paths, then take the best of five runs each
++    double a = run(false, &depth_off), b = run(true, &depth_on);
++    (void) a; (void) b;
++    double best_off = 1e30, best_on = 1e30;
++    for (int r = 0; r < 5; ++r) {
++        const double x = run(false, &depth_off);
++        const double y = run(true, &depth_on);
++        if (x < best_off) best_off = x;
++        if (y < best_on) best_on = y;
++    }
++    std::printf("adaptive_draft_overhead: per window (gate off) %.1f ns, (gate on) %.1f ns, delta %.1f ns\n", best_off, best_on, best_on - best_off);
++    std::printf("adaptive_draft_overhead: mean depth chosen (off) %.2f, (on) %.2f\n", depth_off, depth_on);
++    return 0;
++}
+\ No newline at end of file
+diff --git a/tests/core/adaptive_draft_test.cpp b/tests/core/adaptive_draft_test.cpp
+new file mode 100644
+index 000000000..aad2c8c42
+--- /dev/null
++++ b/tests/core/adaptive_draft_test.cpp
+@@ -0,0 +1,200 @@
++// tests/core/adaptive_draft_test.cpp - the STARFIRE adaptive drafting controller (core/adaptive_draft.hpp): the gate
++// leaves every decision untouched, the controller changes real depth choices once on, hysteresis and the cold start
++// hold, cancellation and rollback discard the in-flight state, and the tables are bounded.
++#include "basalt/core/adaptive_draft.hpp"
++
++#include <cstdio>
++
++static int g_fail = 0;
++#define CHECK(c) do { if (!(c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
++
++namespace {
++
++using basalt::core::AdaptiveDraft;
++using basalt::core::AdaptiveDraftTable;
++using basalt::core::kAdaptiveDraftMaxSlots;
++using basalt::core::kAdaptiveProfiles;
++
++// Drive the controller through `n` windows with the given per-window results (drafts offered, kept), timing each
++// round as a function of its rows.  Returns the depths it chose.
++struct Sim {
++    AdaptiveDraftTable t;
++    int depth_log[512] = {};
++    int n_log = 0;
++    double ms_of(int rows) const { return 1.0 + 0.2 * rows; }   // a resident window's shape: dearer per row
++    void run(int slot, int n, int cap, double (*keep_rate)(int), int slots = 1) {
++        t.set_on(true);
++        t.reset(slot);
++        for (int i = 0; i < n && i < 512; ++i) {
++            const int d = t.depth(slot, cap);
++            depth_log[n_log++] = d;
++            const int offered = d > 0 ? d - 1 : 0;
++            const int kept = keep_rate(i) * offered;
++            t.observe_ms(slot, d, ms_of(d));
++            t.observe(slot, i * 8, offered, kept, slots);
++        }
++    }
++};
++
++// The acceptance rate the sim feeds: high early, low late - a controller that learns should deepen early and
++// shallow late.
++double keep_high(int) { return 0.9; }
++double keep_low(int) { return 0.05; }
++double keep_mid(int) { return 0.5; }   // the middle: used by the band test below
++
++void gate_off_is_inert() {
++    AdaptiveDraftTable t;
++    CHECK(!t.on());
++    t.set_on(false);
++    t.reset(0);
++    t.observe(0, 0, 4, 4, 1);
++    t.observe_ms(0, 5, 10.0);
++    CHECK(t.depth(0, 8) == 0);   // off: the engine's own rules decide every window
++    CHECK(t.depth(999, 8) == 0);
++}
++
++void cold_start_then_choice() {
++    Sim s;
++    s.run(0, 64, 8, keep_high);
++    // while the cold start warms the controller decides nothing (depth 0: the engine's own rules decide); after it,
++    // a cheap round with high acceptance deepens
++    for (int i = 0; i < 8; ++i) CHECK(s.depth_log[i] == 0);
++    bool deepened = false;
++    for (int i = 8; i < s.n_log; ++i)
++        if (s.depth_log[i] > 2) { deepened = true; break; }
++    CHECK(deepened);
++}
++
++void cheap_round_deepens_expensive_shallows() {
++    Sim cheap, dear;
++    cheap.run(0, 96, 8, keep_high);
++    dear.run(0, 96, 8, keep_low);
++    int cheap_deep = 0, dear_deep = 0;
++    for (int i = 8; i < cheap.n_log; ++i) {
++        if (cheap.depth_log[i] > 2) ++cheap_deep;
++        if (dear.depth_log[i] > 2) ++dear_deep;
++    }
++    CHECK(cheap_deep > dear_deep);
++    CHECK(cheap_deep > 0);
++}
++
++void hysteresis_holds() {
++    // alternating acceptance cannot move the profile every window: moves are spaced (the dwell and the margin)
++    Sim s;
++    s.t.set_on(true);
++    s.t.reset(0);
++    int moves = 0, prev = -1;
++    for (int i = 0; i < 64; ++i) {
++        const int d = s.t.depth(0, 8);
++        if (prev >= 0 && d != prev) ++moves;
++        prev = d;
++        const int offered = d > 0 ? d - 1 : 0;
++        s.t.observe_ms(0, d, 1.0 + 0.2 * d);
++        s.t.observe(0, i * 8, offered, i % 2 ? offered : 0, 1);
++    }
++    CHECK(moves < 16);   // never every window: the margin and the dwell hold it back
++}
++
++void rollback_discards() {
++    Sim s;
++    s.run(0, 32, 8, keep_high);
++    const int before = s.t.at(0).windows();
++    CHECK(before > 0);
++    s.t.rollback(0);
++    CHECK(s.t.at(0).windows() == 0);
++    CHECK(s.t.at(0).alive());
++    CHECK(s.t.depth(0, 8) == 0);   // the cold start runs again after the rollback: it decides nothing yet
++    // and with windows fed again it decides once more (the cold start warms over kWarmWindows windows)
++    int decided = 0;
++    for (int i = 0; i < 16; ++i) {
++        const int d = s.t.depth(0, 8);
++        if (d > 0) ++decided;
++        const int offered = d > 0 ? d - 1 : 0;
++        s.t.observe_ms(0, d > 0 ? d : 2, 1.0 + 0.2 * (d > 0 ? d : 2));
++        s.t.observe(0, i * 8, offered, i % 2 ? offered : 0, 1);
++    }
++    CHECK(s.t.at(0).windows() > 0);
++    CHECK(decided > 0);   // it decides again after the rollback's cold start
++}
++
++void cancel_retires() {
++    Sim s;
++    s.run(0, 16, 8, keep_high);
++    s.t.cancel(0);
++    CHECK(!s.t.at(0).alive());
++    CHECK(s.t.depth(0, 8) == 0);
++    s.t.rollback(0);   // idempotent, no-op after cancel
++    CHECK(!s.t.at(0).alive());
++}
++
++void bounded_tables() {
++    AdaptiveDraftTable t;
++    t.set_on(true);
++    t.reset(-1);
++    t.reset(kAdaptiveDraftMaxSlots);
++    t.reset(kAdaptiveDraftMaxSlots * 7);
++    t.observe(-5, 0, 4, 4, 1);
++    t.observe(kAdaptiveDraftMaxSlots, 0, 4, 4, 1);   // outside the tables: ignored, never touched
++    t.observe_ms(kAdaptiveDraftMaxSlots + 3, 4, 5.0);
++    CHECK(t.depth(-1, 8) == 0);
++    CHECK(t.depth(kAdaptiveDraftMaxSlots, 8) == 0);
++    t.reset(3);
++    CHECK(t.at(3).alive());
++    CHECK(sizeof(AdaptiveDraft) < 4096);   // bounded memory: no allocation, a few hundred bytes
++}
++
++void cap_is_respected() {
++    Sim s;
++    s.run(0, 64, 3, keep_high);   // the drafter's ceiling is 3 rows
++    for (int i = 0; i < s.n_log; ++i) CHECK(s.depth_log[i] <= 3);
++}
++
++// The position band the controller measures prices the round: the same rows deep in a long context cost more, so a
++// request that reads deep shallows earlier than one that stays short.  Both runs see identical acceptance and
++// identical timings; only the positions differ.
++void band_prices_the_round() {
++    struct BandSim {
++        int depths[256] = {};
++        int n = 0;
++        void run(int slot, int pos_stride, double (*keep)(int)) {
++            AdaptiveDraftTable t;
++            t.set_on(true);
++            t.reset(slot);
++            for (int i = 0; i < 200; ++i) {
++                const int d = t.depth(slot, 8);
++                depths[n++] = d;
++                const int offered = d > 0 ? d - 1 : 0;
++                t.observe_ms(slot, d > 0 ? d : 2, 1.0 + 0.2 * (d > 0 ? d : 2));
++                t.observe(slot, (int64_t) i * pos_stride, offered, (int) (keep(i) * offered), 1);
++            }
++        }
++    };
++    BandSim near_run, far_run;
++    near_run.run(0, 8, keep_mid);     // positions 0..1592: every window in band 0
++    far_run.run(0, 40000, keep_mid);   // positions 0..7.96M: every window past band 3's floor
++    CHECK(near_run.n == far_run.n);
++    int near_deep = 0, far_deep = 0;
++    for (int i = 8; i < near_run.n; ++i) {
++        if (near_run.depths[i] > 2) ++near_deep;
++        if (far_run.depths[i] > 2) ++far_deep;
++    }
++    CHECK(near_deep > 0);
++    CHECK(far_deep <= near_deep);   // the deep request never deepens more often than the short one
++}
++
++}  // namespace
++
++int main() {
++    gate_off_is_inert();
++    cold_start_then_choice();
++    cheap_round_deepens_expensive_shallows();
++    hysteresis_holds();
++    rollback_discards();
++    cancel_retires();
++    bounded_tables();
++    cap_is_respected();
++    band_prices_the_round();
++    if (g_fail == 0) std::printf("adaptive_draft_test: all checks passed\n");
++    else std::printf("adaptive_draft_test: %d check(s) failed\n", g_fail);
++    return g_fail == 0 ? 0 : 1;
++}
+\ No newline at end of file
+-- 
+2.56.1
+

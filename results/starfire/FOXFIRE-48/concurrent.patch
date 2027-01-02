@@ -1,0 +1,89 @@
+--- a/include/basalt/kernels/moe_ffn.hpp
++++ b/include/basalt/kernels/moe_ffn.hpp
+@@ -57,7 +57,7 @@
+     int pairs = 0;
+     int direct_limit = 0;
+ };
+-void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh, uint16_t* h, void* stream);
++void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh, uint16_t* h, void* stream, bool quad46 = false);
+ void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream);
+ 
+ /// resid[t][c] (BF16) = resid[t][c] + sum_k wgt[t][k] y[t * n_used + k][c] + sigmoid(sgate[t * ld]) shared[t][c], in fp32,
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ // include/basalt/models/qwen4exp/decode/verify.hpp - the speculative VERIFY window.
+ //
+ // T tokens at consecutive positions p0 .. p0+T-1 - the last accepted token and T-1 drafts - go through all 48
+@@ -583,7 +584,16 @@
+     int last_nseg_ = 0, last_seg_slot_[basalt::kernels::kVerifyMaxT] = {}, last_seg_len_[basalt::kernels::kVerifyMaxT] = {};   ///< its segments
+     std::chrono::steady_clock::time_point commit_t0_;   ///< commit_slots_begin
+     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
+-    uint64_t bkey(int S) const { return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull); }
++    // Keep row-only warmups in the concurrent class. A one-slot execution
++    // in the tuned range must capture its own unmodified graph.
++    bool sf46_multi_ = true;
++    bool sf46_tuned(int r) const {
++        return r > 8 && r < 32 && std::getenv("SF46_CONCURRENT") != nullptr;
++    }
++    uint64_t bkey(int S) const {
++        return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull)
++            | (sf46_tuned(S) && !sf46_multi_ ? 1ull : 0ull);
++    }
+     /// Instantiates a finished batch capture as the executable of a new key.
+     bool instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority = false);
+     std::vector<basalt::kernels::SamplerParams> slot_sp_;
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -61,6 +61,16 @@
+             err = "verify: slot " + std::to_string(slots[s]) + " runs past its context";
+             return false;
+         }
++    sf46_multi_ = S > 1;
++    if (std::getenv("SF46_AUDIT")) {
++        const auto key46 = bkey(R);
++        if (((key46 & 1ull) != 0) != (sf46_tuned(R) && S == 1)) { err="SF46 graph mismatch"; return false; }
++        static thread_local bool seen46[2][32] = {};
++        if (R < 32 && !seen46[S>1][R]) {
++            seen46[S>1][R] = true;
++            basalt::log::info("sf46","rows=%d slots=%d quad=%d solo_key=%d",R,S,int(sf46_tuned(R) && S>1),int(key46 & 1ull));
++        }
++    }
+     // a row count's graphs are captured by its first window, with room made for them first (they are never warmed). The
+     // room can send experts out of the cache, which turns the window from the zero-doorbell graph to the doorbell one: the
+     // graph is chosen again after it, the doorbell graph's room made in turn, and the choice made last (#1566)
+--- a/src/models/qwen4exp/decode/verify/record_moe.cpp
++++ b/src/models/qwen4exp/decode/verify/record_moe.cpp
+@@ -67,8 +67,10 @@
+         ex.ff = (int) f.n_ff;
+         ex.type = tty;
+         const basalt::kernels::moe::TilePlan tp{gp, gs, gn, gd, gt, n * (int) K, direct_layer==l ? direct_limit : 0};
++        if (l==0 && std::getenv("SF46_AUDIT"))
++            basalt::log::info("sf46","capture rows=%d batch=%d quad=%d",int(n),int(v_.batch_rec_),int(tp.direct_limit && v_.batch_rec_ && v_.sf46_multi_ && v_.sf46_tuned(n)));
+         uint16_t* h16 = static_cast<uint16_t*>(v_.hit_scratch_);
+-        basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs);
++        basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs, v_.batch_rec_ && v_.sf46_multi_ && v_.sf46_tuned(n));
+         stamp(l,30);
+         basalt::kernels::moe::down_tile(ex, tp, h16, dst_buf, cs);
+     };
+--- a/src/kernels/cuda/moe_tile.cu
++++ b/src/kernels/cuda/moe_tile.cu
+@@ -177,7 +177,7 @@
+ 
+ }  // namespace
+ 
+-void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh, uint16_t* h, void* stream) {
++void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows, uint16_t* xh, uint16_t* h, void* stream, bool quad46) {
+     if (p.pairs <= 0) return;
+     check_shape(e, p, "moe gate_up_tile");
+     const cudaStream_t s = (cudaStream_t) stream;
+@@ -201,7 +201,7 @@
+             using Quad45 = xt::TmaCfg<kHidden,4,8,2,true,256,4,true>;
+             using Tri45 = xt::TmaCfg<kHidden,4,8,3,true,256,2,true>;
+             const char* tune = std::getenv(rows<=8 ? "SF45_LOW" : "SF45_MID");
+-            const int mode = tune ? std::atoi(tune) : 0;
++            const int mode = quad46 ? 2 : (tune ? std::atoi(tune) : 0);
+             if (mode==1) gate_up_one<Twin45>(e,p,x,h,s);
+             else if (mode==2) gate_up_one<Quad45>(e,p,x,h,s);
+             else if (mode==3) gate_up_one<Tri45>(e,p,x,h,s);

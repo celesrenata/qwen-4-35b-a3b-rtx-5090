@@ -1,0 +1,47 @@
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn.cu
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn.cu
+@@ -13,6 +13,7 @@
+ #include <cuda_runtime.h>
+ 
+ #include <atomic>
++#include "basalt/core/diag.hpp"
+ #include <cfloat>
+ #include <cstdio>
+ #include <cstdlib>
+--- a/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_attn_body.inc
+@@ -1151,6 +1151,22 @@
+ // the tiles), one tile staged ahead.
+ constexpr int VNW_ONE = 8, VSTG_ONE = 4;
+ constexpr int VRP_WIDE = 2, VNW_WIDE = 2 * VRP_WIDE, VSTG_WIDE = 1;
++// --exp qsa_verify_deep_stage=1 (default 0, off): the wide (two-row) verify shape stages VSTG_WIDE = 1 tile
++// ahead; the one-row shape stages VSTG_ONE = 4.  With the flag set the two-row shape stages four as well, the
++// depth the one-row shape already uses: more cp.async groups in flight per span, for a larger dynamic
++// shared-memory request (sizeof(VSmem<4>) rather than sizeof(VSmem<1>)).  A row's arithmetic is the staged
++// tiles' either way, the staging depth only moves how many groups are outstanding, so the bits are unchanged
++// and only the footprint and the pipeline depth differ.  The one-row shape is untouched.  Off by default.
++//
++// The gate is read from qsa_dec_attn.cu, not from this file: this .inc is included twice, both times inside
++// namespace basalt::kernels, so a #include placed here would reopen namespace basalt INSIDE namespace
++// basalt::kernels and the basalt::log::error calls further down this file would stop resolving.  Verified by
++// compiling qsa_dec_attn.cu: with the include here the build fails with 'name followed by "::" must be a
++// class or namespace name' at every basalt::log::error; with it in the .cu above the includes, it builds.
++static bool qsa_verify_deep_stage() {
++    static const bool on = basalt::core::exp_flag("qsa_verify_deep_stage", 0) != 0.0;
++    return on;
++}
+ template <bool SEG> void verify_attn_launch(AttnArgs a, int n_rows, cudaStream_t st, void* merge_after) {
+     a.n_chunks = v_spans(a.cap);
+     const dim3 grid((unsigned) v_spans(a.cap), (unsigned) a.n_kv_heads, (unsigned) n_rows);
+@@ -1159,6 +1175,11 @@
+         constexpr size_t bytes = sizeof(VSmem<VSTG_ONE>);
+         opt_in_merge<4 + SEG>(k, bytes);
+         launch_pdl(k, grid, dim3(32 * VNW_ONE), bytes, st, a);
++    } else if (qsa_verify_deep_stage()) {
++        constexpr auto k = verify_attn<VRP_WIDE, VNW_WIDE, VSTG_ONE, SEG>;
++        constexpr size_t bytes = sizeof(VSmem<VSTG_ONE>);
++        opt_in_merge<6 + SEG>(k, bytes);
++        launch_pdl(k, grid, dim3(32 * VNW_WIDE), bytes, st, a);
+     } else {
+         constexpr auto k = verify_attn<VRP_WIDE, VNW_WIDE, VSTG_WIDE, SEG>;
+         constexpr size_t bytes = sizeof(VSmem<VSTG_WIDE>);

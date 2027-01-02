@@ -1,0 +1,64 @@
+--- a/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
++++ b/src/models/qwen4exp/kernels/native_qsa_indexer_body.inc
+@@ -75,9 +75,9 @@
+         if (pos == 0) dead[d] = y;
+         else pooled_fp8[std::size_t(b + 1) * ps + d] = (uint8_t) kv4_e4m3_code(dead[d]);
+     } else {
+-        pooled[std::size_t(b) * ps + d] = y;
++        pooled[std::size_t(b) * ps + d] = kv4_e4m3_value(kv4_e4m3_code(y));
+         if (pos == 0) dead[d] = y;
+-        else pooled[std::size_t(b + 1) * ps + d] = dead[d];
++        else pooled[std::size_t(b + 1) * ps + d] = kv4_e4m3_value(kv4_e4m3_code(dead[d]));
+     }
+     if (d == 0 && pos != 0) *block_pos = rope_pos;
+ }
+@@ -197,7 +197,7 @@
+         pooled_fp8[d] = (uint8_t) kv4_e4m3_code(y);
+         dead[d] = y;
+     } else {
+-        pooled[d] = y;
++        pooled[d] = kv4_e4m3_value(kv4_e4m3_code(y));
+         dead[d] = y;
+     }
+ }
+@@ -236,8 +236,8 @@
+         pooled_fp8[std::size_t(b) * ps + d] = (uint8_t) kv4_e4m3_code(y);
+         if (b == last_block) pooled_fp8[std::size_t(b + 1) * ps + d] = (uint8_t) kv4_e4m3_code(dead[d]);
+     } else {
+-        pooled[std::size_t(b) * ps + d] = y;
+-        if (b == last_block) pooled[std::size_t(b + 1) * ps + d] = dead[d];
++        pooled[std::size_t(b) * ps + d] = kv4_e4m3_value(kv4_e4m3_code(y));
++        if (b == last_block) pooled[std::size_t(b + 1) * ps + d] = kv4_e4m3_value(kv4_e4m3_code(dead[d]));
+     }
+     if (b == last_block && d == 0) *block_pos = rope_pos;
+ }
+--- a/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
++++ b/src/models/qwen4exp/kernels/qsa_dec_fused_body.inc
+@@ -159,9 +159,9 @@
+             if (pos == 0) dead[d] = y;
+             else pooled_fp8[std::size_t(b + 1) * ps + d] = (uint8_t) kv4_e4m3_code(dd);
+         } else {
+-            pooled[std::size_t(b) * ps + d] = y;
++            pooled[std::size_t(b) * ps + d] = kv4_e4m3_value(kv4_e4m3_code(y));
+             if (pos == 0) dead[d] = y;
+-            else pooled[std::size_t(b + 1) * ps + d] = dd;
++            else pooled[std::size_t(b + 1) * ps + d] = kv4_e4m3_value(kv4_e4m3_code(dd));
+         }
+         if (d == 0 && pos != 0) *block_pos = rope_pos;
+     }
+@@ -226,13 +226,13 @@
+             y = d < ROT / 2 ? a * c - z * sn : a * sn + z * c;
+         }
+         if (pooled_fp8 != nullptr) pooled_fp8[std::size_t(b) * ps + d] = (uint8_t) kv4_e4m3_code(y);
+-        else pooled[std::size_t(b) * ps + d] = y;
++        else pooled[std::size_t(b) * ps + d] = kv4_e4m3_value(kv4_e4m3_code(y));
+         if (pos == 0) {
+             dead[d] = y;
+             dd = y;
+         } else {
+             if (pooled_fp8 != nullptr) pooled_fp8[std::size_t(b + 1) * ps + d] = (uint8_t) kv4_e4m3_code(dd);
+-            else pooled[std::size_t(b + 1) * ps + d] = dd;
++            else pooled[std::size_t(b + 1) * ps + d] = kv4_e4m3_value(kv4_e4m3_code(dd));
+         }
+         if (d == 0 && pos != 0) *block_pos = rope_pos;
+     }

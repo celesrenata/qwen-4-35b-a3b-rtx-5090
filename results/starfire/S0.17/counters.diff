@@ -1,0 +1,59 @@
+--- plain.cpp	2026-12-28 21:01:14.215234134 -0800
++++ trace.cpp	2026-12-28 21:01:14.217412004 -0800
+@@ -1,3 +1,5 @@
++#include <atomic>
++#include <cstdio>
+ // src/models/qwen4exp/decode/dflash2.cpp - see the header.
+ #include "basalt/core/diag.hpp"
+ 
+@@ -31,6 +33,28 @@
+ namespace wg = basalt::kernels::wgemm;
+ 
+ namespace {
++struct SfCounts {
++    std::atomic<unsigned long long> v[2][2][65]{};
++    std::atomic<int> dim{0}, group{0}, block{0};
++    void hit(bool batch, bool fused, int segments, int n, int g, int b) {
++        dim.store(n, std::memory_order_relaxed);
++        group.store(g, std::memory_order_relaxed);
++        block.store(b, std::memory_order_relaxed);
++        const auto hits = 1 + v[batch][fused][segments].fetch_add(1, std::memory_order_relaxed);
++        if(hits==1 || hits%256==0) std::fprintf(stderr,"SF17 tick batch=%d fuse=%d seg=%d N=%d group=%d B=%d calls=%llu\n",
++            (int)batch,(int)fused,segments,n,g,b,hits);
++    }
++    ~SfCounts() {
++        for(int batch=0;batch<2;++batch) for(int fuse=0;fuse<2;++fuse) for(int seg=1;seg<=64;++seg) {
++            auto n=v[batch][fuse][seg].load();
++            if(n) std::fprintf(stderr,"SF17 batch=%d fuse=%d seg=%d N=%d group=%d B=%d calls=%llu\n",
++                batch,fuse,seg,dim.load(),group.load(),block.load(),n);
++        }
++    }
++};
++SfCounts sf_counts;
++} // namespace
++namespace {
+ 
+ constexpr int kGgmlQ8_0 = 8;
+ 
+@@ -1034,8 +1058,10 @@
+             (B == 8 || B == 32 || B == 128)) {
+             kernels::dyn_conv2_add_norm_pack(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_,
+                                               D.post_norm, c_.eps, act_, xn_, B, N, c_.conv_group, 0, s, &segs);
++            sf_counts.hit(0,1,segs.n,(int) N,c_.conv_group,B);
+         } else {
+             kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_, B, N, c_.conv_group, s, &segs);
++            sf_counts.hit(0,0,segs.n,(int) N,c_.conv_group,B);
+             wg::norm_pack(x_, D.post_norm, c_.eps, N, B, act_, xn_, s);
+         }
+         {
+@@ -1204,8 +1230,10 @@
+             (RB == 8 || RB == 32 || RB == 128)) {
+             kernels::dyn_conv2_add_norm_pack(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_,
+                                               D.post_norm, c_.eps, act_, xn_, RB, N, c_.conv_group, 0, s, &segs);
++            sf_counts.hit(1,1,segs.n,(int) N,c_.conv_group,B);
+         } else {
+             kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_, RB, N, c_.conv_group, s, &segs);
++            sf_counts.hit(1,0,segs.n,(int) N,c_.conv_group,B);
+             wg::norm_pack(x_, D.post_norm, c_.eps, N, RB, act_, xn_, s);
+         }
+         {

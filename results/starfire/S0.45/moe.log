@@ -1,0 +1,283 @@
+qwen35moe expert kernels: hidden 2048, expert width 512, 256 experts, 8 used; blob 1769616 bytes
+router (BF16 rows . x), top_k (softmax, 8 largest, renormalised):
+  router                     vs double dot                         max abs 8.086e-07  max rel to max|ref| 1.212e-07  rms rel 1.041e-07  ok
+  top_k experts: 0 of 96 differ from the CPU's
+  top_k weights              vs double softmax                     max abs 5.966e-08  max rel to max|ref| 5.966e-08  rms rel 9.276e-08  ok
+combine (BF16 residual + routed + sigmoid(gate) shared):
+  values more than half a BF16 step from the double reference: 0 of 24576
+  combine                    vs double, rounded once to BF16       max abs 1.477e-02  max rel to max|ref| 3.305e-03  rms rel 1.659e-03  ok
+group (pairs by expert):
+  runs, token rows, pairs and experts that disagree with the CPU: 0  ok
+window-width invariance (token 5 alone, in 8 rows at row 3, in 12 rows at row 5; bitwise):
+  window of  8 rows, token at row 3: router and top_k rows bitwise equal
+  window of 12 rows, token at row 5: router and top_k rows bitwise equal
+  window of  7 rows, token at row 0: router and top_k rows bitwise equal
+tile gate_up and down (f16 activations, tensor cores):
+SF45 1 0 0 6.43072
+SF45 1 0 1 7.02464
+SF45 1 0 2 6.99392
+SF45 1 0 3 6.51264
+SF45 1 0 3 6.51232
+SF45 1 0 2 7.01440
+SF45 1 0 1 7.03488
+SF45 1 0 0 6.44096
+SF45 1 1 0 6.38976
+SF45 1 1 1 7.11680
+SF45 1 1 2 7.00416
+SF45 1 1 3 6.49216
+SF45 1 1 3 6.49216
+SF45 1 1 2 7.00416
+SF45 1 1 1 7.09632
+SF45 1 1 0 6.41024
+SF45 3 0 0 14.14144
+SF45 3 0 1 13.79328
+SF45 3 0 2 13.93664
+SF45 3 0 3 14.44864
+SF45 3 0 3 14.44864
+SF45 3 0 2 13.94688
+SF45 3 0 1 13.79328
+SF45 3 0 0 14.19264
+SF45 3 1 0 7.18848
+SF45 3 1 1 7.52640
+SF45 3 1 2 7.40352
+SF45 3 1 3 7.26016
+SF45 3 1 3 7.26016
+SF45 3 1 2 7.38304
+SF45 3 1 1 7.53664
+SF45 3 1 0 7.18432
+SF45 4 0 0 15.47264
+SF45 4 0 1 15.55456
+SF45 4 0 2 15.37024
+SF45 4 0 3 15.57504
+SF45 4 0 3 15.57504
+SF45 4 0 2 15.37024
+SF45 4 0 1 15.52384
+SF45 4 0 0 15.46240
+SF45 4 1 0 7.45056
+SF45 4 1 1 7.60832
+SF45 4 1 2 7.50592
+SF45 4 1 3 7.38336
+SF45 4 1 3 7.38304
+SF45 4 1 2 7.52640
+SF45 4 1 1 7.58784
+SF45 4 1 0 7.43424
+SF45 5 0 0 19.45600
+SF45 5 0 1 18.16576
+SF45 5 0 2 18.21280
+SF45 5 0 3 19.11808
+SF45 5 0 3 19.13856
+SF45 5 0 2 18.21248
+SF45 5 0 1 18.17600
+SF45 5 0 0 19.50720
+SF45 5 1 0 8.12032
+SF45 5 1 1 8.45824
+SF45 5 1 2 8.23296
+SF45 5 1 3 8.16128
+SF45 5 1 3 8.14080
+SF45 5 1 2 8.23296
+SF45 5 1 1 8.48896
+SF45 5 1 0 8.13056
+SF45 6 0 0 21.89312
+SF45 6 0 1 21.77024
+SF45 6 0 2 21.51424
+SF45 6 0 3 25.00608
+SF45 6 0 3 22.19648
+SF45 6 0 2 21.48352
+SF45 6 0 1 21.77024
+SF45 6 0 0 24.59648
+SF45 6 1 0 8.28416
+SF45 6 1 1 8.57088
+SF45 6 1 2 8.48896
+SF45 6 1 3 8.31488
+SF45 6 1 3 8.32512
+SF45 6 1 2 8.49920
+SF45 6 1 1 8.54560
+SF45 6 1 0 8.28928
+SF45 8 0 0 27.82208
+SF45 8 0 1 27.21792
+SF45 8 0 2 32.24576
+SF45 8 0 3 28.09856
+SF45 8 0 3 30.98624
+SF45 8 0 2 27.41248
+SF45 8 0 1 27.22816
+SF45 8 0 0 27.84256
+SF45 8 1 0 8.68352
+SF45 8 1 1 8.85760
+SF45 8 1 2 8.82688
+SF45 8 1 3 8.71424
+SF45 8 1 3 8.70400
+SF45 8 1 2 8.82304
+SF45 8 1 1 8.84736
+SF45 8 1 0 8.69376
+SF45 9 0 0 32.73728
+SF45 9 0 1 29.34784
+SF45 9 0 2 32.30720
+SF45 9 0 3 33.83296
+SF45 9 0 3 30.86336
+SF45 9 0 2 29.45024
+SF45 9 0 1 31.94880
+SF45 9 0 0 29.82912
+SF45 9 1 0 13.34272
+SF45 9 1 1 12.60544
+SF45 9 1 2 12.61568
+SF45 9 1 3 13.22016
+SF45 9 1 3 13.24032
+SF45 9 1 2 12.62592
+SF45 9 1 1 12.61568
+SF45 9 1 0 13.36320
+SF45 12 0 0 36.17792
+SF45 12 0 1 38.92224
+SF45 12 0 2 37.59104
+SF45 12 0 3 42.16832
+SF45 12 0 3 36.98688
+SF45 12 0 2 40.06912
+SF45 12 0 1 35.61472
+SF45 12 0 0 36.31104
+SF45 12 1 0 14.43840
+SF45 12 1 1 14.09024
+SF45 12 1 2 13.82400
+SF45 12 1 3 14.33184
+SF45 12 1 3 14.32576
+SF45 12 1 2 13.84064
+SF45 12 1 1 14.10048
+SF45 12 1 0 14.46400
+SF45 14 0 0 50.27840
+SF45 14 0 1 45.95712
+SF45 14 0 2 42.79296
+SF45 14 0 3 48.92672
+SF45 14 0 3 49.02912
+SF45 14 0 2 55.47008
+SF45 14 0 1 42.63520
+SF45 14 0 0 48.70176
+SF45 14 1 0 17.11104
+SF45 14 1 1 15.79008
+SF45 14 1 2 15.67744
+SF45 14 1 3 16.80384
+SF45 14 1 3 16.80384
+SF45 14 1 2 15.69440
+SF45 14 1 1 15.77984
+SF45 14 1 0 17.12128
+SF45 16 0 0 76.48224
+SF45 16 0 1 78.55104
+SF45 16 0 2 75.51616
+SF45 16 0 3 76.61568
+SF45 16 0 3 76.68736
+SF45 16 0 2 90.96160
+SF45 16 0 1 75.60160
+SF45 16 0 0 82.13472
+SF45 16 1 0 17.31040
+SF45 16 1 1 15.92320
+SF45 16 1 2 15.69760
+SF45 16 1 3 16.54048
+SF45 16 1 3 16.52704
+SF45 16 1 2 15.50304
+SF45 16 1 1 15.20640
+SF45 16 1 0 16.53760
+SF45 18 0 0 90.22464
+SF45 18 0 1 96.18432
+SF45 18 0 2 90.66496
+SF45 18 0 3 95.42688
+SF45 18 0 3 94.17696
+SF45 18 0 2 87.85920
+SF45 18 0 1 91.08481
+SF45 18 0 0 107.89888
+SF45 18 1 0 22.28224
+SF45 18 1 1 21.50400
+SF45 18 1 2 23.62368
+SF45 18 1 3 22.67136
+SF45 18 1 3 27.68864
+SF45 18 1 2 21.85216
+SF45 18 1 1 20.18304
+SF45 18 1 0 23.96192
+SF45 20 0 0 93.43520
+SF45 20 0 1 102.02720
+SF45 20 0 2 96.92160
+SF45 20 0 3 95.12961
+SF45 20 0 3 101.61185
+SF45 20 0 2 98.48800
+SF45 20 0 1 105.49888
+SF45 20 0 0 104.41248
+SF45 20 1 0 21.42176
+SF45 20 1 1 26.04000
+SF45 20 1 2 19.60960
+SF45 20 1 3 26.19392
+SF45 20 1 3 21.34016
+SF45 20 1 2 19.59936
+SF45 20 1 1 20.02944
+SF45 20 1 0 23.80800
+SF45 24 0 0 108.97408
+SF45 24 0 1 115.13856
+SF45 24 0 2 110.40768
+SF45 24 0 3 112.38400
+SF45 24 0 3 110.39745
+SF45 24 0 2 108.60544
+SF45 24 0 1 121.94816
+SF45 24 0 0 104.91904
+SF45 24 1 0 27.96544
+SF45 24 1 1 24.10496
+SF45 24 1 2 20.27520
+SF45 24 1 3 25.67168
+SF45 24 1 3 22.63040
+SF45 24 1 2 20.30592
+SF45 24 1 1 21.23776
+SF45 24 1 0 26.50112
+SF45 28 0 0 127.11936
+SF45 28 0 1 121.81504
+SF45 28 0 2 130.60704
+SF45 28 0 3 124.00639
+SF45 28 0 3 131.22528
+SF45 28 0 2 120.71936
+SF45 28 0 1 128.77792
+SF45 28 0 0 124.80511
+SF45 28 1 0 26.14240
+SF45 28 1 1 31.30368
+SF45 28 1 2 23.67488
+SF45 28 1 3 28.33408
+SF45 28 1 3 25.53856
+SF45 28 1 2 23.20352
+SF45 28 1 1 26.09152
+SF45 28 1 0 27.87328
+SF45 31 0 0 128.03072
+SF45 31 0 1 140.64639
+SF45 31 0 2 134.93248
+SF45 31 0 3 131.68225
+SF45 31 0 3 138.03520
+SF45 31 0 2 136.02815
+SF45 31 0 1 128.80896
+SF45 31 0 0 135.28064
+SF45 31 1 0 26.48672
+SF45 31 1 1 28.91776
+SF45 31 1 2 25.32352
+SF45 31 1 3 29.90080
+SF45 31 1 3 26.96192
+SF45 31 1 2 25.31328
+SF45 31 1 1 25.76384
+SF45 31 1 0 31.47776
+SF45 exact
+  gate_up_tile               vs double, f16 activations            max abs 6.002e-02  max rel to max|ref| 2.732e-04  rms rel 2.091e-04  ok
+  down_tile                  vs double, the kernel's f16 h         max abs 9.180e-05  max rel to max|ref| 3.310e-07  rms rel 1.913e-07  ok
+  experts from 256, window of   8 rows, token at row 3: h and y bitwise equal
+  experts from 256, window of  31 rows, token at row 5: h and y bitwise equal
+  experts from 256, window of  64 rows, token at row 5: h and y bitwise equal
+  experts from 256, window of 128 rows, token at row 5: h and y bitwise equal
+  experts from  12, window of   8 rows, token at row 3: h and y bitwise equal
+  experts from  12, window of  31 rows, token at row 5: h and y bitwise equal
+  experts from  12, window of  64 rows, token at row 5: h and y bitwise equal
+  experts from  12, window of 128 rows, token at row 5: h and y bitwise equal
+microbench, tile (moe_plan included), per call:
+    1 rows, experts from 256:     12.6 us   1123.4 GB/s of expert weights (gate_up 6.7 us 1413 GB/s, down 4.0 us 1169 GB/s)
+    2 rows, experts from 256:     18.7 us   1510.8 GB/s of expert weights (gate_up 10.9 us 1725 GB/s, down 5.9 us 1603 GB/s)
+    8 rows, experts from 256:     50.3 us   2038.7 GB/s of expert weights (gate_up 28.9 us 2366 GB/s, down 14.0 us 2447 GB/s)
+   16 rows, experts from 256:    137.6 us   1337.5 GB/s of expert weights (gate_up 87.3 us 1405 GB/s, down 23.8 us 2575 GB/s)
+   32 rows, experts from 256:    207.6 us   1380.9 GB/s of expert weights (gate_up 132.0 us 1447 GB/s, down 38.1 us 2508 GB/s)
+   64 rows, experts from 256:    298.0 us   1371.6 GB/s of expert weights (gate_up 187.4 us 1454 GB/s, down 90.3 us 1508 GB/s)
+  128 rows, experts from 256:    327.6 us   1366.4 GB/s of expert weights (gate_up 212.3 us 1406 GB/s, down 110.9 us 1346 GB/s)
+   64 rows, experts from  24:     57.5 us    738.3 GB/s of expert weights (gate_up 46.1 us 614 GB/s, down 19.9 us 711 GB/s)
+microbench (RTX power limit as set on the card), per call:
+  router      1 rows       2.1 us   (not weight bound)     0.0 GB/s of expert weights read
+  top_k       1 rows       3.5 us   (not weight bound)     0.0 GB/s of expert weights read
+  router      8 rows       3.9 us   (not weight bound)     0.0 GB/s of expert weights read
+  top_k       8 rows       3.6 us   (not weight bound)     0.0 GB/s of expert weights read
+  router     32 rows       6.0 us   (not weight bound)     0.0 GB/s of expert weights read
+  top_k      32 rows       3.6 us   (not weight bound)     0.0 GB/s of expert weights read
+ok

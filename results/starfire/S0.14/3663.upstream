@@ -1,0 +1,616 @@
+--- a/include/basalt/kernels/moe_ffn.hpp
++++ b/include/basalt/kernels/moe_ffn.hpp
+@@ -46,12 +46,12 @@ void top_k(const float* logits, int ld, int T, int n_expert, int n_used, int32_t
+ /// dst[i] and its expert exp[i].  The entries of an expert are in no fixed order.  T * n_used at most 32768.
+ void group(const int32_t* idx, int T, int n_used, int n_expert, int32_t* bounds, int32_t* tok, int32_t* dst, int32_t* exp, void* stream);
+ 
+-/// A decode window's experts on tensor cores (FP32 accumulation; kernels/cuda/expert_tile.cuh), hidden 2048 and width 512:
+-/// the normed rows x [rows][hidden] (FP32), moe_plan's groups (expert_plan.hpp; blobs: each expert's address), then h
+-/// [entry][ff] (at xh_pos) and y [pair][hidden] (FP32, the pair p = t * n_used + k). NVFP4 is W4A16 with f16 activations
+-/// (x rounded to f16 as the kernels read it; a wide window, moe_tile.cu, first writes it to xh [rows][hidden] as f16 at
+-/// xt::xh_pos) and an f16 h; MXFP8 is W8A16 with bf16 activations (x always first written to xh as bf16 at xh_pos) and
+-/// a bf16 h. A pair's sums are the same at any pair count, tile shape or company.
++/// A decode window's experts on tensor cores (FP32 accumulation; kernels/cuda/expert_tile.cuh), hidden 2048 and width 512
++/// (or 256 for tensor-parallel shards): the normed rows x [rows][hidden] (FP32), moe_plan's groups (expert_plan.hpp;
++/// blobs: each expert's address), then h [entry][ff] (at xh_pos) and y [pair][hidden] (FP32, the pair p = t * n_used + k).
++/// NVFP4 is W4A16 with f16 activations (x is written to xh [rows][hidden] as f16 at xt::xh_pos, or rounded to f16 on the
++/// fly for the smallest discrete decode windows; moe_tile.cu) and an f16 h; MXFP8 is W8A16 with bf16 activations (x always
++/// first written to xh as bf16 at xh_pos) and a bf16 h. A pair's sums are the same at any pair count, tile shape or company.
+ struct TilePlan {
+     const unsigned long long* ptr = nullptr;
+     const int32_t* start = nullptr;
+--- a/src/kernels/cuda/moe_tile.cu
++++ b/src/kernels/cuda/moe_tile.cu
+@@ -14,7 +14,9 @@
+ #include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+ 
++#include <atomic>
+ #include <cstdlib>
++#include <mutex>
+ #include <utility>
+ #include <vector>
+ 
+@@ -24,6 +26,7 @@ namespace {
+ namespace xt = basalt::kernels::xt;
+ 
+ constexpr int kHidden = 2048, kFf = 512;   // the widths the kernels are built for (Qwen3.6-35B-A3B)
++constexpr int kMaxTileDevs = 64;
+ 
+ void check_err(cudaError_t e, const char* what) {
+     if (e != cudaSuccess) {
+@@ -35,9 +38,12 @@ void check_err(cudaError_t e, const char* what) {
+ void check(const char* what) { check_err(cudaGetLastError(), what); }
+ 
+ // a thread a pair of one 16-value group: values j and j + 8 as one f16 word at the group's word j
++template<bool PDL>
+ __global__ void rows_kernel(const float* __restrict__ x, int words, uint32_t* __restrict__ xh) {
+-    pdl_wait();
+-    pdl_launch_dependents();
++    if constexpr (PDL) {
++        pdl_wait();
++        pdl_launch_dependents();
++    }
+     const int i = blockIdx.x * blockDim.x + threadIdx.x;
+     if (i >= words) return;
+     const int g = i >> 3, j = i & 7;
+@@ -56,25 +62,40 @@ __global__ void rows_bf16_kernel(const float* __restrict__ x, int words, uint32_
+     xh[i] = *reinterpret_cast<const uint32_t*>(&h);
+ }
+ 
+-// Gate/up: below kWideGateUp pairs 32 gate and 32 up rows an item by 8 entries over four stages (twice the items: a
+-// small window's few experts still fill a card of many SMs) on the FP32 rows themselves, from there 64 + 64 rows by 16
+-// entries over three (a wide window reads an expert's rows once) on the rows kernel's f16 rows. Down (its K is two stages): 64 rows by 8 entries, or 128 rows by 16 from
+-// kWideDown pairs, where most experts have more than 8 entries.
++// Gate/up: up to kSmallGateUp pairs on discrete GPUs stages FP32 rows directly (32 gate + 32 up rows by 8 entries over
++// 4 stages, skipping rows_kernel); above that, rows_kernel packs f16 rows first. Discrete GPUs use full-K bulk CTA copies
++// (16 + 16 rows by 8 entries, 1 stage) up to kBulkGateUp pairs, 32 + 32 rows by 16 entries (KS=512, 2 stages, 4 producer
++// warps) up to kMidGateUp pairs, and 64 + 64 rows by 32 entries (2 stages, 4 producer warps) above. Compact integrated
++// GPUs keep the single-producer shapes: full-K bulk copies below kCompactGateUp pairs, 32 + 32 by 16 (KS=512, 2 stages)
++// up to kMidGateUp pairs, and 64 + 64 by 16 (3 stages) above.
+ using GateUpSmall = xt::TmaCfg<kHidden, 4, 8, 4, true, 256, 4>;
+ using GateUpSmallBulk = xt::TmaCfg<kHidden, 2, 8, 1, false, kHidden, 1>;
+-using GateUp = xt::TmaCfg<kHidden, 8, 16, 3>;
+-constexpr int kWideGateUp = 256;
+-// From kWideGateUp to kMidGateUp pairs the stages carry 512 values of k (288-byte row pieces stream faster than 144-byte
+-// ones; 32 + 32 rows by 16 entries over two stages fit the shared memory), past it the wide shape.
+-using GateUpMid = xt::TmaCfg<kHidden, 4, 16, 2, false, 512>;
++using GateUpMid = xt::TmaCfg<kHidden, 4, 16, 2, false, 512, 4>;
++using GateUp = xt::TmaCfg<kHidden, 8, 32, 2, false, 256, 4>;
++using GateUpMidCompact = xt::TmaCfg<kHidden, 4, 16, 2, false, 512>;
++using GateUpCompact = xt::TmaCfg<kHidden, 8, 16, 3>;
++constexpr int kSmallGateUp = 8;
++constexpr int kBulkGateUp = 192;
++constexpr int kCompactGateUp = 256;
+ constexpr int kMidGateUp = 1024;
+-using Down = xt::TmaCfg<kFf, 4, 8, 2, false, 256, 4>;
++
++// Down (ff == 512): discrete GPUs stream full-K weight slices via persistent bulk CTA copies with evict-first L2 hint over
++// 2 stages, scaling from 64 rows by 8 entries (up to kSmallDown pairs, keeping wide SM counts filled) to 128 rows by 8
++// entries (up to kMidDown pairs) and 64 rows by 16 entries above. Compact integrated GPUs use 32 rows by 8 entries
++// (full-K bulk) below kCompactDown pairs and 128 rows by 16 entries from there. Tensor-parallel ff == 256 uses Down256
++// below kWideDown pairs and DownWide256 from there.
+ using DownBulk = xt::TmaCfg<kFf, 2, 8, 2, false, kFf, 1>;
++using DownBulk64 = xt::TmaCfg<kFf, 4, 8, 2, false, kFf, 1>;
++using DownBulk128 = xt::TmaCfg<kFf, 8, 8, 2, false, kFf, 1>;
++using DownBulk64T16 = xt::TmaCfg<kFf, 4, 16, 2, false, kFf, 1>;
+ using DownWide = xt::TmaCfg<kFf, 8, 16, 2>;
+ using Down256 = xt::TmaCfg<256, 4, 8, 2, false, 256, 1>;
+ using DownWide256 = xt::TmaCfg<256, 8, 16, 2>;
++constexpr int kSmallDown = 16;
++constexpr int kMidDown = 128;
++constexpr int kCompactDown = 1024;
+ constexpr int kWideDown = 1024;
+-// Integrated GPUs up to this SM count stream full-K weight slices via persistent bulk CTA copies with evict-first L2 hint.
++// Integrated GPUs up to this SM count keep the narrower compact tile schedule.
+ constexpr int kCompactSmMax = 64;
+ 
+ // MXFP8 (expert_tile.cuh's kernels; rows twice NVFP4's bytes): below kMxNarrow pairs 64 weight rows an item by 8 entries
+@@ -119,23 +140,22 @@ NativeExpertLayout layout_of(const Experts& e) {
+     return L;
+ }
+ 
+-// Launches a tile kernel in the mode its waits assume: the PDL instantiation (which waits on the
+-// programmatic dependency) only when launch_pdl will carry the attribute, the plain one otherwise
+-// (a plain kernel's griddepcontrol.wait never returns).
+-template<typename KT, typename KF, typename... Args>
+-void launch_tile(KT kt, KF kf, dim3 grid, dim3 block, size_t smem, cudaStream_t s, Args... args) {
+-    const bool pdl = pdl_will_launch((const void*) kt);
+-    const void* kern = pdl ? (const void*) kt : (const void*) kf;
++void ensure_smem(const void* kern, size_t smem) {
++    if (smem <= 44 * 1024) return;
+     static thread_local std::vector<std::pair<const void*, int>> set_kerns;
+     int dev = 0;
+     check_err(cudaGetDevice(&dev), "moe tile device");
+-    bool set_done = false;
+-    for (const auto& kd : set_kerns) set_done = set_done || (kd.first == kern && kd.second == dev);
+-    if (!set_done) {
+-        if (smem > 48 * 1024)
+-            check_err(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, smem), "moe tile smem");
+-        set_kerns.emplace_back(kern, dev);
++    for (const auto& kd : set_kerns) {
++        if (kd.first == kern && kd.second == dev) return;
+     }
++    check_err(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem), "moe tile smem");
++    set_kerns.emplace_back(kern, dev);
++}
++
++// Launches a kernel in the mode matching the PDL launch state: only the PDL instantiation emits griddepcontrol.wait /
++// launch_dependents, while the plain instantiation avoids wait overhead when PDL is off.
++template<typename KT, typename KF, typename... Args>
++void launch_kernel_mode(bool pdl, KT kt, KF kf, dim3 grid, dim3 block, size_t smem, cudaStream_t s, Args... args) {
+     if (pdl)
+         launch_pdl(kt, grid, block, smem, s, args...);
+     else {
+@@ -144,6 +164,20 @@ void launch_tile(KT kt, KF kf, dim3 grid, dim3 block, size_t smem, cudaStream_t
+     }
+ }
+ 
++template<typename KT, typename KF, typename... Args>
++void launch_tile(KT kt, KF kf, dim3 grid, dim3 block, size_t smem, cudaStream_t s, Args... args) {
++    const bool pdl = pdl_will_launch((const void*) kt);
++    ensure_smem(pdl ? (const void*) kt : (const void*) kf, smem);
++    launch_kernel_mode(pdl, kt, kf, grid, block, smem, s, args...);
++}
++
++void launch_rows_f16(const float* x, int rows, uint16_t* xh, cudaStream_t s) {
++    const int words = rows * kHidden / 2;
++    if (words <= 0) return;
++    launch_tile(rows_kernel<true>, rows_kernel<false>, dim3((unsigned) ((words + 255) / 256)), dim3(256), 0, s, x,
++                words, reinterpret_cast<uint32_t*>(xh));
++}
++
+ bool compact_sm() {
+     static thread_local int cached_dev = -1;
+     static thread_local bool cached = false;
+@@ -183,21 +217,44 @@ void mx_down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float*
+                 dim3((unsigned) items), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e), h, y, NoFinish{}, false);
+ }
+ 
+-// the kernel's shared memory set and its persistent grid (resident blocks on every SM), once per device
+-template<class C>
+-int grid_of(const void* kern, int items) {
+-    static thread_local int set_dev = -1, resident = 0;
++// Persistent kernel shared-memory attribute and occupancy cache, per (kernel, device).
++template<class C, auto KT, auto KF>
++int persistent_grid(int items, bool pdl) {
++    static std::mutex mu;
++    static std::atomic<bool> ready[kMaxTileDevs] = {};
++    static int res_pdl[kMaxTileDevs] = {};
++    static int res_plain[kMaxTileDevs] = {};
+     int dev = 0;
+     check_err(cudaGetDevice(&dev), "moe tile device");
+-    if (set_dev != dev) {
+-        int sms = 0, per = 0;
+-        if (C::SMEM > 48 * 1024) {
+-            check_err(cudaFuncSetAttribute(kern, cudaFuncAttributeMaxDynamicSharedMemorySize, C::SMEM), "moe tile smem");
++    int resident = 0;
++    if (dev >= 0 && dev < kMaxTileDevs && ready[dev].load(std::memory_order_acquire)) {
++        resident = pdl ? res_pdl[dev] : res_plain[dev];
++    } else {
++        std::lock_guard<std::mutex> lock(mu);
++        if (dev >= 0 && dev < kMaxTileDevs && ready[dev].load(std::memory_order_relaxed)) {
++            resident = pdl ? res_pdl[dev] : res_plain[dev];
++        } else {
++            if (C::SMEM > 44 * 1024) {
++                check_err(cudaFuncSetAttribute((const void*) KT, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) C::SMEM),
++                          "moe tile smem");
++                check_err(cudaFuncSetAttribute((const void*) KF, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) C::SMEM),
++                          "moe tile smem");
++            }
++            int sms = 0, per_t = 0, per_f = 0;
++            check_err(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev), "moe tile sms");
++            check_err(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_t, (const void*) KT, C::NT, C::SMEM),
++                      "moe tile occ");
++            check_err(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_f, (const void*) KF, C::NT, C::SMEM),
++                      "moe tile occ");
++            const int rt = sms * (per_t > 0 ? per_t : 1);
++            const int rf = sms * (per_f > 0 ? per_f : 1);
++            if (dev >= 0 && dev < kMaxTileDevs) {
++                res_pdl[dev] = rt;
++                res_plain[dev] = rf;
++                ready[dev].store(true, std::memory_order_release);
++            }
++            resident = pdl ? rt : rf;
+         }
+-        check_err(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev), "moe tile sms");
+-        check_err(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, kern, C::NT, C::SMEM), "moe tile occ");
+-        resident = sms * (per > 0 ? per : 1);
+-        set_dev = dev;
+     }
+     return items < resident ? items : resident;
+ }
+@@ -207,15 +264,29 @@ int gate_up_items(const Experts& e, const TilePlan& p) { return xt::max_tiles(p.
+ 
+ template<class C>
+ void gate_up_one(const Experts& e, const TilePlan& p, const void* xh, uint16_t* h, cudaStream_t s) {
+-    auto* kern = xt::gate_up_tma<kHidden, C, true>;
+-    launch_tile(kern, xt::gate_up_tma<kHidden, C, false>,
+-                dim3((unsigned) grid_of<C>((const void*) kern, gate_up_items<C>(e, p))), dim3(C::NT), (size_t) C::SMEM, s,
+-                plan_of(p), layout_of(e), xh, h);
++    auto* kt = xt::gate_up_tma<kHidden, C, true>;
++    auto* kf = xt::gate_up_tma<kHidden, C, false>;
++    const bool pdl = pdl_will_launch((const void*) kt);
++    const int grid = persistent_grid<C, xt::gate_up_tma<kHidden, C, true>, xt::gate_up_tma<kHidden, C, false>>(
++        gate_up_items<C>(e, p), pdl);
++    launch_kernel_mode(pdl, kt, kf, dim3((unsigned) grid), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e),
++                       xh, h);
++}
++
++template<int K, class C>
++void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, cudaStream_t s) {
++    auto* kt = xt::down_tma<K, C, true>;
++    auto* kf = xt::down_tma<K, C, false>;
++    const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (kHidden / C::ROWS);
++    const bool pdl = pdl_will_launch((const void*) kt);
++    const int grid = persistent_grid<C, xt::down_tma<K, C, true>, xt::down_tma<K, C, false>>(items, pdl);
++    launch_kernel_mode(pdl, kt, kf, dim3((unsigned) grid), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p), layout_of(e),
++                       h, y);
+ }
+ 
+ void check_shape(const Experts& e, const TilePlan& p, const char* what) {
+-    if (e.hidden != kHidden || (e.ff != kFf && e.ff != 256) || e.n_expert > xt::kMaxGroups || p.pairs > kPlanMaxPairs ||
+-        (e.type != xt::kNvfp4 && e.type != xt::kMxfp8)) {
++    if (e.hidden != kHidden || (e.ff != kFf && e.ff != 256) || e.n_expert <= 0 || e.n_expert > xt::kMaxGroups ||
++        p.pairs > kPlanMaxPairs || (e.type != xt::kNvfp4 && e.type != xt::kMxfp8)) {
+         basalt::log::error("basalt", "%s: type %d, hidden %d, width %d, %d experts, %d pairs (built for NVFP4 / MXFP8 %d x %d/256, "
+                            "%d experts)", what, e.type, e.hidden, e.ff, e.n_expert, p.pairs, kHidden, kFf, xt::kMaxGroups);
+         std::abort();
+@@ -239,35 +310,27 @@ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows,
+         check("moe gate_up_tile");
+         return;
+     }
+-    const bool small_bulk = p.pairs < kWideGateUp && compact_sm();
+-    if (p.pairs < kWideGateUp && !small_bulk) {
++    if (compact_sm()) {
++        launch_rows_f16(x, rows, xh, s);
++        if (p.pairs < kCompactGateUp) gate_up_one<GateUpSmallBulk>(e, p, xh, h, s);
++        else if (p.pairs <= kMidGateUp) gate_up_one<GateUpMidCompact>(e, p, xh, h, s);
++        else gate_up_one<GateUpCompact>(e, p, xh, h, s);
++    } else if (p.pairs <= kSmallGateUp) {
+         gate_up_one<GateUpSmall>(e, p, x, h, s);
+     } else {
+-        const int words = rows * kHidden / 2;
+-        launch_pdl(rows_kernel, dim3((unsigned) ((words + 255) / 256)), dim3(256), 0, s, x, words, reinterpret_cast<uint32_t*>(xh));
+-        if (small_bulk) gate_up_one<GateUpSmallBulk>(e, p, xh, h, s);
++        launch_rows_f16(x, rows, xh, s);
++        if (p.pairs <= kBulkGateUp) gate_up_one<GateUpSmallBulk>(e, p, xh, h, s);
+         else if (p.pairs <= kMidGateUp) gate_up_one<GateUpMid>(e, p, xh, h, s);
+         else gate_up_one<GateUp>(e, p, xh, h, s);
+     }
+     check("moe gate_up_tile");
+ }
+ 
+-namespace {
+-template<int K, class C>
+-void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, cudaStream_t s) {
+-    auto* kern = xt::down_tma<K, C, true>;
+-    const int items = xt::max_tiles(p.pairs, e.n_expert, C::TT) * (kHidden / C::ROWS);
+-    launch_tile(kern, xt::down_tma<K, C, false>,
+-                dim3((unsigned) grid_of<C>((const void*) kern, items)), dim3(C::NT), (size_t) C::SMEM, s, plan_of(p),
+-                layout_of(e), h, y);
+-}
+-}  // namespace
+-
+ void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream) {
+     if (p.pairs <= 0) return;
+     check_shape(e, p, "moe down_tile");
++    const cudaStream_t s = (cudaStream_t) stream;
+     if (e.type == xt::kMxfp8) {
+-        const cudaStream_t s = (cudaStream_t) stream;
+         if (e.ff == 256) {
+             if (p.pairs < kMxNarrow) mx_down_one<256, MxNarrow<256>>(e, p, h, y, s);
+             else if (p.pairs < kMxMid) mx_down_one<256, MxSmall<256>>(e, p, h, y, s);
+@@ -282,17 +345,18 @@ void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y,
+         check("moe down_tile");
+         return;
+     }
+-    const cudaStream_t s = (cudaStream_t) stream;
+     if (e.ff == 256) {
+         if (p.pairs < kWideDown) down_one<256, Down256>(e, p, h, y, s);
+         else down_one<256, DownWide256>(e, p, h, y, s);
++    } else if (compact_sm()) {
++        if (p.pairs < kCompactDown) down_one<kFf, DownBulk>(e, p, h, y, s);
++        else down_one<kFf, DownWide>(e, p, h, y, s);
++    } else if (p.pairs <= kSmallDown) {
++        down_one<kFf, DownBulk64>(e, p, h, y, s);
++    } else if (p.pairs <= kMidDown) {
++        down_one<kFf, DownBulk128>(e, p, h, y, s);
+     } else {
+-        if (p.pairs < kWideDown) {
+-            if (compact_sm()) down_one<kFf, DownBulk>(e, p, h, y, s);
+-            else down_one<kFf, Down>(e, p, h, y, s);
+-        } else {
+-            down_one<kFf, DownWide>(e, p, h, y, s);
+-        }
++        down_one<kFf, DownBulk64T16>(e, p, h, y, s);
+     }
+     check("moe down_tile");
+ }
+--- a/tests/kernels/moe_ffn_parity.cpp
++++ b/tests/kernels/moe_ffn_parity.cpp
+@@ -3,12 +3,14 @@
+ //
+ //   - top_k, router, combine, group: against their definitions on the CPU.
+ //   - the tensor-core gate_up and down (W4A16): against the dequantized weights with the activations rounded to f16 as the
+-//     kernels read them; a pair's rows are bitwise the same alone and in windows of 8 to 128 rows.
++//     kernels read them; a pair's rows are bitwise the same alone and in windows of 2 to 160 rows, under PDL, and at the
++//     F=256 tensor-parallel shard width.
+ //   - router and top_k: a token's rows are bitwise the same in a window of 1, 8 and 12 rows and at any position in it.
+ //   - a microbench line per kernel: microseconds per call, and the weight bytes the pairs read per second.
+ #include "basalt/kernels/expert_plan.hpp"
+ #include "basalt/kernels/expert_rows.hpp"
+ #include "basalt/kernels/moe_ffn.hpp"
++#include "basalt/kernels/pdl.hpp"
+ 
+ #include <cuda_bf16.h>
+ #include <cuda_fp16.h>
+@@ -290,41 +292,55 @@ int main() {
+         std::vector<unsigned long long> tb(E);
+         for (int e = 0; e < E; ++e) tb[(size_t) e] = (unsigned long long) (uintptr_t) (dexp + (size_t) e * blob);
+         unsigned long long* dtb = up(tb);
+-        const int RW = 128, PW = RW * K;
++        const int RW = 128, RW_EXT = 160, PW = RW_EXT * K;
+         std::vector<float> gx((size_t) RW * H);
+         for (float& v : gx) v = nd(rng);
+         for (int t = 0; t < RW; ++t) gx[(size_t) t * H + rng() % H] *= 12.0f;
+         float* dgx = up(gx);
+         uint16_t *xh, *th; float* ty; unsigned long long* tptr; int32_t *tst, *tng, *tdst, *ttok;
+-        CK(cudaMalloc(&xh, (size_t) RW * H * 2)); CK(cudaMalloc(&th, (size_t) PW * F * 2)); CK(cudaMalloc(&ty, (size_t) PW * H * 4));
++        CK(cudaMalloc(&xh, (size_t) RW_EXT * H * 2)); CK(cudaMalloc(&th, (size_t) PW * F * 2)); CK(cudaMalloc(&ty, (size_t) PW * H * 4));
+         CK(cudaMalloc(&tptr, (size_t) PW * 8)); CK(cudaMalloc(&tst, (size_t) (PW + 2) * 4)); CK(cudaMalloc(&tng, 4));
+         CK(cudaMalloc(&tdst, (size_t) PW * 4)); CK(cudaMalloc(&ttok, (size_t) PW * 4));
+-        // rows t0 .. t0 + n of gx with the choices gi: y [n * K][H], h by pair [n * K][F] (unscrambled)
+-        auto run = [&](int t0, int n, const std::vector<int32_t>& gi, std::vector<float>& y, std::vector<float>& hp) {
++        // rows t0 .. t0 + n of x_dev with the choices gi: y [n * K][H], h by pair [n * K][ff_cur] (unscrambled)
++        auto run_for = [&](const moe::Experts& ex_cur, const unsigned long long* dtb_cur, const float* x_dev, int ff_cur,
++                           int t0, int n, const std::vector<int32_t>& gi, std::vector<float>& y, std::vector<float>& hp,
++                           bool pdl = false, bool first_plain = false) {
+             int32_t* dgi = up(gi);
+-            basalt::kernels::moe_plan(dgi, n, K, E, dtb, tptr, tst, tng, tdst, ttok, nullptr);
++            CK(cudaMemsetAsync(xh, 0, (size_t) n * H * 2, nullptr));
++            CK(cudaMemsetAsync(th, 0, (size_t) n * K * ff_cur * 2, nullptr));
++            CK(cudaMemsetAsync(ty, 0, (size_t) n * K * H * 4, nullptr));
++            basalt::kernels::moe_plan(dgi, n, K, E, dtb_cur, tptr, tst, tng, tdst, ttok, nullptr);
+             const moe::TilePlan tp{tptr, tst, tng, tdst, ttok, n * K};
+-            moe::gate_up_tile(ex, tp, dgx + (size_t) t0 * H, n, xh, th, nullptr);
+-            moe::down_tile(ex, tp, th, ty, nullptr);
++            {
++                basalt::kernels::PdlScope ps(pdl, first_plain);
++                moe::gate_up_tile(ex_cur, tp, x_dev + (size_t) t0 * H, n, xh, th, nullptr);
++                moe::down_tile(ex_cur, tp, th, ty, nullptr);
++            }
+             CK(cudaDeviceSynchronize());
+             y = down_(ty, (size_t) n * K * H);
+-            const auto h16 = down_(th, (size_t) n * K * F);
++            const auto h16 = down_(th, (size_t) n * K * ff_cur);
+             const auto dst = down_(tdst, (size_t) n * K);
+-            hp.assign((size_t) n * K * F, 0.0f);
++            hp.assign((size_t) n * K * ff_cur, 0.0f);
+             for (int en = 0; en < n * K; ++en)
+-                for (int r = 0; r < F; ++r) hp[(size_t) dst[(size_t) en] * F + r] = __half2float(__ushort_as_half(h16[(size_t) en * F + basalt::kernels::xt::xh_pos(r)]));
++                for (int r = 0; r < ff_cur; ++r)
++                    hp[(size_t) dst[(size_t) en] * ff_cur + r] =
++                        __half2float(__ushort_as_half(h16[(size_t) en * ff_cur + basalt::kernels::xt::xh_pos(r)]));
+             cudaFree(dgi);
+         };
+-        auto choices = [&](int n, int spread) {
++        auto run = [&](int t0, int n, const std::vector<int32_t>& gi, std::vector<float>& y, std::vector<float>& hp) {
++            run_for(ex, dtb, dgx, F, t0, n, gi, y, hp);
++        };
++        auto choices_from = [&](std::mt19937& gen, int n, int spread) {
+             std::vector<int32_t> gi((size_t) n * K);
+             for (int t = 0; t < n; ++t) {
+                 std::vector<int> all(E);
+                 std::iota(all.begin(), all.end(), 0);
+-                std::shuffle(all.begin(), all.begin() + spread, rng);
++                std::shuffle(all.begin(), all.begin() + spread, gen);
+                 for (int k = 0; k < K; ++k) gi[(size_t) t * K + k] = all[(size_t) k];
+             }
+             return gi;
+         };
++        auto choices = [&](int n, int spread) { return choices_from(rng, n, spread); };
+         // accuracy: 12 rows, against double with the activations rounded to f16 as the kernel reads them
+         {
+             const int n = 12;
+@@ -374,14 +390,12 @@ int main() {
+             }
+         }
+         fails += bad_t != 0;
+-        std::printf("microbench, tile (moe_plan included), per call:\n");
+-        for (const auto& [rows, spread] : {std::pair<int, int>{1, E}, {2, E}, {8, E}, {16, E}, {32, E}, {64, E}, {128, E}, {64, 24}}) {
+-            const auto gi = choices(rows, spread);
++        auto bench_tile = [&](int rows, int spread, const std::vector<int32_t>& gi, const float* x_dev) {
+             int32_t* dgi = up(gi);
+             const moe::TilePlan tp{tptr, tst, tng, tdst, ttok, rows * K};
+             auto fn = [&] {
+                 basalt::kernels::moe_plan(dgi, rows, K, E, dtb, tptr, tst, tng, tdst, ttok, nullptr);
+-                moe::gate_up_tile(ex, tp, dgx, rows, xh, th, nullptr);
++                moe::gate_up_tile(ex, tp, x_dev, rows, xh, th, nullptr);
+                 moe::down_tile(ex, tp, th, ty, nullptr);
+             };
+             for (int i = 0; i < 5; ++i) fn();
+@@ -406,13 +420,182 @@ int main() {
+                 cudaEventElapsedTime(&t, a, b);
+                 return 10.0 * t;
+             };
+-            const double tg = time1([&] { moe::gate_up_tile(ex, tp, dgx, rows, xh, th, nullptr); });
++            const double tg = time1([&] { moe::gate_up_tile(ex, tp, x_dev, rows, xh, th, nullptr); });
+             const double td = time1([&] { moe::down_tile(ex, tp, th, ty, nullptr); });
+             std::printf("  %3d rows, experts from %3d: %8.1f us  %7.1f GB/s of expert weights (gate_up %.1f us %.0f GB/s, down %.1f us %.0f GB/s)\n",
+                         rows, spread, 10.0 * ms, distinct * 3 * mat_bytes / (10.0 * ms) * 1e-3, tg, distinct * 2 * mat_bytes / tg * 1e-3, td,
+                         distinct * mat_bytes / td * 1e-3);
++            cudaEventDestroy(a); cudaEventDestroy(b);
+             cudaFree(dgi);
++        };
++        std::printf("microbench, tile (moe_plan included), per call:\n");
++        for (const auto& [rows, spread] : {std::pair<int, int>{1, E}, {2, E}, {8, E}, {16, E}, {32, E}, {64, E}, {128, E}, {64, 24}}) {
++            bench_tile(rows, spread, choices(rows, spread), dgx);
++        }
++        // extended checks & 160-row microbench use an isolated RNG so the original microbench draws never drift
++        std::mt19937 rng_ext(0x5A17C0DEu);
++        std::normal_distribution<float> nd_ext(0.0f, 1.0f);
++        std::vector<float> gx_ext((size_t) RW_EXT * H);
++        for (float& v : gx_ext) v = nd_ext(rng_ext);
++        for (int t = 0; t < RW_EXT; ++t) gx_ext[(size_t) t * H + rng_ext() % H] *= 12.0f;
++        float* dgx_ext = up(gx_ext);
++        bench_tile(160, E, choices_from(rng_ext, 160, E), dgx_ext);
++        int dev = 0, integrated = 0, sms = 0;
++        CK(cudaGetDevice(&dev));
++        CK(cudaDeviceGetAttribute(&integrated, cudaDevAttrIntegrated, dev));
++        CK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
++        const bool is_compact = integrated != 0 && sms > 0 && sms <= 64;
++        // extended width invariance: row 5 alone vs windows of 2, 8, 31, 64, 128 and 160 rows
++        std::printf("tile extended width invariance (2..160 rows, isolated RNG):\n");
++        {
++            int bad_ext = 0;
++            for (const int spread : {E, 12}) {
++                const auto all = choices_from(rng_ext, RW_EXT, spread);
++                std::vector<float> y1, h1;
++                run_for(ex, dtb, dgx_ext, F, 5, 1, std::vector<int32_t>(all.begin() + 5 * K, all.begin() + 6 * K), y1, h1);
++                for (const auto& [t0, n] : {std::pair<int, int>{4, 2}, {2, 8}, {0, 31}, {0, 64}, {0, 128}, {0, 160}}) {
++                    std::vector<float> yy, hh;
++                    run_for(ex, dtb, dgx_ext, F, t0, n,
++                            std::vector<int32_t>(all.begin() + (size_t) t0 * K, all.begin() + (size_t) (t0 + n) * K), yy, hh);
++                    const int row = 5 - t0;
++                    const bool same = !std::memcmp(&yy[(size_t) row * K * H], y1.data(), (size_t) K * H * 4) &&
++                                      !std::memcmp(&hh[(size_t) row * K * F], h1.data(), (size_t) K * F * 4);
++                    std::printf("  experts from %3d, window of %3d rows, token at row %d: h and y %s\n", spread, n, row,
++                                same ? "bitwise equal" : "DIFFER");
++                    bad_ext += !same;
++                }
++            }
++            fails += bad_ext != 0;
++        }
++        // PDL parity: PdlScope(true) and PdlScope(true, true) must match plain bit for bit with exact pdl_count()
++        std::printf("tile PDL parity (PdlScope(true) and PdlScope(true, true) vs plain, spread %d and 12):\n", E);
++        {
++            int bad_pdl = 0;
++            for (const int spread : {E, 12}) {
++                const auto all = choices_from(rng_ext, RW_EXT, spread);
++                for (const int n : {1, 2, 8, 31, 64, 128, 160}) {
++                    const std::vector<int32_t> gi(all.begin(), all.begin() + (size_t) n * K);
++                    std::vector<float> y_plain, h_plain, y_pdl, h_pdl, y_fp, h_fp;
++                    run_for(ex, dtb, dgx_ext, F, 0, n, gi, y_plain, h_plain, false, false);
++                    basalt::kernels::pdl_count() = 0;
++                    run_for(ex, dtb, dgx_ext, F, 0, n, gi, y_pdl, h_pdl, true, false);
++                    const long c_pdl = basalt::kernels::pdl_count();
++                    basalt::kernels::pdl_count() = 0;
++                    run_for(ex, dtb, dgx_ext, F, 0, n, gi, y_fp, h_fp, true, true);
++                    const long c_fp = basalt::kernels::pdl_count();
++                    const long exp_pdl = (n == 1 && !is_compact) ? 2 : 3;
++                    const long exp_fp = exp_pdl - 1;
++                    const bool eq_pdl = c_pdl == exp_pdl && !std::memcmp(y_pdl.data(), y_plain.data(), y_plain.size() * 4) &&
++                                        !std::memcmp(h_pdl.data(), h_plain.data(), h_plain.size() * 4);
++                    const bool eq_fp = c_fp == exp_fp && !std::memcmp(y_fp.data(), y_plain.data(), y_plain.size() * 4) &&
++                                       !std::memcmp(h_fp.data(), h_plain.data(), h_plain.size() * 4);
++                    std::printf("  spread %3d, %3d rows (%4d pairs): PdlScope(true) %s (%ld/%ld pdl), "
++                                "PdlScope(true, true) %s (%ld/%ld pdl)\n",
++                                spread, n, n * K, eq_pdl ? "bitwise equal" : "DIFFER", c_pdl, exp_pdl,
++                                eq_fp ? "bitwise equal" : "DIFFER", c_fp, exp_fp);
++                    bad_pdl += !eq_pdl + !eq_fp;
++                }
++            }
++            fails += bad_pdl != 0;
++        }
++        // TP shard width F = 256: accuracy vs double ref, bitwise width invariance, and PDL parity (Down256 / DownWide256)
++        std::printf("tile TP shard width F=256 (accuracy, width invariance, and PDL parity):\n");
++        {
++            constexpr int F256 = 256;
++            const size_t blob256 = moe::blob_bytes(H, F256), tail256 = moe::tail_offset(H, F256);
++            const size_t mat256 = (size_t) F256 * (H / 64) * 36;
++            const size_t drow512 = (size_t) (F / 64) * 36, drow256 = (size_t) (F256 / 64) * 36;
++            std::vector<uint8_t> hexp256((size_t) E * blob256, 0);
++            for (int e = 0; e < E; ++e) {
++                uint8_t* b = &hexp256[(size_t) e * blob256];
++                std::memcpy(b, gate[e].bytes.data(), mat256);
++                std::memcpy(b + mat256, upm[e].bytes.data(), mat256);
++                for (int r = 0; r < H; ++r)
++                    std::memcpy(b + 2 * mat256 + (size_t) r * drow256, &dn[e].bytes[(size_t) r * drow512], drow256);
++                const float tail[4] = {(float) sg[e], (float) su[e], (float) sd[e], 0.0f};
++                std::memcpy(b + tail256, tail, 16);
++            }
++            uint8_t* dexp256 = up(hexp256);
++            const moe::Experts ex256{dexp256, blob256, E, H, F256};
++            std::vector<unsigned long long> tb256(E);
++            for (int e = 0; e < E; ++e) tb256[(size_t) e] = (unsigned long long) (uintptr_t) (dexp256 + (size_t) e * blob256);
++            unsigned long long* dtb256 = up(tb256);
++            const auto all256 = choices_from(rng_ext, RW_EXT, E);
++            {
++                const int n = 8;
++                const std::vector<int32_t> gi(all256.begin(), all256.begin() + (size_t) n * K);
++                std::vector<float> y256, h256;
++                run_for(ex256, dtb256, dgx_ext, F256, 0, n, gi, y256, h256);
++                Stat sh, sy;
++                double hmax = 0, ymax = 0;
++                for (int p = 0; p < n * K; p += 3) {
++                    const int t = p / K, e = gi[(size_t) p];
++                    std::vector<double> xr(H);
++                    for (int c = 0; c < H; ++c) xr[(size_t) c] = __half2float(__float2half_rn(gx_ext[(size_t) t * H + c]));
++                    for (int r = 0; r < F256; ++r) {
++                        double g = 0, u = 0;
++                        for (int c = 0; c < H; ++c) {
++                            g += gate[e].at(r, c) * xr[(size_t) c];
++                            u += upm[e].at(r, c) * xr[(size_t) c];
++                        }
++                        const double ref = g / (1 + std::exp(-g)) * u;
++                        hmax = std::max(hmax, std::fabs(ref));
++                        sh.add(h256[(size_t) p * F256 + r], ref);
++                    }
++                    for (int c = 0; c < H; c += 3) {
++                        double a = 0;
++                        for (int r = 0; r < F256; ++r) a += dn[e].at(c, r) * h256[(size_t) p * F256 + r];
++                        ymax = std::max(ymax, std::fabs(a));
++                        sy.add(y256[(size_t) p * H + c], a);
++                    }
++                }
++                report("gate_up_tile (F=256)", "double, f16 activations", sh, 2e-3, hmax);
++                report("down_tile (F=256)", "double, the kernel's f16 h", sy, 1e-4, ymax);
++            }
++            int bad_256 = 0;
++            {
++                std::vector<float> y1, h1;
++                run_for(ex256, dtb256, dgx_ext, F256, 5, 1,
++                        std::vector<int32_t>(all256.begin() + 5 * K, all256.begin() + 6 * K), y1, h1);
++                for (const auto& [t0, n] : {std::pair<int, int>{2, 8}, {0, 128}, {0, 160}}) {
++                    std::vector<float> yy, hh;
++                    run_for(ex256, dtb256, dgx_ext, F256, t0, n,
++                            std::vector<int32_t>(all256.begin() + (size_t) t0 * K, all256.begin() + (size_t) (t0 + n) * K),
++                            yy, hh);
++                    const int row = 5 - t0;
++                    const bool same = !std::memcmp(&yy[(size_t) row * K * H], y1.data(), (size_t) K * H * 4) &&
++                                      !std::memcmp(&hh[(size_t) row * K * F256], h1.data(), (size_t) K * F256 * 4);
++                    std::printf("  F=256 window of %3d rows, token at row %d: h and y %s\n", n, row,
++                                same ? "bitwise equal" : "DIFFER");
++                    bad_256 += !same;
++                }
++            }
++            for (const int n : {1, 8, 128, 160}) {
++                const std::vector<int32_t> gi(all256.begin(), all256.begin() + (size_t) n * K);
++                std::vector<float> y_plain, h_plain, y_pdl, h_pdl, y_fp, h_fp;
++                run_for(ex256, dtb256, dgx_ext, F256, 0, n, gi, y_plain, h_plain, false, false);
++                basalt::kernels::pdl_count() = 0;
++                run_for(ex256, dtb256, dgx_ext, F256, 0, n, gi, y_pdl, h_pdl, true, false);
++                const long c_pdl = basalt::kernels::pdl_count();
++                basalt::kernels::pdl_count() = 0;
++                run_for(ex256, dtb256, dgx_ext, F256, 0, n, gi, y_fp, h_fp, true, true);
++                const long c_fp = basalt::kernels::pdl_count();
++                const long exp_pdl = (n == 1 && !is_compact) ? 2 : 3;
++                const long exp_fp = exp_pdl - 1;
++                const bool eq_pdl = c_pdl == exp_pdl && !std::memcmp(y_pdl.data(), y_plain.data(), y_plain.size() * 4) &&
++                                    !std::memcmp(h_pdl.data(), h_plain.data(), h_plain.size() * 4);
++                const bool eq_fp = c_fp == exp_fp && !std::memcmp(y_fp.data(), y_plain.data(), y_plain.size() * 4) &&
++                                   !std::memcmp(h_fp.data(), h_plain.data(), h_plain.size() * 4);
++                std::printf("  F=256 %3d rows (%4d pairs): PdlScope(true) %s (%ld/%ld pdl), "
++                            "PdlScope(true, true) %s (%ld/%ld pdl)\n",
++                            n, n * K, eq_pdl ? "bitwise equal" : "DIFFER", c_pdl, exp_pdl,
++                            eq_fp ? "bitwise equal" : "DIFFER", c_fp, exp_fp);
++                bad_256 += !eq_pdl + !eq_fp;
++            }
++            fails += bad_256 != 0;
++            cudaFree(dtb256); cudaFree(dexp256);
+         }
++        cudaFree(dgx_ext);
+         cudaFree(dtb); cudaFree(dgx); cudaFree(xh); cudaFree(th); cudaFree(ty); cudaFree(tptr); cudaFree(tst); cudaFree(tng);
+         cudaFree(tdst); cudaFree(ttok);
+     }

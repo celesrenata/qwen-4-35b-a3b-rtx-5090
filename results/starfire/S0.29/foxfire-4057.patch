@@ -1,0 +1,1657 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1518,6 +1518,10 @@
+   add_executable(dense_window_bench tests/kernels/dense_window_bench.cpp)
+   target_link_libraries(dense_window_bench PRIVATE kernels mmq ${_gpu_runtime_target})
+ endif()
++add_executable(dense_conv_norm_parity tests/kernels/dense_conv_norm_parity.cpp)
++target_link_libraries(dense_conv_norm_parity PRIVATE kernels ${_gpu_runtime_target})
++basalt_gpu_test(NAME dense_conv_norm_parity COMMAND dense_conv_norm_parity)
++
+ add_executable(dense_ops_parity tests/kernels/dense_ops_parity.cpp)
+ target_link_libraries(dense_ops_parity PRIVATE kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME dense_ops_parity COMMAND dense_ops_parity)
+--- a/include/basalt/kernels/dense_ops.hpp
++++ b/include/basalt/kernels/dense_ops.hpp
+@@ -122,6 +122,12 @@
+ void dyn_conv2(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* out, int64_t T, int64_t H,
+                int group, void* stream, const WindowSegs* segs = nullptr);
+ /// dyn_conv2 added into `out` (bitwise dyn_conv2 then add_scaled without a scale).
++/// Fused dyn_conv2_add(x -> res) followed by RMSNorm(res[norm_row0..T), norm_w, eps) -> xn (optional fp32) and out16 (bf16).
++/// Bitwise identical to dyn_conv2_add then wgemm::norm_pack<float>.
++void dyn_conv2_add_norm_pack(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* res,
++                             const float* norm_w, float eps, void* out16, float* xn, int64_t T, int64_t H, int group,
++                             int norm_row0 = 0, void* stream = nullptr, const WindowSegs* segs = nullptr);
++
+ void dyn_conv2_add(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* out, int64_t T, int64_t H,
+                    int group, void* stream, const WindowSegs* segs = nullptr);
+ /// dyn_conv2's rows as bf16 rows [T][H] in `out` (bitwise dyn_conv2 then wgemm::pack).
+--- a/include/basalt/models/qwen4exp/decode/dflash2.hpp
++++ b/include/basalt/models/qwen4exp/decode/dflash2.hpp
+@@ -223,6 +223,10 @@
+     float *hidden_norm_ = nullptr, *norm_ = nullptr;
+     std::vector<Layer> L_;
+     std::vector<std::vector<Ring>> rings_;   // [session][layer]
++    // A single greedy graph is valid only for this fixed ring allocation.
++    cudaGraphExec_t solo_graph_ = nullptr;
++    bool solo_warm_ = false;
++    int64_t solo_replays_ = 0;
+     std::vector<int64_t> from_;              // [session] the lowest position its rings hold of its conversation
+     const NativeHead* head_ = nullptr;
+     // scratch: a lane's taps and commit buffers, lane 0's also the draft's
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -650,6 +650,7 @@
+     bool ar_forced_ = false;   ///< --force-zero-doorbell: all_resident_ whatever the residency table says
+     bool ar_on() const { return (all_resident_ && !ar_off_) || (g_ != nullptr && g_->dense()); }   // (a dense model has no experts to plan: its windows ring no layer)
+     bool refresh_ar(std::string& err);
++    uint32_t* route_done_ = nullptr;
+     uint32_t* h_plan_err_ = nullptr; uint32_t* m_plan_err_ = nullptr;   // set by resident_plan on a -1 (zero-doorbell graph)
+     bool device_plan_ = false;   // resident-only layers planned on the device
+     uint32_t* skip_ = nullptr;   // per group, the ring whose plan the device built (0: the host's)
+--- a/include/basalt/models/qwen4exp/kernels/native_router.hpp
++++ b/include/basalt/models/qwen4exp/kernels/native_router.hpp
+@@ -29,12 +29,23 @@
+     int32_t* plan = nullptr;
+     long long capx = 0;
+     uint32_t* plan_err = nullptr;
++    uint32_t* tally = nullptr;   ///< the layer's routed-expert counts [n_expert] (device, added to; null: none kept)
+ };
+ /// native_router_multi followed by resident_plan over its n_tok * k entries, in one launch with the same outputs
+ /// (n_tok * k at most kRoutePlanMax).
+ inline constexpr int kRoutePlanMax = 1024;
+ void native_router_plan(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, bool norm,
+                         const ResidentPlanArgs& plan, void* stream);
++/// Fused BF16xFP32 router+shared-gate GEMV, top-8 routing, and resident plan for n_in == 2048, n_expert == 256,
++/// k == 8, and n_tok in [1, 8]. Bit-identical to bf16_gemv_fp32_mmvf_pair + native_router_multi + resident_plan.
++/// `done_ctr` is a device-zeroed 4-byte counter self-reset by the last arriving block.
++inline bool native_router_pair_plan_supported(int n_in, int n_expert, int k, int n_tok) {
++    return n_in == 2048 && n_expert == 256 && k == 8 && n_tok >= 1 && n_tok <= 8;
++}
++void native_router_pair_plan_2048(const float* x, int64_t ldx, const uint16_t* w_router, float* logits,
++                                  const uint16_t* w_sh, float* sh_g, int32_t* ids, float* weights,
++                                  int n_tok, bool norm, const ResidentPlanArgs& plan,
++                                  uint32_t* done_ctr, void* stream);
+ /// Residency-biased routing (opt-in, changes the output): n_tok rows as native_router_multi, except that an
+ /// expert a GPU holds (any table of `held` has a slot for it) is picked as if its probability were exp(lambda) times
+ /// larger. Only the selection is biased: the weights are the router's own probabilities of the picked experts,
+--- a/src/kernels/cuda/dense_ops.cu
++++ b/src/kernels/cuda/dense_ops.cu
+@@ -661,6 +661,89 @@
+     }
+ }
+ 
++// One block of 512 threads per row: fuses dyn_conv2_add into `res` with RMSNorm + BF16 pack over rows [norm_row0, T),
++// matching dyn_conv2_kernel<1> followed by wgemm::norm_pack_kernel<float> bit for bit.
++constexpr int kConvNormThreads = 512;
++constexpr int kConvNormHeld = 16;
++__global__ void __launch_bounds__(kConvNormThreads) dyn_conv2_add_norm_pack_kernel(
++    const float* x, const float* dyn, int64_t ld_dyn, const float* __restrict__ base, float* res,
++    const float* __restrict__ norm_w, float eps, uint16_t* out16, float* xn, int64_t H, int group, int norm_row0,
++    WindowSegs segs) {
++    __shared__ float red[32];
++    pdl_launch_dependents();
++    const int tid = threadIdx.x;
++    const bool held = H <= (int64_t) kConvNormHeld * kConvNormThreads;
++    const int n = held ? (int) (H > tid ? (H - tid + kConvNormThreads - 1) / kConvNormThreads : 0) : 0;
++    float wv[kConvNormHeld], b0[kConvNormHeld], b1[kConvNormHeld];
++    if (held) {
++#pragma unroll
++        for (int j = 0; j < kConvNormHeld; ++j) {
++            const int64_t c = tid + j * kConvNormThreads;
++            const bool live = j < n;
++            wv[j] = live ? norm_w[c] : 0.0f;
++            b0[j] = live ? base[c] : 0.0f;
++            b1[j] = live ? base[H + c] : 0.0f;
++        }
++    }
++    pdl_wait();
++    const int64_t t = blockIdx.x;
++    const int64_t groups = H / group;
++    const bool has_prev = t > seg_first(segs, (int) t);
++    const float* dr = dyn + t * ld_dyn;
++    const int64_t row_off = t * H;
++    const bool do_norm = t >= norm_row0;
++    const int64_t out_off = (t - norm_row0) * H;
++    if (held) {
++        float xv[kConvNormHeld];
++#pragma unroll
++        for (int j = 0; j < kConvNormHeld; ++j) {
++            if (j < n) {
++                const int64_t c = tid + j * kConvNormThreads;
++                const int64_t i = row_off + c;
++                float acc = (b0[j] + dr[c / group]) * x[i];
++                if (has_prev) acc += (b1[j] + dr[groups + c / group]) * x[i - H];
++                const float r = res[i] + acc;
++                res[i] = r;
++                xv[j] = r;
++            } else {
++                xv[j] = 0.0f;
++            }
++        }
++        if (!do_norm) return;
++        float ss = 0.0f;
++#pragma unroll
++        for (int j = 0; j < kConvNormHeld; ++j)
++            if (j < n) ss = fmaf(xv[j], xv[j], ss);
++        const float inv = rsqrtf(block_sum(ss, red) / (float) H + eps);
++#pragma unroll
++        for (int j = 0; j < kConvNormHeld; ++j)
++            if (j < n) {
++                const int64_t c = tid + j * kConvNormThreads;
++                const float v = xv[j] * inv * wv[j];
++                if (xn) xn[out_off + c] = v;
++                out16[out_off + c] = __bfloat16_as_ushort(__float2bfloat16_rn(v));
++            }
++        return;
++    }
++    float ss = 0.0f;
++    for (int64_t c = tid; c < H; c += kConvNormThreads) {
++        const int64_t i = row_off + c;
++        float acc = (base[c] + dr[c / group]) * x[i];
++        if (has_prev) acc += (base[H + c] + dr[groups + c / group]) * x[i - H];
++        const float r = res[i] + acc;
++        res[i] = r;
++        ss = fmaf(r, r, ss);
++    }
++    if (!do_norm) return;
++    const float inv = rsqrtf(block_sum(ss, red) / (float) H + eps);
++    for (int64_t c = tid; c < H; c += kConvNormThreads) {
++        const float v = res[row_off + c] * inv * norm_w[c];
++        if (xn) xn[out_off + c] = v;
++        out16[out_off + c] = __bfloat16_as_ushort(__float2bfloat16_rn(v));
++    }
++}
++
++
+ // Mode 0: out = the convolution; 1: out += it (bitwise add_scaled after mode 0); 2: its bf16 rows into out16
+ // (bitwise window_gemm's pack after mode 0)
+ template <int Mode>
+@@ -1187,6 +1270,16 @@
+     check("dyn_conv2");
+ }
+ 
++void dyn_conv2_add_norm_pack(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* res,
++                             const float* norm_w, float eps, void* out16, float* xn, int64_t T, int64_t H, int group,
++                             int norm_row0, void* stream, const WindowSegs* segs) {
++    if (T <= 0) return;
++    launch_pdl(dyn_conv2_add_norm_pack_kernel, dim3((unsigned) T), dim3(kConvNormThreads), 0, (cudaStream_t) stream, x, dyn,
++               ld_dyn, base, res, norm_w, eps, (uint16_t*) out16, xn, H, group, norm_row0, segs ? *segs : WindowSegs{});
++    check("dyn_conv2_add_norm_pack");
++}
++
++
+ void dyn_conv2_add(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* out, int64_t T, int64_t H,
+                    int group, void* stream, const WindowSegs* segs) {
+     if (T <= 0) return;
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -1,3 +1,4 @@
++#include "basalt/core/diag.hpp"
+ // src/models/qwen4exp/decode/dflash2.cpp - see the header.
+ #include "basalt/models/qwen4exp/decode/dflash2.hpp"
+ 
+@@ -127,6 +128,10 @@
+ }
+ 
+ Dflash2Drafter::~Dflash2Drafter() {
++    if (solo_graph_) {
++        cudaGraphExecDestroy(solo_graph_);
++        basalt::log::info("basalt dflash2", "solo graph replays %lld", (long long) solo_replays_);
++    }
+     for (void* p : allocs_) cudaFree(p);
+     if (l1_va_ != nullptr) {
+         if (l1_h_ != 0) (void) vmm::unmap(l1_va_, l1_bytes_, l1_h_);
+@@ -981,102 +986,138 @@
+     if (map_ != nullptr && !ctx_send(&anchor, 1, s, err)) return false;
+     if (!draft_ok(cudaMemcpyAsync(x_ + N, mask_x_, (size_t) D1 * N * 4, cudaMemcpyDeviceToDevice, s), err)) return false;
+     native_embed()->gather_dev(tok_, 1, x_, s);
+-    kernels::WindowSegs segs;
+-    segs.n = 1;
+-    segs.row0[1] = B;
+-    kernels::RopeSpec rope;
+-    rope.rot = c_.head_dim;
+-    rope.theta = c_.theta;
+-    // the block's kernels start as programmatic dependents (each stages its weights while the one before it finishes)
+-    std::optional<kernels::PdlScope> pdl(std::in_place, true, true);
+-    for (int l = 0; l < c_.layers; ++l) {
+-        const Layer& D = L_[(size_t) l];
+-        const Ring& rg = rings_[(size_t) sess][(size_t) l];
+-        // attention, between the convolution's two halves
+-        wg::norm_pack(x_, D.attn_norm, c_.eps, N, B, act_, xn_, s);
++    int64_t floor;
++    { std::lock_guard<std::mutex> guard(from_mu_); floor = std::min(from_[(size_t) sess], pos); }
++    const bool fuse = basalt::core::exp_flag("sf29_fuse", 1) != 0;
++    const bool eligible = rings_.size() == 1 && !draw_in && (floor == 0 || pos >= floor + c_.window)
++                          && basalt::core::exp_flag("sf29_graph", 1) != 0;
++    auto emit = [&](bool capture) {
++        kernels::WindowSegs segs;
++        segs.n = 1;
++        segs.row0[1] = B;
++        kernels::RopeSpec rope;
++        rope.rot = c_.head_dim;
++        rope.theta = c_.theta;
++        // the block's kernels start as programmatic dependents (each stages its weights while the one before it finishes)
++        std::optional<kernels::PdlScope> pdl(std::in_place, true, true);
++        for (int l = 0; l < c_.layers; ++l) {
++            const Layer& D = L_[(size_t) l];
++            const Ring& rg = rings_[(size_t) sess][(size_t) l];
++            // attention, between the convolution's two halves
++            if (!fuse || l == 0) wg::norm_pack(x_, D.attn_norm, c_.eps, N, B, act_, xn_, s);
++            {
++                const Mat* w[1] = {&D.conv_a};
++                const int64_t r[1] = {4LL * groups};
++                float* y[1] = {dyn_};
++                gemm(w, r, y, 1, N, act_, B, lane_[0].ws, s);
++            }
++            kernels::dyn_conv2_bf16(xn_, dyn_, 4LL * groups, D.base_a, act_, B, N, c_.conv_group, s, &segs);
++            {
++                const Mat* w[3] = {&D.q, &D.k, &D.v};
++                const int64_t r[3] = {AQ, KV, KV};
++                float* y[3] = {q_, kb_, vb_};
++                gemm(w, r, y, 3, N, act_, B, lane_[0].ws, s);
++            }
++            kernels::attn_qk_prepare(q_, kb_, vb_, D.q_norm, D.k_norm, c_.eps, rope, pos3, B, c_.n_head, c_.n_kv, qo_, rg.k, rg.v,
++                                     capture ? 0 : pos, s, c_.head_dim, false, cap_, capture ? pos3 : nullptr);
++            kernels::GqaWindowSeg gs;
++            gs.k_cache = rg.k;
++            gs.v_cache = rg.v;
++            gs.pos0 = capture ? 0 : pos;
++            if (capture) gs.pos_dev = pos3;
++            gs.T = B;
++            gs.hi = gs.pos0 + B;
++            gs.window = c_.window;
++            gs.cap = cap_;
++            gs.causal = c_.causal;
++            gs.min_pos = capture ? 0 : floor;
++            // one segment: every split of the context the plain layout gives (a batch draft's many segments take the wide one)
++            kernels::gqa_window_attn_segs(qo_, c_.n_head, c_.n_kv, c_.head_dim, &gs, 1, att_scr_, att_cells_, nullptr, s, capture,
++                                          static_cast<uint16_t*>(act_));
++            {
++                const Mat* w[1] = {&D.o};
++                const int64_t r[1] = {N};
++                float* y[1] = {tmp_};
++                gemm(w, r, y, 1, AQ, act_, B, lane_[0].ws, s, kernels::q8mma::Table::Projection);
++            }
++            if (fuse) {
++                
++                kernels::dyn_conv2_add_norm_pack(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_,
++                                                 D.post_norm, c_.eps, act_, xn_, B, N, c_.conv_group, 0, s, &segs);
++            } else kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_, B, N, c_.conv_group, s, &segs);
++            // the MLP, likewise
++            if (!fuse) wg::norm_pack(x_, D.post_norm, c_.eps, N, B, act_, xn_, s);
++            {
++                const Mat* w[1] = {&D.conv_f};
++                const int64_t r[1] = {4LL * groups};
++                float* y[1] = {dyn_};
++                gemm(w, r, y, 1, N, act_, B, lane_[0].ws, s);
++            }
++            kernels::dyn_conv2_bf16(xn_, dyn_, 4LL * groups, D.base_f, act_, B, N, c_.conv_group, s, &segs);
++            {
++                const Mat* w[2] = {&D.gate, &D.up};
++                const int64_t r[2] = {c_.ff, c_.ff};
++                float* y[2] = {g_, u_};
++                gemm(w, r, y, 2, N, act_, B, lane_[0].ws, s, kernels::q8mma::Table::SwiGLU);
++            }
++            kernels::swiglu_bf16(g_, u_, act_, B, c_.ff, c_.ff, s);
++            {
++                const Mat* w[1] = {&D.down};
++                const int64_t r[1] = {N};
++                float* y[1] = {tmp_};
++                gemm(w, r, y, 1, c_.ff, act_, B, lane_[0].ws, s, kernels::q8mma::Table::Projection);
++            }
++            if (fuse) {
++                const bool last = l + 1 == c_.layers;
++                kernels::dyn_conv2_add_norm_pack(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_f + 2 * N, x_,
++                                                 last ? norm_ : L_[(size_t) l + 1].attn_norm, c_.eps, act_, xn_, B, N, c_.conv_group, last ? 1 : 0, s, &segs);
++            } else kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_f + 2 * N, x_, B, N, c_.conv_group, s, &segs);
++        }
++        // rows 1 .. B - 1: the head's candidates, the selector's projection, one path through them
++        if (!fuse) wg::norm_pack(x_ + N, norm_, c_.eps, N, D1, act_, xn_, s);
++        if (topk_scr_ != nullptr) {
++            kernels::head_topk::run(static_cast<const uint16_t*>(act_), D1, D1, D1, i8_codes_, i8_scales_, map_,
++                                    map_ != nullptr ? n_rows_ : n_vocab_, lp_, kernels::kLogprobStride, topk_scr_, s);
++        } else {
++            kernels::native_quantize_q8_1(xn_, hq_, (int) N, D1, s);
++            head_logits(hq_, D1, s);
++            kernels::row_logprobs(logits_, D1, (int) n_vocab_, picks_, c_.top_k, lp_, lp_scr_, s);
++        }
+         {
+-            const Mat* w[1] = {&D.conv_a};
+-            const int64_t r[1] = {4LL * groups};
+-            float* y[1] = {dyn_};
+-            gemm(w, r, y, 1, N, act_, B, lane_[0].ws, s);
+-        }
+-        kernels::dyn_conv2_bf16(xn_, dyn_, 4LL * groups, D.base_a, act_, B, N, c_.conv_group, s, &segs);
+-        {
+-            const Mat* w[3] = {&D.q, &D.k, &D.v};
+-            const int64_t r[3] = {AQ, KV, KV};
+-            float* y[3] = {q_, kb_, vb_};
+-            gemm(w, r, y, 3, N, act_, B, lane_[0].ws, s);
+-        }
+-        kernels::attn_qk_prepare(q_, kb_, vb_, D.q_norm, D.k_norm, c_.eps, rope, pos3, B, c_.n_head, c_.n_kv, qo_, rg.k, rg.v,
+-                                 pos, s, c_.head_dim, false, cap_);
+-        kernels::GqaWindowSeg gs;
+-        gs.k_cache = rg.k;
+-        gs.v_cache = rg.v;
+-        gs.pos0 = pos;
+-        gs.T = B;
+-        gs.hi = pos + B;
+-        gs.window = c_.window;
+-        gs.cap = cap_;
+-        gs.causal = c_.causal;
+-        { std::lock_guard<std::mutex> guard(from_mu_); gs.min_pos = std::min(from_[(size_t) sess], pos); }
+-        // one segment: every split of the context the plain layout gives (a batch draft's many segments take the wide one)
+-        kernels::gqa_window_attn_segs(qo_, c_.n_head, c_.n_kv, c_.head_dim, &gs, 1, att_scr_, att_cells_, nullptr, s, false,
+-                                      static_cast<uint16_t*>(act_));
+-        {
+-            const Mat* w[1] = {&D.o};
+-            const int64_t r[1] = {N};
+-            float* y[1] = {tmp_};
+-            gemm(w, r, y, 1, AQ, act_, B, lane_[0].ws, s, kernels::q8mma::Table::Projection);
+-        }
+-        kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_, B, N, c_.conv_group, s, &segs);
+-        // the MLP, likewise
+-        wg::norm_pack(x_, D.post_norm, c_.eps, N, B, act_, xn_, s);
+-        {
+-            const Mat* w[1] = {&D.conv_f};
+-            const int64_t r[1] = {4LL * groups};
+-            float* y[1] = {dyn_};
+-            gemm(w, r, y, 1, N, act_, B, lane_[0].ws, s);
+-        }
+-        kernels::dyn_conv2_bf16(xn_, dyn_, 4LL * groups, D.base_f, act_, B, N, c_.conv_group, s, &segs);
+-        {
+-            const Mat* w[2] = {&D.gate, &D.up};
+-            const int64_t r[2] = {c_.ff, c_.ff};
+-            float* y[2] = {g_, u_};
+-            gemm(w, r, y, 2, N, act_, B, lane_[0].ws, s, kernels::q8mma::Table::SwiGLU);
+-        }
+-        kernels::swiglu_bf16(g_, u_, act_, B, c_.ff, c_.ff, s);
+-        {
+-            const Mat* w[1] = {&D.down};
+-            const int64_t r[1] = {N};
+-            float* y[1] = {tmp_};
+-            gemm(w, r, y, 1, c_.ff, act_, B, lane_[0].ws, s, kernels::q8mma::Table::Projection);
+-        }
+-        kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_f + 2 * N, x_, B, N, c_.conv_group, s, &segs);
+-    }
+-    // rows 1 .. B - 1: the head's candidates, the selector's projection, one path through them
+-    wg::norm_pack(x_ + N, norm_, c_.eps, N, D1, act_, xn_, s);
+-    if (topk_scr_ != nullptr) {
+-        kernels::head_topk::run(static_cast<const uint16_t*>(act_), D1, D1, D1, i8_codes_, i8_scales_, map_,
+-                                map_ != nullptr ? n_rows_ : n_vocab_, lp_, kernels::kLogprobStride, topk_scr_, s);
++            const Mat* w[1] = {&sel_h_};
++            const int64_t r[1] = {c_.rank};
++            float* y[1] = {selh_};
++            gemm(w, r, y, 1, N, act_, D1, lane_[0].ws, s);
++        }
++        kernels::CandidateDraw draw;
++        if (draw_in != nullptr && draw_in->temperature > 0.0f) {
++            draw = *draw_in;
++            bind_draw_bank(draw, nullptr, 0, D1, c_.top_k, q_ids_, q_p_);
++        }
++        kernels::candidate_path(lp_, kernels::kLogprobStride, c_.top_k, selh_, pred_, succ_, c_.rank, tok_, D1, solo_ids_, conf_, draw, s,
++                                nullptr, nullptr, pairs_, {col_of_, pred_all_, succ_all_});
++        pdl.reset();
++    };
++    if (eligible && solo_warm_ && !solo_graph_) {
++        if (!draft_ok(cudaStreamSynchronize(s), err)) return false;
++        if (!draft_ok(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal), err)) return false;
++        emit(true);
++        cudaGraph_t graph = nullptr;
++        if (!draft_ok(cudaStreamEndCapture(s, &graph), err)) return false;
++        size_t nodes = 0;
++        cudaGraphGetNodes(graph, nullptr, &nodes);
++        const auto status = cudaGraphInstantiateWithFlags(&solo_graph_, graph, 0);
++        cudaGraphDestroy(graph);
++        if (!draft_ok(status, err) || !draft_ok(cudaGraphUpload(solo_graph_, s), err)) return false;
++        basalt::log::info("basalt dflash2", "S029 captured %zu nodes, fusion %d", nodes, (int) fuse);
++    }
++    if (eligible && solo_graph_) {
++        if (!draft_ok(cudaGraphLaunch(solo_graph_, s), err)) return false;
++        ++solo_replays_;
+     } else {
+-        kernels::native_quantize_q8_1(xn_, hq_, (int) N, D1, s);
+-        head_logits(hq_, D1, s);
+-        kernels::row_logprobs(logits_, D1, (int) n_vocab_, picks_, c_.top_k, lp_, lp_scr_, s);
+-    }
+-    {
+-        const Mat* w[1] = {&sel_h_};
+-        const int64_t r[1] = {c_.rank};
+-        float* y[1] = {selh_};
+-        gemm(w, r, y, 1, N, act_, D1, lane_[0].ws, s);
+-    }
+-    kernels::CandidateDraw draw;
+-    if (draw_in != nullptr && draw_in->temperature > 0.0f) {
+-        draw = *draw_in;
+-        bind_draw_bank(draw, nullptr, 0, D1, c_.top_k, q_ids_, q_p_);
+-    }
+-    kernels::candidate_path(lp_, kernels::kLogprobStride, c_.top_k, selh_, pred_, succ_, c_.rank, tok_, D1, solo_ids_, conf_, draw, s,
+-                            nullptr, nullptr, pairs_, {col_of_, pred_all_, succ_all_});
+-    pdl.reset();
++        emit(false);
++        if (eligible) solo_warm_ = true;
++    }
+     if (!draft_ok(cudaMemcpyAsync(h_ids_, solo_ids_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s), err) ||
+         !draft_ok(cudaMemcpyAsync(h_conf_, conf_, (size_t) D1 * 4, cudaMemcpyDeviceToHost, s), err)) return false;
+     if (cudaGetLastError() != cudaSuccess) { err = "dflash2: draft failed on the device"; return false; }
+--- a/src/models/qwen4exp/decode/verify/lifecycle.cpp
++++ b/src/models/qwen4exp/decode/verify/lifecycle.cpp
+@@ -113,6 +113,7 @@
+     if (link_st_) cudaFree(link_st_);
+     if (skip_) cudaFree(skip_);
+     if (slot_off_d_) cudaFree(slot_off_d_);
++    if (route_done_) cudaFree(route_done_);
+     if (arena_) cudaFree(arena_);
+     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
+                      h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_};
+@@ -442,6 +443,13 @@
+         }
+         if (!ok2) { cudaGetLastError(); all_resident_ = false; device_plan_ = false; }
+     }
++    if (all_resident_ && route_done_ == nullptr &&
++        (cudaMalloc((void**) &route_done_, sizeof(uint32_t)) != cudaSuccess ||
++         cudaMemset(route_done_, 0, sizeof(uint32_t)) != cudaSuccess)) {
++        cudaGetLastError();
++        if (route_done_) cudaFree(route_done_);
++        route_done_ = nullptr;
++    }
+     if (!dm_init(err)) return false;
+     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,
+                  (double) arena_b / 1048576.0,
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -1,3 +1,5 @@
++#include "basalt/core/diag.hpp"
++#include "basalt/log.hpp"
+ #include "common.hpp"
+ #include "record.hpp"
+ #include "expert_plan.hpp"
+@@ -366,22 +368,36 @@
+     } else if (router_multi) {
+         try {
+             PdlScope ps(pdl);   // after the hc read's last kernel (the fork adds no node on this stream)
+-            if (sh_pair) {
+-                bf16_gemv_fp32_mmvf_pair(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, NE,
+-                                         (const uint16_t*) w_gi->data, v_.sh_g_, 1, 1, N, n, cs);
+-                if (sh_fork) cudaEventRecord(v_.ev_rg_, cs);
+-            } else {
+-                bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
+-                                          NE, n, cs);
+-            }
+-            if (route_planned) {
++            if (sh_pair && route_planned && v_.route_done_ != nullptr &&
++                native_router_pair_plan_supported((int) N, (int) NE, (int) K, n) &&
++                basalt::core::exp_flag("sf29_router", 1) != 0) {
+                 ResidentPlanArgs pa;
+                 pa.res = v_.hits_.d_res + l * g.n_expert; pa.n_expert = (int) g.n_expert;
+                 pa.cache_base = v_.hits_.cache_base; pa.slot_off = v_.slot_off_d_; pa.blob = (long long) v_.hits_.blob;
+                 pa.plan = v_.plan_; pa.capx = (long long) v_.max_t_ * K; pa.plan_err = v_.m_plan_err_;
+-                native_router_plan(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, g.norm_topk, pa, cs);
++                if (!l) basalt::log::info("basalt verify", "S029 paired router width %d", n);
++                native_router_pair_plan_2048(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_,
++                                             (const uint16_t*) w_gi->data, v_.sh_g_, v_.ids_, v_.w_, n, g.norm_topk,
++                                             pa, v_.route_done_, cs);
++                if (sh_fork) cudaEventRecord(v_.ev_rg_, cs);
+             } else {
+-                native_router_multi(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, cs, g.norm_topk);
++                if (sh_pair) {
++                    bf16_gemv_fp32_mmvf_pair(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, NE,
++                                             (const uint16_t*) w_gi->data, v_.sh_g_, 1, 1, N, n, cs);
++                    if (sh_fork) cudaEventRecord(v_.ev_rg_, cs);
++                } else {
++                    bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
++                                              NE, n, cs);
++                }
++                if (route_planned) {
++                    ResidentPlanArgs pa;
++                    pa.res = v_.hits_.d_res + l * g.n_expert; pa.n_expert = (int) g.n_expert;
++                    pa.cache_base = v_.hits_.cache_base; pa.slot_off = v_.slot_off_d_; pa.blob = (long long) v_.hits_.blob;
++                    pa.plan = v_.plan_; pa.capx = (long long) v_.max_t_ * K; pa.plan_err = v_.m_plan_err_;
++                    native_router_plan(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, g.norm_topk, pa, cs);
++                } else {
++                    native_router_multi(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, cs, g.norm_topk);
++                }
+             }
+         } catch (const std::exception& e) { err = "verify router: " + std::string(e.what()); return false; }
+     } else
+--- a/src/models/qwen4exp/kernels/native_router.cu
++++ b/src/models/qwen4exp/kernels/native_router.cu
+@@ -21,14 +21,15 @@
+ // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+ // SOFTWARE.
+ #include "basalt/models/qwen4exp/kernels/native_router.hpp"
++#include "basalt/kernels/bf16_bits.hpp"
+ #include "basalt/kernels/pdl.hpp"
++#include <stdexcept>
+ #include "resident_plan.cuh"
+ #include <cuda_runtime.h>
+ #include <cfloat>
+ #include <cmath>
+ #include <cstddef>
+ #include <cstdint>
+-#include <stdexcept>
+ 
+ namespace basalt::kernels {
+ namespace {
+@@ -42,6 +43,13 @@
+     for (int mask = 16; mask; mask >>= 1) value = fmaxf(value, __shfl_xor_sync(0xffffffffu, value, mask, 32));
+     return value;
+ }
++// a float's bits as an unsigned key in the floats' order
++__device__ __forceinline__ uint32_t ordered_bits(float v) {
++    const uint32_t b = __float_as_uint(v);
++    return (b & 0x80000000u) != 0 ? ~b : (b | 0x80000000u);
++}
++// the float of ordered_bits' key
++__device__ __forceinline__ float ordered_float(uint32_t k) { return __uint_as_float((k & 0x80000000u) != 0 ? k ^ 0x80000000u : ~k); }
+ // REG = experts / 32 (16: 512 experts, 8: 256), KT = experts picked
+ // one token's selection by one warp (`lane` its lane)
+ template <int REG, int KT, bool NORM>
+@@ -54,7 +62,9 @@
+     float maximum = -INFINITY;
+ #pragma unroll
+     for (int i = 0; i < REG; ++i) maximum = max(maximum, values[i]);
+-    maximum = warp_max(maximum);
++    // the warp's largest logit as one integer reduction over the ordered bits (a lane's maximum is never a NaN; +0 and -0
++    // subtract alike below)
++    maximum = ordered_float(__reduce_max_sync(0xffffffffu, ordered_bits(maximum)));
+     float sum = 0.0f;
+ #pragma unroll
+     for (int i = 0; i < REG; ++i) {
+@@ -62,28 +72,44 @@
+         sum += values[i];
+     }
+     const float reciprocal = 1.0f / warp_sum(sum);
++    // the lane's experts sorted once, largest probability first and the lower expert first on a tie: a key holds the
++    // value's ordered bits over the expert's complement, so the picks below only pop the winning lane's head
++    unsigned long long key[REG];
+ #pragma unroll
+     for (int i = 0; i < REG; ++i) {
+         values[i] *= reciprocal;
+         if (__isnanf(values[i])) values[i] = -FLT_MAX;
++        key[i] = (unsigned long long) ordered_bits(values[i]) << 32 | (uint32_t) ~(lane + i * 32);
++    }
++#pragma unroll
++    for (int k = 2; k <= REG; k <<= 1) {
++#pragma unroll
++        for (int j = k >> 1; j > 0; j >>= 1) {
++#pragma unroll
++            for (int i = 0; i < REG; ++i) {
++                const int l = i ^ j;
++                if (l > i) {
++                    const unsigned long long a = key[i], b = key[l];
++                    const bool swap = (i & k) == 0 ? a < b : a > b;
++                    key[i] = swap ? b : a;
++                    key[l] = swap ? a : b;
++                }
++            }
++        }
+     }
+     float selected = 0.0f, selected_sum = 0.0f;
+     int mine = 0;   // lane < KT: the expert of rank `lane`
+     for (int rank = 0; rank < KT; ++rank) {
+-        float best = values[0];
+-        int expert = lane;
+-#pragma unroll
+-        for (int i = 1; i < REG; ++i) {
+-            if (values[i] > best) { best = values[i]; expert = lane + i * 32; }
+-        }
+-#pragma unroll
+-        for (int mask = 16; mask; mask >>= 1) {
+-            const float other = __shfl_xor_sync(0xffffffffu, best, mask, 32);
+-            const int other_id = __shfl_xor_sync(0xffffffffu, expert, mask, 32);
+-            if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
+-        }
++        // the warp's largest value, the lowest expert on a tie: two integer reductions on the heads' ordered bits (a value
++        // here is a softmax probability or -FLT_MAX, never a NaN or a denormal, so the bits order as the floats)
++        const uint32_t head = (uint32_t) (key[0] >> 32);
++        const uint32_t top = __reduce_max_sync(0xffffffffu, head);
++        const int expert = (int) __reduce_min_sync(0xffffffffu, head == top ? ~(uint32_t) key[0] : 0xffffffffu);
++        const float best = ordered_float(top);
+         if ((expert & 31) == lane) {
+-            values[expert / 32] = -INFINITY;
++#pragma unroll
++            for (int i = 0; i + 1 < REG; ++i) key[i] = key[i + 1];
++            key[REG - 1] = 0ull;   // below every value: a drained lane never wins
+             ids[rank] = expert;
+             // Deliberately accumulate by WINNING EXPERT lane, not output rank.
+             // Multiple selected experts in one lane add in selection order.
+@@ -107,6 +133,175 @@
+     route_row<REG, KT, NORM>(logits + (size_t) blockIdx.x * (REG * 32), ids + (size_t) blockIdx.x * KT,
+                              weights + (size_t) blockIdx.x * KT, threadIdx.x);
+ }
++template <int P>
++__device__ __forceinline__ float mmvf_reduce_scatter(float (&v)[P], int lane) {
++    static_assert(P >= 1 && P <= 32 && (P & (P - 1)) == 0, "a power of two up to 32");
++    int o = 16;
++#pragma unroll
++    for (int m = P; m > 1; m >>= 1, o >>= 1) {
++        const bool upper = (lane & o) != 0;
++#pragma unroll
++        for (int i = 0; i < m / 2; ++i) {
++            const float send = upper ? v[i] : v[i + m / 2];
++            const float keep = upper ? v[i + m / 2] : v[i];
++            v[i] = keep + __shfl_xor_sync(0xffffffffu, send, o);
++        }
++    }
++    float x = v[0];
++#pragma unroll
++    for (; o > 0; o >>= 1) x += __shfl_xor_sync(0xffffffffu, x, o);
++    return x;
++}
++// Register-light bit-identical variant of route_row: replaces the 64-bit key sort with an alive bitmask and
++// __reduce_max_sync / __reduce_min_sync, keeping exact tie-break (lowest expert id) and winning-lane sum order.
++template <int REG, int KT, bool NORM, bool L2_LOAD = false>
++__device__ __forceinline__ int route_row_fast(const float* logits, int32_t* __restrict__ ids,
++                                              float* __restrict__ weights, int lane, int32_t* s_ids_row = nullptr) {
++    static_assert(REG <= 31, "alive bitmask fits in uint32_t");
++    float values[REG];
++#pragma unroll
++    for (int i = 0; i < REG; ++i)
++        values[i] = L2_LOAD ? __ldcg(&logits[lane + i * 32]) : logits[lane + i * 32];
++    __syncwarp();
++    float maximum = -INFINITY;
++#pragma unroll
++    for (int i = 0; i < REG; ++i) maximum = max(maximum, values[i]);
++    maximum = ordered_float(__reduce_max_sync(0xffffffffu, ordered_bits(maximum)));
++    float sum = 0.0f;
++#pragma unroll
++    for (int i = 0; i < REG; ++i) {
++        values[i] = expf(values[i] - maximum);
++        sum += values[i];
++    }
++    const float reciprocal = 1.0f / warp_sum(sum);
++#pragma unroll
++    for (int i = 0; i < REG; ++i) {
++        values[i] *= reciprocal;
++        if (__isnanf(values[i])) values[i] = -FLT_MAX;
++    }
++    uint32_t alive = (1u << REG) - 1u;
++    float selected = 0.0f, selected_sum = 0.0f;
++    int mine = 0;
++    for (int rank = 0; rank < KT; ++rank) {
++        uint32_t lbest = 0u;
++        int lidx = REG;
++#pragma unroll
++        for (int i = 0; i < REG; ++i) {
++            if ((alive >> i) & 1u) {
++                const uint32_t k = ordered_bits(values[i]);
++                if (k > lbest) { lbest = k; lidx = i; }
++            }
++        }
++        const uint32_t top = __reduce_max_sync(0xffffffffu, lbest);
++        const int expert = (int) __reduce_min_sync(0xffffffffu,
++                                                   (lbest == top && lidx < REG) ? (lane + lidx * 32) : 0x7fffffff);
++        const float best = ordered_float(top);
++        if ((expert & 31) == lane) {
++            alive &= ~(1u << (expert >> 5));
++            ids[rank] = expert;
++            selected_sum += best;
++            if (s_ids_row != nullptr) s_ids_row[rank] = expert;
++        }
++        if (rank == lane) { selected = best; mine = expert; }
++    }
++    selected_sum = max(warp_sum(selected_sum), 6.103515625e-5f);
++    const float inverse_selected_sum = 1.0f / selected_sum;
++    if (lane < KT) weights[lane] = NORM ? selected * inverse_selected_sum : selected;
++    return mine;
++}
++template <int NE_MAX>
++struct Plan64Smem {
++    int32_t ids[64];
++    uint8_t cnt[NE_MAX];
++    uint8_t first[NE_MAX];
++    uint8_t rank[64];
++    int32_t ent[NE_MAX];
++    int32_t wg[2], we[2];
++    unsigned bad_w[2];
++};
++// Two-warp resident plan for n_tok <= kGroupMaxEntries and n_tok * KT <= 64 (every active expert has one group).
++// Called only by threads tid in [0, 64) after all s_plan.ids[0..n-1] and s_plan.cnt[0..NE_MAX-1]==0 are visible.
++template <int KT, int BITS, int NE_MAX>
++__device__ __forceinline__ void plan_64(int tid, int n_tok, const ResidentPlanArgs& p, Plan64Smem<NE_MAX>& s) {
++    const int n = n_tok * KT;
++    const int x = tid < n ? s.ids[tid] : -1;
++    const int32_t slot = tid < n && x >= 0 && x < p.n_expert ? p.res[x] : -1;
++    if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[x], 1u);
++    const unsigned bad_ballot = __ballot_sync(0xffffffffu, tid < n && slot < 0);
++    if ((tid & 31) == 0) s.bad_w[tid >> 5] = bad_ballot;
++    asm volatile("barrier.sync 1, 64;" ::: "memory");
++    if ((s.bad_w[0] | s.bad_w[1]) != 0u) {
++        if (tid == 0) {
++            p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
++            if (p.plan_err != nullptr) { *p.plan_err = 1; __threadfence_system(); }
++        }
++        return;
++    }
++    if (tid < 32) {
++        for (int c = 0; c < n; c += 32) {
++            const int j = c + tid;
++            const int ex = j < n ? s.ids[j] : -1;
++            unsigned same = __ballot_sync(0xffffffffu, j < n);
++#pragma unroll
++            for (int bit = 0; bit < BITS; ++bit) {
++                const unsigned set = __ballot_sync(0xffffffffu, (ex >> bit) & 1);
++                same &= (ex >> bit) & 1 ? set : ~set;
++            }
++            if (j < n) {
++                const int base = (int) s.cnt[ex];
++                const int r = base + __popc(same & ((1u << tid) - 1u));
++                s.rank[j] = (uint8_t) r;
++                if (r == 0) s.first[ex] = (uint8_t) j;
++                __syncwarp(same);
++                if (tid == __ffs(same) - 1) s.cnt[ex] = (uint8_t) (base + __popc(same));
++            }
++            __syncwarp();
++        }
++    }
++    asm volatile("barrier.sync 1, 64;" ::: "memory");
++    const int lane = tid & 31, w = tid >> 5;
++    const bool is_first = tid < n && (int) s.first[x] == tid;
++    const int wg_mine = is_first ? 1 : 0;
++    const int we_mine = is_first ? (int) s.cnt[x] : 0;
++    int ig = wg_mine, ie = we_mine;
++#pragma unroll
++    for (int o = 1; o < 32; o <<= 1) {
++        const int vg = __shfl_up_sync(0xffffffffu, ig, o);
++        const int ve = __shfl_up_sync(0xffffffffu, ie, o);
++        if (lane >= o) { ig += vg; ie += ve; }
++    }
++    if (lane == 31) { s.wg[w] = ig; s.we[w] = ie; }
++    asm volatile("barrier.sync 1, 64;" ::: "memory");
++    const int base_g = (w == 1 ? s.wg[0] : 0) + ig - wg_mine;
++    const int base_e = (w == 1 ? s.we[0] : 0) + ie - we_mine;
++    const int groups = s.wg[0] + s.wg[1];
++    const long long capx = p.capx;
++    int32_t* counts = p.plan;
++    int32_t* start = p.plan + 4;
++    int32_t* dst = start + capx + 1;
++    int32_t* tok = dst + capx;
++    const long long ptr_off = ((4 + (capx + 1) + 2 * capx) + 1) & ~1ll;
++    unsigned long long* ptr = (unsigned long long*) (p.plan + ptr_off);
++    int32_t* start2 = p.plan + ptr_off + 4 * capx;
++    if (is_first) {
++        s.ent[x] = base_e;
++        ptr[base_g] = (unsigned long long) (p.cache_base + (p.slot_off ? (size_t) p.slot_off[slot] : (size_t) slot * (size_t) p.blob));
++        start[base_g] = base_e;
++    }
++    asm volatile("barrier.sync 1, 64;" ::: "memory");
++    if (tid < n) {
++        const int at = s.ent[x] + (int) s.rank[tid];
++        dst[at] = tid;
++        tok[at] = tid / KT;
++    }
++    if (tid == 0) {
++        start[groups] = n;
++        start2[0] = n;
++        counts[0] = groups;
++        counts[1] = n;
++        counts[2] = 0;
++    }
++}
+ // The window's rows routed by the warps of one block (warp w takes rows w, w + 32, ...), then the block plans them
+ // (resident_plan's kernel, the same plan): one launch where there were two
+ template <int REG, int KT, bool NORM>
+@@ -114,12 +309,249 @@
+ __global__ void route_plan(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
+                            int n_tok, ResidentPlanArgs p) {
+     pdl_wait();
++    pdl_launch_dependents();
+     for (int t = (int) threadIdx.y; t < n_tok; t += (int) blockDim.y)
+         route_row<REG, KT, NORM>(logits + (size_t) t * (REG * 32), ids + (size_t) t * KT, weights + (size_t) t * KT,
+                                  threadIdx.x);
+     __syncthreads();   // the ids the block wrote, read back by other threads of the block
+     resident_plan_block((int) (threadIdx.y * blockDim.x + threadIdx.x), ids, n_tok * KT, KT, p.res, p.n_expert,
+                         p.cache_base, p.slot_off, p.blob, p.plan, p.capx, nullptr, 0, p.plan_err);
++}
++// Medium windows (n_tok in [2, kGroupMaxEntries] and n_tok * KT <= 64): one warp per token routing via route_row_fast,
++// then two warps building the resident plan with plan_64.
++template <int REG, int KT, bool NORM>
++__launch_bounds__(256, 1)
++__global__ void route_plan_med(const float* logits, int32_t* __restrict__ ids, float* __restrict__ weights,
++                               int n_tok, ResidentPlanArgs p) {
++    constexpr int NE_MAX = REG * 32;
++    constexpr int BITS = NE_MAX <= 256 ? 8 : 9;
++    __shared__ Plan64Smem<NE_MAX> s_plan;
++    pdl_wait();
++    pdl_launch_dependents();
++    const int lane = (int) threadIdx.x, w = (int) threadIdx.y;
++    const int tid = w * 32 + lane;
++    const int n_threads = (int) blockDim.y * 32;
++    for (int e = tid; e < NE_MAX; e += n_threads) s_plan.cnt[e] = 0;
++    route_row_fast<REG, KT, NORM, false>(logits + (size_t) w * NE_MAX, ids + (size_t) w * KT,
++                                         weights + (size_t) w * KT, lane, s_plan.ids + w * KT);
++    __syncthreads();
++    if (tid < 64) plan_64<KT, BITS, NE_MAX>(tid, n_tok, p, s_plan);
++}
++// Fused BF16xFP32 router+shared-gate GEMV (n_in=2048, n_expert=256, k=8, n_tok<=NT), top-8 routing, and resident plan.
++// x is the launch before's output: no __restrict__, so its loads stay below pdl_wait.
++template <int R, int NT, bool NORM, int MIN_BLOCKS>
++__launch_bounds__(256, MIN_BLOCKS)
++__global__ void router_pair_plan_2048_kernel(const float* x, int64_t ldx,
++                                             const uint16_t* __restrict__ w_router,
++                                             float* __restrict__ logits,
++                                             const uint16_t* __restrict__ w_sh,
++                                             float* __restrict__ sh_g,
++                                             int32_t* __restrict__ ids,
++                                             float* __restrict__ weights,
++                                             int n_tok, ResidentPlanArgs p,
++                                             uint32_t* done_ctr) {
++    constexpr int N_IN = 2048, NE = 256, KT = 8;
++    constexpr int P = R * NT;
++    constexpr int SHIFT = (P == 32) ? 0 : (P == 16) ? 1 : (P == 8) ? 2 : (P == 4) ? 3 : 4;
++    static_assert(R == 4, "256 router rows in 64 blocks plus 1 shared-gate block");
++    static_assert(NT == 1 || NT == 4 || NT == 8, "instantiated for NT in {1, 4, 8}");
++    const int t = (int) threadIdx.x, lane = t & 31, warp = t >> 5;
++    const bool is_sh = (int) blockIdx.x == NE / R;
++    const uint32_t* wb = reinterpret_cast<const uint32_t*>(is_sh ? w_sh : w_router + (size_t) blockIdx.x * R * N_IN);
++    const size_t rstride = is_sh ? 0u : (size_t) (N_IN / 2);
++    uint32_t wd[R][4];
++#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
++    // Preload weights as non-.nc global loads so ptxas keeps them strictly before griddepcontrol.wait.
++    auto preload = [](const uint32_t* ptr) -> uint32_t {
++        uint32_t v;
++        asm volatile("ld.global.u32 %0, [%1];" : "=r"(v) : "l"(ptr) : "memory");
++        return v;
++    };
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++        if (!is_sh || r == 0) {
++            const uint32_t* rowp = wb + (size_t) r * rstride + t;
++#pragma unroll
++            for (int ii = 0; ii < 4; ++ii) wd[r][ii] = preload(rowp + ii * 256);
++        } else {
++#pragma unroll
++            for (int ii = 0; ii < 4; ++ii) wd[r][ii] = 0u;
++        }
++    }
++    pdl_wait();
++#else
++#pragma unroll
++    for (int r = 0; r < R; ++r) {
++        if (!is_sh || r == 0) {
++            const uint32_t* rowp = wb + (size_t) r * rstride + t;
++#pragma unroll
++            for (int ii = 0; ii < 4; ++ii) wd[r][ii] = rowp[ii * 256];
++        } else {
++#pragma unroll
++            for (int ii = 0; ii < 4; ++ii) wd[r][ii] = 0u;
++        }
++    }
++    pdl_wait();
++#endif
++    float acc[P];
++#pragma unroll
++    for (int i = 0; i < P; ++i) acc[i] = 0.0f;
++#pragma unroll
++    for (int ii = 0; ii < 4; ++ii) {
++        float2 in[NT];
++#pragma unroll
++        for (int k = 0; k < NT; ++k)
++            in[k] = (NT == 1 || k < n_tok) ? reinterpret_cast<const float2*>(x + (size_t) k * ldx)[t + ii * 256]
++                                           : make_float2(0.f, 0.f);
++#pragma unroll
++        for (int r = 0; r < R; ++r) {
++            if (is_sh && r > 0) break;
++            const float a = f32_from_bf16((uint16_t) wd[r][ii]);
++            const float b = f32_from_bf16((uint16_t) (wd[r][ii] >> 16));
++#pragma unroll
++            for (int k = 0; k < NT; ++k) {
++                acc[r * NT + k] = __fmaf_rn(a, in[k].x, acc[r * NT + k]);
++                acc[r * NT + k] = __fmaf_rn(b, in[k].y, acc[r * NT + k]);
++            }
++        }
++    }
++    __shared__ float partials[P][9];
++    __shared__ bool is_last;
++    const float rs = mmvf_reduce_scatter<P>(acc, lane);
++    if ((lane & ((1 << SHIFT) - 1)) == 0) partials[lane >> SHIFT][warp] = rs;
++    __syncthreads();
++    if (warp == 0) {
++        if (lane < P) {
++            float q[8];
++#pragma unroll
++            for (int i = 0; i < 8; ++i) q[i] = partials[lane][i] + 0.0f;
++            const float e = ((q[0] + q[4]) + (q[2] + q[6])) + ((q[1] + q[5]) + (q[3] + q[7]));
++            const int r = lane / NT, k = lane % NT;
++            if (NT == 1 || k < n_tok) {
++                if (!is_sh) logits[(size_t) k * NE + (size_t) blockIdx.x * R + r] = e;
++                else if (r == 0) sh_g[k] = e;
++            }
++        }
++        __threadfence();
++        __syncwarp();
++        if (lane == 0) {
++            uint32_t prior;
++            asm volatile("atom.acq_rel.gpu.global.add.u32 %0, [%1], 1;" : "=r"(prior) : "l"(done_ctr) : "memory");
++            is_last = (prior == gridDim.x - 1u);
++        }
++    }
++    __syncthreads();
++    if (!is_last) return;
++    if (t == 0) *done_ctr = 0u;
++    pdl_launch_dependents();
++    if constexpr (NT == 1) {
++        if (warp == 0) {
++            const int expert = route_row_fast<8, KT, NORM, true>(logits, ids, weights, lane, nullptr);
++            const int32_t slot = lane < KT && expert >= 0 && expert < p.n_expert ? p.res[expert] : -1;
++            if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[expert], 1u);
++            if (__ballot_sync(0xffffffffu, lane < KT && slot < 0) != 0u) {
++                if (lane == 0) {
++                    p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
++                    if (p.plan_err != nullptr) { *p.plan_err = 1; __threadfence_system(); }
++                }
++                return;
++            }
++            const long long capx = p.capx;
++            int32_t* counts = p.plan;
++            int32_t* start = p.plan + 4;
++            int32_t* dst = start + capx + 1;
++            int32_t* tok = dst + capx;
++            const long long ptr_off = ((4 + (capx + 1) + 2 * capx) + 1) & ~1ll;
++            unsigned long long* ptr = (unsigned long long*) (p.plan + ptr_off);
++            int32_t* start2 = p.plan + ptr_off + 4 * capx;
++            if (lane < KT) {
++                ptr[lane] = (unsigned long long) (p.cache_base + (p.slot_off ? (size_t) p.slot_off[slot] : (size_t) slot * (size_t) p.blob));
++                start[lane] = lane;
++                dst[lane] = lane;
++                tok[lane] = 0;
++            }
++            if (lane == 0) {
++                start[KT] = KT;
++                start2[0] = KT;
++                counts[0] = KT;
++                counts[1] = KT;
++                counts[2] = 0;
++            }
++        }
++    } else if constexpr (NT == 4) {
++        __shared__ int32_t s_ids[32];
++        if (warp < n_tok) {
++            route_row_fast<8, KT, NORM, true>(logits + (size_t) warp * NE,
++                                              ids + (size_t) warp * KT,
++                                              weights + (size_t) warp * KT,
++                                              lane, s_ids + warp * KT);
++        }
++        __syncthreads();
++        if (warp == 0) {
++            const int n = n_tok * KT;
++            const int x_id = lane < n ? s_ids[lane] : -1;
++            const int32_t slot = lane < n && x_id >= 0 && x_id < p.n_expert ? p.res[x_id] : -1;
++            if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[x_id], 1u);
++            if (__ballot_sync(0xffffffffu, lane < n && slot < 0) != 0u) {
++                if (lane == 0) {
++                    p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
++                    if (p.plan_err != nullptr) { *p.plan_err = 1; __threadfence_system(); }
++                }
++                return;
++            }
++            unsigned same = __ballot_sync(0xffffffffu, lane < n);
++#pragma unroll
++            for (int bit = 0; bit < 8; ++bit) {
++                const unsigned set = __ballot_sync(0xffffffffu, (x_id >> bit) & 1);
++                same &= (x_id >> bit) & 1 ? set : ~set;
++            }
++            const int first = lane < n ? __ffs(same) - 1 : 32;
++            const bool is_first = lane < n && first == lane;
++            const unsigned firsts = __ballot_sync(0xffffffffu, is_first);
++            int ent = 0;
++            for (int i = 0; i < 32; ++i) {
++                const int fi = __shfl_sync(0xffffffffu, first, i);
++                ent += i < n && fi < first ? 1 : 0;
++            }
++            const long long capx = p.capx;
++            int32_t* counts = p.plan;
++            int32_t* start = p.plan + 4;
++            int32_t* dst = start + capx + 1;
++            int32_t* tok = dst + capx;
++            const long long ptr_off = ((4 + (capx + 1) + 2 * capx) + 1) & ~1ll;
++            unsigned long long* ptr = (unsigned long long*) (p.plan + ptr_off);
++            int32_t* start2 = p.plan + ptr_off + 4 * capx;
++            if (is_first) {
++                const int grp = __popc(firsts & ((1u << lane) - 1u));
++                ptr[grp] = (unsigned long long) (p.cache_base + (p.slot_off ? (size_t) p.slot_off[slot] : (size_t) slot * (size_t) p.blob));
++                start[grp] = ent;
++            }
++            if (lane < n) {
++                const int at = ent + __popc(same & ((1u << lane) - 1u));
++                dst[at] = lane;
++                tok[at] = lane / KT;
++            }
++            if (lane == 0) {
++                const int groups = __popc(firsts);
++                start[groups] = n;
++                start2[0] = n;
++                counts[0] = groups;
++                counts[1] = n;
++                counts[2] = 0;
++            }
++        }
++    } else {
++        __shared__ Plan64Smem<NE> s_plan;
++        s_plan.cnt[t] = 0;
++        if (warp < n_tok) {
++            route_row_fast<8, KT, NORM, true>(logits + (size_t) warp * NE,
++                                              ids + (size_t) warp * KT,
++                                              weights + (size_t) warp * KT,
++                                              lane, s_plan.ids + warp * KT);
++        }
++        __syncthreads();
++        if (t < 64) plan_64<KT, 8, NE>(t, n_tok, p, s_plan);
++    }
+ }
+ // One token: route_plan's output for n_tok == 1 from one warp. The picks are distinct experts, so every expert has one entry
+ // and one group: entry j is group j (pointer of its slot, start j), dst j, token 0; the same bits as resident_plan_block's
+@@ -135,6 +567,7 @@
+     const int lane = (int) threadIdx.x;
+     const int expert = route_row<REG, KT, NORM>(logits, ids, weights, lane);
+     const int32_t slot = lane < KT && expert >= 0 && expert < p.n_expert ? p.res[expert] : -1;
++    if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[expert], 1u);   // the expert map's routed counts
+     if (__ballot_sync(0xffffffffu, lane < KT && slot < 0) != 0u) {   // an expert not in VRAM: the empty plan, and the host is told
+         if (lane == 0) {
+             p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
+@@ -180,6 +613,7 @@
+     const int n = n_tok * KT;
+     const int x = lane < n ? ids[lane] : -1;
+     const int32_t slot = lane < n && x >= 0 && x < p.n_expert ? p.res[x] : -1;
++    if (p.tally != nullptr && slot >= 0) atomicAdd(&p.tally[x], 1u);   // the expert map's routed counts
+     if (__ballot_sync(0xffffffffu, lane < n && slot < 0) != 0u) {   // an expert not in VRAM: the empty plan, and the host is told
+         if (lane == 0) {
+             p.plan[0] = 0; p.plan[1] = 0; p.plan[2] = 0;
+@@ -350,6 +784,13 @@
+     if (n_expert == 256 && k == 8) return norm ? route_plan_few<8, 8, true> : route_plan_few<8, 8, false>;
+     if (n_expert == 512 && k == 8) return norm ? route_plan_few<16, 8, true> : route_plan_few<16, 8, false>;
+     if (n_expert == 256 && k == 10) return norm ? route_plan_few<8, 10, true> : route_plan_few<8, 10, false>;
++    return nullptr;
++}
++RoutePlanFn route_plan_med_fn(int n_expert, int k, bool norm) {
++    if (n_expert == 512 && k == 10) return norm ? route_plan_med<16, 10, true> : route_plan_med<16, 10, false>;
++    if (n_expert == 256 && k == 8) return norm ? route_plan_med<8, 8, true> : route_plan_med<8, 8, false>;
++    if (n_expert == 512 && k == 8) return norm ? route_plan_med<16, 8, true> : route_plan_med<16, 8, false>;
++    if (n_expert == 256 && k == 10) return norm ? route_plan_med<8, 10, true> : route_plan_med<8, 10, false>;
+     return nullptr;
+ }
+ using RoutePlan1Fn = void (*)(const float*, int32_t*, float*, ResidentPlanArgs);
+@@ -398,11 +839,33 @@
+     } else if (n_tok * k <= 32) {   // every entry in one warp: one block barrier, the same plan
+         launch_pdl(route_plan_few_fn(n_expert, k, norm), dim3(1), dim3(32, (unsigned) n_tok), 0,
+                    static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
++    } else if (n_tok >= 2 && n_tok <= kGroupMaxEntries && n_tok * k <= 64) {   // every active expert has one group: 2-warp plan
++        launch_pdl(route_plan_med_fn(n_expert, k, norm), dim3(1), dim3(32, (unsigned) n_tok), 0,
++                   static_cast<cudaStream_t>(stream), logits, ids, weights, n_tok, plan);
+     } else {
+         launch_pdl(fn, dim3(1), dim3(32, kResidentPlanMax / 32), 0, static_cast<cudaStream_t>(stream), logits, ids, weights,
+                    n_tok, plan);
+     }
+     static_assert(kRoutePlanMax == kResidentPlanMax, "the router's plan is resident_plan's block");
++    const auto error = cudaGetLastError();
++    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
++}
++void native_router_pair_plan_2048(const float* x, int64_t ldx, const uint16_t* w_router, float* logits,
++                                  const uint16_t* w_sh, float* sh_g, int32_t* ids, float* weights,
++                                  int n_tok, bool norm, const ResidentPlanArgs& plan,
++                                  uint32_t* done_ctr, void* stream) {
++    if (!stream || n_tok < 1 || n_tok > 8 || (ldx & 1) != 0 || !x || !w_router || !w_sh || !logits || !sh_g ||
++        !ids || !weights || !plan.plan || !plan.res || !done_ctr || plan.n_expert != 256 ||
++        (reinterpret_cast<uintptr_t>(x) & 7u) != 0 || (reinterpret_cast<uintptr_t>(w_router) & 3u) != 0 ||
++        (reinterpret_cast<uintptr_t>(w_sh) & 3u) != 0)
++        throw std::invalid_argument("native_router_pair_plan_2048: invalid geometry, pointer, or alignment");
++    auto fn = (n_tok == 1)
++                  ? (norm ? router_pair_plan_2048_kernel<4, 1, true, 4> : router_pair_plan_2048_kernel<4, 1, false, 4>)
++              : (n_tok <= 4)
++                  ? (norm ? router_pair_plan_2048_kernel<4, 4, true, 4> : router_pair_plan_2048_kernel<4, 4, false, 4>)
++                  : (norm ? router_pair_plan_2048_kernel<4, 8, true, 2> : router_pair_plan_2048_kernel<4, 8, false, 2>);
++    launch_pdl(fn, dim3(65), dim3(256), 0, static_cast<cudaStream_t>(stream), x, ldx, w_router, logits, w_sh, sh_g,
++               ids, weights, n_tok, plan, done_ctr);
+     const auto error = cudaGetLastError();
+     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+ }
+--- a/src/models/qwen4exp/load/sessions.cpp
++++ b/src/models/qwen4exp/load/sessions.cpp
+@@ -520,7 +520,7 @@
+     basalt::core::DmtpDrafter dmtp;
+     dmtp.list_given = srcs.mtp_draft_vocab.held != nullptr;   // this drafter scores the whole vocabulary: bind refuses a given list
+     if (!o.dmtp.empty() && o.spec >= 2 &&
+-        !dmtp.load(srcs.dmtp, model_file.meta(), g, std::max(o.batch, 1), std::min(o.max_context, (int64_t) 262144),
++        !dmtp.load(srcs.dmtp, model_file.meta(), g, std::max(o.batch, 1), std::min(o.max_context, (int64_t) 263168),
+                    basalt::core::dmtp_weights_of(o.dmtp_weights), err)) {
+         basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str());
+         return 1;
+--- a/src/models/qwen4exp/load/weights.cpp
++++ b/src/models/qwen4exp/load/weights.cpp
+@@ -65,7 +65,7 @@
+                                                             basalt::models::qwen4exp::window_rows(o), srcs.dflash2.bytes,
+                                                             head_bytes);
+     }
+-    // the DMTP drafter's bytes: the full-attention rings hold the context ceiling, capped at 262144 cells (v1)
++    // the DMTP drafter's bytes: the full-attention rings hold the context ceiling, capped at 263168 cells (v1)
+     uint64_t dm_bytes = 0;
+     if (planned && !o.dmtp.empty() && o.spec >= 2) {
+         basalt::core::DmtpConfig dc;
+@@ -74,7 +74,7 @@
+             return 1;
+         }
+         dm_bytes = basalt::core::DmtpDrafter::plan_bytes(dc, g, std::max(o.batch, 1), srcs.dmtp.bytes, head_bytes,
+-                                                         std::min(o.max_context, (int64_t) 262144),
++                                                         std::min(o.max_context, (int64_t) 263168),
+                                                          basalt::core::dmtp_weights_of(o.dmtp_weights));
+     }
+     if (planned) {
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -1,3 +1,4 @@
++#include "basalt/core/diag.hpp"
+ #include <algorithm>
+ #include <cstdlib>
+ // src/models/qwen4exp/serve/qfn_session.cpp - a slot as a session of the shared engine: its windows on the verifier, its kept
+@@ -392,13 +393,14 @@
+ 
+ // the drafts the draft-length rule keeps, as the chain applied it, within the drafter's windows
+ int QfnSession::own_window(const float* chance, int n) const {
+-    const int cap = (e_.df_on || e_.dm_on) ? e_.S : e_.S_mtp;
++    const int limit = (int) basalt::core::exp_flag("sf29_width", 8);
++    const int cap = e_.df_on ? std::min(e_.S, std::max(2, limit)) : (e_.dm_on ? e_.S : e_.S_mtp);
+     if (solo_now() && e_.solo_rule_on_ && !e_.df_on && !e_.dm_on) return basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap);
+     int T = 1;
+     const basalt::core::DraftCumAdapt& cum = solo_now() ? e_.solo_cum_ : cum_;
+     // DMTP has already paid for both T1 and the parallel block. Keep more of
+     // that block when the extra verification rows cost less than another round.
+-    const float threshold = e_.dm_on ? 0.65f * cum.th() : cum.th();
++    const float threshold = e_.dm_on ? 0.65f * cum.th() : cum.th() * (e_.df_on ? (float) basalt::core::exp_flag("sf29_scale", 1) : 1.0f);
+     while (T < cap && T - 1 < n && basalt::core::draft_keep(cum.table, chance, T - 1, threshold)) ++T;
+     return T;
+ }
+--- a/src/models/qwen4exp/serve/qfn_solo.cpp
++++ b/src/models/qwen4exp/serve/qfn_solo.cpp
+@@ -378,6 +378,7 @@
+ }
+ 
+ Result QfnEngine::solo_draft_end(int32_t* ids, float* conf, int max_n, int& n) {
++    if (df_on) max_n = std::min(max_n, std::max(1, (int) basalt::core::exp_flag("sf29_width", 8) - 1));
+     n = std::min(solo_n_, max_n);
+     std::copy(solo_draft_, solo_draft_ + n, ids);
+     std::copy(solo_conf_, solo_conf_ + n, conf);
+--- /dev/null
++++ b/tests/kernels/dense_conv_norm_parity.cpp
+@@ -0,0 +1,114 @@
++// tests/kernels/dense_conv_norm_parity.cpp - dyn_conv2_add_norm_pack (basalt/kernels/dense_ops.hpp) bit for bit against
++// dyn_conv2_add, rms_norm_rows and to_bf16 one after the other, over segments, block lengths, the first normed row and three
++// widths; then the time of both.  Exit 77 without a GPU.
++#include "basalt/kernels/dense_ops.hpp"
++
++#include <cuda_runtime.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <vector>
++
++namespace {
++
++std::mt19937 rng(11);
++std::normal_distribution<float> nd(0.f, 1.f);
++cudaStream_t S;
++int fails = 0;
++
++template <class T> T* up(const std::vector<T>& h) {
++    T* d = nullptr;
++    cudaMalloc(&d, h.size() * sizeof(T));
++    cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
++    return d;
++}
++template <class T> std::vector<T> down(const T* d, size_t n) {
++    std::vector<T> h(n);
++    cudaStreamSynchronize(S);
++    cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
++    return h;
++}
++std::vector<float> randn(size_t n, float sd = 1.f) {
++    std::vector<float> v(n);
++    for (auto& x : v) x = sd * nd(rng);
++    return v;
++}
++
++}  // namespace
++
++int main() {
++    int n_dev = 0;
++    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
++    cudaStreamCreate(&S);
++    {   // dyn_conv2_add_norm_pack: bitwise vs dyn_conv2_add + rms_norm_rows + to_bf16 across segments, row0, and widths
++        int bad = 0, cases = 0;
++        for (const int Hc : {2048, 5120, 9216})
++            for (const int ns : {1, 4, 8})
++                for (const int Bc : {2, 8, 16})
++                    for (const int r0 : {0, 1}) {
++                        if (Hc > 2048 && (ns != 4 || Bc != 8)) continue;
++                        const int Gc = 16, grp = Hc / Gc, LD = 4 * grp, Tc = ns * Bc, Tn = Tc - r0;
++                        if (Tn <= 0) continue;
++                        auto x = randn((size_t) Tc * Hc), d = randn((size_t) Tc * LD, 0.3f), b = randn(2 * (size_t) Hc, 0.5f);
++                        auto r = randn((size_t) Tc * Hc), w = randn((size_t) Hc, 0.2f);
++                        for (auto& v : w) v += 1.0f;
++                        basalt::kernels::WindowSegs sg; sg.n = ns;
++                        for (int i = 0; i <= ns; ++i) sg.row0[i] = i * Bc;
++                        float *dx = up(x), *dd = up(d), *db = up(b), *dw = up(w), *dr0 = up(r), *dr1 = up(r), *dxn0 = nullptr, *dxn1 = nullptr;
++                        uint16_t *do0 = nullptr, *do1 = nullptr;
++                        cudaMalloc(&dxn0, (size_t) Tn * Hc * 4); cudaMalloc(&dxn1, (size_t) Tn * Hc * 4);
++                        cudaMalloc(&do0, (size_t) Tn * Hc * 2);  cudaMalloc(&do1, (size_t) Tn * Hc * 2);
++                        basalt::kernels::dyn_conv2_add(dx, dd + 2 * grp, LD, db, dr0, Tc, Hc, Gc, S, &sg);
++                        basalt::kernels::rms_norm_rows(dr0 + (size_t) r0 * Hc, dw, dxn0, Tn, Hc, 1e-6f, S);
++                        basalt::kernels::to_bf16(dxn0, do0, (int64_t) Tn * Hc, S);
++                        basalt::kernels::dyn_conv2_add_norm_pack(dx, dd + 2 * grp, LD, db, dr1, dw, 1e-6f, do1, dxn1, Tc, Hc, Gc, r0, S, &sg);
++                        auto hr0 = down(dr0, r.size()), hr1 = down(dr1, r.size());
++                        auto hn0 = down(dxn0, (size_t) Tn * Hc), hn1 = down(dxn1, (size_t) Tn * Hc);
++                        auto ho0 = down(do0, (size_t) Tn * Hc), ho1 = down(do1, (size_t) Tn * Hc);
++                        const bool eq = std::memcmp(hr0.data(), hr1.data(), r.size() * 4) == 0 &&
++                                        std::memcmp(hn0.data(), hn1.data(), hn0.size() * 4) == 0 &&
++                                        std::memcmp(ho0.data(), ho1.data(), ho0.size() * 2) == 0;
++                        if (!eq) { std::printf("FAIL dyn_conv2_add_norm_pack H=%d ns=%d B=%d r0=%d\n", Hc, ns, Bc, r0); ++bad; }
++                        ++cases;
++                        cudaFree(dx); cudaFree(dd); cudaFree(db); cudaFree(dw); cudaFree(dr0); cudaFree(dr1);
++                        cudaFree(dxn0); cudaFree(dxn1); cudaFree(do0); cudaFree(do1);
++                    }
++        std::printf("dyn_conv2_add_norm_pack bitwise cases differing: %d of %d\n", bad, cases);
++        if (bad) ++fails;
++        for (const int Tc : {8, 320}) {   // microbench at solo (T=8) and batch (T=320) shapes
++            const int Hc = 2048, Gc = 16, grp = Hc / Gc, LD = 4 * grp;
++            auto x = randn((size_t) Tc * Hc), d = randn((size_t) Tc * LD, 0.3f), b = randn(2 * (size_t) Hc, 0.5f);
++            auto r = randn((size_t) Tc * Hc), w = randn((size_t) Hc, 0.2f);
++            float *dx = up(x), *dd = up(d), *db = up(b), *dw = up(w), *dr = up(r), *dxn = nullptr;
++            uint16_t* do16 = nullptr;
++            cudaMalloc(&dxn, (size_t) Tc * Hc * 4); cudaMalloc(&do16, (size_t) Tc * Hc * 2);
++            basalt::kernels::WindowSegs sg; sg.n = 1; sg.row0[1] = Tc;
++            cudaEvent_t e0, e1; cudaEventCreate(&e0); cudaEventCreate(&e1);
++            for (int pass = 0; pass < 2; ++pass) {
++                for (int i = -5; i < 200; ++i) {
++                    if (i == 0) cudaEventRecord(e0, S);
++                    if (pass == 0) {
++                        basalt::kernels::dyn_conv2_add(dx, dd + 2 * grp, LD, db, dr, Tc, Hc, Gc, S, &sg);
++                        basalt::kernels::rms_norm_rows(dr, dw, dxn, Tc, Hc, 1e-6f, S);
++                        basalt::kernels::to_bf16(dxn, do16, (int64_t) Tc * Hc, S);
++                    } else {
++                        basalt::kernels::dyn_conv2_add_norm_pack(dx, dd + 2 * grp, LD, db, dr, dw, 1e-6f, do16, dxn, Tc, Hc, Gc, 0, S, &sg);
++                    }
++                }
++                cudaEventRecord(e1, S); cudaEventSynchronize(e1);
++                float ms = 0; cudaEventElapsedTime(&ms, e0, e1);
++                std::printf("  bench T=%d %s: %.2f us\n", Tc, pass ? "dyn_conv2_add_norm_pack" : "dyn_conv2_add+rms+bf16", 1e3 * ms / 200);
++            }
++            cudaEventDestroy(e0); cudaEventDestroy(e1);
++            cudaFree(dx); cudaFree(dd); cudaFree(db); cudaFree(dw); cudaFree(dr); cudaFree(dxn); cudaFree(do16);
++        }
++    }
++    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) {
++        std::printf("cuda: %s\n", cudaGetErrorString(e));
++        ++fails;
++    }
++    std::printf("%s\n", fails ? "FAIL" : "PASS");
++    return fails ? 1 : 0;
++}
+--- a/tests/models/qwen4exp/kernels/route_plan_parity.cpp
++++ b/tests/models/qwen4exp/kernels/route_plan_parity.cpp
+@@ -1,26 +1,106 @@
+-// tests/models/qwen4exp/kernels/route_plan_parity.cpp - native_router_plan against native_router_multi + resident_plan.
++// tests/models/qwen4exp/kernels/route_plan_parity.cpp - native_router_plan and native_router_pair_plan_2048 parity.
+ //
+-//     build/route_plan_parity
++//     build/route_plan_parity [--bench]
+ //
+-// Random logits for windows of 1..kVerifyMaxT tokens (at most kRoutePlanMax entries) at 256 experts top 8 and 512 top 10, every expert resident in a
+-// random slot (and one window in five with an expert missing): the ids, the weights, the plan and the error word must
+-// equal the two-launch path's bit for bit.
++// Checks native_router_plan (including route_plan_med) against native_router_multi + resident_plan, and checks
++// native_router_pair_plan_2048 bit-for-bit against bf16_gemv_fp32_mmvf_pair + native_router_multi + resident_plan
++// (plus an FP64 CPU reference, norm=true/false, ties, negative logits, NaN handling, missing experts, and
++// batch-width/position invariance).
++#include "basalt/kernels/bf16_bits.hpp"
++#include "basalt/kernels/bf16_gemv.hpp"
+ #include "basalt/models/qwen4exp/kernels/native_router.hpp"
+ #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+ 
+ #include <cuda_runtime.h>
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cstdint>
+ #include <cstdio>
+ #include <cstring>
++#include <limits>
+ #include <numeric>
+ #include <random>
++#include <string>
+ #include <vector>
+ 
+ using namespace basalt::kernels;
+ 
+-int main() {
++namespace {
++
++void check_pair_cpu_fp64(const std::vector<float>& x, const std::vector<uint16_t>& wr, const std::vector<uint16_t>& wsh,
++                         int nt, int n_in, int ne, const std::vector<float>& lg, const std::vector<float>& shg,
++                         double& max_abs, double& max_rel) {
++    double max_ref = 0.0;
++    for (int t = 0; t < nt; ++t) {
++        for (int r = 0; r < ne; ++r) {
++            double acc = 0.0;
++            for (int c = 0; c < n_in; ++c)
++                acc += (double) x[(size_t) t * n_in + c] * (double) f32_from_bf16(wr[(size_t) r * n_in + c]);
++            const double d = std::fabs((double) lg[(size_t) t * ne + r] - acc);
++            if (std::fabs(acc) > max_ref) max_ref = std::fabs(acc);
++            if (d > max_abs) max_abs = d;
++        }
++        double acc = 0.0;
++        for (int c = 0; c < n_in; ++c)
++            acc += (double) x[(size_t) t * n_in + c] * (double) f32_from_bf16(wsh[(size_t) c]);
++        const double d = std::fabs((double) shg[(size_t) t] - acc);
++        if (std::fabs(acc) > max_ref) max_ref = std::fabs(acc);
++        if (d > max_abs) max_abs = d;
++    }
++    max_rel = std::max(max_rel, max_abs / std::max(1.0, max_ref));
++}
++
++void bench_pair_plan(cudaStream_t s, float* d_x, uint16_t* d_wr, uint16_t* d_wsh, float* d_l0, float* d_l1,
++                     float* d_g0, float* d_g1, int32_t* d_i0, int32_t* d_i1, float* d_w0, float* d_w1,
++                     int32_t* d_p0, int32_t* d_p1, int32_t* d_res, uint32_t* d_e0, uint32_t* d_e1,
++                     uint32_t* d_done, const uint8_t* base, long long capx) {
++    constexpr int N_IN = 2048, NE = 256, K = 8, NT = 8, ITERS = 2000;
++    const double bytes = (double) (NE + 1) * N_IN * 2.0 + (double) NT * N_IN * 4.0;
++    ResidentPlanArgs pa0{}, pa1{};
++    pa0.res = d_res; pa0.n_expert = NE; pa0.cache_base = base; pa0.blob = 4096; pa0.plan = d_p0; pa0.capx = capx;
++    pa0.plan_err = d_e0;
++    pa1 = pa0; pa1.plan = d_p1; pa1.plan_err = d_e1;
++    for (int i = 0; i < 100; ++i) {
++        bf16_gemv_fp32_mmvf_pair(d_x, N_IN, d_wr, d_l0, NE, NE, d_wsh, d_g0, 1, 1, N_IN, NT, s);
++        native_router_plan(d_l0, d_i0, d_w0, NT, NE, K, true, pa0, s);
++        native_router_pair_plan_2048(d_x, N_IN, d_wr, d_l1, d_wsh, d_g1, d_i1, d_w1, NT, true, pa1, d_done, s);
++    }
++    cudaStreamSynchronize(s);
++    cudaEvent_t a, b;
++    cudaEventCreate(&a);
++    cudaEventCreate(&b);
++    float ms_sep = 0.0f, ms_fused = 0.0f;
++    cudaEventRecord(a, s);
++    for (int i = 0; i < ITERS; ++i) {
++        bf16_gemv_fp32_mmvf_pair(d_x, N_IN, d_wr, d_l0, NE, NE, d_wsh, d_g0, 1, 1, N_IN, NT, s);
++        native_router_plan(d_l0, d_i0, d_w0, NT, NE, K, true, pa0, s);
++    }
++    cudaEventRecord(b, s);
++    cudaEventSynchronize(b);
++    cudaEventElapsedTime(&ms_sep, a, b);
++    cudaEventRecord(a, s);
++    for (int i = 0; i < ITERS; ++i)
++        native_router_pair_plan_2048(d_x, N_IN, d_wr, d_l1, d_wsh, d_g1, d_i1, d_w1, NT, true, pa1, d_done, s);
++    cudaEventRecord(b, s);
++    cudaEventSynchronize(b);
++    cudaEventElapsedTime(&ms_fused, a, b);
++    cudaEventDestroy(a);
++    cudaEventDestroy(b);
++    const double us_sep = ms_sep * 1000.0 / ITERS;
++    const double us_fused = ms_fused * 1000.0 / ITERS;
++    std::printf("bench (T=%d, N=%d, NE=%d, K=%d): pair+route_plan %.3f us (%.1f GB/s), fused %.3f us (%.1f GB/s)\n",
++                NT, N_IN, NE, K, us_sep, bytes / (us_sep * 1e3), us_fused, bytes / (us_fused * 1e3));
++}
++
++}  // namespace
++
++int main(int argc, char** argv) {
++    bool do_bench = false;
++    for (int i = 1; i < argc; ++i) {
++        if (std::string(argv[i]) == "--bench") do_bench = true;
++        else { std::fprintf(stderr, "usage: route_plan_parity [--bench]\n"); return 2; }
++    }
+     int nd = 0;
+     if (cudaGetDeviceCount(&nd) != cudaSuccess || nd < 1) {
+         cudaGetLastError();
+@@ -33,10 +113,12 @@
+     std::mt19937 rng(20261204);
+     cudaStream_t s;
+     cudaStreamCreate(&s);
+-    float *d_l, *d_w0, *d_w1;
++    float *d_l, *d_l2, *d_w0, *d_w1, *d_x, *d_g0, *d_g1;
++    uint16_t *d_wr, *d_wsh;
+     int32_t *d_i0, *d_i1, *d_p0, *d_p1, *d_res;
+-    uint32_t *d_e0, *d_e1;
++    uint32_t *d_e0, *d_e1, *d_done;
+     cudaMalloc(&d_l, MAXT * MAXE * 4);
++    cudaMalloc(&d_l2, MAXT * MAXE * 4);
+     cudaMalloc(&d_w0, MAXT * MAXK * 4);
+     cudaMalloc(&d_w1, MAXT * MAXK * 4);
+     cudaMalloc(&d_i0, MAXT * MAXK * 4);
+@@ -46,34 +128,32 @@
+     cudaMalloc(&d_res, MAXE * 4);
+     cudaMalloc(&d_e0, 4);
+     cudaMalloc(&d_e1, 4);
++    cudaMalloc(&d_done, 4);
++    cudaMemset(d_done, 0, 4);
++    constexpr int N_IN = 2048, NE2 = 256, K2 = 8;
++    cudaMalloc(&d_x, 8 * N_IN * 4);
++    cudaMalloc(&d_wr, NE2 * N_IN * 2);
++    cudaMalloc(&d_wsh, N_IN * 2);
++    cudaMalloc(&d_g0, 8 * 4);
++    cudaMalloc(&d_g1, 8 * 4);
+     const uint8_t* base = (const uint8_t*) (uintptr_t) 0x10000000ull;
+     long bad = 0, windows = 0;
+-    for (int it = 0; it < 2000; ++it) {
+-        const bool big = it % 2 == 1;
+-        const int NE = big ? 512 : 256, K = big ? 10 : 8;
+-        // the router's plan is one block's: a window of n_tok rows carries n_tok * K entries, at most kRoutePlanMax, so the
+-        // widest window at K = 10 is shorter than at K = 8
+-        const int nt = 1 + (int) (rng() % std::min(MAXT, kRoutePlanMax / K));
+-        std::vector<float> lg((size_t) nt * NE);
+-        std::normal_distribution<float> nrm(0.0f, 2.0f);
+-        for (auto& x : lg) x = nrm(rng);
+-        std::vector<int32_t> res(NE);
+-        std::iota(res.begin(), res.end(), 0);
+-        std::shuffle(res.begin(), res.end(), rng);
+-        if (it % 5 == 0) res[rng() % NE] = -1;
++
++    auto check_route_plan = [&](int NE, int K, int nt, bool norm, const std::vector<float>& lg,
++                                const std::vector<int32_t>& res) {
+         cudaMemcpy(d_l, lg.data(), lg.size() * 4, cudaMemcpyHostToDevice);
+         cudaMemcpy(d_res, res.data(), NE * 4, cudaMemcpyHostToDevice);
+         cudaMemset(d_p0, 0x5a, plan_words * 4);
+         cudaMemset(d_p1, 0x5a, plan_words * 4);
+         cudaMemset(d_e0, 0, 4);
+         cudaMemset(d_e1, 0, 4);
+-        native_router_multi(d_l, d_i0, d_w0, nt, NE, K, s, true);
++        native_router_multi(d_l, d_i0, d_w0, nt, NE, K, s, norm);
+         resident_plan(d_i0, nt * K, K, d_res, NE, base, nullptr, 4096, d_p0, capx, nullptr, 0, s, d_e0);
+         ResidentPlanArgs pa;
+         pa.res = d_res; pa.n_expert = NE; pa.cache_base = base; pa.blob = 4096; pa.plan = d_p1; pa.capx = capx;
+         pa.plan_err = d_e1;
+-        native_router_plan(d_l, d_i1, d_w1, nt, NE, K, true, pa, s);
+-        if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("route_plan_parity: CUDA error\n"); return 1; }
++        native_router_plan(d_l, d_i1, d_w1, nt, NE, K, norm, pa, s);
++        if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("route_plan_parity: CUDA error\n"); std::exit(1); }
+         std::vector<int32_t> i0(nt * K), i1(nt * K), p0(plan_words), p1(plan_words);
+         std::vector<float> w0(nt * K), w1(nt * K);
+         uint32_t e0 = 0, e1 = 0;
+@@ -87,7 +167,183 @@
+         cudaMemcpy(&e1, d_e1, 4, cudaMemcpyDeviceToHost);
+         ++windows;
+         bad += i0 != i1 || std::memcmp(w0.data(), w1.data(), w0.size() * 4) != 0 || p0 != p1 || e0 != e1;
+-    }
+-    std::printf("route_plan_parity: %ld windows, %ld mismatches\n", windows, bad);
+-    return bad == 0 ? 0 : 1;
++    };
++
++    for (int it = 0; it < 2000; ++it) {
++        const bool big = it % 2 == 1;
++        const int NE = big ? 512 : 256, K = big ? 10 : 8;
++        const int nt = 1 + (int) (rng() % std::min(MAXT, kRoutePlanMax / K));
++        std::vector<float> lg((size_t) nt * NE);
++        std::normal_distribution<float> nrm(0.0f, 2.0f);
++        for (auto& x : lg) x = nrm(rng);
++        std::vector<int32_t> res(NE);
++        std::iota(res.begin(), res.end(), 0);
++        std::shuffle(res.begin(), res.end(), rng);
++        if (it % 5 == 0) res[rng() % NE] = -1;
++        check_route_plan(NE, K, nt, true, lg, res);
++    }
++
++    // Explicit route_plan_med cases: both norm settings, ties, negative logits, and NaN handling.
++    for (const auto& cfg : {std::make_pair(256, 8), std::make_pair(512, 10)}) {
++        const int NE = cfg.first, K = cfg.second;
++        const int nt_lo = K == 8 ? 5 : 4;
++        const int nt_hi = 64 / K;
++        std::vector<int32_t> res(NE);
++        std::iota(res.begin(), res.end(), 0);
++        std::shuffle(res.begin(), res.end(), rng);
++        for (int nt = nt_lo; nt <= nt_hi; ++nt) {
++            for (bool norm : {true, false}) {
++                std::vector<float> lg((size_t) nt * NE, -5.0f);
++                for (int t = 0; t < nt; ++t) {
++                    if (t % 3 == 0) {
++                        std::fill(lg.begin() + (size_t) t * NE, lg.begin() + (size_t) (t + 1) * NE, -3.5f);
++                    } else if (t % 3 == 1) {
++                        std::normal_distribution<float> neg(-10.0f, 2.0f);
++                        for (int e = 0; e < NE; ++e) lg[(size_t) t * NE + e] = neg(rng);
++                    } else {
++                        std::normal_distribution<float> nrm(0.0f, 2.0f);
++                        for (int e = 0; e < NE; ++e) lg[(size_t) t * NE + e] = nrm(rng);
++                        lg[(size_t) t * NE + (t * 7) % NE] = std::numeric_limits<float>::quiet_NaN();
++                    }
++                }
++                check_route_plan(NE, K, nt, norm, lg, res);
++            }
++        }
++    }
++
++    // Fused router_pair_plan_2048 bit-identical parity + FP64 CPU reference + invariance checks.
++    std::vector<uint16_t> wr((size_t) NE2 * N_IN), wsh(N_IN);
++    std::normal_distribution<float> wn(0.0f, 0.05f), xn(0.0f, 1.0f);
++    for (auto& v : wr) v = bf16_from_f32(wn(rng));
++    for (auto& v : wsh) v = bf16_from_f32(wn(rng));
++    // Force exact ties between several router rows.
++    for (int r = 10; r < 18; ++r)
++        std::copy_n(wr.begin() + 9 * N_IN, N_IN, wr.begin() + (size_t) r * N_IN);
++    cudaMemcpy(d_wr, wr.data(), wr.size() * 2, cudaMemcpyHostToDevice);
++    cudaMemcpy(d_wsh, wsh.data(), wsh.size() * 2, cudaMemcpyHostToDevice);
++
++    long pair_bad = 0, pair_windows = 0;
++    double max_abs = 0.0, max_rel = 0.0;
++    std::vector<float> x8((size_t) 8 * N_IN);
++    for (auto& v : x8) v = xn(rng);
++    // Token 6 negative-heavy; token 7 includes a NaN input to exercise NaN handling.
++    for (int c = 0; c < N_IN; ++c) x8[(size_t) 6 * N_IN + c] = -std::fabs(xn(rng)) - 0.5f;
++    x8[(size_t) 7 * N_IN + 17] = std::numeric_limits<float>::quiet_NaN();
++
++    std::vector<int32_t> saved_ids_t0;
++    std::vector<float> saved_w_t0;
++    std::vector<float> saved_g_t0;
++    for (int nt = 1; nt <= 8; ++nt) {
++        for (bool norm : {true, false}) {
++            for (int miss = 0; miss < 2; ++miss) {
++                std::vector<int32_t> res(NE2);
++                std::iota(res.begin(), res.end(), 0);
++                std::shuffle(res.begin(), res.end(), rng);
++                if (miss) res[rng() % NE2] = -1;
++                cudaMemcpy(d_x, x8.data(), (size_t) nt * N_IN * 4, cudaMemcpyHostToDevice);
++                cudaMemcpy(d_res, res.data(), NE2 * 4, cudaMemcpyHostToDevice);
++                cudaMemset(d_l, 0x5a, (size_t) nt * NE2 * 4);
++                cudaMemset(d_l2, 0x5a, (size_t) nt * NE2 * 4);
++                cudaMemset(d_g0, 0x5a, (size_t) nt * 4);
++                cudaMemset(d_g1, 0x5a, (size_t) nt * 4);
++                cudaMemset(d_p0, 0x5a, plan_words * 4);
++                cudaMemset(d_p1, 0x5a, plan_words * 4);
++                cudaMemset(d_e0, 0, 4);
++                cudaMemset(d_e1, 0, 4);
++                cudaMemset(d_done, 0, 4);
++
++                bf16_gemv_fp32_mmvf_pair(d_x, N_IN, d_wr, d_l, NE2, NE2, d_wsh, d_g0, 1, 1, N_IN, nt, s);
++                native_router_multi(d_l, d_i0, d_w0, nt, NE2, K2, s, norm);
++                resident_plan(d_i0, nt * K2, K2, d_res, NE2, base, nullptr, 4096, d_p0, capx, nullptr, 0, s, d_e0);
++
++                ResidentPlanArgs pa;
++                pa.res = d_res; pa.n_expert = NE2; pa.cache_base = base; pa.blob = 4096; pa.plan = d_p1; pa.capx = capx;
++                pa.plan_err = d_e1;
++                native_router_pair_plan_2048(d_x, N_IN, d_wr, d_l2, d_wsh, d_g1, d_i1, d_w1, nt, norm, pa, d_done, s);
++                if (cudaStreamSynchronize(s) != cudaSuccess) { std::printf("route_plan_parity: pair CUDA error\n"); return 1; }
++
++                std::vector<float> l0((size_t) nt * NE2), l1((size_t) nt * NE2), g0(nt), g1(nt);
++                std::vector<float> w0((size_t) nt * K2), w1((size_t) nt * K2);
++                std::vector<int32_t> i0((size_t) nt * K2), i1((size_t) nt * K2), p0(plan_words), p1(plan_words);
++                uint32_t e0 = 0, e1 = 0, done = 99;
++                cudaMemcpy(l0.data(), d_l, l0.size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(l1.data(), d_l2, l1.size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(g0.data(), d_g0, g0.size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(g1.data(), d_g1, g1.size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(i0.data(), d_i0, i0.size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(i1.data(), d_i1, i1.size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(w0.data(), d_w0, w0.size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(w1.data(), d_w1, w1.size() * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(p0.data(), d_p0, plan_words * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(p1.data(), d_p1, plan_words * 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(&e0, d_e0, 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(&e1, d_e1, 4, cudaMemcpyDeviceToHost);
++                cudaMemcpy(&done, d_done, 4, cudaMemcpyDeviceToHost);
++
++                const bool ok = std::memcmp(l0.data(), l1.data(), l0.size() * 4) == 0 &&
++                                std::memcmp(g0.data(), g1.data(), g0.size() * 4) == 0 &&
++                                i0 == i1 &&
++                                std::memcmp(w0.data(), w1.data(), w0.size() * 4) == 0 &&
++                                p0 == p1 && e0 == e1 && done == 0u;
++                ++pair_windows;
++                if (!ok) ++pair_bad;
++
++                // Batch-width invariance on token 0 (norm=true, no missing expert).
++                if (norm && !miss) {
++                    if (nt == 1) {
++                        saved_ids_t0.assign(i1.begin(), i1.begin() + K2);
++                        saved_w_t0.assign(w1.begin(), w1.begin() + K2);
++                        saved_g_t0 = {g1[0]};
++                    } else if (std::memcmp(saved_ids_t0.data(), i1.data(), K2 * 4) != 0 ||
++                               std::memcmp(saved_w_t0.data(), w1.data(), K2 * 4) != 0 ||
++                               std::memcmp(saved_g_t0.data(), g1.data(), 4) != 0) {
++                        ++pair_bad;
++                    }
++                    if (nt == 6) {
++                        check_pair_cpu_fp64(x8, wr, wsh, nt, N_IN, NE2, l1, g1, max_abs, max_rel);
++                        if (!(max_abs < 1e-5 && max_rel < 1e-5)) ++pair_bad;
++                    }
++                }
++            }
++        }
++    }
++
++    // Position invariance: place token 0's vector at position 5 inside an 8-token window.
++    {
++        std::vector<float> xs = x8;
++        std::copy_n(x8.begin(), N_IN, xs.begin() + (size_t) 5 * N_IN);
++        std::vector<int32_t> res(NE2);
++        std::iota(res.begin(), res.end(), 0);
++        cudaMemcpy(d_x, xs.data(), xs.size() * 4, cudaMemcpyHostToDevice);
++        cudaMemcpy(d_res, res.data(), NE2 * 4, cudaMemcpyHostToDevice);
++        cudaMemset(d_done, 0, 4);
++        ResidentPlanArgs pa;
++        pa.res = d_res; pa.n_expert = NE2; pa.cache_base = base; pa.blob = 4096; pa.plan = d_p1; pa.capx = capx;
++        pa.plan_err = d_e1;
++        native_router_pair_plan_2048(d_x, N_IN, d_wr, d_l2, d_wsh, d_g1, d_i1, d_w1, 8, true, pa, d_done, s);
++        cudaStreamSynchronize(s);
++        std::vector<int32_t> i1(8 * K2);
++        std::vector<float> w1(8 * K2), g1(8);
++        cudaMemcpy(i1.data(), d_i1, i1.size() * 4, cudaMemcpyDeviceToHost);
++        cudaMemcpy(w1.data(), d_w1, w1.size() * 4, cudaMemcpyDeviceToHost);
++        cudaMemcpy(g1.data(), d_g1, g1.size() * 4, cudaMemcpyDeviceToHost);
++        if (std::memcmp(saved_ids_t0.data(), i1.data() + 5 * K2, K2 * 4) != 0 ||
++            std::memcmp(saved_w_t0.data(), w1.data() + 5 * K2, K2 * 4) != 0 ||
++            std::memcmp(saved_g_t0.data(), g1.data() + 5, 4) != 0)
++            ++pair_bad;
++    }
++
++    std::printf("route_plan_parity: %ld plan windows (%ld mismatches), %ld pair_plan windows (%ld mismatches), "
++                "cpu fp64 max_abs %.3e max_rel %.3e\n",
++                windows, bad, pair_windows, pair_bad, max_abs, max_rel);
++    if (do_bench && bad == 0 && pair_bad == 0) {
++        std::vector<int32_t> res(NE2);
++        std::iota(res.begin(), res.end(), 0);
++        cudaMemcpy(d_x, x8.data(), x8.size() * 4, cudaMemcpyHostToDevice);
++        cudaMemcpy(d_res, res.data(), NE2 * 4, cudaMemcpyHostToDevice);
++        cudaMemset(d_done, 0, 4);
++        bench_pair_plan(s, d_x, d_wr, d_wsh, d_l, d_l2, d_g0, d_g1, d_i0, d_i1, d_w0, d_w1, d_p0, d_p1, d_res, d_e0,
++                        d_e1, d_done, base, capx);
++    }
++    return (bad == 0 && pair_bad == 0) ? 0 : 1;
+ }

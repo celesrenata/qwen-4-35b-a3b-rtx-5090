@@ -396,6 +396,57 @@ engineUp07R0dCpuTests = mk {
           cp "$f" $out/bin/
         '';
       });
+      # STARFIRE candidates built from the COMMITTED local tree work/starfire/basalt (B01 + B07/B10/B11 integration 183b00d), NOT from the
+      # flake's pinned basalt input. The tree already carries the production patch chain: `patches = [ ]` applies nothing. CUDA 13.5,
+      # 120-real, tests on (`ctest -L cpu` runs in the check phase). The tree is its own git repo, ignored by the outer .gitignore, so the
+      # flake's git filter cannot see it; `builtins.fetchTree { type = "git"; url = "file://..." }` copies the repo at exactly that rev
+      # (the committed state, working-tree dirt excluded by git itself). The flake's own .git is filtered out: it holds the outer repo's
+      # object database (megabytes) and CMake never reads it.
+      # 183b00d (B07/B10/B11 integration) did not compile: kv_idx_q8_on in decode/layer.cpp referenced KvPlan before
+      # its definition; dfde339 moves the definition below its dependencies (body unchanged). This rev is the first
+      # committed rev of the tree that builds.
+      starfireSrcRev = "dfde339c7103603941b5c10949a04395b684e482";
+      starfireSrc = lib.cleanSourceWith {
+        filter = name: type: type == "dir" || baseNameOf name != ".git";
+        src = builtins.fetchTree { type = "git"; url = "file:///home/celes/sources/celesrenata/qwen-4-35b-a3b-rtx-5090/work/starfire/basalt"; rev = starfireSrcRev; };
+      };
+      starfireCandidatesCpuTests = mkCandidate {
+        src = starfireSrc; patches = [ ]; withTests = true; pname = "basalt-qwen4-starfire-candidates"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ];
+        # model_layering and pdl_order are excluded as on every other cpu-tests output (the sandbox lacks /sys and git); the checkPhase's
+        # pdl_order block stays inert because pdlOrderCuobjdump is not passed.
+        ctestExclude = "platform_cpu_test|model_layering|pdl_order";
+      };
+      # STARFIRE SGLang stack candidates (S1 4f98a74, S2 ef86b71, S3 e4453fa; outer-repo commits over 417409e): the S1/S2/S3
+      # applicable diffs in patches/starfire/basalt-sglang/ (verified SHAs c8385b1b…5941 / 11de8d76…d1e3 / dd97946b…3616) are
+      # written against work/upstream/basalt @ a8c99e07 and target src/kernels/cuda/{gdn_window,iq_kernels} plus
+      # src/models/qwen4exp/kernels/qsa_dec_attn*. The patched tree at work/upstream/basalt (S1/S2/S3 applied via git apply
+      # on 2026-12-28; each TU compiled with nvcc 13.5 -arch=sm_120a) is gitignored by the outer repo, so the flake cannot
+      # take it as a path input, and pure eval forbids builtins.storePath. The build that produced the recorded evidence in
+      # results/starfire/candidates/receipts.json (sglang_stack_patched_build_2026-12-28) was evaluated from the tree while
+      # it was briefly git-visible: its src input is the plain store path /nix/store/p3pdgyhb530kxqwscyg3g96xk7s1yghb-source
+      # (narHash sha256-uEeJUmTC7EWw4kdtBsXWi6EL/Sb9s1dCjHlieRvEhYc=, narSize 32649544; S1/S2/S3 markers verified present).
+      # That store path is NOT validly addressable in pure eval: a `file://` fetchurl of it produces a NAR whose hash does
+      # not match its own recorded narHash (plain store paths are content-unregistered, so NAR serialization differs), and
+      # builtins.storePath is pure-eval-forbidden. The attribute below therefore pins the recorded build's src and output
+      # identities and, without --impure, fails closed with an actionable message instead of building anything unverified.
+      # To rebuild: `git add -f work/upstream/basalt` (temporarily, to make the tree a flake path input), replace the two
+      # values below with builtins.storePath /nix/store/p3pdgyhb530kxqwscyg3g96xk7s1yghb-source and the store path of the
+      # new output, build, then `git restore --staged work/upstream/basalt`.
+      starfireSglangPatchedSrc =
+        if builtins.hasAttr "storePath" builtins
+        then builtins.storePath "/nix/store/p3pdgyhb530kxqwscyg3g96xk7s1yghb-source"
+        else throw "starfire-candidates-sglang-patched: src /nix/store/p3pdgyhb530kxqwscyg3g96xk7s1yghb-source requires --impure (builtins.storePath); see the comment above. Pure-eval rebuild needs the tree git-visible via `git add -f work/upstream/basalt`.";
+      starfireCandidatesSglangPatched = mkCandidate {
+        src = starfireSglangPatchedSrc; patches = [ ]; withTests = true;
+        pname = "basalt-qwen4-starfire-candidates-sglang-patched"; version = "0.7.2";
+        extraNativeBuildInputs = [ pkgs.python3 cuda135.cuda_nvdisasm ];
+        ctestExclude = "platform_cpu_test|model_layering|pdl_order";
+      };
+      # Evidence pin: the recorded build output of the attribute above (built 2026-12-28 from the same src).
+      starfireSglangPatchedRecordedBuild = "/nix/store/xl0a30jzz6bz8mrw2wf683j84p2kysq0-basalt-qwen4-starfire-candidates-sglang-patched-0.7.2";
+      # Keep the old alias for backwards compatibility
+      starfireCandidatesSglangCpuTests = starfireCandidatesCpuTests;
       # AS-03 engine: c072w + as03e (the as03k kernel patch with MID_I8_CAND default 3 = PAD|HALF); applies on the c072w set, no HAWKEYE
       as03Eng = [ ./patches/overclock/c072 ./patches/overclock/c072d ./patches/overclock/c072w ./patches/overclock/as03e ];
       engineAs03Eng = ocEngine "basalt-qwen4-as03-eng" ocU072Src (ocDirs as03Eng);
@@ -785,6 +836,13 @@ engineUp07R0dCpuTests = mk {
         serve-python = serveEnv;
         basalt = engine;
         basalt-tests = engineTests;
+        # STARFIRE candidate engine compiled from the committed local tree work/starfire/basalt (mkCandidate: CUDA 13.5, 120-real, tests on)
+        starfire-candidates = starfireCandidatesCpuTests;
+        # STARFIRE SGLang stack candidates (S1/S2/S3): same committed tree at starfireSrcRev (see the comment above the derivation;
+        # the S1/S2/S3 patches target files this tree does not carry, so none is applied — recorded in results/starfire/candidates/receipts.json)
+        starfire-candidates-sglang = starfireCandidatesSglangCpuTests;
+        # STARFIRE SGLang patched tree: work/upstream/basalt with S1/S2/S3 applied via git apply
+        starfire-candidates-sglang-patched = starfireCandidatesSglangPatched;
         basalt-server = engineServer;
         basalt-fp4-candidate = engineFp4;
         basalt-spectre-candidate = engineSpectre;

@@ -1,0 +1,29 @@
+# Qwen4 indexer precision review · 2027-01-01
+
+Keep shared N64 as the FP32 reference. Use the protected writer policy as the target when isolating storage changes. Retain the current packed 28-bit implementation as the measured compression control. A proposed 24-bit split below has CPU arithmetic checks only.
+
+## Which older fixes transfer?
+
+- [PHOENIX attention](../phoenix/ATTENTION_PRECISION.md) split each query and probability into FP16(x) and FP16(x − FP16(x)), with a second matrix product into the FP32 accumulator. Median relative attention output error against FP64 fell from 7.7e-5 to 3.6e-7. The corrected build still missed the task gate. These operations follow sparse selection. They cannot recover a discarded block. The reusable idea is to save the residual while the original value still exists.
+- [LEVIATHAN deployment](../leviathan-ascendant/DEPLOYMENT.md) expanded decode and verify from 512 to 1,024 complete four-cell blocks with an unchanged 512-block prompt budget. [128K retrieval](../leviathan-ascendant/RETRIEVAL_AND_CORRECTNESS.md) still dropped from 267 to 261 of 270. [Integrated patch 0044](../../patches/basalt/0044-qwen4exp-fp8-budget-mult-default-1-integrated.patch) restored the original default. Hold the budget fixed when measuring precision.
+- [CROWN CR-03](../crown/CR03_INDEXER.md) saw 99.98% first-layer overlap with FP16 but only 83.7% over the full trajectory. Its shortlist proposal uses the fact that ReLU is 1-Lipschitz. For a fixed query and approximate key, the real-arithmetic error of the sum of four rectified dot products is bounded by the key error norm times the sum of the query head norms. For a certificate include floating-point evaluation error too. If the lowest selected lower bound exceeds the highest excluded upper bound, membership is safe. Otherwise replay with original keys, retaining the mandatory tail and index tie order. A cheap offline test is to record both rankings on the same query and compare the 512/513 margin before errors propagate. An exact runtime fallback needs access to the original keys.
+
+## Why an FP16 cache can hurt the BF16 prompt path
+
+In the shared N64 port, see `prefill/qsa.cpp` and `kernels/qsa_select_scores.cuh::bf2` under `src/models/qwen4exp`. The BF16 prompt scorer rounds keys directly to BF16. The segmented decode path in `kernels/qsa_select_seg.cuh` takes FP32 components through a fixed dot-product reduction, then rectifies and sums the heads.
+
+Take FP32 word 0x3f808001. Direct BF16 rounding yields 1.0078125. FP16 first gives 1.00390625, exactly the BF16 midpoint, which rounds to 1.0. In a uniform grid of 65,536 FP32 words starting at 1.0, 4,096 take different routes. This is a constructed grid, not an observed model frequency.
+
+The [16K data](../../results/starfire/longfix16k/README.md) confirm why both paths matter. On the original seven shared N64 cases, BF16 matched all sampled prompt sets yet changed the first full score distribution in every case. Protected first differed at zero-based scored offsets 53, 5 and 20 in three cases and never in the other four. Do not infer a specific failing decode layer from these outputs. First capture the actual completed-block IDs at those steps on the same hidden state. Separate prompt and decode dispatch, including the long-prompt stream path, from the writer that created a row.
+
+[Packed 28](../../results/starfire/packed-index/pool28.cuh) retains the full fraction for common exponents. The other branches retain 19 or 11 fraction bits and fold discarded bits into a sticky bit. That preserves the BF16 midpoint decision, including exact ties. [Accuracy evidence](../../results/starfire/packed-index/accuracy.json) matches protected on 4,570 sampled sets and 896 distribution rows. In job 20270101-200001-starfire-p28bench, the full 262,144-token reservation used 20,808 MiB for base and 20,768 MiB for packed, across both processes per arm. At 20,480 the measured difference was 4 MiB. These are whole-process readings.
+
+## Proposed CPU reference for a split 24-bit key
+
+Write two contiguous planes per 128-component row, 256 bytes of rounded BF16 and 128 bytes of signed residuals. Keep the writer policy, FP32 tail and dead row unchanged. The BF16 kernel can read only the first plane. FP32 readers reconstruct each component before the existing reductions. The estimated payload saving versus FP32 is 80 MiB per 262,144 cells across ten layers, before alignment, spare rows, and allocator effects.
+
+For a finite model value, let u be its unsigned FP32 word and H its BF16 round-to-nearest-even word. Compute the signed integer difference d = u − (H << 16) in a sufficiently wide type. Form q = sign(d) floor((abs(d) + 129) / 258). Decode by reinterpreting the word (H << 16) + 258 q as FP32. This is integer arithmetic on adjacent encodings, not addition of a floating point residual.
+
+Why 258? The BF16 midpoint is 32,768 FP32 encodings away. Since |d| ≤ 32,768, |q| ≤ 127 and 127 × 258 = 32,766. The reconstructed word stays strictly inside the same BF16 rounding cell. Maximum distance to the original is 129 word steps. This representation gives up precision versus packed 28 on common values. It does not guarantee the same FP32 decode ranking. Handle nonfinite values and BF16 overflow separately before any deployment.
+
+Run `python3 -I tools/starfire/indexer_precision_review.py` from the workspace root. It checks representative exponent branches, both signs, both retained parities, exponent carry, all 65,536 low words per prefix, and the original 16K CSVs. It does not test CUDA packing or the model. To screen the proposal, emulate the split on writes into the existing FP32 pool before changing allocation. Compare with protected on both score files, including first divergent decode step. Only pursue physical packing if fidelity holds. Recheck long-context decoys, non-BF16 fallback paths, restore and slot reuse separately.

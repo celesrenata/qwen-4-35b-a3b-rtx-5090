@@ -1,0 +1,752 @@
+{
+  "manifest": "starfire-patches.sha256.json",
+  "campaign": "STARFIRE",
+  "worker": "01a2b791-573b-75bd-afbb-67757eb0498f",
+  "worktree": "parallel-tasks/43e3f0d8-2976-4592-a3bc-de842c7d81f5/worker-3",
+  "generated_utc": "2026-12-27T13:23:00Z",
+  "baseline_commit": "6e70fd39afdb22cf71601c8435d58b17c22563c5",
+  "measured_scope_placeholder_verbatim_in_each_patch": "[MEASURED-SCOPE: NOT MEASURED — PENDING GPU AUTHORIZATION] (em dash U+2014, as written in the four patch files; the ASCII form of this string appears in this manifest and in the blocked lists below)",
+  "kind": "candidate_specification (the four B candidates) + applicable_diff (the four S candidates)",
+  "applied": false,
+  "series_file": null,
+  "series_file_added": false,
+  "measured_on_a_gpu": false,
+  "note": "TWO KINDS of candidate live in this manifest and they are not interchangeable. `candidates` (B01, B07, B10, B11) are reviewable SPECIFICATIONS: when they were written this worktree carried no engine source tree (no src/, no third_party/; `git ls-files | grep -c '^src/'` is 0), so no hunk could be checked against real context and none was written. `basalt_sglang_candidates` (S1, S2, S3, S4) are REAL APPLICABLE DIFFS: an engine tree was fetched to work/upstream/basalt at base a8c99e072946458da9744423202cb2d3795cefa9, every patch was checked with `git apply --check` from that base, all four compiled clean under nvcc 13.5 -arch=sm_120a, and each is default-off behind a `--exp` gate. S1/S2/S3 carry an upstream commit; S4 does not, because it is an audit delta rather than a port -- see its `provenance.no_upstream_commit_reason`. Neither directory has a `series` file: flake.nix applies patches by reading one (flake.nix:18-21), so nothing in either directory can enter a build without someone adding that file deliberately. See patches/starfire/README.md and patches/starfire/basalt-sglang/README.md.",
+  "engine_source_tree_present": true,
+  "engine_source_tree": {
+    "path": "work/upstream/basalt (gitignored; not a git revision of this repository, so verify by byte-comparing against the pristine blobs)",
+    "base_sha": "a8c99e072946458da9744423202cb2d3795cefa9",
+    "verified_by": "every one of the four touched files byte-compared against its pristine blob after every apply/compile round; the tree is left PRISTINE",
+    "note": "FETCH_HEAD in that tree is NOT a valid revision of the base; the base above is the recorded blob identity."
+  },
+  "hash_algorithm": "sha256",
+  "candidates": [
+    {
+      "id": "B01",
+      "title": "INT8-group16 pooled indexer key format (`--indexer-repr i8g8`)",
+      "patch": "patches/starfire/0001-qwen4exp-STARFIRE-B01-i8g8-indexer-key-format.patch",
+      "patch_sha256": "6bdd155cf39a7326497dcf296a11dbf9fe7284fbce9ac094a170ccf1d9e9c02b",
+      "patch_bytes": 6462,
+      "toggle": "--indexer-repr i8g8",
+      "toggle_default": "off (the default is `fp32`, no flag; the default path is unchanged)",
+      "revert": "drop patches/starfire/0001-qwen4exp-STARFIRE-B01-i8g8-indexer-key-format.patch",
+      "intended_target": [
+        "include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp (enum QsaKeyFmt ordinal 10, names[], kQsaKeyFmtCount 10 -> 11, qsa_key_row_bytes 160, qsa_key_parse \"i8g8\", snapshot format id 64 + 128 * (ordinal - 1))",
+        "include/basalt/models/qwen4exp/kernels/qsa_key_format.cuh (one encoder arm: INT8, 8 groups a row, warp max then shared-memory max, zero/denormal scale stores 0; decode unchanged)",
+        "src/models/qwen4exp/kernels/native_qsa_indexer.cu",
+        "src/models/qwen4exp/kernels/qsa_dec_fused.cu",
+        "src/models/qwen4exp/flags.cpp (name list in the error message; start banner `indexer-repr i8g8: pooled key row 160 B (FP32 512 B), 8 scale(s) a row`)",
+        "CMakeLists (no new source file; the format is a template instantiation of the existing ones)"
+      ],
+      "provenance": {
+        "class": "source-derived (read in this worktree); NOT a measured claim",
+        "upstream_commit": null,
+        "sources": [
+          "patches/crown/indexer/0001-qwen4exp-CR-03-pooled-key-row-formats-QsaKeyFmt-and-.patch (enum QsaKeyFmt { F32, E4M3, E4M3R, E4M3G2, E4M3G4, E4M3G8, I8R, I8G4, F16, BF16 }, kQsaKeyFmtCount = 10, one encoder, one decode, QSA_KEYFMT_DISPATCH)",
+          "patches/crown/indexer/0002-* (native_qsa_indexer.cu, qsa_dec_fused.cu: the writers and the fused decode reader)",
+          "patches/crown/indexer/0003-* (flags.cpp / CMakeLists: --indexer-repr, --indexer-fp32-layers, the start banner)",
+          "docs/crown/CR03_INDEXER.md (the row-bytes table, the B/cell formula 10 * row_bytes / 4 + 10, the Design section, and the Decision: 'No representation meets the rule. The default stays FP32 (no flag).')",
+          "docs/crown/AMENDMENT_II.md section 5 (selective FP32 descoped; 'controlled FP16 or INT8 scoring with aligned tokens and activations')",
+          "tools/quantize/nvfp4_ref.py (BLOCK = 16: the group size this candidate takes)"
+        ],
+        "note": "No upstream commit is the provenance of this candidate: the INT8-group16 variant does not exist upstream and CR-03 screened none of the ten formats it added. The provenance is the in-repo CR-03 machinery plus the owner's request in AMENDMENT_II section 5."
+      },
+      "cpu_reference": "tools/starfire/indexer_i8g8.py",
+      "cpu_reference_sha256": "98331a8bbcb9f68f532a3a1d45f917c73af397fdbc2cd09a7d3d13ab39f49408",
+      "cpu_tests": "tests/starfire/test_starfire_b01_i8g8.py",
+      "cpu_tests_sha256": "f8e9143461d8e3f44062e9f6103bd70ad6959b00900badf00f370d82ac28b22e",
+      "cpu_test_count": 12,
+      "evidence_class": "synthetic",
+      "recorded_facts_from_this_candidate": {
+        "row_bytes": 160,
+        "bytes_per_cell_payload_over_10_qsa_layers": 400.0,
+        "bytes_per_cell_total_over_10_qsa_layers_with_10_byte_metadata": 410.0,
+        "group": 16,
+        "groups_per_row": 8,
+        "scale_bytes": 4,
+        "code_max": 127.0
+      },
+      "measured_scope": "[MEASURED-SCOPE: NOT MEASURED - PENDING GPU AUTHORIZATION]"
+    },
+    {
+      "id": "B07",
+      "title": "hc read scratch span accounting and `layout_fits` (no reuse, no resize)",
+      "patch": "patches/starfire/0002-qwen4exp-STARFIRE-B07-hc-scratch-span-accounting.patch",
+      "patch_sha256": "69ab7be34ff28613b3f34d502154d106c080a68b9db84da3879fc88252fb293b",
+      "patch_bytes": 7314,
+      "toggle": "BASALT_QWEN4_HC_SCRATCH_AUDIT=1 (or --exp hc_scratch_report=1)",
+      "toggle_default": "off (with neither set the engine allocates, orders and frees its hc-read scratch exactly as the baseline does, and prints nothing)",
+      "revert": "drop patches/starfire/0002-qwen4exp-STARFIRE-B07-hc-scratch-span-accounting.patch",
+      "intended_target": [
+        "src/models/qwen4exp/prefill/layout.cpp and its header (expose the span table the carve already computes; call layout_fits on the carve's own spans at start so a future layout change fails at start rather than losing a prompt tail; no span moves)",
+        "a one-block start report under the diagnostic gate, after the existing hc_bf16 line"
+      ],
+      "provenance": {
+        "class": "source-derived and repository-recorded; no figure measured in this worktree",
+        "upstream_commit_introduced_the_overlap": "8d0062afc7883f036431dde53345302e82b637c0",
+        "upstream_commit_fixed_it": "97c10413a41a014a9163adab86623cc8c01d2a07",
+        "issue": "#1540 (closed 2026-12-06T12:38:27Z, 'fixed on main in 97c10413a, goes out in the next release')",
+        "selected_baseline": "a8c99e072946458da9744423202cb2d3795cefa9",
+        "sources": [
+          "docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md section 3 (the 8d0062af and 97c10413 rows), section 4.2 (o.hc_bf16 = !hc_fp8 && !holds(\"hc_attn_down.weight\") in src/models/qwen4exp/load/qfn_run.cpp at a8c99e07), section 4.3 (the layout_fits rule and the failure onset)",
+          "docs/overclock/OC06_ELASTIC_VERIFIER.md ('Whether those temporary buffers can overlap the verifier's scratch was not tested')",
+          "docs/phoenix/TRANCHE3_DIRECTIVE.md ('Construct an allocation and lifetime inventory for the prompt workspace.')",
+          "docs/aftershock/AS04_MEMORY.md 'Rejected candidates' R1 (prompt-read region shared with verification scratch: REJECTED; the region is held only between lend and finish, and the verifier arena carries commit_, hist_snap_, tail_snap_ and lane 0's taps across rounds)",
+          "docs/aftershock/AS04_MEMORY.md sizes: prompt-read own region 3.30 GiB (16,385-token warm prompt) / 3.02 GiB (15,872 chunk) / 1.92 GiB (8,449) / 0.37 GiB (157), serve/qfn_read.cpp:402 sized by prefill/layout.cpp:551; verifier arena 294.0 MiB at 48 rows; batch window graphs 244 MiB; reserve 700 MiB + kGraphHeadroom 112 MiB"
+        ],
+        "note": "This candidate does not implement R1 and does not propose to. The rejection stands; tools/starfire/scratch_accounting.py recomputes R1's upper bound (294.0 MiB against a 3,379.2 MiB region) as arithmetic that reproduces the rejection, and asserts the two stated reasons so a later edit cannot turn the bound into a proposal."
+      },
+      "cpu_reference": "tools/starfire/scratch_accounting.py",
+      "cpu_reference_sha256": "40892c3f03a243190ab4cefb22e1343cde7f336a357d15061a7975165fb4c853",
+      "cpu_tests": "tests/starfire/test_starfire_b07_scratch.py",
+      "cpu_tests_sha256": "33d402942069f1cdc4446a0293b64ff30faf2c4dc86adbbda9335d27a1342650",
+      "cpu_test_count": 10,
+      "evidence_class": "derived-not-measured",
+      "recorded_facts_from_this_candidate": {
+        "hc_read_written_spans": [
+          "grs",
+          "xn16"
+        ],
+        "hc_read_read_spans": [
+          "w",
+          "slot_dev",
+          "Dm",
+          "shared",
+          "sg"
+        ],
+        "xn16_bytes_per_chunk_row": 8192,
+        "xn16_mib_at_15872_rows": 124.0,
+        "xn16_mib_at_2048_rows": 16.0,
+        "prompt_read_region_mib": 3379.2,
+        "verifier_arena_mib": 294.0,
+        "r1_upper_bound_mib": 294.0,
+        "r1_verdict": "rejected by docs/aftershock/AS04_MEMORY.md R1; recomputed here as a bound only"
+      },
+      "measured_scope": "[MEASURED-SCOPE: NOT MEASURED - PENDING GPU AUTHORIZATION]"
+    },
+    {
+      "id": "B10",
+      "title": "duplicate BF16 hyper-connection rows: identity predicate and byte accounting (not a pack rewrite)",
+      "patch": "patches/starfire/0003-qwen4exp-STARFIRE-B10-duplicate-bf16-hc-row-elimination.patch",
+      "patch_sha256": "c1e87ea90ffb599db66fa07525d33ed714c86aaf56135fff7081c28d593110db",
+      "patch_bytes": 7374,
+      "toggle": "--one-copy on the converter (existing pass) + --exp hc_dup_report=1 for the accounting report",
+      "toggle_default": "off (with the --exp unset the converter behaves as it does today and no pack changes; R0 and R0D are untouched)",
+      "revert": "drop patches/starfire/0003-qwen4exp-STARFIRE-B10-duplicate-bf16-hc-row-elimination.patch",
+      "intended_target": [
+        "tools/convert/convert.py (print the accounting under --exp hc_dup_report=1; require bf16_rows_equal per tensor before the --one-copy pass removes a dense/gguf pair; a tensor that fails the predicate is kept and reported, never silently dropped)",
+        "NO engine change: a pack without the duplicate is already loadable, because the upstream new-form packs are exactly that and boot"
+      ],
+      "provenance": {
+        "class": "pack-format-derived and repository-recorded; NOT pinned to a single engine commit, deliberately",
+        "upstream_commit": null,
+        "why_no_single_sha": "The duplicate is a property of the container format and the pack's section table (docs/NATIVE_ARTIFACT_INSPECTION.md, read from the 64 KiB headers and meta), not of an engine commit. Pinning one would be a fabricated provenance.",
+        "candidates_weighed_and_rejected": [
+          "8383c399e7636c4691fd671799e72d4b31030602 (hc read tiling) and 40c4079b624c0bd80b9720c12a71e63d21abddf6 (int8-row verify projections): docs/phoenix/UPSTREAM_DISCOVERY.md D-04 states they 'act on int8-row and FP8-hc paths our packs do not have. In our pin: no.'",
+          "7b2ec4e7, ffd9e71d, 5abfeee7 (kaushikvira's converter --one-copy passes, docs/phoenix/MODEL_PACK_COMPARISON.md item 4): precedent for the DISPOSITION, not the origin of the duplicate in R0/R0D; cited as precedent only"
+        ],
+        "engine_switch_that_decides_scope": "o.hc_bf16 = !hc_fp8 && !holds(\"hc_attn_down.weight\") in src/models/qwen4exp/load/qfn_run.cpp at a8c99e072946458da9744423202cb2d3795cefa9 (docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md 4.2); R0/R0D have neither hc_fp8 nor dense_i8, so hc_bf16 is true and the duplicate is on the running path",
+        "sources": [
+          "docs/NATIVE_ARTIFACT_INSPECTION.md 'Duplicate packed representations' (the 649 BF16/F32/F16 tensors are also in the dense pool, 809,652,736 B, byte-identical, by the format's design; hc8 is the derived INT8 copy, 377,236,736 B, 250 entries)",
+          "docs/phoenix/MODEL_PACK_COMPARISON.md items 1, 4 and 5 (R0 44.44 GB / R0D 45.24 GB against 34.38 GB upstream, 'the PLE table form and the dropped duplicate copies' [C]; R0 and R0D are the qualified reference packs and are to be kept unchanged)",
+          "docs/nightwatch/PI_I8HEAD_EXACT_PATH.md (338025d scores over the existing int8 head rows 'with no second copy of the rows'; #1961's 2-bit copy was refused)"
+        ]
+      },
+      "cpu_reference": "tools/starfire/hc_rows.py",
+      "cpu_reference_sha256": "d1227ced1b710e66cf6b2c46ba4d353f8d3cc445e46d7c7113035044f0a64eb1",
+      "cpu_tests": "tests/starfire/test_starfire_b10_hc_rows.py",
+      "cpu_tests_sha256": "adb8f89dc52b25c7565062d1e678ef120918739aa1fa00c6cb76cfca22a3816d",
+      "cpu_test_count": 12,
+      "evidence_class": "derived-from-recorded-section-sizes, not measured on an engine",
+      "recorded_facts_from_this_candidate": {
+        "dense_pool_bytes": 809652736,
+        "hc8_bytes": 377236736,
+        "hc8_entries": 250,
+        "gguf_section_bytes": 24803921920,
+        "hc_bf16_row_bytes": 8192,
+        "note": "hc8 is NOT a duplicate to drop: it is the derived copy the decode read uses. Only the BF16/gguf pair is. The identity predicate compares uint16 bit patterns (to_bf16_bits), never values, so a sign flip or a NaN payload is reported and not rounded away."
+      },
+      "measured_scope": "[MEASURED-SCOPE: NOT MEASURED - PENDING GPU AUTHORIZATION]"
+    },
+    {
+      "id": "B11",
+      "title": "lazy GDN state commit: the #2232 fork moved after the routed experts, gated by our own flag",
+      "patch": "patches/starfire/0004-qwen4exp-STARFIRE-B11-lazy-gdn-commit-toggle.patch",
+      "patch_sha256": "fb0feb2904b5494bf678b6f326cdc19d2eedebdb38830c22f7b08b54cd9c7c26",
+      "patch_bytes": 8502,
+      "engine_patch": "patches/starfire/engine/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+      "engine_patch_sha256": "6676e5678fdb7c094ef91e79b0ce42b30a051d67cd0f9ce679db1bbe69488962",
+      "engine_patch_bytes": 6656,
+      "engine_split_patch": "patches/starfire/engine-split/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+      "engine_split_patch_sha256": "40b0c7fa436bc7249a4f1356fbf637b43ea9b92f0b19dc99de5cdacaee4e46de",
+      "engine_split_patch_bytes": 6908,
+      "engine_patch_repair": "Both 0003 engine candidates were repaired in this round. (1) The gate read BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS; it now reads BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS, the domain term. (2) lz_after_experts was assigned after the post-expert guard that reads it, so the gated path was dead code; the decision is now taken inside the payload block, above both sites. The two engine 0003 files are at DIFFERENT bases (engine: 53ac6f1, engine-split: 62f605f) and carry different hunk layouts, so they are repaired separately and are not byte-comparable. Consequence recorded in patches/starfire/engine-split/README.md: the repaired split 0003 no longer reproduces 183b00d byte for byte, deliberately.",
+      "toggle": "BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS",
+      "toggle_default": "off (unset or 0 preserves today's pre-expert commit schedule; 1 adopts #2232's post-expert schedule). The earlier --exp gdn_lazy_fork_after_experts spelling is retired and is not read by either engine candidate.",
+      "round2_verdict": {
+        "verdict": "PASS for B11 repair and static schedule validation",
+        "gpu_screening_disposition": "EXCLUDE from GPU screening in this round: engine-tree build, nvcc device compilation and runtime measurement remain blocked by the absent engine tree and lack of GPU authorization.",
+        "static_scope": "PASS: one GDN environment spelling; decision precedes both mutually exclusive sites; gate off selects pre-expert and gate on selects post-expert; statement sequence and join points are unchanged.",
+        "apply_scope": "PASS at patch-text level: engine 0003 applies and reverse-applies against a pre-image reconstructed from its own context; engine-split 0003 passes patch -p1 --dry-run against a reconstructed pre-image.",
+        "compile_scope": "PASS at patch-statement level: tools/starfire/b11_compile_harness.py generates both translation units and g++ -std=c++20 -fsyntax-only exits 0. This is not engine type-checking, nvcc device compilation, linking or runtime evidence.",
+        "test_scope": "PASS: B11 23 tests; B07+B10+B11 45 tests; runnable STARFIRE subset 193 tests. Three collection-blocked modules are excluded: adaptive drafting and B01 selector (absent engine-tree inputs) and B01 i8g8 (ml_dtypes unavailable).",
+        "evidence_log": "results/starfire/validation/b11-repair-run.log"
+      },
+      "revert": "drop patches/starfire/0004-qwen4exp-STARFIRE-B11-lazy-gdn-commit-toggle.patch",
+      "intended_target": [
+        "src/models/qwen4exp/decode/verify/record_moe.cpp (the fork block moves from before the routed-expert launches to inside `if (dm)` after ev_join_ / ev_ring_join_; the toggle wraps it)",
+        "src/models/qwen4exp/decode/verify/record_layer.cpp (no change to the joins: pre(l)'s cudaStreamWaitEvent(cs, lz_join_) and the mid_ok && lz_open refusal are what make the move safe)",
+        "src/models/qwen4exp/kernels/dec_moe_host.cuh and src/models/qwen4exp/kernels/verify_kernels.cu (the grid cap max(1, fin_blocks_ / 2) and the xq == nullptr plan-only launch)",
+        "src/models/qwen4exp/kernels/dec_moe_parity.cpp (the parity assertion the local copy of #2232 adds)",
+        "flag plumbing per the existing --exp name=value convention (--exp gdn_fold, --exp hc_bf16, --exp ple_dev are the in-tree precedents); the start banner prints the setting"
+      ],
+      "provenance": {
+        "class": "upstream commit, read in this worktree",
+        "upstream_commit": "71995133d91a2f2a571c1702c711e4aece8cfb85",
+        "upstream_pr": "#2232 'GDN lazy-commit fork'",
+        "local_copy": "patches/crown/up2232-gdn-fork/0001-qwen4exp-fork-gdn_commit_lazy-after-routed-experts-t.patch",
+        "local_copy_commit": "001283827c93c20ede9a88de7acdd6c680c5007b",
+        "local_copy_size": "5 files, +67/-49",
+        "off_gate_precedent": "554ddcc8 'qwen4exp: disable lazy GDN commit under --profile' (#1339), docs/UPSTREAM_COMMITS_53aa09a6_bd262913.txt",
+        "not_carried": "PR #2545 (--exp gdn_fold: 01f42f7fd, a7d30fdba, 3c70f66ba, c5a25a914) does NOT apply to RC2 (docs/crown/CR15_UPSTREAM.md: conflicts in cmake/core_libs.cmake, cmake/tests_runs_kernels.cmake and src/models/qwen4exp/kernels/verify_kernels_gdn.cuh, which exists only after the cc2da3ef4 kernel split)",
+        "sources": [
+          "docs/crown/CR04_UPSTREAM.md (the acceptance row: 'accepted ... none; applies clean'; the '#2232 ordering review' section; and the recorded probe result: the claimed ~9.5% gain is not visible against a 1.5 tok/s spread, and a small decode regression is possible and must be checked in the final engine's qualification)"
+        ],
+        "note": "The safety argument is a schedule argument, not a performance one: the fork is recorded LATER on cs, so it depends on strictly more work, and the join points are the same, so no reader can be exposed. That is checked as a predicate (fork_later_is_safe) in tools/starfire/gdn_commit.py, not asserted in prose. The SIZE of the effect is not known in either direction."
+      },
+      "cpu_reference": "tools/starfire/gdn_commit.py",
+      "cpu_reference_sha256": "ae56255998ad4ba0e3fc719a9f997fb7cef7bfdd948873a480adecc711693ea7",
+      "cpu_tests": "tests/starfire/test_starfire_b11_gdn_commit.py",
+      "cpu_tests_sha256": "3932d097573b98c4168ccdbd418cceb6fc550375a29c10c9aba5077d8820f6c7",
+      "cpu_test_count": 23,
+      "cpu_reference_note": "gdn_commit.py grew from 17308 to 45018 bytes in the repair round: patch_hunks, hunk_counts_consistent, hunk_order, patch_statements, _site_bodies, site_reachability, event_schedule, stream_facts and schedule_change were added, and dispatch_wiring was rewritten to decide deadness by payload-REGION membership instead of by line-number comparison (line order is file order, and the two 0003 candidates place the two commit sites in opposite file order).",
+      "cpu_tests_note": "18 -> 23 def test_ lines. The three tests that pinned the DEFECTIVE state (GND spelling, dead gate at lines 67/184/251) were replaced by tests that assert the intended behaviour, and five were added: per-site reachability, the schedule change the gate produces, hunk arithmetic of both candidates, the engine/split layout comparison, and the hunk-order record. The REJECT half of the static check no longer reads a scratch file -- _reintroduce_both_defects rebuilds the defective candidate from the repaired one's own applied lines, so the check does not depend on gitignored scratch state. On that rebuild the discriminator asserted is decision_precedes_sites False (the relocated decision no longer precedes lz_payload_ready inside the payload block), which is what static_findings turns into the B11-1 defect; schedule_changed and same_statement_sequence are NOT asserted on the rebuild, because event_schedule reads the statements inside each site's guards without evaluating the guards, so both still read as they do on the repaired candidate. The positive schedule claim lives in test_enabling_the_gate_changes_the_schedule_and_moves_no_join_point, on the repaired bytes.",
+      "evidence_class": "model-not-measurement",
+      "recorded_facts_from_this_candidate": {
+        "default_layers": 40,
+        "events_modelled": "window_begin, pre[l], work[l], fork[l] (every layer past the first), join[l] (lazy layers), head, drafter_taps",
+        "lazy_layers_default": "range(1, 40, 4)",
+        "no_durations": true
+      },
+      "measured_scope": "[MEASURED-SCOPE: NOT MEASURED - PENDING GPU AUTHORIZATION]"
+    }
+  ],
+  "basalt_sglang_candidates": [
+    {
+      "id": "S1",
+      "title": "GDN recurrent verify window: narrow the MAXT bucket to the window's own width",
+      "upstream_pr": "#55370",
+      "patch": "patches/starfire/basalt-sglang/0001-gdn-rec-narrow-verify-window.patch",
+      "patch_sha256": "c8385b1b87dce9a7d8a57d5aeb47de54495414ade55c3004bf2dc5e8c5b15941",
+      "patch_bytes": 2922,
+      "kind": "applicable_diff",
+      "engine_base": "a8c99e072946458da9744423202cb2d3795cefa9",
+      "toggle": "--exp gdn_rec_narrow=1",
+      "toggle_default": "off (basalt::core::exp_flag(\"gdn_rec_narrow\", 0); with the flag unset by_rows is the pristine bucketing byte for byte)",
+      "revert": "S1: drop `patches/starfire/basalt-sglang/0001-gdn-rec-narrow-verify-window.patch`, or leave `--exp gdn_rec_narrow` unset",
+      "applies_to": [
+        "src/kernels/cuda/gdn_window.cu"
+      ],
+      "intended_target": [
+        "src/kernels/cuda/gdn_window.cu: add #include \"basalt/core/diag.hpp\"; add the static gdn_rec_narrow() gate; add a flag-on branch to by_rows bucketing <=2 -> K<2>, <=3 -> K<3>, <=4 -> K<4>, <=8 -> K<8>, else K<16>. The pristine else-if line is kept verbatim as the flag-off branch."
+      ],
+      "pristine_lines_deliberately_narrowed": [
+        "if (max_t <= 2) launch(K<2, NJ>::f); else if (max_t <= 4) launch(K<4, NJ>::f); else if (max_t <= 8) launch(K<8, NJ>::f);"
+      ],
+      "removed_pristine_lines_accounting": "One `-` line: by_rows' first line. It is REPLACED by a line whose tail is that line verbatim (`} else ` + the original text), so the pristine bucketing survives byte for byte as the flag-off branch; the manifest checker accepts it because the removed text is a substring of an added line. The file's second line, `else launch(K<16, NJ>::f);`, is not touched at all.",
+      "provenance": {
+        "class": "upstream commit read in recon/, applied to a different kernel than upstream's",
+        "upstream_commit": "1aa4540dc6805eb907f904d16592c15707f98b76",
+        "upstream_base": "b69214f35e86050e9e7663fefb0836c2b630b323",
+        "upstream_head": "1674f86f2938441ff857021474d57aca6b8632cb",
+        "recon": "recon/starfire-s0.2/reviews/sgl-project__sglang-PR55370.json",
+        "applicability_finding": "NOT APPLICABLE as upstream wrote it. #55370 is one file, fused_sigmoid_gating_recurrent.py, adding _is_sm120 and returning BV=8 for n == 1 and k == 128 and v == 128: a Triton tile-width choice. Basalt's GDN recurrent kernel has no Triton tile to widen -- rec_block's grid is fixed at 4 blocks per value head (callers index blockIdx.x / 4 and blockIdx.x % 4), so the tile is not a free parameter. What IS carried is the same defect in a different kernel: MAXT is chosen from a bucket boundary above the window's width, so the per-token loop iterates dead tokens."
+      },
+      "cpu_reference": "tools/starfire/gdn_rec_narrow.py",
+      "cpu_reference_sha256": "380ff03bd7882b9dfbf70a619b5c3480a5954867e6aa8359d2051bd50a7e4dd2",
+      "cpu_tests": "tests/starfire/test_starfire_s1_gdn_rec_narrow.py",
+      "cpu_tests_sha256": "3b9f7e344429c31ab4518ba4dd6b4768f3af72891a6641fecbe82cc1b875c0cf",
+      "cpu_test_count": 12,
+      "evidence_class": "model-not-measurement",
+      "compiled": true,
+      "compile_evidence": {
+        "toolchain": "nvcc 13.5.79 (CUDA merged 13.5, /nix/store/427w9izb184j3c5kc2h571i0gg06bi6z-cuda-merged-13.5)",
+        "command": "nvcc -std=c++20 -arch=sm_120a --expt-relaxed-constexpr -DBASALT_CUDA_CC=120 -I$INC -Iinclude -Isrc -Isrc/models/qwen4exp/kernels -c src/kernels/cuda/gdn_window.cu",
+        "exit": 0,
+        "object_bytes": 9590920,
+        "run_from": "work/upstream/basalt at engine base a8c99e072946458da9744423202cb2d3795cefa9 with this patch applied"
+      },
+      "measured_on_a_gpu": false,
+      "recorded_facts_from_this_candidate": {
+        "kDecMaxT": 16,
+        "instantiations_before": [
+          2,
+          4,
+          8,
+          16
+        ],
+        "instantiations_after": [
+          2,
+          3,
+          4,
+          8,
+          16
+        ],
+        "new_instantiations": [
+          3
+        ],
+        "windows_whose_bucket_changes": [
+          3
+        ],
+        "dead_tokens_removed_total_over_the_whole_1_to_16_domain": 1,
+        "rec_rows_identical_under_both_bucketings": true,
+        "note": "rec_rows(maxt) = maxt <= 8 ? 8 : maxt is shared-memory only and identical under both bucketings, so the staged rows do not change; only the per-token loop trip count does. The flag adds the trip count 3 to a template that is ALREADY instantiated (K<3> is in the file) and adds no template of its own. tools/starfire/gdn_rec_narrow.py enumerates both bucketings as a set difference over the whole domain rather than asserting it in prose."
+      },
+      "measured_scope": "[MEASURED-SCOPE: NOT MEASURED - PENDING GPU AUTHORIZATION]"
+    },
+    {
+      "id": "S2",
+      "title": "QSA verify: the wide (two-row) shape stages four tiles under a gate",
+      "upstream_pr": "#55371",
+      "patch": "patches/starfire/basalt-sglang/0003-qsa-verify-deep-stage.patch",
+      "patch_sha256": "dd97946bba42ef7e98c343963fc035fcc2df1c7c8f7553bfb7d0a6e520fc3616",
+      "patch_bytes": 2743,
+      "kind": "applicable_diff",
+      "engine_base": "a8c99e072946458da9744423202cb2d3795cefa9",
+      "toggle": "--exp qsa_verify_deep_stage=1",
+      "toggle_default": "off (basalt::core::exp_flag(\"qsa_verify_deep_stage\", 0); with the flag unset the wide arm stages VSTG_WIDE = 1 exactly as before)",
+      "revert": "S2: drop `patches/starfire/basalt-sglang/0003-qsa-verify-deep-stage.patch`, or leave `--exp qsa_verify_deep_stage` unset",
+      "applies_to": [
+        "src/models/qwen4exp/kernels/qsa_dec_attn.cu",
+        "src/models/qwen4exp/kernels/qsa_dec_attn_body.inc"
+      ],
+      "intended_target": [
+        "src/models/qwen4exp/kernels/qsa_dec_attn.cu: add #include \"basalt/core/diag.hpp\" -- it must live HERE, not in the .inc, because the .inc is included twice (qsa_dec_attn.cu:39 and :44) both times INSIDE namespace basalt::kernels; a #include at the .inc's top reopens namespace basalt nested and every later basalt::log::error fails with 'name followed by \"::\" must be a class or namespace name'. This was found by compiling, not by reading.",
+        "src/models/qwen4exp/kernels/qsa_dec_attn_body.inc: add the static qsa_verify_deep_stage() gate after VNW_WIDE/VSTG_WIDE (line 1153) and an `} else if (qsa_verify_deep_stage())` arm in verify_attn_launch that stages verify_attn<VRP_WIDE, VNW_WIDE, VSTG_ONE, SEG> with opt_in_merge<6 + SEG>. Additive only: no pristine line is deleted."
+      ],
+      "removed_pristine_lines_accounting": "Zero `-` lines. Every hunk in this patch is a pure insertion: the `#include` in qsa_dec_attn.cu, the static qsa_verify_deep_stage() gate after VNW_WIDE/VSTG_WIDE, and the `} else if (qsa_verify_deep_stage())` arm in verify_attn_launch that stages verify_attn<VRP_WIDE, VNW_WIDE, VSTG_ONE, SEG> with opt_in_merge<6 + SEG>. No pristine line is replaced, narrowed or deleted, so the flag-off path is the file byte for byte and there is nothing for a removed-line accounting to explain. The checker's `-`/`+` rule passes vacuously here: `minus` is empty.",
+      "provenance": {
+        "class": "upstream commit read in recon/; the upstream change is recorded as ALREADY PRESENT and the local candidate is a different change to the same kernel",
+        "upstream_commit": "87c7111d60cd96885c2df5a4f0b6f7ceefd45c95",
+        "upstream_base": "1aa4540dc6805eb907f904d16592c15707f98b76",
+        "upstream_head": "5c2a0527f6558747afee0a8fa209ea89d0a0ad0b",
+        "recon": "recon/starfire-s0.2/reviews/sgl-project__sglang-PR55371.json",
+        "applicability_finding": "NOT APPLICABLE as upstream wrote it. #55371 adds qsa_fp4_sparse_decode.py (270 lines) and _sm120_fp4_sparse_decode() so an SM120 backend reads the selected KV straight from the FP4 or BF16 pool instead of gathering a copy first. Basalt already attends in place: kv_mode_of (qsa_dec_attn_body.inc:1116) returns 6 for NVFP4 and 5 for Q4_0 from pools.k_q4/v_q4 and pools.kv_fp4, qsa_dec_attn_supported (:1175) requires pools.page_table != nullptr, and the FP4 rows are staged out of the pool through cp_async in the KV_MODE == 5 || KV_MODE == 6 arms. There is no BF16 gather copy to remove."
+      },
+      "cpu_reference": "tools/starfire/qsa_verify_stage.py",
+      "cpu_reference_sha256": "892d44a49c975ee7d2e1a4d2c3d20ad8676bb8f7dd79917915573bee0fe9b80a",
+      "cpu_tests": "tests/starfire/test_starfire_s2_qsa_verify_stage.py",
+      "cpu_tests_sha256": "487326080a59ed58205b9c3ed3306f088742d7eb73f94ae4e05cb7e3c7b02bce",
+      "cpu_test_count": 7,
+      "evidence_class": "model-not-measurement",
+      "compiled": true,
+      "compile_evidence": {
+        "toolchain": "nvcc 13.5.79 (CUDA merged 13.5, /nix/store/427w9izb184j3c5kc2h571i0gg06bi6z-cuda-merged-13.5)",
+        "command": "nvcc -std=c++20 -arch=sm_120a --expt-relaxed-constexpr -DBASALT_CUDA_CC=120 -I$INC -Iinclude -Isrc -Isrc/models/qwen4exp/kernels -c src/models/qwen4exp/kernels/qsa_dec_attn.cu",
+        "exit": 0,
+        "object_bytes": 1406680,
+        "run_from": "work/upstream/basalt at engine base a8c99e072946458da9744423202cb2d3795cefa9 with this patch applied"
+      },
+      "measured_on_a_gpu": false,
+      "recorded_facts_from_this_candidate": {
+        "vsmem_bytes_stg1": 34304,
+        "vsmem_kib_stg1": 33.5,
+        "vsmem_bytes_stg4": 84992,
+        "vsmem_kib_stg4": 83.0,
+        "opt_in_floor_bytes": 49152,
+        "opt_in_requested_stg1": false,
+        "opt_in_requested_stg4": true,
+        "per_stage_bytes": 16896,
+        "shared_tail_bytes": 17408,
+        "static_assert_holds_for_every_shipped_shape_and_arm": true,
+        "shapes_checked": {
+          "kFlash": 12,
+          "kMoe": 8,
+          "kA3b": 8
+        },
+        "note": "The struct sizes are arithmetic on the engine's own constants (VSmem at qsa_dec_attn_body.inc:751), NOT a compiled sizeof and NOT a device property. VSmem<1> = 34,304 B is at or below the 48 KiB floor so opt_in_merge returns early and requests nothing; VSmem<4> = 84,992 B is above it, so the flag-on wide arm WOULD request the opt-in. Whether cudaFuncSetAttribute then succeeds on the target device is blocked. A row's arithmetic is the staged tiles' either way, so the staging depth moves the footprint and the pipeline depth and not the bits -- which is a claim about the source's structure, not a measured bit-exactness result."
+      },
+      "measured_scope": "[MEASURED-SCOPE: NOT MEASURED - PENDING GPU AUTHORIZATION]"
+    },
+    {
+      "id": "S3",
+      "title": "NVFP4 (type 40) gate/up: a one-entry host bound beside gu_rows2's 16-entry bound",
+      "upstream_pr": "#55373",
+      "patch": "patches/starfire/basalt-sglang/0002-gu-lowm40-nvfp4-rows2-one-token.patch",
+      "patch_sha256": "11de8d765b6560d8b28a4c5e546f40bc692d42e9f822317c62530dcab85d11e3",
+      "patch_bytes": 3962,
+      "kind": "applicable_diff",
+      "engine_base": "a8c99e072946458da9744423202cb2d3795cefa9",
+      "toggle": "--exp gu_lowm40=1",
+      "toggle_default": "off (basalt::core::exp_flag(\"gu_lowm40\", 0); with the flag unset the condition reduces to `rows2 && L.n_ff % 2 == 0` exactly as before)",
+      "revert": "S3: drop `patches/starfire/basalt-sglang/0002-gu-lowm40-nvfp4-rows2-one-token.patch`, or leave `--exp gu_lowm40` unset",
+      "applies_to": [
+        "src/kernels/cuda/iq_kernels.cu"
+      ],
+      "intended_target": [
+        "src/kernels/cuda/iq_kernels.cu: add gu_lowm40_on() and gu_lowm40_eligible(int64_t cap_entries) after gu_rows2_on(); add a trailing defaulted parameter `int64_t cap_entries = 0` to launch_gu so no other caller changes; widen the type-40 / n_embd-2048 branch condition to `(rows2 || gu_lowm40_eligible(cap_entries)) && L.n_ff % 2 == 0`; pass cap_entries through GU_CASE. One call site."
+      ],
+      "pristine_lines_deliberately_narrowed": [
+        "if (rows2 && L.n_ff % 2 == 0) {",
+        "float* gate, float* up, bool allow_mma, bool rows2 = false) {",
+        "#define GU_CASE(T) case T: launch_gu<T>(ggu, s, grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up, !v1, gu_rows2_on() && cap_entries <= 16); break;"
+      ],
+      "removed_pristine_lines_accounting": "Three `-` lines, each replaced by a strict superset of itself: the branch condition becomes `(rows2 || gu_lowm40_eligible(cap_entries)) && L.n_ff % 2 == 0` (the original `rows2 &&` arm is still there, OR'd); launch_gu's signature gains a trailing defaulted parameter so every existing call is unchanged; GU_CASE passes the new argument through and keeps `gu_rows2_on() && cap_entries <= 16` verbatim as the first argument. The branch condition is deliberately REPLACED rather than preceded: leaving the original `if` in place would nest a second `if` and make the original body unreachable. That replacement is the one edit in this set whose correctness rests on reading rather than on a flag, and it is the reason the default-off claim is checked by the subset property in tools/starfire/gu_lowm40.py rather than asserted.",
+      "provenance": {
+        "class": "upstream commit read in recon/; the upstream kernel is NOT carried because Basalt has neither its weight layout nor its shape",
+        "upstream_commit": "7e58c036172b09e68fabd20b91ba3fed0d5f4fa0",
+        "upstream_base": "a5587143ac9013a205c6d32f71685780e45ed3f8",
+        "upstream_head": "c89b7ef2da1eb21acf23871441589f800c70ea25",
+        "recon": "recon/starfire-s0.2/reviews/sgl-project__sglang-PR55373.json",
+        "applicability_finding": "NOT APPLICABLE as upstream wrote it. #55373 adds nvfp4_moe_lowm_sm120.cuh (503 lines, mma.m16n8k16 bf16 on Marlin-repacked W4A16 experts, specialized to hidden 2048 / intermediate 512 / top-8, 1..8 tokens), a Python module, and a gate taking 2 <= m <= min(8, sm120_qwen_request_rows()), plus a rename of _sm120_pdl_gemv_max_rows to _sm120_qwen_request_rows in unquant.py. Basalt has no Marlin-repacked W4A16 expert layout and no fused 1..8-token MoE kernel, so there is no kernel to add a gate to. Its routed-expert gate/up is native_gu_rows2_kernel in iq_kernels.cu and the only thing a one-token window is missing is the HOST bound.",
+        "row_bound_differs": "#55373 takes 2..8 rows; this candidate takes exactly 1."
+      },
+      "cpu_reference": "tools/starfire/gu_lowm40.py",
+      "cpu_reference_sha256": "492c5d2a40613771246627ce95098e1b77973421f6e93f52a1d55263603fc8fa",
+      "cpu_tests": "tests/starfire/test_starfire_s3_gu_lowm40.py",
+      "cpu_tests_sha256": "9c28e05899b98e67dbe28a555f4b4b93ecfca1f18480ce6fafd0949e30788584",
+      "cpu_test_count": 10,
+      "evidence_class": "model-not-measurement",
+      "compiled": true,
+      "compile_evidence": {
+        "toolchain": "nvcc 13.5.79 (CUDA merged 13.5, /nix/store/427w9izb184j3c5kc2h571i0gg06bi6z-cuda-merged-13.5)",
+        "command": "nvcc -std=c++20 -arch=sm_120a --expt-relaxed-constexpr -DBASALT_CUDA_CC=120 -I$INC -Iinclude -Isrc -Isrc/models/qwen4exp/kernels -c src/kernels/cuda/iq_kernels.cu",
+        "exit": 0,
+        "object_bytes": 9799768,
+        "run_from": "work/upstream/basalt at engine base a8c99e072946458da9744423202cb2d3795cefa9 with this patch applied"
+      },
+      "measured_on_a_gpu": false,
+      "recorded_facts_from_this_candidate": {
+        "pristine_bound": 16,
+        "candidate_bound": 1,
+        "both_bounds_are_on_the_call_total": true,
+        "candidate_arm_is_a_strict_subset_of_the_pristine_arm": true,
+        "calls_whose_outcome_changes": 0,
+        "gu_rows": 8,
+        "blocks_rows2_at_n_ff_512": 64,
+        "blocks_multi_at_n_ff_512": 1024,
+        "note": "THE HONEST FINDING, recorded rather than dressed up: the pristine bound `gu_rows2_on() && cap_entries <= 16` and the candidate's `cap_entries <= 1` are on the SAME quantity, the call's total entry count, and the candidate's is tighter. So the candidate's arm admits a strict subset of the pristine arm's calls and changes no call's outcome: a one-token verify window (cap_entries 1) already qualified under 16. What the candidate changes is which bound DECIDES the shape for the one-token case. A per-group widening (24 entries over 24 groups) would be a different, larger change and is NOT what this patch does; the model records that case as `counterexample_that_is_NOT_added`. The device side is already shape-safe: native_gu_rows2_kernel branches on (e1 - e0 == 1) per group and falls back to its own row_dot_multi<TG, 1, true, false, KC> loop, so a loosened bound can only be slower, never wrong."
+      },
+      "measured_scope": "[MEASURED-SCOPE: NOT MEASURED - PENDING GPU AUTHORIZATION]"
+    },
+    {
+      "id": "S4",
+      "title": "the pair tile kernel's weight-ring depth: a third slot behind `--exp pair_ring=3`",
+      "upstream_pr": null,
+      "patch": "patches/starfire/basalt-sglang/0004-pair-tile-ring-depth.patch",
+      "patch_sha256": "3e79f182e939eaf9417a432ffd685d94f01db362f2d9b670ed99055471efe2bc",
+      "patch_bytes": 16826,
+      "kind": "applicable_diff",
+      "engine_base": "a8c99e072946458da9744423202cb2d3795cefa9",
+      "toggle": "--exp pair_ring=N",
+      "toggle_default": "off (basalt::core::exp_flag(\"pair_ring\", 2); the gate resolves to the deep depth ONLY when N is exactly 3, so unset, 0, 1, 2, 4, 7 and any other value all take the pristine two-slot kernel)",
+      "revert": "S4: drop `patches/starfire/basalt-sglang/0004-pair-tile-ring-depth.patch`, or leave `--exp pair_ring` unset",
+      "applies_to": [
+        "src/models/qwen4exp/kernels/dense_tc.cu"
+      ],
+      "intended_target": [
+        "src/models/qwen4exp/kernels/dense_tc.cu: add #include \"basalt/core/diag.hpp\" above the other includes; template dense_tc_pair_block and dense_tc_pair_kernel on a fourth parameter RING and rewrite the six ring sites (slot `i & 1` -> `i % RING`, barrier `i & 1` -> `i % RING`, parity `(i >> 1) & 1` -> `(i / RING) & 1`, prologue `i < 2` -> `i < RING - 1`, barrier init `q < 2` -> `q < RING`, steady state `i + 2` -> `i + RING - 1`); add the host gate pair_ring(), kPairRingDefault/kPairRingDeep, pair_slot_bytes(), pair_smem_bytes(), kPairSmemCap and the extracted pair_type_ok(); budget dense_tc_pair_supported at pair_ring_depth(); take dense_tc_pair_tile's request and its kernel from the same depth, with twelve instantiations (the six (XR, DB, LQ) shapes at depth 2 and the same six at depth 3)"
+      ],
+      "pristine_lines_deliberately_narrowed": [
+        "// block blk of nblk (256 threads); smem: 128 + 4096 (DB: 8192) + 2048 (IQ3_S grid) + 2 slots of the larger tile.  XR:",
+        "// the x fragments in registers (n_in <= 3072); DB: two warp-sum buffers, one barrier per tile less; LQ: Q3_K and Q2_0",
+        "template<bool XR, bool DB, bool LQ>",
+        "const uint32_t sb = (uint32_t) __cvta_generic_to_shared(slots + (size_t) (i & 1) * slot_bytes);",
+        "const uint32_t bb = (uint32_t) __cvta_generic_to_shared(bar + (i & 1));",
+        "for (int q = 0; q < 2; ++q)",
+        "for (int i = 0; i < 2 && i < mine; ++i) issue(i);",
+        "const uint32_t bb = (uint32_t) __cvta_generic_to_shared(bar + (i & 1)), par = (uint32_t) (i >> 1) & 1u;",
+        "const uint8_t* slot = slots + (size_t) (i & 1) * slot_bytes;",
+        "if (tid == 0 && i + 2 < mine) {",
+        "issue(i + 2);",
+        "template<bool XR, bool DB, bool LQ>",
+        "dense_tc_pair_block<XR, DB, LQ>((int) blockIdx.x, (int) gridDim.x, smem, m0, m1, x, n_in, ncols);",
+        "auto ok = [&](int t) {",
+        "if (!ok(t0) || !ok(t1) || n_in <= 0 || n_in % 512 != 0) return false;",
+        "const int tb = 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));",
+        "return 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * tb <= 99 * 1024;",
+        "int smem = 128 + 8 * 16 * kMaxCols * 4 + 2048 + 2 * 16 * (n_in / 256) * std::max(sb_bytes_lq(t0), sb_bytes_lq(t1));",
+        "// pointers. The six instantiations in a fixed order.",
+        "dense_tc_pair_kernel<false, false, false>, dense_tc_pair_kernel<true, false, false>,",
+        "dense_tc_pair_kernel<true, true, false>, dense_tc_pair_kernel<false, false, true>,",
+        "dense_tc_pair_kernel<true, false, true>, dense_tc_pair_kernel<true, true, true>};",
+        "opt_in_check(cudaFuncSetAttribute(k, cudaFuncAttributeMaxDynamicSharedMemorySize, 99 * 1024),",
+        "auto kern = lq ? (xr ? dense_tc_pair_kernel<true, false, true> : dense_tc_pair_kernel<false, false, true>)",
+        ": (xr ? dense_tc_pair_kernel<true, false, false> : dense_tc_pair_kernel<false, false, false>);",
+        "if (xr && (g_pair & 4) && occ == 1 && smem + 4096 <= 99 * 1024) {",
+        "kern = lq ? dense_tc_pair_kernel<true, true, true> : dense_tc_pair_kernel<true, true, false>;"
+      ],
+      "removed_pristine_lines_accounting": "Thirty `-` lines. Three of them are carried verbatim by an added line and the checker accepts them on that basis: the two `template<bool XR, bool DB, bool LQ>` lines become `template<... , int RING>` with the original three parameters still present in the same order, and `dense_tc_pair_block<XR, DB, LQ>(...)` becomes `dense_tc_pair_block<XR, DB, LQ, RING>(...)` -- each added line CONTAINS the removed text. The other twenty-seven are listed in pristine_lines_deliberately_narrowed and each is a REPLACEMENT whose added counterpart keeps the removed expression and generalises it: the six ring sites keep `i % RING` == `i & 1` at ring 2 (tools/starfire/pair_ring.py asserts the equality over i in 0..4095), the two template lines gain a parameter, the six-instantiation list becomes twelve with the original six reproduced verbatim as its first half, `99 * 1024` becomes the named constant `kPairSmemCap` with the same value, the two dense_tc_pair_supported body lines are replaced by pair_type_ok() + pair_smem_bytes() whose ring-2 form is the same expression term for term, and the three kernel-selection lines branch on `deep` with the pristine selection as their false arm. NO pristine line is deleted without a replacement that reproduces it at the default depth: with `--exp pair_ring` unset every one of the twelve instantiations at depth 2 and every ring site reduces to the line the engine has always had.",
+      "provenance": {
+        "class": "an audit delta, not an upstream port; there is no upstream commit for it",
+        "upstream_commit": null,
+        "no_upstream_commit_reason": "The dispatch asked for the six verified safe-tier concepts of Strata PR #8684 to be reimplemented against the Basalt engine. Five of the six ALREADY EXIST at engine base a8c99e072946458da9744423202cb2d3795cefa9 and are recorded in patches/starfire/basalt-sglang/README.md: the fused GDN QKV+Z pair (dense_tc_pair + mid_chain, called from decode/verify/record_gdn.cpp:43,70,109 and record_layer.cpp:160-190); the double-buffered INT8 tensor-core GEMV (dense_sk_mma_kernel, and dense_tc_pair_kernel's own two-slot ring); PDL weight prefetch (include/basalt/kernels/pdl.hpp, dense_tc_l2_prefetch, hc_pf_next, --exp head_pf); shared-memory QSA block scoring (qsa_select.cu, warp/register/seg/tc variants); and the compact GDN scan (gdn_window.cu, rec_rows / by_rows / kDecMaxT = 16, which S1 narrows). The sixth -- fused QSA Q+K+V -- is NOT this candidate's subject either: record_qsa.cpp issues Q, K and V as three separate dense_proj calls on three PDL streams, so there is no dense_tc_pair for QSA to deepen. What did NOT exist is a ring DEEPER than two, and that is the one delta here. No upstream SHA is claimed because none was found.",
+        "audit_evidence": [
+          "src/models/qwen4exp/kernels/dense_tc.cu at a8c99e07: dense_tc_pair_block's ring is `i & 1` for the slot and barrier, `(i >> 1) & 1` for the parity, a `for (int i = 0; i < 2 && i < mine; ++i)` prologue and an `i + 2` steady state -- two slots, one copy outstanding",
+          "src/models/qwen4exp/kernels/dense_sk_mma.cu / dense_sk.cu: dense_sk_mma_kernel is the double-buffered INT8 TC GEMV, already present",
+          "include/basalt/kernels/pdl.hpp plus dense_tc_l2_prefetch / hc_pf_next / --exp head_pf: PDL weight prefetch, already present",
+          "src/kernels/cuda/qsa_select.cu: the shared-memory QSA block scoring, already present in four variants",
+          "src/kernels/cuda/gdn_window.cu: rec_rows / by_rows / kDecMaxT = 16, the compact GDN scan, already present (S1 narrows its bucket)",
+          "src/models/qwen4exp/decode/verify/record_qsa.cpp: Q, K and V are three separate dense_proj calls on three PDL streams, so the fused-QSA item has no pair call to act on"
+        ],
+        "sources": [
+          "the Basalt engine source at a8c99e072946458da9744423202cb2d3795cefa9, read file by file (the six findings above)",
+          "patches/starfire/basalt-sglang/README.md, where the five already-present findings and the QSA non-finding are recorded with their file and line evidence"
+        ],
+        "note": "The candidate is a delta the audit found, so its provenance is the audit and not a commit. tools/starfire/pair_ring.py records `upstream_commit: None` and `upstream_pr: None` for the same reason, and tests/starfire/test_starfire_s4_pair_ring.py asserts that they stay None so a later edit cannot invent one."
+      },
+      "cpu_reference": "tools/starfire/pair_ring.py",
+      "cpu_reference_sha256": "dd6008e73594cd0bb10f17a3e56e86783810326e1ed71b40978bd4839f71d205",
+      "cpu_tests": "tests/starfire/test_starfire_s4_pair_ring.py",
+      "cpu_tests_sha256": "d6d8df67ccc59775771848698e93c66b818b3f54379e285d42f14fed6426708b",
+      "cpu_test_count": 19,
+      "evidence_class": "model-not-measurement",
+      "compiled": true,
+      "compile_evidence": {
+        "toolchain": "nvcc 13.5.79 (CUDA merged 13.5, /nix/store/427w9izb184j3c5kc2h571i0gg06bi6z-cuda-merged-13.5)",
+        "command": "nvcc -std=c++20 -arch=sm_120a --expt-relaxed-constexpr -DBASALT_CUDA_CC=120 -I$INC -Iinclude -Isrc -Isrc/models/qwen4exp/kernels -c src/models/qwen4exp/kernels/dense_tc.cu",
+        "exit": 0,
+        "object_bytes": 3640944,
+        "warnings": 0,
+        "run_from": "a replica of the engine tree at a8c99e072946458da9744423202cb2d3795cefa9 with this patch applied (git apply --check -p1 exit 0, then git apply -p1; the result byte-compared against the edited scratch tree, sha256 5be5b00822b42730d54b5097a2940bd3269bdab5a2e470228ce77994c1e74f01)",
+        "control": "the same command on the UNPATCHED tree exits 0 with a 2,594,592 B object, so the growth is this patch's and not the toolchain's",
+        "symbol_evidence": "cuobjdump --dump-elf-symbols: 6 dense_tc_pair_kernel symbols in the pristine object, 12 in the patched one -- the six (XR, DB, LQ) shapes at each of the two ring depths, with the mangled names' Li2E / Li3E suffixes confirming both depths were instantiated"
+      },
+      "measured_on_a_gpu": false,
+      "recorded_facts_from_this_candidate": {
+        "ring_default": 2,
+        "ring_deep": 3,
+        "copies_outstanding_ring_2": 1,
+        "copies_outstanding_ring_3": 2,
+        "slot_bytes_kflash_q4_k": 23040,
+        "slot_bytes_kflash_int8_row": 40960,
+        "slot_bytes_kmoe_aka3b_q4_k": 18432,
+        "slot_bytes_kmoe_aka3b_int8_row": 32768,
+        "smem_kflash_q4_k_ring2": 52352,
+        "smem_kflash_q4_k_ring3": 75392,
+        "smem_kmoe_aka3b_q4_k_ring2": 43136,
+        "smem_kmoe_aka3b_q4_k_ring3": 61568,
+        "smem_kflash_int8_ring2": 88192,
+        "smem_kflash_int8_ring3": 129152,
+        "smem_kmoe_aka3b_int8_ring2": 71808,
+        "smem_kmoe_aka3b_int8_ring3": 104576,
+        "over_cap_at_depth3_bytes": {
+          "kflash_int8_row": 27776,
+          "kmoe_int8_row": 3200,
+          "aka3b_int8_row": 3200
+        },
+        "smem_cap_bytes": 101376,
+        "kmax_cols": 128,
+        "grid_bytes": 2048,
+        "red_bytes_per_buf": 8192,
+        "base_bytes": 10368,
+        "shapes_narrowed_by_the_deep_ring": [
+          "kFlash int8-row + int8-row",
+          "kMoe int8-row + int8-row",
+          "kA3b int8-row + int8-row"
+        ],
+        "shapes_unaffected": [
+          "kFlash Q4_K + Q4_K",
+          "kMoe Q4_K + Q4_K",
+          "kA3b Q4_K + Q4_K"
+        ],
+        "ring_invariants_checked": "issued set == consume set, no slot re-issued while its reader is outstanding, barrier == slot and phase == use count -- enumerated over ring in {1,2,3,4,5,7,8} x mine in 0..47, zero violations",
+        "note": "THE HONEST FINDING, recorded rather than dressed up: a deeper ring is a larger request, so the deep ring NARROWS the shapes the flag-on path admits. The Q4_K GDN pair fits at both depths on all three compiled-in shapes (51.1 -> 73.6 KiB on kFlash, 42.1 -> 60.1 on kMoe/kA3b, all under the 99 KiB cap), but the int8-row pair is already at 86.1 KiB on kFlash and 70.1 on kMoe/kA3b and goes OVER the cap at depth 3 (126.1 and 102.1 KiB). Because dense_tc_pair_supported budgets at the depth the flag asks for, those shapes fall back to dense_proj's separate projections with --exp pair_ring=3 set: they do not fail, and they do not launch a kernel whose request was never granted. Whether that fallback is the right trade is a GPU question, and it is listed under blocked_pending_gpu_authorization."
+      },
+      "measured_scope": "[MEASURED-SCOPE: NOT MEASURED - PENDING GPU AUTHORIZATION]"
+    }
+  ],
+  "cpu_tests": {
+    "command": "./result-sf/bin/python -m pytest tests/starfire/ -q --ignore=tests/starfire/test_starfire_adaptive_drafting.py --ignore=tests/starfire/test_starfire_b01_qsa_selector.py --ignore=tests/starfire/test_starfire_b01_i8g8.py",
+    "result": "193 passed in the current worker after excluding three collection-blocked modules. The earlier 205 figure counted two excluded modules but omitted test_starfire_b01_i8g8.py, whose ml_dtypes dependency is unavailable here. The current B11 evidence is 23 B11 tests, 45 B07+B10+B11 tests, and 193 tests in the runnable subset. The earlier figure was recomputed from pytest --collect-only on its source tree. The per-candidate counts recorded elsewhere are def test_ counts used by tools/starfire/manifest_check.py; parametrised cases can make a collected total differ.",
+    "duration_seconds_approx": 2.18,
+    "interpreter": "./result-sf/bin/python (nix build --print-build-logs --out-link ./result-sf '.#foxfire-python'; numpy 2.5.4, pytest 9.1.1, Python 3.14.10)",
+    "gpu_required": false,
+    "per_file": {
+      "tests/starfire/test_starfire_b01_i8g8.py": 12,
+      "tests/starfire/test_starfire_b07_scratch.py": 10,
+      "tests/starfire/test_starfire_b10_hc_rows.py": 12,
+      "tests/starfire/test_starfire_b11_gdn_commit.py": 23,
+      "tests/starfire/test_starfire_s1_gdn_rec_narrow.py": 12,
+      "tests/starfire/test_starfire_s2_qsa_verify_stage.py": 7,
+      "tests/starfire/test_starfire_s3_gu_lowm40.py": 10,
+      "tests/starfire/test_starfire_s4_pair_ring.py": 19
+    },
+    "per_file_note": "per_file is the union of per_file_specification and per_file_basalt and must agree with both. It previously carried 15 for the B11 module while per_file_specification carried 18 -- the same file under two different numbers, which is why tools/starfire/manifest_check.py compares per_file's KEYS against the union of the two sub-maps but not their VALUES. Both are 23 now, which is the `def test_` count on disk and also pytest's collected count for that module.",
+    "per_file_specification": {
+      "tests/starfire/test_starfire_b01_i8g8.py": 12,
+      "tests/starfire/test_starfire_b07_scratch.py": 10,
+      "tests/starfire/test_starfire_b10_hc_rows.py": 12,
+      "tests/starfire/test_starfire_b11_gdn_commit.py": 23
+    },
+    "per_file_basalt": {
+      "tests/starfire/test_starfire_s1_gdn_rec_narrow.py": 12,
+      "tests/starfire/test_starfire_s2_qsa_verify_stage.py": 7,
+      "tests/starfire/test_starfire_s3_gu_lowm40.py": 10,
+      "tests/starfire/test_starfire_s4_pair_ring.py": 19
+    },
+    "ignored_modules": {
+      "tests/starfire/test_starfire_adaptive_drafting.py": "collection fails with FileNotFoundError on the gitignored work/starfire/basalt/adaptive_drafting_policy.py, which this worker's tree does not carry",
+      "tests/starfire/test_starfire_b01_qsa_selector.py": "collection fails with FileNotFoundError on an absent work/starfire/basalt input",
+      "tests/starfire/test_starfire_b01_i8g8.py": "collection fails because ml_dtypes is unavailable in this worker"
+    },
+    "ignored_module_legacy": {
+      "path": "tests/starfire/test_starfire_adaptive_drafting.py",
+      "def_test_lines": 37,
+      "reason": "retained for historical reference; use ignored_modules for the current run",
+      "predates_this_work": true,
+      "excluded_from_the_candidate_counts_above": true
+    },
+    "known_cosmetic_warning": "Pylance reports 'Operator \"in\" not supported for types \"Literal[...]\" and \"str | None\"' on the `assert \"...\" in module.__doc__` lines. It is a type-checker artifact (the docstrings are non-None by construction); the tests pass and nothing is blocked by it.",
+    "collected_total_this_worktree": 193,
+    "specification_total_this_worktree": 57
+  },
+  "blocked_pending_gpu_authorization": [
+    {
+      "id": "B01",
+      "blocked": [
+        "selection exactness of `--indexer-repr i8g8` against REAL activations, on CR-03's own harnesses (tools/crown/cr03_selmatch.py, cr03_ctxanalyze.py, Stage 0 overlap and Stage 1 slots) - not on synthetic keys",
+        "kernel time of the 8-group INT8 encode and decode against the 1-scale (i8r) and 4-scale (i8g4) arms",
+        "the memory effect of the extra 16 B/row on the six-session envelope (410.0 B/cell against e4m3g8's 410 and i8g4's 370)",
+        "whether i8g8 clears CR-03's pre-declared rule at all (whole-run overlap >= 0.995, margin <= 4 slots, McNemar p >= 0.05). CR-03's recorded result is that nothing screened clears it, so the prior expectation is that this arm does not either - recorded as a prior, not a measurement"
+      ],
+      "why_cpu_cannot_answer": "The screen in tools/starfire/indexer_i8g8.py is class `synthetic`: its Q/K are not Qwen4 activations. It checks the arithmetic, the byte layout and the ranking; it cannot measure retrieval quality on a real model."
+    },
+    {
+      "id": "B07",
+      "blocked": [
+        "the real peak and the real lifetime of each span on an R0/R0D run (the recorded figures are the repository's, at the sizes they were recorded at, on other builds)",
+        "whether layout_fits on the carve's own spans passes on our pack at every chunk size we serve (upstream's evidence is on upstream's reproducers: RadixArk NVFP4 + DFlash 2 converted with 0.7.0's converter, and MLXBits/Qwen4-35B-A3B-NVFP4-DFlash2-basalt)",
+        "any claim about reclaimable memory - there is none: the only figure computed is R1's upper bound (294.0 MiB), and R1 is rejected"
+      ],
+      "why_cpu_cannot_answer": "Peak and lifetime are properties of a running engine's allocator. The candidate changes no size and reuses nothing, so there is no CPU-side quantity that could stand in for them."
+    },
+    {
+      "id": "B10",
+      "blocked": [
+        "whether the engine keeps BOTH copies of the duplicated float tensors resident in VRAM - recorded [U] in docs/NATIVE_ARTIFACT_INSPECTION.md as 'a question for the first load', and the first thing an authorized GPU run answers",
+        "the wall-clock and VRAM effect of dropping the duplicate on a real R0-shaped load",
+        "re-reading the container headers to confirm the recorded section sizes (809,652,736 B dense, 377,236,736 B hc8, 24,803,921,920 B gguf) in this worktree"
+      ],
+      "why_cpu_cannot_answer": "Until the residency question is answered the byte figures are DISK figures and must not be quoted as VRAM savings. The candidate deliberately rewrites no pack, so no CPU-side run can produce the number."
+    },
+    {
+      "id": "B11",
+      "blocked": [
+        "kernel durations for gdn_commit_lazy_kernel under both orders, and the tile SM contention the fork is for",
+        "decode throughput for the two orders at a sample size that can resolve it (CR04's own probe found the claimed ~9.5% invisible against a 1.5 tok/s round-to-round spread, so a single ABBA is not sufficient evidence in either direction)",
+        "bit-exactness of the two orders' outputs against each other (dec_moe_parity at the real geometry; #1961's reviewer noted the missing GPU parity at the real 248,320-row geometry in CI, a gap this candidate must close, not inherit)",
+        "the effect at SPEC_ROWS / HAWKEYE verifier-window shapes"
+      ],
+      "why_cpu_cannot_answer": "tools/starfire/gdn_commit.py carries no durations by construction: it is a schedule model. It can show that the ordering rule is consistent and that every reader is behind a join; it cannot show a speedup, a numerical change or a deadlock.",
+      "blocked_after_the_repair": "Defect B11-1 (the dead gated path) is FIXED in both 0003 candidates, so the after-experts order is reachable and these measurements are no longer moot. What is still blocked is unchanged: GPU authorization. tools/starfire/gdn_commit.py proves the schedule relation on the patch text; it carries no durations and cannot.",
+      "compile_evidence_status": "NONE IN THIS WORKTREE. work/starfire/basalt is absent here, so the repaired 0003 has no apply-check, no g++ -fsyntax-only and no nvcc build behind it. The compile evidence recorded in results/starfire/validation/ and in patches/starfire/engine-split/README.md was produced in the earlier worktree e98de54a-.../worker-2 against the PRE-repair patch text and does not cover the repaired bytes."
+    },
+    {
+      "id": "S1",
+      "blocked": [
+        "kernel durations for the narrow bucket (K<3> at max_t == 3) against the wide bucket (K<4> at max_t == 3), i.e. whether removing one dead per-token loop iteration is worth the extra instantiated template",
+        "decode throughput at a sample size that can resolve a difference; the whole affected domain is ONE window width out of 16, so the effect is bounded by that",
+        "bit-exactness of the two bucketings' outputs against each other. rec_rows is identical under both, so the staged rows do not change, but that is a statement about the source's structure and not a measured parity result"
+      ],
+      "why_cpu_cannot_answer": "tools/starfire/gdn_rec_narrow.py carries no durations by construction: it enumerates both bucketings and counts dead tokens. It can prove that exactly one window width changes bucket and that no template is added; it cannot show a speedup, a numerical change or an occupancy effect."
+    },
+    {
+      "id": "S2",
+      "blocked": [
+        "whether cudaFuncSetAttribute for the 83.0 KiB dynamic shared-memory request (sizeof(VSmem<4>) = 84,992 B) is GRANTED on the target device. opt_in_requested(True) only says the opt-in WOULD be requested; VSmem<1> at 33.5 KiB is below the 48 KiB floor and requests nothing at all, so the flag-on arm is the only one that depends on this",
+        "kernel time for the wide (two-row) verify shape at staging depth 1 against depth 4",
+        "bit-exactness of the two depths. A row's arithmetic is the staged tiles' either way, so the expectation is that the bits are unchanged, but that is unmeasured",
+        "the QSA path cannot be exercised here at all: the local RadixArk checkpoint is absent from this worktree, and Marlin-repacked NVFP4 weights are absent too"
+      ],
+      "why_cpu_cannot_answer": "tools/starfire/qsa_verify_stage.py computes struct sizes from the engine's own constants; it is arithmetic, not a compiled sizeof and not a device property. Shared-memory opt-in success and pipeline depth are properties of a running device."
+    },
+    {
+      "id": "S3",
+      "blocked": [
+        "kernel time for native_gu_rows2_kernel against native_gu_multi_kernel at one token, on the type-40 / n_embd-2048 NVFP4 shape. The block-count ratio (64 against 1024 at n_ff 512) is arithmetic on GU_ROWS, not a measured speedup",
+        "bit-exactness of the rows2 shape against the multi shape on real expert weights. The per-group (e1 - e0 == 1) branch and its row_dot_multi fallback make a wrong answer unlikely by construction, but that is a reading of the source, not a parity run",
+        "the NVFP4 path cannot be exercised here at all: Marlin-repacked NVFP4 weights are absent from this worktree",
+        "any throughput effect at all -- and note the honest finding above: because the candidate's bound is a strict SUBSET of the pristine bound on the same quantity, the candidate changes no call's outcome. What is blocked is measuring whether the explicit one-entry bound is worth having, not whether it widens coverage"
+      ],
+      "why_cpu_cannot_answer": "tools/starfire/gu_lowm40.py evaluates a host predicate and counts blocks. It proves the subset relation and the grid arithmetic; it cannot show kernel time, a speedup or a numerical change."
+    },
+    {
+      "id": "ALL",
+      "blocked": [
+        "GPU execution of ANY candidate. The SM120 hardware is present (nvcc 13.5.79, nvidia-smi reports an RTX 5090 at compute_cap 12.0) and it is NOT AUTHORIZED TO RUN. This is an authorization boundary, not a capability gap",
+        "the pre-existing, unrelated collection failure of `nix build '.#checks.x86_64-linux.foxfire-tests'` (FileNotFoundError: 'git'), which blocks the repository's own check target independently of this work",
+        "the full engine build and link for the S1/S2/S3/S4 candidates. What was done is a per-translation-unit `nvcc -c` of the four touched .cu files at -arch=sm_120a, each exiting 0 with an object file. That proves the patches compile in context; it does NOT prove the engine links, boots or serves",
+        "the pre-existing collection failure of tests/starfire/test_starfire_adaptive_drafting.py (FileNotFoundError on the gitignored work/starfire/basalt/adaptive_drafting_policy.py), which the recorded pytest command excludes with --ignore. It is unrelated to S1-S4 and predates this manifest"
+      ],
+      "why_cpu_cannot_answer": "The B candidates are specifications for a tree that had to be supplied; the S candidates are real diffs against that tree and compile, but no kernel can be launched without GPU authorization, and no checkpoint is present to serve. This is the integration contract to report to the parent."
+    },
+    {
+      "id": "S4",
+      "blocked": [
+        "kernel time for the depth-3 ring against the depth-2 ring on the pair tile kernel, at the shapes the flag-on path actually admits. The ring is arithmetic on i in tools/starfire/pair_ring.py; it carries no durations by construction",
+        "occupancy under the larger request: depth 3 asks for 73.6 KiB on kFlash Q4_K and 60.1 KiB on kMoe/kA3b Q4_K against depth 2's 51.1 and 42.1. Whether the extra shared memory costs a resident block per SM is a device property, not a source reading",
+        "whether cudaFuncSetAttribute GRANTS the 75,392 B / 61,568 B request on the target device. opt_in_check only records that the request WOULD be made, and both depths are above the 48 KiB floor, so the deep arm is the one whose success is genuinely in question",
+        "bit-exactness of depth 3 against depth 2. Every ring site reduces to its pristine expression at ring 2 (the model asserts `i % 2 == i & 1` over i in 0..4095), which is a statement about the source's structure and not a measured parity run; at depth 3 the issue order and the barrier phase differ, so a real parity check is owed",
+        "whether falling back to dense_proj's separate projections for the int8-row shapes at --exp pair_ring=3 is the right trade. dense_tc_pair_supported budgets at the requested depth, so those shapes do not fail and do not launch a kernel whose request was never granted, but they also lose the pair kernel's fusion at exactly the configuration the flag turns on",
+        "the QSA path cannot exercise this candidate at all: record_qsa.cpp issues Q, K and V as three separate dense_proj calls on three PDL streams, so there is no dense_tc_pair for QSA to deepen"
+      ],
+      "why_cpu_cannot_answer": "tools/starfire/pair_ring.py is a schedule model: it enumerates the ring schedule and checks that the issued set equals the consumed set, that no slot is re-issued while its reader is outstanding, and that the barrier phase equals the slot use count. It proves the schedule is consistent at every depth; it cannot show a speedup, a numerical change, an occupancy effect, or whether the device grants the shared-memory request."
+    }
+  ],
+  "constraints_observed": {
+    "patches_applied_to_production": false,
+    "pins_modified": false,
+    "deploy_modified": false,
+    "r0_pack_modified": false,
+    "sibling_worktree_files_touched": false,
+    "series_file_added": false,
+    "existing_files_modified": false,
+    "gpu_authorized_to_run": false,
+    "paths_added": [
+      "patches/starfire/ (4 candidate specifications + README.md)",
+      "patches/starfire/basalt-sglang/ (4 applicable diffs + README.md, no series file)",
+      "results/starfire/manifests/ (this manifest)",
+      "tests/starfire/ (8 test modules: 4 specification, 4 applicable-diff)",
+      "tools/starfire/ (8 CPU references + manifest_check.py)"
+    ],
+    "verified_by": "git status --porcelain lists only patches/starfire/, results/starfire/, tests/starfire/, tools/starfire/ and the untracked ./result-sf symlink; pins/, deploy/ and work/ show no change. work/ is gitignored, so the engine tree's state is verified by byte-comparing its touched files against the pristine blobs after every apply/compile round rather than by git: the four S candidates touch src/kernels/cuda/iq_kernels.cu, src/kernels/cuda/gdn_window.cu, src/models/qwen4exp/kernels/qsa_dec_attn.cu and src/models/qwen4exp/kernels/dense_tc.cu respectively, and the last of those is the one S4 edits. The scratch helpers that do the applying, the byte-compare and the nvcc runs live in tmp/ (also gitignored) and are deliberately NOT committed: the recorded commands in this manifest and in patches/starfire/basalt-sglang/README.md are the reproducible artifact, not the scripts."
+  },
+  "manifest_self_check": {
+    "tool": "tools/starfire/manifest_check.py",
+    "command": "./result-sf/bin/python tools/starfire/manifest_check.py",
+    "result": "see the commit message and patches/starfire/basalt-sglang/README.md for the run that follows this manifest's last edit; the tool's own SHA-256 is intentionally not recorded here because the tool is edited in the same commit as the manifest it checks, so a recorded hash would be stale on arrival"
+  },
+  "adaptive_drafting_engine_port": [
+    {
+      "id": "AD1",
+      "title": "STARFIRE adaptive drafting controller ported into the serving runtime (qwen4exp serve)",
+      "patch": "patches/starfire/adaptive-drafting/0001-adaptive-drafting-the-STARFIRE-controller-in-the-ser.patch",
+      "patch_sha256": "ba40e6525f34250cd382522148423f5399fd8166d3a6a4a6612d6e2fdf4c0854",
+      "patch_bytes": 32000,
+      "toggle": "--exp adapt_draft=1",
+      "toggle_default": "off (adaptive_draft_on() reads exp_flag(\"adapt_draft\", 0); the default path is the untouched draft-length rule)",
+      "revert": "drop patches/starfire/adaptive-drafting/0001-*.patch (or leave the gate off: every entry point no-ops)",
+      "base": "engine commit a8c99e072946458da9744423202cb2d3795cefa9 (applies clean: git apply --check verified on a detached worktree)",
+      "engine_commit": "d9874fb (the patch's own commit in the scratch engine clone; .scratch-basalt is gitignored in this repo)",
+      "intended_target": [
+        "include/basalt/core/adaptive_draft.hpp (new: AdaptiveDraft, AdaptiveDraftTable, kAdaptiveDraftMaxSlots=64, gate adaptive_draft_on())",
+        "src/models/qwen4exp/serve/qfn_engine.hpp (adapt_draft_on_, adapt_ table members)",
+        "src/models/qwen4exp/serve/qfn_serve.cpp (gate latched in init_slots)",
+        "src/models/qwen4exp/serve/qfn_session.hpp (round0_ clock member)",
+        "src/models/qwen4exp/serve/qfn_session.cpp (own_window cap, decode_kept observe, draft_begin clock, reset)",
+        "CMakeLists.txt (CPU test adaptive_draft_test)",
+        "tests/core/adaptive_draft_test.cpp (new), tests/core/adaptive_draft_overhead.cpp (new)"
+      ],
+      "measured_on_a_gpu": false,
+      "gpu_blocked": "drafted-token acceptance A/B, on-device latency A/B, nvcc device build: RTX 5090 present, run unauthorized on this host",
+      "host_evidence": {
+        "compile": "g++ -std=c++20 -fsyntax-only exit 0 on qfn_session.cpp, qfn_serve.cpp, qfn_solo.cpp, batch.cpp, batch_round.cpp (clean a8c99e0 worktree after apply, and the patched scratch clone)",
+        "tests": "tests/core/adaptive_draft_test.cpp: all checks passed (8 behavior groups), on the patched tree and the clean worktree",
+        "overhead": "adaptive_draft_overhead: per window (gate off) 0.4 ns, (gate on) 142.8 ns, delta 142.4 ns; mean depth chosen off 0.00 vs on 2.51",
+        "no_cuda_in_hot_path": "static grep: no cuda* token in adaptive_draft.hpp or the new wiring lines; clocks are std::chrono::steady_clock only"
+      }
+    }
+  ],
+  "adaptive_drafting_engine_port_generated_utc": "2026-12-28T13:20:00Z"
+}

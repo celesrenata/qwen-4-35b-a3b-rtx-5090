@@ -1,0 +1,11 @@
+--- a/src/models/qwen4exp/kernels/kv_stream.cu
++++ b/src/models/qwen4exp/kernels/kv_stream.cu
+@@ -151,7 +151,7 @@
+     for (int scanned = 0; got < need && scanned < 3 * n; scanned += RT) {
+         const int j = (int) (((long long) hand + threadIdx.x) % n);
+         const bool mine = m.slot_stamp[j] == epoch;
+-        const bool cand = !mine && (m.slot_block[j] < 0 || m.slot_ref[j] == 0);
++        const bool cand = !mine && (m.slot_block[j] < 0 || scanned >= n || epoch - m.slot_stamp[j] > 2);
+         int total = 0;
+         const int rank = block_scan(cand ? 1 : 0, warp_sums, total);
+         const int want = need - got;

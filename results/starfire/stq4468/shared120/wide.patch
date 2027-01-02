@@ -1,0 +1,16 @@
+--- a/src/kernels/cuda/exl3_band_pair.cuh
++++ b/src/kernels/cuda/exl3_band_pair.cuh
+@@ -850,6 +850,13 @@
+                                                          min(4, nc - sub), a.n_in, part[0][warp] + sub,
+                                                          part[1][warp] + sub, wsmem[warp], lane, false);
+                 }
++#if BASALT_CUDA_CC == 120
++            } else if (NWARP == 4 && window == 16 && n == 64 && nc > 4) {
++                // Both gate/up and down share the constant-rate wide extractor.
++                band_pair_cpasync_wide_impl<64, 2, 256, false, 16>(
++                    tiles, 64, 0u, 0u, 0u, b0, b1, xm, e, nc, a.n_in,
++                    part[0][warp], part[1][warp], nullptr, wsmem[warp], lane, false);
++#endif
+             } else {
+                 band_pair_high<256, 16, true>(tiles, n, get_masks, b0, b1, xm, e, nc,
+                                               a.n_in, part[0][warp], part[1][warp], wsmem[warp], lane, false);

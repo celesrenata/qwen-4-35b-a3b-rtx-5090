@@ -1,0 +1,133 @@
+--- /dev/null
++++ b/include/basalt/core/ff66.hpp
+@@ -0,0 +1,46 @@
++#pragma once
++#include "basalt/core/draft_cum.hpp"
++namespace basalt::core {
++inline int df16_window(const float* p, int n, int cap, float threshold) {
++    float joint = 1.f;
++    int t = 1;
++    while (t < cap && t <= n) {
++        joint *= draft_cum_acc(DraftCumTable::Dflash2, p[t-1]);
++        if (!(joint >= .7f * threshold)) break;
++        ++t;
++    }
++    return t;
++}
++
++struct Df16Budget {
++    int width[16] = {};
++    float joint[16][8];
++    bool add(int i, int t, const float* p) {
++        if (i < 0 || i >= 16 || t < 1 || t > 8) return false;
++        width[i] = t;
++        joint[i][0] = 1.f;
++        for (int j = 1; j < t; ++j) {
++            if (!(p[j-1] >= 0.f && p[j-1] <= 1.f)) return false;
++            joint[i][j] = joint[i][j-1] * draft_cum_acc(DraftCumTable::Dflash2, p[j-1]);
++        }
++        return true;
++    }
++    bool trim(int excess) {
++        for (; excess > 0; --excess) {
++            int pick = -1;
++            float least = 2.f;
++            for (int i = 0; i < 16; ++i) {
++                if (width[i] <= 1) continue;
++                const float tail = joint[i][width[i]-1];
++                if (tail < least || (tail == least && pick >= 0 && width[i] >= width[pick])) {
++                    pick = i;
++                    least = tail;
++                }
++            }
++            if (pick < 0) return false;
++            --width[pick];
++        }
++        return true;
++    }
++};
++}
+--- a/include/basalt/model/adapter.hpp
++++ b/include/basalt/model/adapter.hpp
+@@ -234,6 +234,7 @@
+     /// A model whose batch rounds always draft and give every slot its whole draft window within round_rows(): no
+     /// round without drafts, no per-slot or per-round draft share below what round_rows() holds.
+     virtual bool full_draft_windows() const { return false; }
++    virtual bool resident_df16() const { return false; }
+     /// The routed experts a layer has and a token picks (0, 0: a dense model), for the round's draft cost model.
+     virtual std::pair<int, int> routed_experts() const { return {0, 0}; }
+     /// The windows reqs[0..n) of the distinct sessions[0..n) (sessions of one model, this one among them) as one batch, the
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -30,6 +30,10 @@
+     bool timed_windows() const override { return false; }
+     bool measured_rounds() const override { return false; }   // one group a round (batch_groups): no split from measured times
+     bool full_draft_windows() const override { return true; }
++    bool resident_df16() const override {
++        return e_.df_on && !e_.dm_on && e_.o.batch == 16 && e_.S == 8 &&
++               !solo_now() && e_.ver.zero_doorbell();
++    }
+     std::pair<int, int> routed_experts() const override;
+     basalt::model::Result round_begin(int running) override;
+     basalt::model::Result decode_kept(basalt::model::ModelSession* const* sessions, const int* kept, int n) override;
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -5,6 +5,7 @@
+ #include "basalt/core/diag.hpp"
+ #include "basalt/log.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
++#include "basalt/core/ff66.hpp"
+ #include "qfn_session.hpp"
+ #include <utility>
+ 
+@@ -398,6 +399,10 @@
+     const basalt::core::DraftCumAdapt& cum = solo_now() ? e_.solo_cum_ : cum_;
+     // DMTP has already paid for both T1 and the parallel block. Keep more of
+     // that block when the extra verification rows cost less than another round.
++    // The DFlash2 block has already been computed. Use upstream's block
++    // discount only for greedy resident C16 sessions.
++    if (resident_df16() && last_sp_.greedy)
++        return basalt::core::df16_window(chance, n, cap, cum.th());
+     const float threshold = e_.dm_on ? 0.65f * cum.th() : cum.th();
+     while (T < cap && T - 1 < n && basalt::core::draft_keep(cum.table, chance, T - 1, threshold)) ++T;
+     return T;
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -6,6 +6,7 @@
+ #include "logprobs.hpp"
+ #include "state.hpp"
+ 
++#include "basalt/core/ff66.hpp"
+ #include "basalt/core/diag.hpp"
+ #include "basalt/core/trace.hpp"
+ #include "basalt/core/window_clock.hpp"
+@@ -1122,7 +1123,28 @@
+         const int target = slot_session(act[0]).window_rows_class(total);
+         if (target >= total) continue;
+         std::vector<int> want(rows);
+-        for (int over = total - target; over > 0; --over) {
++        // Keep the same captured graph. Prefer trimming the lowest joint
++        // acceptance tail for pure DFlash2 groups, preserving every anchor.
++        bool ranked = group.size() == 16 && slot_session(act[0]).resident_df16();
++        if (ranked) {
++            basalt::core::Df16Budget budget;
++            int j = 0;
++            for (const size_t i : group) {
++                const auto& w = wins[i];
++                const auto& sl = bs[(size_t) act[i]];
++                if (w.reading || w.from_sfx || w.from_grammar || !sl.pend.empty() ||
++                    (sl.guard && sl.guard->on()) || !slot_sampling[(size_t) act[i]].greedy ||
++                    w.n_neural + 1 != rows[i] || !budget.add(j++, rows[i], w.chance)) {
++                    ranked = false;
++                    break;
++                }
++            }
++            if (ranked && budget.trim(total - target)) {
++                j = 0;
++                for (const size_t i : group) want[i] = budget.width[j++];
++            } else ranked = false;
++        }
++        for (int over = ranked ? 0 : total - target; over > 0; --over) {
+             size_t best = SIZE_MAX;
+             for (const size_t i : group)
+                 if (want[i] > 1 && bs[(size_t) act[i]].pend.empty() && (best == SIZE_MAX || want[i] >= want[best])) best = i;

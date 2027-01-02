@@ -1,0 +1,483 @@
+diff -ruN -x '*.orig' base/CMakeLists.txt ports/CMakeLists.txt
+--- base/CMakeLists.txt	2026-12-28 20:23:16.511676197 -0800
++++ ports/CMakeLists.txt	2026-12-28 20:26:46.370573499 -0800
+@@ -1518,6 +1518,10 @@
+   add_executable(dense_window_bench tests/kernels/dense_window_bench.cpp)
+   target_link_libraries(dense_window_bench PRIVATE kernels mmq ${_gpu_runtime_target})
+ endif()
++add_executable(dense_conv_norm_parity tests/kernels/dense_conv_norm_parity.cpp)
++target_link_libraries(dense_conv_norm_parity PRIVATE kernels ${_gpu_runtime_target})
++basalt_gpu_test(NAME dense_conv_norm_parity COMMAND dense_conv_norm_parity)
++
+ add_executable(dense_ops_parity tests/kernels/dense_ops_parity.cpp)
+ target_link_libraries(dense_ops_parity PRIVATE kernels ${_gpu_runtime_target})
+ basalt_gpu_test(NAME dense_ops_parity COMMAND dense_ops_parity)
+diff -ruN -x '*.orig' base/include/basalt/kernels/dense_ops.hpp ports/include/basalt/kernels/dense_ops.hpp
+--- base/include/basalt/kernels/dense_ops.hpp	1969-12-31 16:00:01.000000000 -0800
++++ ports/include/basalt/kernels/dense_ops.hpp	2026-12-28 20:26:46.365697795 -0800
+@@ -122,6 +122,12 @@
+ void dyn_conv2(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* out, int64_t T, int64_t H,
+                int group, void* stream, const WindowSegs* segs = nullptr);
+ /// dyn_conv2 added into `out` (bitwise dyn_conv2 then add_scaled without a scale).
++/// Fused dyn_conv2_add(x -> res) followed by RMSNorm(res[norm_row0..T), norm_w, eps) -> xn (optional fp32) and out16 (bf16).
++/// Bitwise identical to dyn_conv2_add then wgemm::norm_pack<float>.
++void dyn_conv2_add_norm_pack(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* res,
++                             const float* norm_w, float eps, void* out16, float* xn, int64_t T, int64_t H, int group,
++                             int norm_row0 = 0, void* stream = nullptr, const WindowSegs* segs = nullptr);
++
+ void dyn_conv2_add(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* out, int64_t T, int64_t H,
+                    int group, void* stream, const WindowSegs* segs = nullptr);
+ /// dyn_conv2's rows as bf16 rows [T][H] in `out` (bitwise dyn_conv2 then wgemm::pack).
+diff -ruN -x '*.orig' base/src/kernels/cuda/dense_ops.cu ports/src/kernels/cuda/dense_ops.cu
+--- base/src/kernels/cuda/dense_ops.cu	1969-12-31 16:00:01.000000000 -0800
++++ ports/src/kernels/cuda/dense_ops.cu	2026-12-28 20:26:46.368192113 -0800
+@@ -661,6 +661,89 @@
+     }
+ }
+ 
++// One block of 512 threads per row: fuses dyn_conv2_add into `res` with RMSNorm + BF16 pack over rows [norm_row0, T),
++// matching dyn_conv2_kernel<1> followed by wgemm::norm_pack_kernel<float> bit for bit.
++constexpr int kConvNormThreads = 512;
++constexpr int kConvNormHeld = 16;
++__global__ void __launch_bounds__(kConvNormThreads) dyn_conv2_add_norm_pack_kernel(
++    const float* x, const float* dyn, int64_t ld_dyn, const float* __restrict__ base, float* res,
++    const float* __restrict__ norm_w, float eps, uint16_t* out16, float* xn, int64_t H, int group, int norm_row0,
++    WindowSegs segs) {
++    __shared__ float red[32];
++    pdl_launch_dependents();
++    const int tid = threadIdx.x;
++    const bool held = H <= (int64_t) kConvNormHeld * kConvNormThreads;
++    const int n = held ? (int) (H > tid ? (H - tid + kConvNormThreads - 1) / kConvNormThreads : 0) : 0;
++    float wv[kConvNormHeld], b0[kConvNormHeld], b1[kConvNormHeld];
++    if (held) {
++#pragma unroll
++        for (int j = 0; j < kConvNormHeld; ++j) {
++            const int64_t c = tid + j * kConvNormThreads;
++            const bool live = j < n;
++            wv[j] = live ? norm_w[c] : 0.0f;
++            b0[j] = live ? base[c] : 0.0f;
++            b1[j] = live ? base[H + c] : 0.0f;
++        }
++    }
++    pdl_wait();
++    const int64_t t = blockIdx.x;
++    const int64_t groups = H / group;
++    const bool has_prev = t > seg_first(segs, (int) t);
++    const float* dr = dyn + t * ld_dyn;
++    const int64_t row_off = t * H;
++    const bool do_norm = t >= norm_row0;
++    const int64_t out_off = (t - norm_row0) * H;
++    if (held) {
++        float xv[kConvNormHeld];
++#pragma unroll
++        for (int j = 0; j < kConvNormHeld; ++j) {
++            if (j < n) {
++                const int64_t c = tid + j * kConvNormThreads;
++                const int64_t i = row_off + c;
++                float acc = (b0[j] + dr[c / group]) * x[i];
++                if (has_prev) acc += (b1[j] + dr[groups + c / group]) * x[i - H];
++                const float r = res[i] + acc;
++                res[i] = r;
++                xv[j] = r;
++            } else {
++                xv[j] = 0.0f;
++            }
++        }
++        if (!do_norm) return;
++        float ss = 0.0f;
++#pragma unroll
++        for (int j = 0; j < kConvNormHeld; ++j)
++            if (j < n) ss = fmaf(xv[j], xv[j], ss);
++        const float inv = rsqrtf(block_sum(ss, red) / (float) H + eps);
++#pragma unroll
++        for (int j = 0; j < kConvNormHeld; ++j)
++            if (j < n) {
++                const int64_t c = tid + j * kConvNormThreads;
++                const float v = xv[j] * inv * wv[j];
++                if (xn) xn[out_off + c] = v;
++                out16[out_off + c] = __bfloat16_as_ushort(__float2bfloat16_rn(v));
++            }
++        return;
++    }
++    float ss = 0.0f;
++    for (int64_t c = tid; c < H; c += kConvNormThreads) {
++        const int64_t i = row_off + c;
++        float acc = (base[c] + dr[c / group]) * x[i];
++        if (has_prev) acc += (base[H + c] + dr[groups + c / group]) * x[i - H];
++        const float r = res[i] + acc;
++        res[i] = r;
++        ss = fmaf(r, r, ss);
++    }
++    if (!do_norm) return;
++    const float inv = rsqrtf(block_sum(ss, red) / (float) H + eps);
++    for (int64_t c = tid; c < H; c += kConvNormThreads) {
++        const float v = res[row_off + c] * inv * norm_w[c];
++        if (xn) xn[out_off + c] = v;
++        out16[out_off + c] = __bfloat16_as_ushort(__float2bfloat16_rn(v));
++    }
++}
++
++
+ // Mode 0: out = the convolution; 1: out += it (bitwise add_scaled after mode 0); 2: its bf16 rows into out16
+ // (bitwise window_gemm's pack after mode 0)
+ template <int Mode>
+@@ -1187,6 +1270,16 @@
+     check("dyn_conv2");
+ }
+ 
++void dyn_conv2_add_norm_pack(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* res,
++                             const float* norm_w, float eps, void* out16, float* xn, int64_t T, int64_t H, int group,
++                             int norm_row0, void* stream, const WindowSegs* segs) {
++    if (T <= 0) return;
++    launch_pdl(dyn_conv2_add_norm_pack_kernel, dim3((unsigned) T), dim3(kConvNormThreads), 0, (cudaStream_t) stream, x, dyn,
++               ld_dyn, base, res, norm_w, eps, (uint16_t*) out16, xn, H, group, norm_row0, segs ? *segs : WindowSegs{});
++    check("dyn_conv2_add_norm_pack");
++}
++
++
+ void dyn_conv2_add(const float* x, const float* dyn, int64_t ld_dyn, const float* base, float* out, int64_t T, int64_t H,
+                    int group, void* stream, const WindowSegs* segs) {
+     if (T <= 0) return;
+diff -ruN -x '*.orig' base/src/models/qwen4exp/decode/dflash2.cpp ports/src/models/qwen4exp/decode/dflash2.cpp
+--- base/src/models/qwen4exp/decode/dflash2.cpp	2026-12-28 20:23:16.466725553 -0800
++++ ports/src/models/qwen4exp/decode/dflash2.cpp	2026-12-28 20:26:46.374051913 -0800
+@@ -1,4 +1,6 @@
+ // src/models/qwen4exp/decode/dflash2.cpp - see the header.
++#include "basalt/core/diag.hpp"
++
+ #include "basalt/models/qwen4exp/decode/dflash2.hpp"
+ 
+ #include "basalt/core/loader.hpp"
+@@ -1028,9 +1030,13 @@
+             float* y[1] = {tmp_};
+             gemm(w, r, y, 1, AQ, act_, B, lane_[0].ws, s, kernels::q8mma::Table::Projection);
+         }
+-        kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_, B, N, c_.conv_group, s, &segs);
+-        // the MLP, likewise
+-        wg::norm_pack(x_, D.post_norm, c_.eps, N, B, act_, xn_, s);
++        if (basalt::core::exp_flag("sf_fuse", 0) == 1) {
++            kernels::dyn_conv2_add_norm_pack(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_,
++                                              D.post_norm, c_.eps, act_, xn_, B, N, c_.conv_group, 0, s, &segs);
++        } else {
++            kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_, B, N, c_.conv_group, s, &segs);
++            wg::norm_pack(x_, D.post_norm, c_.eps, N, B, act_, xn_, s);
++        }
+         {
+             const Mat* w[1] = {&D.conv_f};
+             const int64_t r[1] = {4LL * groups};
+@@ -1193,8 +1199,13 @@
+             float* y[1] = {tmp_};
+             gemm(w, r, y, 1, AQ, act_, RB, lane_[0].ws, s, kernels::q8mma::Table::Projection);
+         }
+-        kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_, RB, N, c_.conv_group, s, &segs);
+-        wg::norm_pack(x_, D.post_norm, c_.eps, N, RB, act_, xn_, s);
++        if (basalt::core::exp_flag("sf_fuse", 0) == 1) {
++            kernels::dyn_conv2_add_norm_pack(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_,
++                                              D.post_norm, c_.eps, act_, xn_, RB, N, c_.conv_group, 0, s, &segs);
++        } else {
++            kernels::dyn_conv2_add(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_, RB, N, c_.conv_group, s, &segs);
++            wg::norm_pack(x_, D.post_norm, c_.eps, N, RB, act_, xn_, s);
++        }
+         {
+             const Mat* w[1] = {&D.conv_f};
+             const int64_t r[1] = {4LL * groups};
+diff -ruN -x '*.orig' base/src/models/qwen4exp/kernels/hc_fused.cu ports/src/models/qwen4exp/kernels/hc_fused.cu
+--- base/src/models/qwen4exp/kernels/hc_fused.cu	2026-12-28 20:23:16.502687922 -0800
++++ ports/src/models/qwen4exp/kernels/hc_fused.cu	2026-12-28 20:25:50.879338657 -0800
+@@ -19,6 +19,7 @@
+ #include <cuda_runtime.h>
+ 
+ #include <algorithm>
++#include <array>
+ #include <cstring>
+ #include <cfloat>
+ #include <cmath>
+@@ -2234,7 +2235,7 @@
+ #ifdef HC_FUSED_VARIANT   // another width's build keeps its copies of these to itself
+ namespace {
+ #endif
+-// cuTensorMapEncodeTiled from the driver; the maps of a read's 8-bit matrices, kept per q_down.
++// cuTensorMapEncodeTiled from the driver.
+ using EncodeFn = CUresult (*)(CUtensorMap*, CUtensorMapDataType, cuuint32_t, void*, const cuuint64_t*, const cuuint64_t*,
+                               const cuuint32_t*, const cuuint32_t*, CUtensorMapInterleave, CUtensorMapSwizzle,
+                               CUtensorMapL2promotion, CUtensorMapFloatOOBfill);
+@@ -2270,18 +2271,24 @@
+ struct CnMaps {
+     CUtensorMap tm[6];
+     bool ok;
++    std::array<const void*, 5> other_addresses;
+ };
+ // The tensor maps of a read's 8-bit matrices; false when one failed.
+ bool cn_maps(const HcFusedArgs& h, CUtensorMap* tm) {
+     static std::mutex mu;
+-    static std::unordered_map<const void*, CnMaps> cache;
++    static std::unordered_multimap<const void*, CnMaps> cache;
+     std::lock_guard<std::mutex> lk(mu);
+     // the int8-row form: its codes in place of the 8-bit copies' (their scales are read from global memory)
+     const void* qdown = h.i8_down != nullptr ? (const void*) h.i8_down : (const void*) h.q_down;
+     const void* qup = h.i8_up != nullptr ? (const void*) h.i8_up : (const void*) h.q_up;
+-    auto it = cache.find(qdown);
+-    if (it == cache.end()) {
++    const std::array<const void*, 5> other_addresses = {h.i8_down ? nullptr : h.s_down, h.q_inject,
++                                                        h.q_inject ? h.s_inject : nullptr, qup,
++                                                        h.i8_up ? nullptr : h.s_up};
++    const auto [first, last] = cache.equal_range(qdown);
++    auto it = std::find_if(first, last, [&](const auto& entry) { return entry.second.other_addresses == other_addresses; });
++    if (it == last) {
+         CnMaps c{};
++        c.other_addresses = other_addresses;
+         constexpr auto U64 = CU_TENSOR_MAP_DATA_TYPE_UINT64, U16 = CU_TENSOR_MAP_DATA_TYPE_UINT16;
+         c.ok = tmap_2d(&c.tm[0], qdown, U64, D / 8, LR, D, CN_W / 8, 4) &&
+                (h.i8_down != nullptr || tmap_2d(&c.tm[1], h.s_down, U16, D / G8, LR, D / G8 * 2, CN_W / G8, 4)) &&
+@@ -2293,7 +2300,7 @@
+         const cuuint64_t sd[3] = {SU8, N, HC}, ss[2] = {SU8 * 2, (cuuint64_t) N * SU8 * 2};
+         const cuuint32_t sb[3] = {SU8, UPCM_SL, HC};
+         c.ok = c.ok && tmap(&c.tm[4], qup, U64, 4, qd, qs, qb) && (h.i8_up != nullptr || tmap(&c.tm[5], h.s_up, U16, 3, sd, ss, sb));
+-        it = cache.emplace(qdown, c).first;
++        it = cache.emplace(qdown, c);
+     }
+     std::copy(it->second.tm, it->second.tm + 6, tm);
+     return it->second.ok;
+diff -ruN -x '*.orig' base/src/models/qwen4exp/prefill/routing.cpp ports/src/models/qwen4exp/prefill/routing.cpp
+--- base/src/models/qwen4exp/prefill/routing.cpp	1969-12-31 16:00:01.000000000 -0800
++++ ports/src/models/qwen4exp/prefill/routing.cpp	2026-12-28 20:26:46.374879679 -0800
+@@ -1,3 +1,5 @@
++#include "basalt/core/diag.hpp"
++
+ #include "experts.hpp"
+ #include "basalt/models/qwen4exp/prefill/prefill.hpp"
+ #include "basalt/models/qwen4exp/decode/mtp.hpp"
+@@ -51,7 +53,8 @@
+     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
+     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
+     if (!publish_route(l)) return false;
+-    if (ahead_n > 0 && l + 1 < LE) {   // the next layer's routing guessed (the logits are free again)
++    if (ahead_n > 0 && l + 1 < LE &&
++        (core::exp_flag("sf_route", 0) != 1 || !m.host_res || needs_route_guess(m.host_res, l + 1, g.n_expert))) {
+         const core::LayerView vn(*m.wt, l + 1);
+         const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
+         std::string e2;
+diff -ruN -x '*.orig' base/src/models/qwen4exp/prefill/stream_copy.hpp ports/src/models/qwen4exp/prefill/stream_copy.hpp
+--- base/src/models/qwen4exp/prefill/stream_copy.hpp	1969-12-31 16:00:01.000000000 -0800
++++ ports/src/models/qwen4exp/prefill/stream_copy.hpp	2026-12-28 20:26:26.754096411 -0800
+@@ -1,9 +1,16 @@
+ #pragma once
+ 
++#include <algorithm>
+ #include <cstdint>
+ 
+ namespace basalt::prefill::detail {
+ 
++// A fully resident layer has nothing to copy ahead. Its speculative router and host readback can be skipped.
++inline bool needs_route_guess(const int32_t* slots, int64_t layer, int64_t experts) {
++    const auto* first = slots + layer * experts;
++    return std::any_of(first, first + experts, [](int32_t slot) { return slot < 0; });
++}
++
+ struct StreamEntry {
+     int32_t l, e;
+     const uint8_t* blob;
+diff -ruN -x '*.orig' base/tests/kernels/dense_conv_norm_parity.cpp ports/tests/kernels/dense_conv_norm_parity.cpp
+--- base/tests/kernels/dense_conv_norm_parity.cpp	1969-12-31 16:00:00.000000000 -0800
++++ ports/tests/kernels/dense_conv_norm_parity.cpp	2026-12-28 20:26:46.369114719 -0800
+@@ -0,0 +1,114 @@
++// tests/kernels/dense_conv_norm_parity.cpp - dyn_conv2_add_norm_pack (basalt/kernels/dense_ops.hpp) bit for bit against
++// dyn_conv2_add, rms_norm_rows and to_bf16 one after the other, over segments, block lengths, the first normed row and three
++// widths; then the time of both.  Exit 77 without a GPU.
++#include "basalt/kernels/dense_ops.hpp"
++
++#include <cuda_runtime.h>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <random>
++#include <vector>
++
++namespace {
++
++std::mt19937 rng(11);
++std::normal_distribution<float> nd(0.f, 1.f);
++cudaStream_t S;
++int fails = 0;
++
++template <class T> T* up(const std::vector<T>& h) {
++    T* d = nullptr;
++    cudaMalloc(&d, h.size() * sizeof(T));
++    cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice);
++    return d;
++}
++template <class T> std::vector<T> down(const T* d, size_t n) {
++    std::vector<T> h(n);
++    cudaStreamSynchronize(S);
++    cudaMemcpy(h.data(), d, n * sizeof(T), cudaMemcpyDeviceToHost);
++    return h;
++}
++std::vector<float> randn(size_t n, float sd = 1.f) {
++    std::vector<float> v(n);
++    for (auto& x : v) x = sd * nd(rng);
++    return v;
++}
++
++}  // namespace
++
++int main() {
++    int n_dev = 0;
++    if (cudaGetDeviceCount(&n_dev) != cudaSuccess || n_dev == 0) return 77;
++    cudaStreamCreate(&S);
++    {   // dyn_conv2_add_norm_pack: bitwise vs dyn_conv2_add + rms_norm_rows + to_bf16 across segments, row0, and widths
++        int bad = 0, cases = 0;
++        for (const int Hc : {2048, 5120, 9216})
++            for (const int ns : {1, 4, 8})
++                for (const int Bc : {2, 8, 16})
++                    for (const int r0 : {0, 1}) {
++                        if (Hc > 2048 && (ns != 4 || Bc != 8)) continue;
++                        const int Gc = 16, grp = Hc / Gc, LD = 4 * grp, Tc = ns * Bc, Tn = Tc - r0;
++                        if (Tn <= 0) continue;
++                        auto x = randn((size_t) Tc * Hc), d = randn((size_t) Tc * LD, 0.3f), b = randn(2 * (size_t) Hc, 0.5f);
++                        auto r = randn((size_t) Tc * Hc), w = randn((size_t) Hc, 0.2f);
++                        for (auto& v : w) v += 1.0f;
++                        basalt::kernels::WindowSegs sg; sg.n = ns;
++                        for (int i = 0; i <= ns; ++i) sg.row0[i] = i * Bc;
++                        float *dx = up(x), *dd = up(d), *db = up(b), *dw = up(w), *dr0 = up(r), *dr1 = up(r), *dxn0 = nullptr, *dxn1 = nullptr;
++                        uint16_t *do0 = nullptr, *do1 = nullptr;
++                        cudaMalloc(&dxn0, (size_t) Tn * Hc * 4); cudaMalloc(&dxn1, (size_t) Tn * Hc * 4);
++                        cudaMalloc(&do0, (size_t) Tn * Hc * 2);  cudaMalloc(&do1, (size_t) Tn * Hc * 2);
++                        basalt::kernels::dyn_conv2_add(dx, dd + 2 * grp, LD, db, dr0, Tc, Hc, Gc, S, &sg);
++                        basalt::kernels::rms_norm_rows(dr0 + (size_t) r0 * Hc, dw, dxn0, Tn, Hc, 1e-6f, S);
++                        basalt::kernels::to_bf16(dxn0, do0, (int64_t) Tn * Hc, S);
++                        basalt::kernels::dyn_conv2_add_norm_pack(dx, dd + 2 * grp, LD, db, dr1, dw, 1e-6f, do1, dxn1, Tc, Hc, Gc, r0, S, &sg);
++                        auto hr0 = down(dr0, r.size()), hr1 = down(dr1, r.size());
++                        auto hn0 = down(dxn0, (size_t) Tn * Hc), hn1 = down(dxn1, (size_t) Tn * Hc);
++                        auto ho0 = down(do0, (size_t) Tn * Hc), ho1 = down(do1, (size_t) Tn * Hc);
++                        const bool eq = std::memcmp(hr0.data(), hr1.data(), r.size() * 4) == 0 &&
++                                        std::memcmp(hn0.data(), hn1.data(), hn0.size() * 4) == 0 &&
++                                        std::memcmp(ho0.data(), ho1.data(), ho0.size() * 2) == 0;
++                        if (!eq) { std::printf("FAIL dyn_conv2_add_norm_pack H=%d ns=%d B=%d r0=%d\n", Hc, ns, Bc, r0); ++bad; }
++                        ++cases;
++                        cudaFree(dx); cudaFree(dd); cudaFree(db); cudaFree(dw); cudaFree(dr0); cudaFree(dr1);
++                        cudaFree(dxn0); cudaFree(dxn1); cudaFree(do0); cudaFree(do1);
++                    }
++        std::printf("dyn_conv2_add_norm_pack bitwise cases differing: %d of %d\n", bad, cases);
++        if (bad) ++fails;
++        for (const int Tc : {8, 320}) {   // microbench at solo (T=8) and batch (T=320) shapes
++            const int Hc = 2048, Gc = 16, grp = Hc / Gc, LD = 4 * grp;
++            auto x = randn((size_t) Tc * Hc), d = randn((size_t) Tc * LD, 0.3f), b = randn(2 * (size_t) Hc, 0.5f);
++            auto r = randn((size_t) Tc * Hc), w = randn((size_t) Hc, 0.2f);
++            float *dx = up(x), *dd = up(d), *db = up(b), *dw = up(w), *dr = up(r), *dxn = nullptr;
++            uint16_t* do16 = nullptr;
++            cudaMalloc(&dxn, (size_t) Tc * Hc * 4); cudaMalloc(&do16, (size_t) Tc * Hc * 2);
++            basalt::kernels::WindowSegs sg; sg.n = 1; sg.row0[1] = Tc;
++            cudaEvent_t e0, e1; cudaEventCreate(&e0); cudaEventCreate(&e1);
++            for (int pass = 0; pass < 2; ++pass) {
++                for (int i = -5; i < 200; ++i) {
++                    if (i == 0) cudaEventRecord(e0, S);
++                    if (pass == 0) {
++                        basalt::kernels::dyn_conv2_add(dx, dd + 2 * grp, LD, db, dr, Tc, Hc, Gc, S, &sg);
++                        basalt::kernels::rms_norm_rows(dr, dw, dxn, Tc, Hc, 1e-6f, S);
++                        basalt::kernels::to_bf16(dxn, do16, (int64_t) Tc * Hc, S);
++                    } else {
++                        basalt::kernels::dyn_conv2_add_norm_pack(dx, dd + 2 * grp, LD, db, dr, dw, 1e-6f, do16, dxn, Tc, Hc, Gc, 0, S, &sg);
++                    }
++                }
++                cudaEventRecord(e1, S); cudaEventSynchronize(e1);
++                float ms = 0; cudaEventElapsedTime(&ms, e0, e1);
++                std::printf("  bench T=%d %s: %.2f us\n", Tc, pass ? "dyn_conv2_add_norm_pack" : "dyn_conv2_add+rms+bf16", 1e3 * ms / 200);
++            }
++            cudaEventDestroy(e0); cudaEventDestroy(e1);
++            cudaFree(dx); cudaFree(dd); cudaFree(db); cudaFree(dw); cudaFree(dr); cudaFree(dxn); cudaFree(do16);
++        }
++    }
++    if (const cudaError_t e = cudaGetLastError(); e != cudaSuccess) {
++        std::printf("cuda: %s\n", cudaGetErrorString(e));
++        ++fails;
++    }
++    std::printf("%s\n", fails ? "FAIL" : "PASS");
++    return fails ? 1 : 0;
++}
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/kernels/hc_fused_parity.cpp ports/tests/models/qwen4exp/kernels/hc_fused_parity.cpp
+--- base/tests/models/qwen4exp/kernels/hc_fused_parity.cpp	2026-12-28 20:23:16.499938692 -0800
++++ ports/tests/models/qwen4exp/kernels/hc_fused_parity.cpp	2026-12-28 20:25:50.880110652 -0800
+@@ -244,6 +244,61 @@
+         return 7;
+     };
+ 
++    // The same down and up matrices can accompany different injection weights.
++    {
++        constexpr int rows = 2;
++        std::vector<uint16_t> reversed(wi);
++        for (auto& x : reversed) x ^= 0x8000;
++        uint16_t* other_inject = nullptr;
++        std::array<uint16_t*, 2> fresh_down{};
++        if (cudaMalloc((void**) &other_inject, reversed.size() * 2) != cudaSuccess ||
++            cudaMemcpy(other_inject, reversed.data(), reversed.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
++            std::printf("hc_fused_parity: could not stage the alternate injection weights\n");
++            return 1;
++        }
++        K::hc8_prepare(other_inject, HC, D);
++        for (auto& down : fresh_down) {
++            if (cudaMalloc((void**) &down, wd.size() * 2) != cudaSuccess ||
++                cudaMemcpy(down, wd.data(), wd.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
++                std::printf("hc_fused_parity: could not stage the fresh down weights\n");
++                return 1;
++            }
++            K::hc8_prepare(down, LR, D);
++        }
++        wcur = (int) ws.size();
++        ws.push_back({dwd, dwu, dwi, dwr});
++        using Injection = std::array<float, rows * HC>;
++        auto read_injection = [&](uint16_t* down, uint16_t* inject, Injection& out) {
++            ws[wcur] = {down, dwu, inject, dwr};
++            reset(1);
++            run(1, rows, false, inject != nullptr, false);
++            return cudaStreamSynchronize(s) == cudaSuccess &&
++                   (inject == nullptr ||
++                    cudaMemcpy(out.data(), o[1].io, sizeof(out), cudaMemcpyDeviceToHost) == cudaSuccess);
++        };
++        Injection first{}, reused{}, fresh{};
++        if (!read_injection(dwd, dwi, first) || !read_injection(dwd, other_inject, reused) ||
++            !read_injection(fresh_down[0], other_inject, fresh)) {
++            std::printf("hc_fused_parity: tensor-map fixture could not read the injection\n");
++            return 1;
++        }
++        if (first == fresh || reused != fresh) {
++            std::printf("hc_fused_parity: stale injection map (first %g, reused %g, fresh %g)\n",
++                        first[0], reused[0], fresh[0]);
++            return 1;
++        }
++        Injection after_omitted{};
++        if (!read_injection(fresh_down[1], nullptr, after_omitted) ||
++            !read_injection(fresh_down[1], other_inject, after_omitted) || after_omitted != fresh) {
++            std::printf("hc_fused_parity: injection map after an omitted injection differs\n");
++            return 1;
++        }
++        ws.pop_back();
++        wcur = -1;
++        for (auto* down : fresh_down) cudaFree(down);
++        cudaFree(other_inject);
++        std::printf("hc_fused_parity: injection maps follow changed and omitted weights\n");
++    }
+     int failures = 0;
+     // --tol (a path that is not bitwise): per output the max |diff| against the plain kernels (and relative to the
+     // largest |value|), routed experts that differ, and - bit for bit - each token's outputs against the same token in a
+diff -ruN -x '*.orig' base/tests/models/qwen4exp/prefill/prefill_pinned_copy_test.cpp ports/tests/models/qwen4exp/prefill/prefill_pinned_copy_test.cpp
+--- base/tests/models/qwen4exp/prefill/prefill_pinned_copy_test.cpp	1969-12-31 16:00:01.000000000 -0800
++++ ports/tests/models/qwen4exp/prefill/prefill_pinned_copy_test.cpp	2026-12-28 20:26:26.754347982 -0800
+@@ -49,6 +49,17 @@
+     const StreamEntry staged{layer, 0, &blob, 0, nullptr};
+     const StreamEntry peer{layer, 0, nullptr, -1, &blob};
+     int failures = 0;
++    using basalt::prefill::detail::needs_route_guess;
++    int32_t slots[] = {-1, 3, 0, 2, 1, -1};
++    if (!needs_route_guess(slots, 0, 2) || needs_route_guess(slots, 1, 2) || !needs_route_guess(slots, 2, 2)) {
++        std::printf("FAIL route guesses must depend only on the target layer's missing experts\n");
++        ++failures;
++    }
++    slots[2] = -1;
++    if (!needs_route_guess(slots, 1, 2)) {
++        std::printf("FAIL a lent slot must re-enable route guesses\n");
++        ++failures;
++    }
+     auto check = [&](const char* name, PinnedCopyDecision& decision, Routing& routing,
+                      const StreamEntry& entry, bool snapshot, bool slot_live,
+                      bool expected_skip, std::string_view expected_calls) {

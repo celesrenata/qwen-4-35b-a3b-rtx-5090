@@ -1,0 +1,86 @@
+{
+  "manifest": "patches/starfire/engine/manifest.json",
+  "purpose": "Supplemental record for the B07/B10/B11 engine patches in patches/starfire/engine/, validated in worker worktree parallel-tasks/e98de54a-101a-4ca6-aac1-d8717809731a/worker-2 on 2026-12-27. The primary manifest for the four candidate specifications is results/starfire/manifests/starfire-patches.sha256.json; this file adds the engine-tree apply/compile evidence that the round-1 audit found missing.",
+  "b11_repair_evidence": "The B11 entry below is the repaired 6676e567 bytes. In worktree parallel-tasks/2ef66710-7161-4080-81ae-52c03a3e58b1/worker-2, git apply --check, git apply and git apply -R passed against a pre-image reconstructed from the patch's own context; the engine-split candidate passed patch -p1 --dry-run against its reconstructed pre-image; both repaired statement sets passed g++ -std=c++20 -fsyntax-only through tools/starfire/b11_compile_harness.py; static_findings passed for both 0003 candidates; and the B11/trio/runnable-suite tests passed 23/45/193. These are patch-text and static-schedule checks, not engine type-checking, nvcc device compilation, linking or runtime measurement. Full log: results/starfire/validation/b11-repair-run.log. The B07 and B10 entries retain their earlier engine-tree evidence because their bytes did not change.",
+  "engine_source_tree": "work/starfire/basalt (base commit 53ac6f1)",
+  "engine_source_tree_present": true,
+  "hash_algorithm": "sha256",
+  "patches": [
+    {
+      "id": "B07",
+      "issue": "#3093",
+      "patch": "patches/starfire/engine/0001-qwen4exp-STARFIRE-B07-hc-scratch-span-accounting.patch",
+      "sha256": "a06400223dc51bedd11efa177e941ce5f17e87725fbd801c902880007ff607b5",
+      "files": ["src/models/qwen4exp/prefill/layout.cpp", "src/models/qwen4exp/serve/qfn_read.cpp"],
+      "gate": "BASALT_QWEN4_HC_SCRATCH_AUDIT=1 (default off: unset -> no report, allocation order unchanged)",
+      "revert": "git apply -R patches/starfire/engine/0001-...patch (independent of B10/B11)",
+      "apply_check": "git apply --check -R clean (already applied in this worktree)",
+      "compile_check": "PASS g++ -std=c++20 -fsyntax-only -Iinclude -Isrc (host-side, cuda headers from nix cuda-merged 13.2)",
+      "cpu_tests": ["tests/starfire/test_starfire_b07_scratch.py (10 tests, passed)"]
+    },
+    {
+      "id": "B10",
+      "issue": "#1673",
+      "patch": "patches/starfire/engine/0002-qwen4exp-STARFIRE-B10-duplicate-bf16-hc-row-accounting.patch",
+      "sha256": "80c91d9d94ad9bbc27d8f5caea6e9a1c2fdfc02614195e008646538e763756d4",
+      "files": ["src/models/qwen4exp/load/weights.cpp"],
+      "gate": "converter --one-copy (default off) + engine report via exp flag hc_dup_report (default off); duplicate elimination only under --one-copy, and the engine report verifies actual resident pointers",
+      "revert": "git apply -R patches/starfire/engine/0002-...patch (independent of B07/B11)",
+      "apply_check": "git apply --check -R clean (already applied in this worktree)",
+      "compile_check": "PASS g++ -std=c++20 -fsyntax-only -Iinclude -Isrc",
+      "cpu_tests": ["tests/starfire/test_starfire_b10_hc_rows.py (12 tests, passed)"]
+    },
+    {
+      "id": "B11",
+      "issue": "#3054",
+      "patch": "patches/starfire/engine/0003-qwen4exp-STARFIRE-B11-lazy-gdn-commit-ordering-toggle.patch",
+      "sha256": "6676e5678fdb7c094ef91e79b0ce42b30a051d67cd0f9ce679db1bbe69488962",
+      "sha256_of_the_validated_bytes": "96b04cb282d5ea5f7f392317557d2864627d73e49a9641e65dfad3e78b5b6d19",
+      "bytes_of_the_validated_patch": 5480,
+      "files": ["src/models/qwen4exp/decode/verify/record_moe.cpp"],
+      "gate": "BASALT_QWEN4_GDN_LAZY_AFTER_EXPERTS=0 or unset -> today's pre-expert commit order (default off). This entry recorded BASALT_QWEN4_GND_LAZY_AFTER_EXPERTS; the repaired patch reads GDN.",
+      "revert": "git apply -R patches/starfire/engine/0003-...patch (independent of B07/B10)",
+      "apply_check": "PASS for repaired bytes 6676e567 at patch-text level: git apply --check, git apply and git apply -R succeeded against a pre-image reconstructed from the patch's own context. This is not an application against the absent engine tree.",
+      "compile_check": "PASS for repaired statements at patch-text level: tools/starfire/b11_compile_harness.py generated the engine TU and g++ -std=c++20 -fsyntax-only exited 0. The split TU also passed. This is not engine type-checking, nvcc device compilation, linking or runtime evidence.",
+      "cpu_tests": ["tests/starfire/test_starfire_b11_gdn_commit.py (23 tests passed)", "B07+B10+B11: 45 tests passed", "runnable STARFIRE subset: 193 tests passed with three collection-blocked modules excluded"]
+    }
+  ],
+  "cpu_test_run": {
+    "command": "cd work/starfire/basalt && PYTHONPATH=<numpy-site-packages>:<repo-root> pytest <repo-root>/tests/starfire/test_starfire_b07_scratch.py <repo-root>/tests/starfire/test_starfire_b10_hc_rows.py <repo-root>/tests/starfire/test_starfire_b11_gdn_commit.py <repo-root>/work/starfire/basalt/tools/convert/test_convert.py::ConvertTest::test_help <repo-root>/work/starfire/basalt/tools/convert/test_convert.py::ConvertTest::test_one_copy_is_default_off_and_gated_by_bit_predicate <repo-root>/work/starfire/basalt/tools/convert/test_convert.py::ConvertTest::test_one_copy_removes_an_identical_copy <repo-root>/work/starfire/basalt/tools/convert/test_convert.py::ConvertTest::test_one_copy_keeps_a_failed_bit_comparison -q",
+    "result": "41 passed in 0.28s (37 B07/B10/B11 + 4 converter B10 tests); converter ConvertTest full suite: 23 passed in 1.47s",
+    "environment": "Python 3.14.10, pytest 9.1.1, numpy 2.5.1 from an explicit Nix PYTHONPATH, no GPU",
+    "environment_difference": "The earlier baseline used PYTHONPATH=. without the explicit numpy site-packages path; this rerun supplies numpy from /nix/store/50ys46zf1gsvrfi3wqxyfl5sndk792by-python3.14-numpy-2.5.1/lib/python3.14/site-packages.",
+    "log": "results/starfire/validation/cpu-test-run.log"
+  },
+  "compile_check": {
+    "compiler": "g++ (GCC) 13.5.0",
+    "flags": "-std=c++20 -fsyntax-only -Iinclude -Isrc -isystem /nix/store/xh9znrn93n93yfz375biwm21a2v6121h-cuda-merged-13.2/include",
+    "files_checked": [
+      "work/starfire/basalt/src/models/qwen4exp/prefill/layout.cpp",
+      "work/starfire/basalt/src/models/qwen4exp/serve/qfn_read.cpp",
+      "work/starfire/basalt/src/models/qwen4exp/load/weights.cpp",
+      "work/starfire/basalt/src/models/qwen4exp/decode/verify/record_moe.cpp"
+    ],
+    "result": "all four PASS",
+    "log": "results/starfire/validation/compile-check.log",
+    "scope_note": "Host-side syntax check of the touched translation units only. A full CMake/nvcc engine build requires the CUDA toolchain and was not run in this worker; that remains blocked pending GPU authorization."
+  },
+  "stderr_logging_check": {
+    "script": "tools/check_stderr_logging.sh",
+    "result": "FAIL — four files listed in tools/stderr_logging.allow are reported as no longer naming stderr",
+    "affected_files": [
+      "src/models/hy4flash/dfly_real.cpp",
+      "src/program/bench_main.cpp",
+      "src/program/cli/help.cpp",
+      "src/platform/system.cpp"
+    ],
+    "root_cause": "Pre-existing tree drift, not caused by B07/B10/B11. The script uses git grep, which returns no results in the untracked engine tree (work/starfire/basalt is not a git repo; git ls-files returns 0 files under it). The four files are confirmed to still contain stderr references by direct grep. B07/B10/B11 add no stderr/cerr/perror to any file they touch: weights.cpp uses basalt::log::* only; layout.cpp and qfn_read.cpp have pre-existing stderr uses that are outside the scope of these patches.",
+    "action_taken": "No change made to unrelated files. Finding recorded here and in the final report."
+  },
+  "blocked_pending_gpu_authorization": [
+    "B07: real peak/lifetime of each span on an R0/R0D run; layout_fits at every served chunk size",
+    "B10: whether the engine keeps both copies of the duplicated float tensors resident in VRAM (docs/NATIVE_ARTIFACT_INSPECTION.md [U]); byte figures remain disk figures until answered",
+    "B11: kernel durations under both orders, decode throughput at resolving sample size, bit-exactness of the two orders",
+    "full engine build (CMake + nvcc) on the GPU host"
+  ]
+}

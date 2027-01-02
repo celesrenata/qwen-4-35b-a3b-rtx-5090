@@ -1,0 +1,916 @@
+{
+ "anti_circularity": {
+  "check_scope": "emitted verdict and per-candidate reason strings; no source-wide phrase-count threshold",
+  "class": "derived-not-measured",
+  "clean": true,
+  "every_non_excluded_candidate_has_a_bound_or_a_named_step": {
+   "AD1": {
+    "each_gap_has_a_bounded_step": true,
+    "gaps": [
+     "host_struct_abi_padding_unverified",
+     "python_policy_growth_unverified",
+     "speculative_verify_scratch_for_the_deeper_drafts"
+    ],
+    "verdict": "REQUIRES_MEASUREMENT"
+   },
+   "B07": {
+    "each_gap_has_a_bounded_step": true,
+    "gaps": [
+     "runtime_span_peaks"
+    ],
+    "verdict": "ELIGIBLE_FOR_BOUNDED_SCREENING"
+   },
+   "B10": {
+    "each_gap_has_a_bounded_step": true,
+    "gaps": [
+     "inject_row_count",
+     "whether_both_copies_are_resident_in_vram"
+    ],
+    "verdict": "ELIGIBLE_FOR_BOUNDED_SCREENING"
+   },
+   "S1": {
+    "each_gap_has_a_bounded_step": true,
+    "gaps": [],
+    "verdict": "ELIGIBLE_FOR_BOUNDED_SCREENING"
+   },
+   "S2": {
+    "each_gap_has_a_bounded_step": true,
+    "gaps": [
+     "grant_of_the_larger_dynamic_smem_request",
+     "graph_capture_increment_for_the_larger_request",
+     "occupancy_left_by_the_larger_request"
+    ],
+    "verdict": "REQUIRES_MEASUREMENT"
+   },
+   "S3": {
+    "each_gap_has_a_bounded_step": true,
+    "gaps": [],
+    "verdict": "ELIGIBLE_FOR_BOUNDED_SCREENING"
+   },
+   "S4": {
+    "each_gap_has_a_bounded_step": true,
+    "gaps": [
+     "engine_resident_footprint_of_the_deep_ring",
+     "grant_of_the_larger_request",
+     "graph_capture_increment_for_the_larger_request"
+    ],
+    "verdict": "REQUIRES_MEASUREMENT"
+   }
+  },
+  "forbidden_phrases": [
+   "no measured",
+   "not measured, therefore",
+   "refuses because unmeasured",
+   "refused because unmeasured",
+   "production measurement is missing",
+   "no GPU measurement",
+   "cannot be admitted because it is unmeasured"
+  ],
+  "limitation": "lexical phrase checking does not establish that a verdict's reasoning is non-circular",
+  "offenders": {},
+  "rule": "a candidate must not be blocked merely because production GPU measurement is missing; that would make bounded measurement-only screening impossible",
+  "verdicts": {
+   "AD1": "REQUIRES_MEASUREMENT",
+   "B01": "EXCLUDED",
+   "B07": "ELIGIBLE_FOR_BOUNDED_SCREENING",
+   "B10": "ELIGIBLE_FOR_BOUNDED_SCREENING",
+   "S1": "ELIGIBLE_FOR_BOUNDED_SCREENING",
+   "S2": "REQUIRES_MEASUREMENT",
+   "S3": "ELIGIBLE_FOR_BOUNDED_SCREENING",
+   "S4": "REQUIRES_MEASUREMENT"
+  }
+ },
+ "authorization_note": "an ELIGIBLE_FOR_BOUNDED_SCREENING verdict is a statement about the size and shape of what would be run. It is NOT a licence to run: GPU execution of ANY candidate is refused by results/starfire/manifests/starfire-patches.sha256.json, blocked_pending_gpu_authorization (ids B01, ALL), an authorization boundary this module does not touch.",
+ "b01_companion_verdict_unchanged": {
+  "allowed": false,
+  "class": "derived-not-measured",
+  "source": "results/starfire/companion/admission.json, read via companion_memory_budget.gate_before_gpu_allocation()",
+  "statement": "B01 is EXCLUDED from this operation and its companion admission verdict is UNCHANGED at allowed=false. The screening configuration must not carry the companion."
+ },
+ "candidates": {
+  "AD1": {
+   "candidate": "AD1",
+   "claims_a_measurement": false,
+   "concurrency_and_context_constraints": "bounded by construction at kAdaptiveDraftMaxSlots=64 slots. The live profile runs 16 slots (deploy/foxfire/nixos/foxfire.nix `--max-running 16`), well inside the table, and the 20-slot f8-20 profile is also inside it. kAdaptiveDraftMaxDepth=16 bounds the survival arrays independently of context length.",
+   "cuda_graph_allocation_implications": "no graph-capture effect: the controller makes no CUDA call, so it adds nothing to a captured graph. The recorded graph figure remains the incumbent's 255852544 B (tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md).",
+   "default_off_confirmed": true,
+   "evidence_class": "derived-not-measured",
+   "gate": "--exp adapt_draft=1 (default 0, off; latched at init_slots)",
+   "gate_source": "patches/starfire/adaptive-drafting/0001-adaptive-drafting-the-STARFIRE-controller-in-the-ser.patch, exp_flag(\"adapt_draft\", 0); the patch's own \"Default off behaviour\" paragraph",
+   "host_bound_composition": {
+    "emwa_bytes": 1024,
+    "kAdaptiveDraftMaxDepth": 16,
+    "kAdaptiveDraftMaxSlots": 64,
+    "kAdaptiveProfiles": 4,
+    "kCells": 32,
+    "patch_claim": "sizeof(AdaptiveDraft) < 4096; 'no heap allocation'; '~700 bytes a slot'",
+    "patch_source": "patches/starfire/adaptive-drafting/0001-adaptive-drafting-the-STARFIRE-controller-in-the-ser.patch",
+    "per_slot_field_sum_bytes": 1483,
+    "per_slot_upper_bytes": 4096,
+    "scalar_bytes": 75,
+    "surv_bytes": 256,
+    "table_bound_bytes": 262145,
+    "warm_bytes": 128
+   },
+   "host_memory_delta": 262145,
+   "host_memory_delta_source": "kAdaptiveDraftMaxSlots=64 x per-slot 4096 B + 1 B for AdaptiveDraftTable::on_ = 262145 B. THIS IS AN UNVERIFIED UPPER BOUND, NOT A MEASUREMENT. The per-slot figure is the PATCH'S OWN STATED CEILING 'sizeof(AdaptiveDraft) < 4096' (patches/starfire/adaptive-drafting/0001-*.patch), which is the conservative upper bound because a real C++ struct carries alignment padding the field sum does not model, and nothing in this repository compiles the struct or inspects the target ABI. The analytic field sum is 1483 B: surv 256 B (2 x 16 doubles) + EMWA 1024 B (4 x 32 doubles, kCells = 8 x kProfileCells(4) = 32) + warm 128 B (32 ints) + scalars 75 B. Every array is a fixed-size C array and the patch states 'no heap allocation'; the assert above enforces that the computed field sum stays inside the stated ceiling, so the two cannot drift apart unnoticed. That cross-check is source-level only; the 262,145 B figure is not a measurement of the target ABI.",
+   "integration_blockers": [
+    "python_policy_growth_unverified: work/starfire/basalt/adaptive_drafting_policy.py runtime allocations unverified",
+    "host_struct_abi_padding_unverified: the target ABI's sizeof(AdaptiveDraft) has never been inspected, so 262,145 B is an unverified upper bound and not a measurement"
+   ],
+   "label": "adaptive drafting controller",
+   "per_slot_scaling": "the table is FIXED at 64 slots: AdaptiveDraftTable::in(slot) refuses slot >= 64, so a batch larger than the table allocates nothing extra and is simply not governed. There is no context-length term and no concurrency term in the bound.",
+   "persistent_allocation_delta": 0,
+   "persistent_allocation_delta_source": "patches/starfire/adaptive-drafting/0001-*.patch: AdaptiveDraftTable is a member of QfnEngine (patch: `basalt::core.AdaptiveDraftTable adapt_;`), which is host-side C++ object storage. It is NOT a CUDA allocation: the controller 'only changes what is proposed', with 'no CUDA call, no stream, no event, no synchronization'. The GPU persistent delta is 0 B.",
+   "reasons": [
+    "gate default-off confirmed (adaptive_draft_on() reads exp_flag(\"adapt_draft\", 0.0); every block is skipped when it is off and own_window is byte-identical to baseline)",
+    "the HOST bound is analytic and finite: 262145 B over 64 fixed slots, computed from the patch's own fixed-array sizes with no heap allocation, and cross-checked against the patch's stated 'sizeof(AdaptiveDraft) < 4096'. It is an UNVERIFIED UPPER BOUND and not a measurement: 64 slots x the < 4096 ceiling + 1 bool = 262,145 B.",
+    "no unbounded allocation on the host: AdaptiveDraftTable::in() refuses any slot >= kAdaptiveDraftMaxSlots, so a larger batch allocates nothing extra",
+    "INTEGRATION BLOCKER 1: verify policy growth or establish that the Python reference is excluded from the serving process.",
+    "INTEGRATION BLOCKER 2: the target ABI's sizeof(AdaptiveDraft) has never been inspected. The per-slot figure is the patch's own stated '< 4096' ceiling, alignment and padding are unverified, and this repository records no struct size for it. The 262,145 B table bound is therefore an unverified upper bound, not a measurement.",
+    "NAMED GAP that bounded screening DOES resolve, and it is the device side: a deeper draft window implies more verify rows, and the scratch that verify work needs is the companion ledger's UNMEASURED `scratch_buffers` line. That gap alone would not be sufficient for ELIGIBLE while the two blockers above stand.",
+    "STRUCTURAL CAVEAT recorded, not used to block: AD1 is not in any binary -- its patch is written against engine base a8c99e07 and the screening tree's base does not carry it (results/starfire/screening-build.md 'Adaptive Drafting (AD1)', hypothesis-level exclusion). The admission here is about the memory the controller WOULD introduce; applying the patch is a separate, prerequisite step."
+   ],
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "source_verification_note": "AD1's 262,145 B is the conservative table ceiling (64 * 4096 + 1), an UNVERIFIED UPPER BOUND and not the measured sizeof(AdaptiveDraftTable). The 1,483 B field sum is a source-level composition cross-check, not an ABI measurement. Two integration blockers stand on this verdict: the unverified Python policy growth and the unverified ABI/padding. Neither is closable by a screening run; see their listed unknowns and bounded_steps.",
+   "temporary_peak_allocation_delta": 0,
+   "temporary_peak_allocation_delta_source": "patches/starfire/adaptive-drafting/0001-*.patch: no device allocation is added by the controller; observe()/observe_ms()/depth() are host arithmetic over the fixed arrays the patch declares.",
+   "unbounded_allocation_present": false,
+   "unknown_count": 3,
+   "unknown_or_unverified_allocations": {
+    "host_struct_abi_padding_unverified": {
+     "bounded_step": "INTEGRATION BLOCKER, not a screening run: a build-toolchain check must establish sizeof(AdaptiveDraft) for the target build. No such compilation or measurement is performed by this module, and no GPU run establishes it either.",
+     "bytes": null,
+     "verification_status": "INTEGRATION_BLOCKER -- target ABI never inspected",
+     "why_unknown": "The C++ patch's declared fields sum to 1483 B, but nothing in this repository compiles the C++ struct or inspects the target ABI's sizeof(AdaptiveDraft). The 4096 B per-slot figure is the PATCH'S OWN STATED CEILING, used here as a conservative upper bound; alignment and padding are unverified and no measured struct size exists anywhere in this repository. Consequently the 262,145 B table bound (64 slots x the < 4096 ceiling, plus one bool) is an UNVERIFIED UPPER BOUND and NOT A MEASUREMENT, and it may not be quoted as one."
+    },
+    "python_policy_growth_unverified": {
+     "bounded_step": "INTEGRATION BLOCKER: verify bounded growth or prove the serving binary excludes the Python reference.",
+     "bytes": null,
+     "source_present": true,
+     "verification_status": "INTEGRATION_BLOCKER -- policy growth unverified",
+     "why_unknown": "Presence of work/starfire/basalt/adaptive_drafting_policy.py cannot establish runtime use or growth bounds."
+    },
+    "speculative_verify_scratch_for_the_deeper_drafts": {
+     "bounded_step": "the bounded screening run at the controller's own depth ceiling reports the verify scratch it takes; that is the measurement the candidate exists to produce, and it is the named gap.",
+     "bytes": null,
+     "why_unknown": "AD1 moves a window's DEPTH, and a deeper draft window implies more verify rows than the incumbent depth. The scratch that verify work needs is the companion ledger's UNMEASURED `scratch_buffers` line (companion_memory_budget.unmeasured_lines()): no recorded figure exists for it, and none is invented here. It is the one dimension of AD1 that could be non-zero on the device."
+    }
+   },
+   "verdict": "REQUIRES_MEASUREMENT"
+  },
+  "B01": {
+   "candidate": "B01",
+   "claims_a_measurement": false,
+   "companion_row": {
+    "bytes": 160,
+    "idx_block": 4,
+    "layers": 10
+   },
+   "concurrency_and_context_constraints": "not admitted, so not bounded here",
+   "cuda_graph_allocation_implications": "not admitted, so not bounded here; the companion ledger reports it UNMEASURED",
+   "default_off_confirmed": true,
+   "evidence_class": "derived-not-measured",
+   "gate": "BASALT_QWEN4_QSA_SELECTOR (default 0/off) for the engine track; the companion table itself is never allocated",
+   "gate_allowed": false,
+   "gate_class": "derived-not-measured",
+   "gate_refusals": [
+    "6 ledger line(s) are UNMEASURED (allocator_alignment_granularity, cuda_graph_allocations, scratch_buffers, concurrent_slots, cow_and_checkpoint_state, speculative_rollback): the ledger does not close, so no GPU allocation may be authorized on the strength of it",
+    "GPU execution is NOT AUTHORIZED (blocked_pending_gpu_authorization, id ALL): results/starfire/manifests/starfire-patches.sha256.json: blocked_pending_gpu_authorization (ids B01, ALL)",
+    "no measured VRAM peak was supplied: the companion's increment is not demonstrated beside a measured baseline (tools/wildfire/baseline_harness.py precheck refuses the same way)"
+   ],
+   "gate_source": "results/starfire/screening-build.md B01 'Behavior when off: Default 0/off; no numerical change'",
+   "host_memory_delta": null,
+   "label": "QSA i8g8 indexer companion (160 B/row pooled-key table)",
+   "per_slot_scaling": "not admitted, so not bounded here; the companion ledger reports it UNMEASURED",
+   "persistent_allocation_delta": null,
+   "reasons": [
+    "B01 is out of this operation's scope by directive, and the screening configuration MUST NOT carry the companion: no --indexer-repr i8g8, no companion table allocation, nothing in the screening flags that would allocate the 160 B/row companion object tools/starfire/indexer_i8g8.py describes.",
+    "The companion's own admission verdict is UNCHANGED at allowed=false (results/starfire/companion/admission.json), and this module neither recomputes nor relaxes it.",
+    "The six UNMEASURED companion ledger lines do not close (allocator_alignment_granularity, cuda_graph_allocations, scratch_buffers, concurrent_slots, cow_and_checkpoint_state, speculative_rollback), so the companion cannot be admitted at any configuration."
+   ],
+   "required_baseline_headroom": null,
+   "screening_config_rule": "the screening configuration must NOT carry the companion: no --indexer-repr i8g8, no companion table allocation, nothing in the screening flags that would allocate the 160 B/row companion object tools/starfire/indexer_i8g8.py describes.",
+   "temporary_peak_allocation_delta": null,
+   "unbounded_allocation_present": false,
+   "unknown_count": 6,
+   "unknown_or_unverified_allocations": {
+    "allocator_alignment_granularity": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "concurrent_slots": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "cow_and_checkpoint_state": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "cuda_graph_allocations": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "scratch_buffers": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "speculative_rollback": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    }
+   },
+   "unmeasured_keys": [
+    "allocator_alignment_granularity",
+    "cuda_graph_allocations",
+    "scratch_buffers",
+    "concurrent_slots",
+    "cow_and_checkpoint_state",
+    "speculative_rollback"
+   ],
+   "verdict": "EXCLUDED"
+  },
+  "B07": {
+   "candidate": "B07",
+   "claims_a_measurement": false,
+   "concurrency_and_context_constraints": "no concurrency term in the candidate's own delta: the reporting table has one entry per span name regardless of how many slots are running. The spans it REPORTS do scale with the run, and those are already charged to the incumbent.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "default_off_confirmed": true,
+   "evidence_class": "derived-not-measured",
+   "gate": "BASALT_QWEN4_HC_SCRATCH_AUDIT=1 / --exp hc_scratch_report=1 (default unset/off)",
+   "gate_source": "patches/starfire/engine/0001-qwen4exp-STARFIRE-B07-hc-scratch-span-accounting.patch; results/starfire/screening-build.md B07 'Behavior when off: Default unset; no numerical change (reporting only)'",
+   "host_memory_delta": 896,
+   "host_memory_delta_source": "scratch_accounting.HC_READ_WRITES / HC_READ_READS: the reporting overhead, bounded as 7 span entries (2 writers ['grs', 'xn16'] + 5 readers ['w', 'slot_dev', 'Dm', 'shared', 'sg']) at 128 B each. No span report entry can exceed the largest recorded span it names (3543348019 B), because an entry holds a name and two offsets, not the span.",
+   "label": "HC scratch span accounting",
+   "per_slot_scaling": "no per-slot term: the span table is per PROCESS, keyed by span name. The reported byte counts scale with prompt length (the recorded prompt_read_region is 3.30 GiB at a 16,385-token warm prompt, 0.37 GiB at 157 tokens), but that is INCUMBENT memory the candidate reports, not memory it adds.",
+   "persistent_allocation_delta": 0,
+   "persistent_allocation_delta_source": "B07 is ACCOUNTING ONLY. The spans it reports (['batch_window_graphs', 'prompt_read_region', 'reserve_plus_headroom', 'verifier_arena']) are incumbent memory, not new: prompt_read_region 3543348019 B, verifier_arena 308281344 B, batch_window_graphs 255852544 B, reserve_plus_headroom 851443712 B, all from scratch_accounting.SPANS. The candidate adds reporting and a layout_fits check over spans the engine already computes; it reuses nothing and resizes nothing.",
+   "reasons": [
+    "gate default-off confirmed (unset -> false)",
+    "persistent delta is 0 B BY CONSTRUCTION: the spans the candidate reports are incumbent memory (scratch_accounting.SPANS), not new; it reuses nothing and resizes nothing",
+    "the only nonzero dimension is the host-side reporting overhead, bounded at 896 B from 7 span-entry names",
+    "no unbounded allocation: layout_fits is a pure predicate over spans the reader already has",
+    "the bound fits every recorded headroom trivially"
+   ],
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "spans_reported": {
+    "batch_window_graphs": 255852544,
+    "prompt_read_region": 3543348019,
+    "reserve_plus_headroom": 851443712,
+    "verifier_arena": 308281344
+   },
+   "temporary_peak_allocation_delta": 0,
+   "temporary_peak_allocation_delta_source": "layout_fits() is a pure predicate over (offset, length) pairs the reader already has (scratch_accounting.layout_fits); it allocates no buffer and writes no span.",
+   "unbounded_allocation_present": false,
+   "unknown_count": 1,
+   "unknown_or_unverified_allocations": {
+    "runtime_span_peaks": {
+     "bounded_step": "BASALT_QWEN4_HC_SCRATCH_AUDIT=1 on the bounded screening run prints the span peaks; that is a log read inside a window the run already pays, not a new allocation.",
+     "bytes": null,
+     "why_unknown": "the spans above are RECORDED sizes from docs/aftershock/AS04_MEMORY.md and docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md, at recorded prompt lengths. A live run's actual span peaks at this repository's prompt lengths are not recorded, and the module's own measured_scope_placeholder says so."
+    }
+   },
+   "verdict": "ELIGIBLE_FOR_BOUNDED_SCREENING"
+  },
+  "B10": {
+   "candidate": "B10",
+   "claims_a_measurement": false,
+   "concurrency_and_context_constraints": "no concurrency term: the duplication is in the loaded pack, which is shared by every slot. The drop arm's bound is a constant, so more concurrent slots do not raise it.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "default_off_confirmed": true,
+   "drop_arm_bound_bytes": 2048000,
+   "drop_arm_bound_formula": "hc_rows.HC_BF16_ROW_BYTES (8192 B) x inject-row bound (250 = hc_rows.HC8_ENTRIES, one injected row per recorded hc8 entry). The ROW COUNT itself is not a recorded constant, so this is an upper bound on the injection and not a measured injection count; a tighter per-token figure would be HC_DIM x HC_COUNT x layers, which is smaller.",
+   "evidence_class": "derived-not-measured",
+   "gate": "--exp hc_dup_report=1 / --exp hc_dup_drop=1 (both default 0)",
+   "gate_source": "patches/starfire/engine/0002-qwen4exp-STARFIRE-B10-duplicate-bf16-hc-row-accounting.patch; results/starfire/screening-build.md B10 'Behavior when off: Default 0; no numerical change (reporting only)'",
+   "host_memory_delta": 0,
+   "host_memory_delta_source": "the report writes log lines; the drop writes nothing. hc_rows.bf16_rows_equal() compares two views of tensors the loader already has, it does not copy them.",
+   "label": "duplicate BF16 hyper-connection rows (investigation)",
+   "per_slot_scaling": "no per-slot term in the CANDIDATE's delta: the duplicate is a pack-level duplication (250 hc8 entries, hc_rows.HC8_ENTRIES), not a per-session object. The inject-row bound is 250 rows x 8192 B and does not scale with slots.",
+   "persistent_allocation_delta": 0,
+   "persistent_allocation_delta_source": "the REPORT arm (`--exp hc_dup_report`, default 0) reads a registry the engine already holds and prints counts; hc_rows.duplicate_bytes() is pure arithmetic over 809652736 B dense + 377236736 B hc8. No BF16 pointer is discarded by the report. The DROP arm (`--exp hc_dup_drop`, default 0) REMOVES bytes, so its persistent delta is <= 0.",
+   "reasons": [
+    "gate default-off confirmed on BOTH arms (hc_dup_report and hc_dup_drop; results/starfire/all-off-config-comparison.md: `dropped` is always false with the flag unset)",
+    "the REPORT arm -- the arm this investigation screens -- has a 0 B delta on every device dimension: it counts a registry the engine already holds and discards no pointer",
+    "the DROP arm's bound is stated as a FORMULA (hc_rows.HC_BF16_ROW_BYTES x the inject-row bound) because the row count is not a recorded constant; it removes bytes, so its persistent delta is <= 0",
+    "no unbounded allocation on either arm",
+    "the bound fits every recorded headroom trivially"
+   ],
+   "recorded_duplication": {
+    "dense_pool_bytes": 809652736,
+    "dense_pool_mib": 772.1,
+    "hc8_bytes": 377236736,
+    "hc8_entries": 250,
+    "hc8_mib": 359.8
+   },
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "structural_note": "the RESIDENCY question is the investigation's subject, not a blocker: docs/NATIVE_ARTIFACT_INSPECTION.md records it as [U] 'a question for the first load', and hc_dup_report=1 answers it from load-time log lines. That is precisely a bounded measurement, so it does not block admission.",
+   "temporary_peak_allocation_delta": 0,
+   "temporary_peak_allocation_delta_source": "neither arm allocates a scratch buffer: the report counts, and the drop skips inject rows the plan would have written (results/starfire/all-off-config-comparison.md: `dropped` is always false with the flag unset and the layer_plan inject-skip branches are unreachable).",
+   "unbounded_allocation_present": false,
+   "unknown_count": 2,
+   "unknown_or_unverified_allocations": {
+    "inject_row_count": {
+     "bounded_step": "the bounded load log prints the inject count, which closes the formula to a figure.",
+     "bytes": null,
+     "why_unknown": "the drop arm's bound is stated as a formula because the injected-row COUNT is not a recorded constant; only the row SIZE (hc_rows.HC_BF16_ROW_BYTES) and the entry count (hc_rows.HC8_ENTRIES) are."
+    },
+    "whether_both_copies_are_resident_in_vram": {
+     "bounded_step": "hc_dup_report=1 on the bounded screening run answers it from the load-time log lines; the qualification ladder already budgets exactly that log read. This is the investigation's own subject, so it is a bounded measurement and not a blocker.",
+     "bytes": null,
+     "why_unknown": "the recorded duplication is 772.1 MiB dense holding byte-identical copies of the 649 BF16/F32/F16 tensors that are also in `gguf`, plus 359.8 MiB of derived INT8. Whether the engine keeps BOTH resident in VRAM is recorded as [U] in docs/NATIVE_ARTIFACT_INSPECTION.md and is answered by the first load, not by arithmetic."
+    }
+   },
+   "verdict": "ELIGIBLE_FOR_BOUNDED_SCREENING"
+  },
+  "S1": {
+   "candidate": "S1",
+   "claims_a_measurement": false,
+   "concurrency_and_context_constraints": "no concurrency term: the candidate changes a bucket edge inside one kernel launch. kDecMaxT=16 is the engine's whole domain and the flag adds no object beyond the single MAXT=3 instantiation.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "dead_tokens_removed_total": 1,
+   "default_off_confirmed": true,
+   "evidence_class": "derived-not-measured",
+   "gate": "--exp gdn_rec_narrow=1 (default 0, off)",
+   "gate_source": "patches/starfire/basalt-sglang/0001-gdn-rec-narrow-verify-window.patch; results/starfire/screening-build.md S1 'Behavior when off: Byte-identical to pristine bucketing'",
+   "host_memory_delta": 0,
+   "host_memory_delta_source": "gdn_rec_narrow: no host-side object is added by the candidate; the flag is one bool read at launch selection, and the model holds no per-slot or per-window state.",
+   "instantiation_note": "new_instantiations() == [3]: MAXT=3 is reached for the first time. That is new STATIC code (object bytes and register pressure), not a pooled allocation; it is bounded by the compiler, not by any memory ledger, and it does not scale with slots, context or concurrency.",
+   "label": "GDN narrow verify window (MAXT bucket)",
+   "per_slot_scaling": "no per-slot term: the MAXT bucket is chosen per launch from the window's own width, so the bound does not grow with slots or context length.",
+   "persistent_allocation_delta": 0,
+   "persistent_allocation_delta_source": "tools/starfire/gdn_rec_narrow.py rec_rows(): the shared-memory row count is identical under both bucketings (rec_rows_identical_under_both is True over 1..KDEC_MAX_T=16), so no staged-rows allocation changes.",
+   "reasons": [
+    "gate default-off confirmed",
+    "every memory dimension's upper bound is 0 B and each is cited to gdn_rec_narrow.rec_rows, which is identical under both bucketings over the whole 1..KDEC_MAX_T domain",
+    "no unbounded allocation: the only new object is one STATIC kernel instantiation at MAXT=3",
+    "0 B fits every recorded headroom trivially"
+   ],
+   "rec_rows_identical_under_both": true,
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 0,
+   "temporary_peak_allocation_delta_source": "gdn_rec_narrow.rec_rows(maxt) = 8 if maxt <= 8 else maxt, unchanged by the bucket; the candidate moves which MAXT a window picks, not how many rows are staged.",
+   "unbounded_allocation_present": false,
+   "unknown_count": 0,
+   "unknown_or_unverified_allocations": {},
+   "verdict": "ELIGIBLE_FOR_BOUNDED_SCREENING"
+  },
+  "S2": {
+   "candidate": "S2",
+   "claims_a_measurement": false,
+   "concurrency_and_context_constraints": "the request is per-launch, so concurrent slots each request the same per-block amount from their own SM budget; nothing is shared or pooled across slots, and no concurrency multiplier enters the bound.",
+   "cuda_graph_allocation_implications": "A kernel's dynamic-smem request is part of the launch, so a graph that captures the verify launch captures the request with it. The recorded graph figure is the incumbent's (244 MiB at 48 row counts, tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md); the increment a larger smem request makes to an already-captured graph is NOT recorded and is listed as unknown.",
+   "default_off_confirmed": true,
+   "evidence_class": "derived-not-measured",
+   "gate": "--exp qsa_verify_deep_stage=1 (default 0, off)",
+   "gate_source": "patches/starfire/basalt-sglang/0003-qsa-verify-deep-stage.patch; results/starfire/screening-build.md S2 'Behavior when off: Wide arm uses VSTG_WIDE = 1 staging (pristine)'",
+   "host_memory_delta": 0,
+   "host_memory_delta_source": "qsa_verify_stage: no host-side object is added; the arm choice is a branch inside verify_attn_launch, and the module holds no state between calls.",
+   "label": "QSA verify deep stage",
+   "opt_in_floor_bytes": 49152,
+   "opt_in_note": "opt_in_merge returns early at or below 49152 B (qsa_verify_stage.py OPT_IN_FLOOR, qsa_dec_attn_body.inc:1136). The depths that cross it are [4]. Crossing is a launch-shape / occupancy effect, not a pool allocation, and whether cudaFuncSetAttribute then GRANTS the request is a device property.",
+   "per_slot_scaling": "no per-slot term: VSmem is per BLOCK (one launch), not per slot. The bound does not grow with slots, context length or concurrency.",
+   "persistent_allocation_delta": 0,
+   "persistent_allocation_delta_source": "S2 changes a staging DEPTH inside a kernel launch. VSmem is dynamic shared memory requested per launch (qsa_verify_stage.vsmem_bytes: {4: 84992, 1: 34304}), which is freed at kernel end; nothing is pooled, so the persistent delta is 0 B. The flag itself is one bool (`--exp qsa_verify_deep_stage`, default 0).",
+   "reasons": [
+    "gate default-off confirmed",
+    "the analytical upper bound on the dynamic-smem request is established from qsa_verify_stage.vsmem_bytes (84992 B at the widest staged depth) and is finite and cited",
+    "no unbounded allocation: VSmem is per-launch dynamic shared memory, freed at kernel end",
+    "BUT two named device gaps remain, and they are the gaps bounded screening exists to resolve: whether the >48 KiB opt-in request is GRANTED (qsa_verify_stage.OPT_IN_FLOOR, qsa_dec_attn_body.inc:1136) and what occupancy the larger request leaves. Neither is a missing production measurement; both are answered by the bounded kernel harness the qualification ladder already budgets."
+   ],
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 84992,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 84992,
+   "temporary_peak_allocation_delta_source": "qsa_verify_stage.vsmem_bytes at the widest staged depth the model produces: {'STG4': 84992, 'STG1': 34304} -> bound 84992 B (83.0 KiB). per_stage_bytes() = 16896 B and shared_tail_bytes() = 17408 B are the split the bound is made of.",
+   "unbounded_allocation_present": false,
+   "unknown_count": 3,
+   "unknown_or_unverified_allocations": {
+    "grant_of_the_larger_dynamic_smem_request": {
+     "bounded_step": "a bounded kernel-harness launch at the widest staging depth answers it: either the launch returns (granted) or cudaFuncSetAttribute reports failure (not granted). Recorded bounded step: docs/starfire/GPU_QUALIFICATION_LADDER.md, line 423: S2: `cudaFuncSetAttribute` grant check for the 84,992 B request; the 84992 B request here is derived from qsa_verify_stage, not taken from the plan.",
+     "bytes": null,
+     "why_unknown": "whether cudaFuncSetAttribute grants a request above the 48 KiB floor is a device property; no figure for it exists in this repository and none is invented here."
+    },
+    "graph_capture_increment_for_the_larger_request": {
+     "bounded_step": "the bounded screening run captures its graphs and reports the graph pool it holds; that is a log read inside the window the run already pays.",
+     "bytes": null,
+     "why_unknown": "the recorded graph figure is 255852544 B for the INCUMBENT's captured batch window graphs. The increment a larger dynamic-smem request makes to an already-captured graph is not recorded anywhere in this repository."
+    },
+    "occupancy_left_by_the_larger_request": {
+     "bounded_step": "the same bounded launch reports the achieved occupancy and the grid it took.",
+     "bytes": null,
+     "why_unknown": "occupancy is blocks-per-SM against the device's shared-memory budget, and that budget is not recorded in this repository. The bound above is the REQUEST, which is exact; the resulting occupancy is not computable from recorded constants."
+    }
+   },
+   "verdict": "REQUIRES_MEASUREMENT",
+   "wide_arm_with_flag": {
+    "arm": "wide-deep",
+    "opt_in_requested": true,
+    "stg": 4,
+    "vsmem_bytes": 84992
+   }
+  },
+  "S3": {
+   "candidate": "S3",
+   "claims_a_measurement": false,
+   "concurrency_and_context_constraints": "no concurrency term: each call evaluates the predicate on its own entry count. gu_lowm40.GU_ROWS = 8 rows a block sets the grid, not a memory footprint.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "default_off_confirmed": true,
+   "evidence_class": "derived-not-measured",
+   "gate": "--exp gu_lowm40=1 (default 0, off)",
+   "gate_source": "patches/starfire/basalt-sglang/0002-gu-lowm40-nvfp4-rows2-one-token.patch; results/starfire/screening-build.md S3 'Behavior when off: Host bound cap_entries <= 1 added to the NVFP4 type-40 branch; off by default'",
+   "grid_note": "gu_lowm40.blocks(cap=1, n_ff=512, rows2=True) = 64 against 1024 blocks for the multi shape; the candidate can only reduce the grid.",
+   "host_memory_delta": 0,
+   "host_memory_delta_source": "one comparison against a constant; gu_lowm40.GU_LOWM40_BOUND = 1.",
+   "label": "NVFP4 low-M gate/up host bound (rows-2, one token)",
+   "per_slot_scaling": "no per-slot term: the bound is evaluated per CALL against that call's own entry count (cap_entries), so it does not grow with slots, context length or concurrency.",
+   "persistent_allocation_delta": 0,
+   "persistent_allocation_delta_source": "gu_lowm40.lowm40_eligible(on, cap_entries, bound=GU_LOWM40_BOUND) is a pure host predicate over the call's entry count. It allocates nothing and holds nothing between calls.",
+   "reasons": [
+    "gate default-off confirmed",
+    "every memory dimension's upper bound is 0 B: the candidate NARROWS a host bound (gu_lowm40.GU_ROWS2_BOUND 16 -> gu_lowm40.GU_LOWM40_BOUND 1), and the admitted arm is a strict subset of the pristine arm's",
+    "no unbounded allocation: a smaller grid is not a memory delta",
+    "0 B fits every recorded headroom trivially"
+   ],
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 0,
+   "temporary_peak_allocation_delta_source": "the kernel the bound admits (native_gu_rows2_kernel) is the kernel the pristine bound already admitted for cap_entries <= 16; the candidate admits a strict SUBSET of it, so no new buffer is reached. gu_lowm40.report()['what_the_candidate_actually_adds']['honesty'] records that the candidate changes which bound decides, not which calls are served.",
+   "unbounded_allocation_present": false,
+   "unknown_count": 0,
+   "unknown_or_unverified_allocations": {},
+   "verdict": "ELIGIBLE_FOR_BOUNDED_SCREENING"
+  },
+  "S4": {
+   "bound_of_shapes_the_gate_takes": 75392,
+   "bound_of_shapes_the_gate_takes_source": "max over the compiled shapes pair_ring.pair_supported() accepts at RING_DEEP: 75392 B, against pair_ring.SMEM_CAP = 101376 B (pair_ring.py:69, dense_tc.cu:1630). The 27776 B by which the widest modelled request exceeds that cap is not part of the reachable request. pair_supported refuses the over-cap case, so its engine gate does not take the pair path; the recorded fallback is dense_proj's separate projections (pair_ring.shapes_narrowed reports narrowed=True). This is a modelled gate decision, NOT evidence of a runtime launch or device grant. Recorded bounded-step corroboration: docs/starfire/GPU_QUALIFICATION_LADDER.md, line 427: S4: `cudaFuncSetAttribute` grant checks (75,392 B / 61,568 B); these figures are derived from pair_ring, not imported from the plan.",
+   "candidate": "S4",
+   "cap_headroom_bytes": 25984,
+   "cases": [
+    {
+     "n_in": 2560,
+     "over_cap_at_deep": false,
+     "shape": "kFlash",
+     "slot_bytes": 23040,
+     "smem_ring2": 52352,
+     "smem_ring3": 75392,
+     "supported_at_deep": true,
+     "type": 12
+    },
+    {
+     "n_in": 2560,
+     "over_cap_at_deep": true,
+     "shape": "kFlash",
+     "slot_bytes": 40960,
+     "smem_ring2": 88192,
+     "smem_ring3": 129152,
+     "supported_at_deep": false,
+     "type": 1001
+    },
+    {
+     "n_in": 2048,
+     "over_cap_at_deep": false,
+     "shape": "kMoe",
+     "slot_bytes": 18432,
+     "smem_ring2": 43136,
+     "smem_ring3": 61568,
+     "supported_at_deep": true,
+     "type": 12
+    },
+    {
+     "n_in": 2048,
+     "over_cap_at_deep": true,
+     "shape": "kMoe",
+     "slot_bytes": 32768,
+     "smem_ring2": 71808,
+     "smem_ring3": 104576,
+     "supported_at_deep": false,
+     "type": 1001
+    },
+    {
+     "n_in": 2048,
+     "over_cap_at_deep": false,
+     "shape": "kA3b",
+     "slot_bytes": 18432,
+     "smem_ring2": 43136,
+     "smem_ring3": 61568,
+     "supported_at_deep": true,
+     "type": 12
+    },
+    {
+     "n_in": 2048,
+     "over_cap_at_deep": true,
+     "shape": "kA3b",
+     "slot_bytes": 32768,
+     "smem_ring2": 71808,
+     "smem_ring3": 104576,
+     "supported_at_deep": false,
+     "type": 1001
+    }
+   ],
+   "claims_a_measurement": false,
+   "concurrency_and_context_constraints": "the request is per-launch, so concurrent blocks each take the same per-block amount from their own SM budget; no concurrency multiplier enters the bound. n_in is the compiled shape's width, not a runtime context length.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "default_off_confirmed": true,
+   "escalation_figure_checked_and_rejected": {
+    "citations": "pair_ring.py:246-259 (slot_bytes = max(tb0, tb1), tbN = 16 * (n_in // 256) * pair_sb), pair_ring.py:58-59 (SB_BYTES / SB_BYTES_LQ_EXTRA), pair_ring.py:272-273 (base + ring * slot_bytes)",
+    "escalation_slot_is_modelled": false,
+    "escalation_sum_is_modelled": false,
+    "figure_bytes": 121472,
+    "recorded_slot_widths_bytes": [
+     72,
+     110,
+     136,
+     144,
+     176,
+     210,
+     256,
+     272
+    ],
+    "slot_bytes_assumed": 38400,
+    "slot_width_needed_for_the_escalation_figure_bytes": 240,
+    "status": "REJECTED -- no source in this repository produces it",
+    "why_rejected": "The escalation asked for a source-derived maximum of 121,472 B as `6,272 + 3 * 38,400`. That slot figure does not exist in the source: pair_ring.slot_bytes is 16 * (n_in // 256) * pair_sb, and at kFlash's n_in 2560 that is 16 * 10 * pair_sb, so a 38,400 B slot needs pair_sb = 240 B. No width pair_ring records is 240 B: the recorded widths are [72, 110, 136, 144, 176, 210, 256, 272] (pair_ring.py:58-59), and the widest is 272 B (type 8). The widest slot the six-case model actually produces is 40,960 B at kFlash/t1001, whose ring-3 request is 129,152 B. No modelled case equals 121,472 B (escalation_sum_is_modelled=False), and no modelled slot equals 38,400 B (escalation_slot_is_modelled=False). Adopting the figure would publish a bound with no source behind it, so it is recorded here as checked and rejected instead. The source-derived maximum that IS supported is 129,152 B, cited above.",
+    "widest_modelled_slot_bytes": 40960,
+    "widest_modelled_slot_case": "kFlash/t1001",
+    "widest_modelled_slot_case_ring3_bytes": 129152
+   },
+   "evidence_class": "derived-not-measured",
+   "gate": "--exp pair_ring=N (default 2; only N == 3 changes anything)",
+   "gate_accepted_maximum_bytes": 75392,
+   "gate_accepted_vs_source_derived_note": "75392 B is the GATE-ACCEPTED maximum (the largest modelled request pair_ring.pair_supported takes at RING_DEEP, pair_ring.py:281-291). 129152 B is the SOURCE-DERIVED maximum (the largest the six-case model computes). The two are different quantities and are never conflated: the source-derived figure is refused by the engine's own cap and never reaches a launch. The over-cap excess is 129152 - 101376 = 27776 B.",
+   "gate_source": "patches/starfire/basalt-sglang/0004-pair-tile-ring-depth.patch; results/starfire/screening-build.md S4 'Behavior when off: Twelve kernel instantiations present; ring depth is runtime-selected, default 2'",
+   "grant_check_figure_note": "The kFlash Q4_K and int8-row requests are the two grant-check figures recorded in the S4 qualification obligation. kMoe and kA3b have smaller modelled requests. This is a correspondence between recorded request arithmetic and a planned check, not a claim that the 75,392 B bound includes every smaller shape or that any check has executed.",
+   "grant_check_request_bytes": {
+    "kA3b_int8_row": 104576,
+    "kA3b_q4k": 61568,
+    "kFlash_int8_row": 129152,
+    "kFlash_q4k": 75392,
+    "kMoe_int8_row": 104576,
+    "kMoe_q4k": 61568
+   },
+   "grant_check_request_bytes_provenance_note": "The six modelled requests include the two planned-check sizes 75,392 B and 61,568 B, plus four smaller model outputs. This is source arithmetic provenance only; it does not claim that the qualification plan originally enumerated all six keys.",
+   "grant_check_request_bytes_source": "The six values are direct lookups into the six-case arithmetic produced from pair_ring.slot_bytes (pair_ring.py:246-259) and pair_ring.smem_bytes (pair_ring.py:262-273); no value is independently typed or imported from the qualification plan.",
+   "host_memory_delta": 0,
+   "host_memory_delta_source": "the flag is one integer read at gate time (pair_ring.gate_value); no host object is added.",
+   "instantiation_note": "the patch carries TWELVE instantiations where the engine had six (six (XR, DB, LQ) shapes at depth 2 and the same six at depth 3). That is static object code, not a pooled allocation.",
+   "label": "pair tile weight-ring depth 3",
+   "narrowed_shapes": "pair_ring.shapes_narrowed() reports which shapes are supported at depth 2 but NOT at depth 3: those fall back to dense_proj's separate projections. They do not fail and they do not run a kernel whose request was never granted, so the narrowing is a throughput effect, not a memory effect.",
+   "non_matching_ladder_figure": {
+    "bytes": 61568,
+    "citations": "docs/starfire/GPU_QUALIFICATION_LADDER.md:427; pair_ring.py:257-259 at n_in 2048, type 12",
+    "matches": [
+     "kA3b/t12",
+     "kMoe/t12"
+    ],
+    "statement": "The qualification ladder's narrower S4 figure of 61,568 B is NOT a kFlash request. It is pair_ring.smem_bytes(12, 12, 2048, RING_DEEP) = 6272 + 3 * 18432 = 61568 B, and it matches the two modelled cases ['kA3b/t12', 'kMoe/t12'] at n_in 2048. It matches NONE of the kFlash cases. It is a real modelled case, not an invented figure, and it is recorded as a correspondence rather than relabelled as a kFlash bound."
+   },
+   "over_cap_at_deep_bytes": 27776,
+   "per_slot_scaling": "no per-slot term: the ring is per BLOCK. slot_bytes is a function of the tile's n_in and the format's super-block width (pair_ring.sb_bytes), both compile-time constants, so the bound does not grow with slots or context.",
+   "persistent_allocation_delta": 0,
+   "persistent_allocation_delta_source": "S4 moves SCHEDULING DEPTH only (pair_ring.copies_outstanding_at_depth: ring - 1 outstanding copies). The extra slot is dynamic shared memory inside the launch (pair_ring.smem_bytes = 128 + RED_BYTES_PER_BUF + GRID_BYTES + ring * slot_bytes), freed at kernel end; nothing is pooled, so the persistent delta is 0 B.",
+   "reasons": [
+    "gate default-off confirmed (pair_ring.gate_value resolves anything but exactly 3 to the pristine depth)",
+    "the analytical upper bound on the dynamic-smem request is established from pair_ring.smem_bytes at the deep depth over every compiled shape. TWO figures are reported and they are different quantities: the GATE-ACCEPTED maximum 75392 B is the largest request pair_ring.pair_supported takes at the deep depth, and the SOURCE-DERIVED maximum 129152 B is the largest the six-case model computes at all. The widest modelled shape is OVER the engine's own pair_ring.SMEM_CAP (101376 B) by 27776 B and is REFUSED by pair_ring.pair_supported at the deep depth, so it is not a reachable request. Neither figure is hidden by reporting only the other, and neither is a measurement.",
+    "no unbounded allocation: the extra slot is per-launch dynamic shared memory, freed at kernel end",
+    "the escalation's `6,272 + 3 * 38,400` = 121,472 B figure was CHECKED AGAINST THE SOURCE AND REJECTED: no slot_bytes value pair_ring's six-case model produces is 38,400 B (a 38,400 B slot needs pair_sb = 240 B, and the widths pair_ring records are 72/110/136/144/176/210/256/272 B), and no modelled case equals 121,472 B. It is recorded under escalation_figure_checked_and_rejected rather than adopted, because adopting it would publish a bound with no source behind it.",
+    "STRUCTURAL GAP, and it is why this is REQUIRES_MEASUREMENT and not ELIGIBLE: S4 has never been ENGINE-BUILT (standalone nvcc object; screening binary only, not the S-track binary), so its footprint has never existed inside an engine. The build is the first bounded step and it resolves the gap, so BLOCKED would be wrong -- there is no structural impossibility, only an un-built artifact."
+   ],
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 75392,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "source_derived_maximum_bytes": 129152,
+   "source_derived_maximum_source": "SEPARATE FROM THE GATE-ACCEPTED BOUND ABOVE. The largest request the six-case model computes at RING_DEEP, cap or no cap: max over all six cases of pair_ring.smem_bytes(t, t, n_in, RING_DEEP, db=False) = 129152 B, at kFlash/t1001. It exceeds pair_ring.SMEM_CAP = 101376 B by 27776 B, so pair_ring.pair_supported (pair_ring.py:281-291) REFUSES it and it is not a reachable request. It is reported as what the model computes, never as what may be asked of a device. Citations: pair_ring.py:262-273 (base and request), pair_ring.py:246-259 (slot), pair_ring.py:69 (cap). NOT A MEASUREMENT.",
+   "temporary_peak_allocation_delta": 75392,
+   "temporary_peak_allocation_delta_source": "The published device bound is the GATE-ACCEPTED maximum: max over the compiled shapes pair_ring.pair_supported() accepts at RING_DEEP of pair_ring.smem_bytes(t, t, n_in, RING_DEEP, db=False) = 75392 B (73.6 KiB), from {'kFlash/t12': 75392, 'kMoe/t12': 61568, 'kA3b/t12': 61568}. Citations, all in tools/starfire/pair_ring.py: the base is pair_ring.py:272 `base = 128 + RED_BYTES_PER_BUF + GRID_BYTES` = 128 + 4096 (pair_ring.py:49) + 2048 (pair_ring.py:52) = 6272 B; the slot is pair_ring.py:246-259 `slot_bytes = max(tb0, tb1)`, `tbN = 16 * (n_in // 256) * pair_sb(lq, tN)`; the request is pair_ring.py:273 `base + ring * slot_bytes`; the cap is pair_ring.py:69 / dense_tc.cu:1630 `SMEM_CAP = 99 * 1024` = 101376 B. Arithmetic for the gate-accepted case: 6272 + 3 * 23040 = 75392 B. These models are db=False; the optional DB plane (pair_ring.py:273) is not added here and no figure is a runtime measurement.",
+   "unbounded_allocation_present": false,
+   "unknown_count": 3,
+   "unknown_or_unverified_allocations": {
+    "engine_resident_footprint_of_the_deep_ring": {
+     "bounded_step": "build S4 into an engine and run the bounded kernel harness at depth 3; the load log and the harness report the residency and the achieved occupancy. This is the first bounded step and it is what keeps the verdict at REQUIRES_MEASUREMENT rather than BLOCKED.",
+     "bytes": null,
+     "why_unknown": "S4 has never been ENGINE-BUILT: it is a standalone nvcc object in the screening build and it is in the screening binary only, not in the S-track binary. Its footprint has never existed inside an engine, so no engine-resident figure for it exists anywhere in this repository."
+    },
+    "grant_of_the_larger_request": {
+     "bounded_step": "the same bounded harness answers the grant. Recorded bounded step: docs/starfire/GPU_QUALIFICATION_LADDER.md, line 427: S4: `cudaFuncSetAttribute` grant checks (75,392 B / 61,568 B). Executing no check here.",
+     "bytes": null,
+     "why_unknown": "whether cudaFuncSetAttribute grants the deep-depth request on the target device is a device property; the engine's own cap (pair_ring.SMEM_CAP) says the request is ACCEPTED BY THE GATE, not that the device grants it."
+    },
+    "graph_capture_increment_for_the_larger_request": {
+     "bounded_step": "the bounded screening run reports the graph pool it holds after capture.",
+     "bytes": null,
+     "why_unknown": "the recorded graph figure is 255852544 B for the INCUMBENT's captured batch window graphs. Twelve instantiations at two ring depths change what a capture can hold, and the increment is not recorded."
+    }
+   },
+   "verdict": "REQUIRES_MEASUREMENT"
+  }
+ },
+ "claims_a_measurement": false,
+ "class": "derived-not-measured",
+ "cpu_only": true,
+ "decision_table": {
+  "AD1": {
+   "concurrency_and_context_constraints": "bounded by construction at kAdaptiveDraftMaxSlots=64 slots. The live profile runs 16 slots (deploy/foxfire/nixos/foxfire.nix `--max-running 16`), well inside the table, and the 20-slot f8-20 profile is also inside it. kAdaptiveDraftMaxDepth=16 bounds the survival arrays independently of context length.",
+   "cuda_graph_allocation_implications": "no graph-capture effect: the controller makes no CUDA call, so it adds nothing to a captured graph. The recorded graph figure remains the incumbent's 255852544 B (tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md).",
+   "host_memory_delta": 262145,
+   "per_slot_scaling": "the table is FIXED at 64 slots: AdaptiveDraftTable::in(slot) refuses slot >= 64, so a batch larger than the table allocates nothing extra and is simply not governed. There is no context-length term and no concurrency term in the bound.",
+   "persistent_allocation_delta": 0,
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 0,
+   "unknown_or_unverified_allocations": {
+    "host_struct_abi_padding_unverified": {
+     "bounded_step": "INTEGRATION BLOCKER, not a screening run: a build-toolchain check must establish sizeof(AdaptiveDraft) for the target build. No such compilation or measurement is performed by this module, and no GPU run establishes it either.",
+     "bytes": null,
+     "verification_status": "INTEGRATION_BLOCKER -- target ABI never inspected",
+     "why_unknown": "The C++ patch's declared fields sum to 1483 B, but nothing in this repository compiles the C++ struct or inspects the target ABI's sizeof(AdaptiveDraft). The 4096 B per-slot figure is the PATCH'S OWN STATED CEILING, used here as a conservative upper bound; alignment and padding are unverified and no measured struct size exists anywhere in this repository. Consequently the 262,145 B table bound (64 slots x the < 4096 ceiling, plus one bool) is an UNVERIFIED UPPER BOUND and NOT A MEASUREMENT, and it may not be quoted as one."
+    },
+    "python_policy_growth_unverified": {
+     "bounded_step": "INTEGRATION BLOCKER: verify bounded growth or prove the serving binary excludes the Python reference.",
+     "bytes": null,
+     "source_present": true,
+     "verification_status": "INTEGRATION_BLOCKER -- policy growth unverified",
+     "why_unknown": "Presence of work/starfire/basalt/adaptive_drafting_policy.py cannot establish runtime use or growth bounds."
+    },
+    "speculative_verify_scratch_for_the_deeper_drafts": {
+     "bounded_step": "the bounded screening run at the controller's own depth ceiling reports the verify scratch it takes; that is the measurement the candidate exists to produce, and it is the named gap.",
+     "bytes": null,
+     "why_unknown": "AD1 moves a window's DEPTH, and a deeper draft window implies more verify rows than the incumbent depth. The scratch that verify work needs is the companion ledger's UNMEASURED `scratch_buffers` line (companion_memory_budget.unmeasured_lines()): no recorded figure exists for it, and none is invented here. It is the one dimension of AD1 that could be non-zero on the device."
+    }
+   }
+  },
+  "B01": {
+   "concurrency_and_context_constraints": "not admitted, so not bounded here",
+   "cuda_graph_allocation_implications": "not admitted, so not bounded here; the companion ledger reports it UNMEASURED",
+   "host_memory_delta": null,
+   "per_slot_scaling": "not admitted, so not bounded here; the companion ledger reports it UNMEASURED",
+   "persistent_allocation_delta": null,
+   "required_baseline_headroom": null,
+   "temporary_peak_allocation_delta": null,
+   "unknown_or_unverified_allocations": {
+    "allocator_alignment_granularity": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "concurrent_slots": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "cow_and_checkpoint_state": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "cuda_graph_allocations": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "scratch_buffers": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    },
+    "speculative_rollback": {
+     "bytes": null,
+     "status": "UNMEASURED"
+    }
+   }
+  },
+  "B07": {
+   "concurrency_and_context_constraints": "no concurrency term in the candidate's own delta: the reporting table has one entry per span name regardless of how many slots are running. The spans it REPORTS do scale with the run, and those are already charged to the incumbent.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "host_memory_delta": 896,
+   "per_slot_scaling": "no per-slot term: the span table is per PROCESS, keyed by span name. The reported byte counts scale with prompt length (the recorded prompt_read_region is 3.30 GiB at a 16,385-token warm prompt, 0.37 GiB at 157 tokens), but that is INCUMBENT memory the candidate reports, not memory it adds.",
+   "persistent_allocation_delta": 0,
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 0,
+   "unknown_or_unverified_allocations": {
+    "runtime_span_peaks": {
+     "bounded_step": "BASALT_QWEN4_HC_SCRATCH_AUDIT=1 on the bounded screening run prints the span peaks; that is a log read inside a window the run already pays, not a new allocation.",
+     "bytes": null,
+     "why_unknown": "the spans above are RECORDED sizes from docs/aftershock/AS04_MEMORY.md and docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md, at recorded prompt lengths. A live run's actual span peaks at this repository's prompt lengths are not recorded, and the module's own measured_scope_placeholder says so."
+    }
+   }
+  },
+  "B10": {
+   "concurrency_and_context_constraints": "no concurrency term: the duplication is in the loaded pack, which is shared by every slot. The drop arm's bound is a constant, so more concurrent slots do not raise it.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "host_memory_delta": 0,
+   "per_slot_scaling": "no per-slot term in the CANDIDATE's delta: the duplicate is a pack-level duplication (250 hc8 entries, hc_rows.HC8_ENTRIES), not a per-session object. The inject-row bound is 250 rows x 8192 B and does not scale with slots.",
+   "persistent_allocation_delta": 0,
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 0,
+   "unknown_or_unverified_allocations": {
+    "inject_row_count": {
+     "bounded_step": "the bounded load log prints the inject count, which closes the formula to a figure.",
+     "bytes": null,
+     "why_unknown": "the drop arm's bound is stated as a formula because the injected-row COUNT is not a recorded constant; only the row SIZE (hc_rows.HC_BF16_ROW_BYTES) and the entry count (hc_rows.HC8_ENTRIES) are."
+    },
+    "whether_both_copies_are_resident_in_vram": {
+     "bounded_step": "hc_dup_report=1 on the bounded screening run answers it from the load-time log lines; the qualification ladder already budgets exactly that log read. This is the investigation's own subject, so it is a bounded measurement and not a blocker.",
+     "bytes": null,
+     "why_unknown": "the recorded duplication is 772.1 MiB dense holding byte-identical copies of the 649 BF16/F32/F16 tensors that are also in `gguf`, plus 359.8 MiB of derived INT8. Whether the engine keeps BOTH resident in VRAM is recorded as [U] in docs/NATIVE_ARTIFACT_INSPECTION.md and is answered by the first load, not by arithmetic."
+    }
+   }
+  },
+  "S1": {
+   "concurrency_and_context_constraints": "no concurrency term: the candidate changes a bucket edge inside one kernel launch. kDecMaxT=16 is the engine's whole domain and the flag adds no object beyond the single MAXT=3 instantiation.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "host_memory_delta": 0,
+   "per_slot_scaling": "no per-slot term: the MAXT bucket is chosen per launch from the window's own width, so the bound does not grow with slots or context length.",
+   "persistent_allocation_delta": 0,
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 0,
+   "unknown_or_unverified_allocations": {}
+  },
+  "S2": {
+   "concurrency_and_context_constraints": "the request is per-launch, so concurrent slots each request the same per-block amount from their own SM budget; nothing is shared or pooled across slots, and no concurrency multiplier enters the bound.",
+   "cuda_graph_allocation_implications": "A kernel's dynamic-smem request is part of the launch, so a graph that captures the verify launch captures the request with it. The recorded graph figure is the incumbent's (244 MiB at 48 row counts, tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md); the increment a larger smem request makes to an already-captured graph is NOT recorded and is listed as unknown.",
+   "host_memory_delta": 0,
+   "per_slot_scaling": "no per-slot term: VSmem is per BLOCK (one launch), not per slot. The bound does not grow with slots, context length or concurrency.",
+   "persistent_allocation_delta": 0,
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 84992,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 84992,
+   "unknown_or_unverified_allocations": {
+    "grant_of_the_larger_dynamic_smem_request": {
+     "bounded_step": "a bounded kernel-harness launch at the widest staging depth answers it: either the launch returns (granted) or cudaFuncSetAttribute reports failure (not granted). Recorded bounded step: docs/starfire/GPU_QUALIFICATION_LADDER.md, line 423: S2: `cudaFuncSetAttribute` grant check for the 84,992 B request; the 84992 B request here is derived from qsa_verify_stage, not taken from the plan.",
+     "bytes": null,
+     "why_unknown": "whether cudaFuncSetAttribute grants a request above the 48 KiB floor is a device property; no figure for it exists in this repository and none is invented here."
+    },
+    "graph_capture_increment_for_the_larger_request": {
+     "bounded_step": "the bounded screening run captures its graphs and reports the graph pool it holds; that is a log read inside the window the run already pays.",
+     "bytes": null,
+     "why_unknown": "the recorded graph figure is 255852544 B for the INCUMBENT's captured batch window graphs. The increment a larger dynamic-smem request makes to an already-captured graph is not recorded anywhere in this repository."
+    },
+    "occupancy_left_by_the_larger_request": {
+     "bounded_step": "the same bounded launch reports the achieved occupancy and the grid it took.",
+     "bytes": null,
+     "why_unknown": "occupancy is blocks-per-SM against the device's shared-memory budget, and that budget is not recorded in this repository. The bound above is the REQUEST, which is exact; the resulting occupancy is not computable from recorded constants."
+    }
+   }
+  },
+  "S3": {
+   "concurrency_and_context_constraints": "no concurrency term: each call evaluates the predicate on its own entry count. gu_lowm40.GU_ROWS = 8 rows a block sets the grid, not a memory footprint.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "host_memory_delta": 0,
+   "per_slot_scaling": "no per-slot term: the bound is evaluated per CALL against that call's own entry count (cap_entries), so it does not grow with slots, context length or concurrency.",
+   "persistent_allocation_delta": 0,
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 0,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 0,
+   "unknown_or_unverified_allocations": {}
+  },
+  "S4": {
+   "concurrency_and_context_constraints": "the request is per-launch, so concurrent blocks each take the same per-block amount from their own SM budget; no concurrency multiplier enters the bound. n_in is the compiled shape's width, not a runtime context length.",
+   "cuda_graph_allocation_implications": "no graph-capture effect is modelled by this candidate",
+   "host_memory_delta": 0,
+   "per_slot_scaling": "no per-slot term: the ring is per BLOCK. slot_bytes is a function of the tile's n_in and the format's super-block width (pair_ring.sb_bytes), both compile-time constants, so the bound does not grow with slots or context.",
+   "persistent_allocation_delta": 0,
+   "required_baseline_headroom": {
+    "batch_window_graph_mib": 244.0,
+    "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+    "device_bound_bytes": 75392,
+    "fits_recorded_headroom": true,
+    "vram_reserve_mib": 128,
+    "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" on the f8h profile"
+   },
+   "temporary_peak_allocation_delta": 75392,
+   "unknown_or_unverified_allocations": {
+    "engine_resident_footprint_of_the_deep_ring": {
+     "bounded_step": "build S4 into an engine and run the bounded kernel harness at depth 3; the load log and the harness report the residency and the achieved occupancy. This is the first bounded step and it is what keeps the verdict at REQUIRES_MEASUREMENT rather than BLOCKED.",
+     "bytes": null,
+     "why_unknown": "S4 has never been ENGINE-BUILT: it is a standalone nvcc object in the screening build and it is in the screening binary only, not in the S-track binary. Its footprint has never existed inside an engine, so no engine-resident figure for it exists anywhere in this repository."
+    },
+    "grant_of_the_larger_request": {
+     "bounded_step": "the same bounded harness answers the grant. Recorded bounded step: docs/starfire/GPU_QUALIFICATION_LADDER.md, line 427: S4: `cudaFuncSetAttribute` grant checks (75,392 B / 61,568 B). Executing no check here.",
+     "bytes": null,
+     "why_unknown": "whether cudaFuncSetAttribute grants the deep-depth request on the target device is a device property; the engine's own cap (pair_ring.SMEM_CAP) says the request is ACCEPTED BY THE GATE, not that the device grants it."
+    },
+    "graph_capture_increment_for_the_larger_request": {
+     "bounded_step": "the bounded screening run reports the graph pool it holds after capture.",
+     "bytes": null,
+     "why_unknown": "the recorded graph figure is 255852544 B for the INCUMBENT's captured batch window graphs. Twelve instantiations at two ring depths change what a capture can hold, and the increment is not recorded."
+    }
+   }
+  }
+ },
+ "dimensions": [
+  "persistent_allocation_delta",
+  "temporary_peak_allocation_delta",
+  "host_memory_delta",
+  "cuda_graph_allocation_implications",
+  "per_slot_scaling",
+  "concurrency_and_context_constraints",
+  "required_baseline_headroom",
+  "unknown_or_unverified_allocations"
+ ],
+ "excluded": [
+  "B01"
+ ],
+ "gpu_used": false,
+ "headroom": {
+  "batch_window_graph_bytes": 255852544,
+  "batch_window_graph_mib": 244.0,
+  "batch_window_graph_source": "tools/starfire/scratch_accounting.py SPANS['batch_window_graphs'] = 255852544 B (244 MiB), from docs/aftershock/AS04_MEMORY.md",
+  "vram_reserve_mib": 128,
+  "vram_reserve_source": "deploy/foxfire/nixos/foxfire.nix `--vram-reserve-mib` \"128\" (f8h profile and every profile in the file)"
+ },
+ "in_scope": [
+  "S1",
+  "S2",
+  "S3",
+  "S4",
+  "B07",
+  "B10",
+  "AD1"
+ ],
+ "measured": null,
+ "verdicts_allowed": [
+  "ELIGIBLE_FOR_BOUNDED_SCREENING",
+  "REQUIRES_MEASUREMENT",
+  "BLOCKED",
+  "EXCLUDED"
+ ]
+}

@@ -1,0 +1,13 @@
+export W=/tmp/sf27-celes
+export PY=/nix/store/1lw8h9w5jh51j6gn1zhy95fncr3y643x-python3-3.14.10-env/bin/python3
+export PATH=/run/current-system/sw/bin:/etc/profiles/per-user/celes/bin:$PATH
+export LD_LIBRARY_PATH=/run/opengl-driver/lib
+export PYTHONPATH=$W/ref
+export TRITON_CACHE_DIR=$W/triton
+export TRITON_PTXAS_PATH=/run/current-system/sw/bin/ptxas
+export OMP_NUM_THREADS=5
+export PYTHONDONTWRITEBYTECODE=1
+export TRITON_LIBCUDA_PATH=/run/opengl-driver/lib
+export CC=$(command -v gcc || echo /nix/store/ii6p6kc1brz3vycqg88q4zb4xd2dmqwp-gcc-wrapper-16.2.0/bin/gcc)
+export SF26_PYLIB=$(dirname "$PY")/../lib/libpython3.14.so
+export PYTHONHOME=$(dirname "$PY")/..

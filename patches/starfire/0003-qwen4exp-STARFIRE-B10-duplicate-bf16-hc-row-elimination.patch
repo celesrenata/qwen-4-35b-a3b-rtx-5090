@@ -1,0 +1,69 @@
+STARFIRE B10 candidate — pack/converter: the duplicate BF16 hyper-connection rows, identity predicate and byte accounting.
+STATUS: CANDIDATE SPECIFICATION, NOT AN APPLICABLE DIFF. This repository carries no engine source tree (no `src/`, no `third_party/`;
+`git ls-files | grep -c '^src/'` is 0), so no hunk in this file could be checked against real context. It states the change, the toggle,
+the provenance and what is blocked, and it must NOT be read as a patch that applies.
+
+Toggle: `--one-copy` on the converter (an existing pass, not a new one) behind `--exp hc_dup_report=1` for the accounting report.
+DEFAULT OFF. Nothing in this candidate rewrites a pack: R0 and R0D are the qualified reference packs and are to be kept unchanged
+(docs/phoenix/MODEL_PACK_COMPARISON.md recommendation 1), and no file under `work/packs/`, `pins/` or the R0 pack is touched here.
+Revert = drop this file.
+
+Scope, stated narrowly so it cannot be over-read: this candidate is an ACCOUNTING and a PREDICATE candidate. It says what a
+`--one-copy`-style drop would remove, and it proves that such a drop is identity-preserving for the tensors it touches. It does not
+build a pack, does not change an engine, and does not decide that the duplicate should go.
+
+The fact, as the repository states it (docs/NATIVE_ARTIFACT_INSPECTION.md, "Duplicate packed representations"):
+  "All 902 tensors are in the `gguf` section (24,803,921,920 B ...). The 649 BF16, F32 and F16 ones are **also** in the `dense` pool
+  (809,652,736 B), byte-identical copies, by the format's design. The 252 quantized tensors in the dense index point at the `gguf` copy."
+  `hc8` is a third, derived INT8 copy of the same hyper-connection matrices (377,236,736 B, 250 entries: 40 layers x 6 + the output
+  head's 2 + the drafter's 8). It is NOT a duplicate to drop: it is the derived copy the decode read uses, and the two upstream new-form
+  packs dropped it precisely because their `hc_fp8` rows are "their only copy" (docs/phoenix/MODEL_PACK_COMPARISON.md item 4).
+
+Provenance [pack-format-derived and repository-recorded; NOT pinned to one engine commit, and deliberately so]:
+  * The duplicate is a property of the container format and of the pack's section table, read from the files' 64 KiB headers and `meta`
+    (docs/NATIVE_ARTIFACT_INSPECTION.md [V]), not of an engine commit. There is therefore no single upstream SHA to pin, and pinning one
+    would be a fabrication. The candidates that were weighed and rejected as the provenance:
+      - `8383c399e7636c4691fd671799e72d4b31030602` (hc read tiling) and `40c4079b624c0bd80b9720c12a71e63d21abddf6` (int8-row verify
+        projections): docs/phoenix/UPSTREAM_DISCOVERY.md D-04 states "40c4079b/8383c399 act on int8-row and FP8-hc paths our packs do not
+        have. In our pin: no." They are not the cause of, and do not bear on, a duplicate in a BF16 pack.
+      - the converter commits `7b2ec4e7`, `ffd9e71d`, `5abfeee7`: these are kaushikvira's converter passes recorded in
+        docs/phoenix/MODEL_PACK_COMPARISON.md item 4 as the precedent for building a new-form pack with `--one-copy`. They are precedent
+        for the disposition, not the origin of the duplicate in R0/R0D, and they are recorded here as precedent only.
+  * The engine switch that decides whether the duplicate is on the running path is `o.hc_bf16 = !hc_fp8 && !holds("hc_attn_down.weight")`
+    in `src/models/qwen4exp/load/qfn_run.cpp` at the selected baseline `a8c99e072946458da9744423202cb2d3795cefa9`, quoted in
+    docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md 4.2. R0/R0D have neither `hc_fp8` nor `dense_i8`, so `holds` is false and `hc_bf16` is true:
+    the prompt path reads the BF16 matrices, and the duplicate is on the path that runs, not merely on disk.
+  * Precedent for the disposition, in the repository:
+      - the upstream converter already has the pass that drops the duplicate (`--one-copy`), and the new-form packs use it: R0 is 44.44 GB
+        and R0D 45.24 GB against 34.38 GB for the two upstream packs, "the difference is the PLE table form and the dropped duplicate
+        copies" (docs/phoenix/MODEL_PACK_COMPARISON.md item 5, [C]);
+      - the maintainer declined a duplicate representation when it was proposed for the draft head rows: `338025d` ("the MTP draft head
+        scores its draft vocabulary straight from the int8 head rows", 2026-12-05, an ancestor of `a8c99e07`) scores over the existing
+        int8 head rows "with no second copy of the rows", and #1961's 2-bit copy was refused
+        (docs/nightwatch/PI_I8HEAD_EXACT_PATH.md "Where things stand").
+  * CPU reference for this candidate, written in this worktree: `tools/starfire/hc_rows.py` — `bf16_rows_equal` (the identity predicate,
+    on uint16 BIT PATTERNS via `to_bf16_bits`, never on a value cast, so a sign flip or a NaN payload is reported and not rounded away),
+    `duplicate_bytes`, `hc_bf16_image_bytes`, `eligibility` — and its tests `tests/starfire/test_starfire_b10_hc_rows.py`.
+
+Applicability (what a real patch would have to touch, stated so a reviewer can check it against a tree we do not have):
+  1. `tools/convert/convert.py`: under `--exp hc_dup_report=1`, print the accounting `tools/starfire/hc_rows.py` prints, and require
+     `bf16_rows_equal` to pass per tensor before the `--one-copy` pass removes a `dense`/`gguf` pair. The predicate is the gate; a tensor
+     that fails it is kept and reported, never silently dropped.
+  2. No engine change. The engine reads whichever sections the pack has; a pack without the duplicate is already loadable, because the
+     new-form upstream packs are exactly that and boot.
+  3. R0 and R0D are untouched (docs/phoenix/MODEL_PACK_COMPARISON.md recommendation 1). Any pack that drops the duplicate is a NEW file
+     written by the converter with an exclusive open (`tools/model_file.py`), needs its own identity check against R0 at the expert level
+     (item 5's procedure: `experts`, `experts.layout`, `mtp/experts` stored hashes equal R0's, section sha256 recomputed from content,
+     `routed_experts_preserved_bit_exact`), and needs a separate authorization. This candidate does not create one.
+  Reverting is removing the file: with the `--exp` unset the converter behaves as it does today and no pack changes.
+
+MEASURED SCOPE: [MEASURED-SCOPE: NOT MEASURED — PENDING GPU AUTHORIZATION]
+  No pack was read or written for this candidate, no engine was built, no load was performed. Not known, and listed under
+  `blocked_pending_gpu_authorization` in results/starfire/manifests/starfire-patches.sha256.json:
+    - whether the engine keeps BOTH copies of the duplicated float tensors resident in VRAM. This is recorded as [U] in
+      docs/NATIVE_ARTIFACT_INSPECTION.md ("Whether the engine keeps both copies of the duplicated float tensors in VRAM is [U]; it is a
+      question for the first load") and it is the first thing an authorized GPU run answers. Until it is answered, the byte figures below
+      are disk figures and must not be quoted as VRAM savings.
+    - the wall-clock and VRAM effect of dropping the duplicate on a real R0-shaped load.
+    - the recorded figures this candidate reasons from (809,652,736 B dense pool, 377,236,736 B `hc8`, 250 entries, 24,803,921,920 B
+      `gguf`) are the repository's, read from container headers by other work. They were not re-read here.

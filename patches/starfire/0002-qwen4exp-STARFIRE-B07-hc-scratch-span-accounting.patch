@@ -1,0 +1,69 @@
+STARFIRE B07 candidate — qwen4exp prefill: the hc read's scratch spans, `layout_fits`, and the prompt-workspace accounting.
+STATUS: CANDIDATE SPECIFICATION, NOT AN APPLICABLE DIFF. This repository carries no engine source tree (no `src/`, no `third_party/`;
+`git ls-files | grep -c '^src/'` is 0), so no hunk in this file could be checked against real context. It states the change, the toggle,
+the provenance and what is blocked, and it must NOT be read as a patch that applies.
+
+Toggle: `BASALT_QWEN4_HC_SCRATCH_AUDIT=1` (a diagnostic env gate, in the family of `BASALT_QWEN4_AS04_MEMLOG` /
+`BASALT_QWEN4_LAUNCH_AHEAD_GATE_US`), plus `--exp hc_scratch_report=1` for the same report at start. DEFAULT OFF: with neither set the
+engine allocates, orders and frees its hc-read scratch exactly as the baseline does, and this candidate adds one printed block.
+Revert = drop this file.
+
+What the candidate is, precisely: NOT a new allocation scheme and NOT a re-opening of a decision the repository already closed.
+It is (a) the span table of the prompt workspace, printed once under its own toggle, and (b) the overlap predicate that
+`layout_fits` implements, available to a reviewer before any layout is built. It changes no size, moves no span, and reuses nothing.
+
+Provenance [source-derived and repository-recorded; no figure here was measured in this worktree]:
+  * The overlap itself is upstream and already fixed upstream. `8d0062afc7883f036431dde53345302e82b637c0` (in v0.7.0) moved the MoE
+    combine's sum into the next hc read, and that read then wrote the spans it was still reading. `97c10413a41a014a9163adab86623cc8c01d2a07`
+    (the fix for issue #1540, 2026-12-06 00:34:53 -0500, NOT in v0.7.0, in our selected baseline) gave `grs` its own T x 4 floats in
+    `carve`, moved `xn16` past the MoE set, and added `layout_fits`: spans the hc read WRITES (`grs`, `xn16`) must not overlap the spans
+    it READS (`w`, `slot_dev`, `Dm`, `shared`, `sg`). Both are in `src/models/qwen4exp/prefill/layout.cpp` at the selected SHA.
+      docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md section 3 (the two commit rows), section 4.2 (`o.hc_bf16 = !hc_fp8 &&
+      !holds("hc_attn_down.weight")` in `src/models/qwen4exp/load/qfn_run.cpp` at a8c99e07), section 4.3 (the `layout_fits` rule and the
+      failure onset).
+  * The class of pack that exercises it is ours: R0/R0D have neither `hc_fp8` nor `dense_i8`, so `hc_bf16 = true` and `xn16` exists on
+    the running path (docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md 4.2). The buffer is `xn16`, T x 8192 B for T chunk rows — 124.0 MiB at
+    a 15,872-token chunk, 16.0 MiB at 2,048 — quoted from the source, not derived (same figure `tools/starfire/hc_rows.py` carries for
+    B10; the two are asserted equal in tests/starfire/test_starfire_b10_hc_rows.py so the two candidates cannot drift apart on it).
+  * The failure signature is recorded upstream, not here: "past the first few hundred rows of a chunk", one chunk losing its tail from
+    about 2K tokens, 1,965 ids ok against 2,222 bad (docs/phoenix/UPSTREAM_CORRECTNESS_AUDIT.md 4.3 [M, commit message]; #1540 comments
+    put the cutoff at exactly one scheduler step, 1,067 to 2,017 ok and 2,079+ bad, workaround `--prefill 512`).
+  * The reuse question this candidate answers is the repository's own open question, and its answer is already recorded:
+      docs/overclock/OC06_ELASTIC_VERIFIER.md: "Whether those temporary buffers can overlap the verifier's scratch was not tested; it
+      would be the next reclaim (they are the largest item and they are what the sixth admission needs)."
+      docs/phoenix/TRANCHE3_DIRECTIVE.md: "Construct an allocation and lifetime inventory for the prompt workspace."
+      docs/aftershock/AS04_MEMORY.md "Rejected candidates" R1: prompt-read region shared with verification scratch is REJECTED, for two
+      stated reasons — it cannot help (the region is held only between `lend` and `finish`) and the lifetimes are incompatible (the
+      verifier arena carries `commit_`, `hist_snap_`, `tail_snap_` and lane 0's taps across rounds).
+  * The sizes are the repository's recorded ones, none measured here (docs/aftershock/AS04_MEMORY.md, sized at `serve/qfn_read.cpp:402`
+    from `prefill/layout.cpp:551`): prompt-read own region 3.30 GiB at a 16,385-token warm prompt, 3.02 GiB at a 15,872-token chunk,
+    1.92 GiB at 8,449, 0.37 GiB at 157; verifier arena 294.0 MiB at 48 rows (240.8 at 36, 107.6 at spec0's 6), sized at start and held
+    for the whole run; start's captured batch window graphs 244 MiB at 48 row counts; reserve 700 MiB plus `kGraphHeadroom` 112 MiB kept
+    free for the whole run (`serve/kv.cpp:440`).
+  * CPU reference for this candidate, written in this worktree: `tools/starfire/scratch_accounting.py` (span table, `spans_overlap`,
+    `layout_fits` with per-pair `{"written","read","shared_bytes"}`, `r1_reclaimable_bytes`, `accounting`) and its tests
+    `tests/starfire/test_starfire_b07_scratch.py`. The R1 bound it recomputes is 294.0 MiB — the shorter of the two lifetimes — against
+    a 3,379.2 MiB region, so sharing could not have paid for itself even in principle; that arithmetic reproduces the rejection, it does
+    not re-argue it.
+
+Applicability (what a real patch would have to touch, stated so a reviewer can check it against a tree we do not have):
+  1. `src/models/qwen4exp/prefill/layout.cpp` and its header: expose the span table the carve already computes (name, bytes, writer,
+     reader, lifetime start, lifetime end) behind the diagnostic gate, and call `layout_fits` on the carve's own spans at start so a
+     future layout change fails at start rather than losing a prompt tail. No span moves.
+  2. A one-block start report under `BASALT_QWEN4_HC_SCRATCH_AUDIT=1`, printed after the existing `hc_bf16` line, of the form
+     `tools/starfire/scratch_accounting.py` produces. Nothing is printed when the gate is unset, so the log a run is graded on is
+     unchanged by default.
+  3. No kernel, no allocator, no residency change. In particular this candidate does not implement R1 and does not propose to: the
+     rejection stands (docs/aftershock/AS04_MEMORY.md), and `tools/starfire/scratch_accounting.py` asserts the two reasons so a later
+     edit cannot quietly turn the bound into a proposal.
+  Reverting is removing the file: with the gate unset the engine's allocations, ordering and log are byte-identical to the baseline's.
+
+MEASURED SCOPE: [MEASURED-SCOPE: NOT MEASURED — PENDING GPU AUTHORIZATION]
+  No engine was built and no run was taken for this candidate. Not known, and listed under `blocked_pending_gpu_authorization` in
+  results/starfire/manifests/starfire-patches.sha256.json:
+    - the real peak and the real lifetime of each span on an R0/R0D run (the recorded figures are the repository's, at the sizes they
+      were recorded at, on other builds);
+    - whether `layout_fits` on the carve's own spans passes on our pack at every chunk size we serve (the upstream evidence is on
+      upstream's reproducers: RadixArk NVFP4 + DFlash 2 converted with 0.7.0's converter, and `MLXBits/Qwen4-35B-A3B-NVFP4-DFlash2-basalt`);
+    - any claim about reclaimable memory. There is none: the only reclaim figure this candidate computes is R1's upper bound, and R1 is
+      rejected.

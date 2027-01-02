@@ -1,0 +1,160 @@
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "read_file",
+        "description": "Read up to eight files in one call. path MUST be an array, even when reading only one file. Put every already-known independent file path in the same array; do not issue one read_file call per file across separate turns. Results are returned in the same order. When limit is omitted, a batched read shares a 2400-line default budget across its files (while a single-file read keeps the 2000-line default). Set an explicit larger limit only when the extra raw text is genuinely needed. When parallel_tasks/project-reader is available, prefer reader workers for broad repository investigation so raw file contents stay out of the coordinator context. Supports two modes: 'slice' (default) reads lines sequentially with offset/limit; 'indentation' extracts complete semantic code blocks around an anchor line based on indentation hierarchy. Slice mode is ideal for initial file exploration, understanding overall structure, reading configuration/data files, or when you need a specific line range. Use it when you don't have a target line number. PREFER indentation mode when you have a specific line number from search results, error messages, or definition lookups - it guarantees complete, syntactically valid code blocks without mid-function truncation. IMPORTANT: Indentation mode requires anchor_line to be useful. Without it, only header content (imports) is returned. A single-file read defaults to 2000 lines; batched reads share the 2400-line default budget. Lines longer than 2000 characters are truncated. If a path does not exist, this returns a \"did you mean\" list of near-match candidate paths to re-read (or states no similar files were found) rather than a fatal error \u2014 verify the intended path and re-read a candidate. Supports text extraction from PDF and DOCX files, but may not handle other binary files properly. Example (one file): { path: ['src/app.ts'] } Example (batch): { path: ['src/app.ts', 'src/config.ts'] } Example (indentation mode): { path: ['src/app.ts'], mode: 'indentation', indentation: { anchor_line: 42 } }",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 8,
+              "items": {
+                "type": "string"
+              },
+              "description": "Required array of one to eight workspace-relative paths. Use a one-item array for a single file and combine all already-known independent files into one call."
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "slice",
+                "indentation"
+              ],
+              "description": "Reading mode. 'slice' (default): read lines sequentially with offset/limit - use for general file exploration or when you don't have a target line number (may truncate code mid-function). 'indentation': extract complete semantic code blocks containing anchor_line - PREFERRED when you have a line number because it guarantees complete, valid code blocks. WARNING: Do not use indentation mode without specifying indentation.anchor_line, or you will only get header content."
+            },
+            "offset": {
+              "type": "integer",
+              "description": "1-based line offset to start reading from (slice mode, default: 1)"
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of lines to return (slice mode, default: 2000)"
+            },
+            "indentation": {
+              "type": "object",
+              "description": "Indentation mode options. Only used when mode='indentation'. You MUST specify anchor_line for useful results - it determines which code block to extract.",
+              "properties": {
+                "anchor_line": {
+                  "type": "integer",
+                  "description": "1-based line number to anchor the extraction. REQUIRED for meaningful indentation mode results. The extractor finds the semantic block (function, method, class) containing this line and returns it completely. Without anchor_line, indentation mode defaults to line 1 and returns only imports/header content. Obtain anchor_line from: search results, error stack traces, definition lookups, codebase_search results, or condensed file summaries (e.g., '14--28 | export class UserService' means anchor_line=14)."
+                },
+                "max_levels": {
+                  "type": "integer",
+                  "description": "Maximum indentation levels to include above the anchor (indentation mode, 0 = unlimited (default)). Higher values include more parent context."
+                },
+                "include_siblings": {
+                  "type": "boolean",
+                  "description": "Include sibling blocks at the same indentation level as the anchor block (indentation mode, default: false). Useful for seeing related methods in a class."
+                },
+                "include_header": {
+                  "type": "boolean",
+                  "description": "Include file header content (imports, module-level comments) at the top of output (indentation mode, default: true)."
+                },
+                "max_lines": {
+                  "type": "integer",
+                  "description": "Hard cap on lines returned for indentation mode. Acts as a separate limit from the top-level 'limit' parameter."
+                }
+              },
+              "required": [],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "write_to_file",
+        "description": "Request to write content to a file. This tool is primarily used for creating new files or for scenarios where a complete rewrite of an existing file is intentionally required. If the file exists, it will be overwritten. If it doesn't exist, it will be created. This tool will automatically create any directories needed to write the file.\n\n**Important:** You should prefer using other editing tools over write_to_file when making changes to existing files, since write_to_file is slower and cannot handle large files. Use write_to_file primarily for new file creation.\n\nWhen using this tool, use it directly with the desired content. You do not need to display the content before using the tool. ALWAYS provide the COMPLETE file content in your response. This is NON-NEGOTIABLE. Partial updates or placeholders like '// rest of code unchanged' are STRICTLY FORBIDDEN. Failure to do so will result in incomplete or broken code.\n\nWhen creating a new project, organize all new files within a dedicated project directory unless the user specifies otherwise. Structure the project logically, adhering to best practices for the specific type of project being created.\n\nExample: Writing a configuration file\n{ \"path\": \"frontend-config.json\", \"content\": \"{\\n  \\\"apiEndpoint\\\": \\\"https://api.example.com\\\",\\n  \\\"theme\\\": {\\n    \\\"primaryColor\\\": \\\"#007bff\\\"\\n  }\\n}\" }",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string",
+              "description": "The path of the file to write to (relative to the current workspace directory)"
+            },
+            "content": {
+              "type": "string",
+              "description": "The content to write to the file. ALWAYS provide the COMPLETE intended content of the file, without any truncation or omissions. You MUST include ALL parts of the file, even if they haven't been modified. Do NOT include line numbers in the content."
+            }
+          },
+          "required": [
+            "path",
+            "content"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "execute_command",
+        "description": "Request to execute a CLI command on the system. Use this when you need to perform system operations or run specific commands to accomplish any step in the user's task. You must tailor your command to the user's system and provide a clear explanation of what the command does. For command chaining, use the appropriate chaining syntax for the user's shell. Prefer to execute complex CLI commands over creating executable scripts, as they are more flexible and easier to run. Prefer relative commands and paths that avoid location sensitivity for terminal consistency. When validating tests or builds, avoid piping their output through head or tail unless you preserve the original command's exit status; a successful output-filter command does not mean the test or build passed.\n\nParameters:\n- command: (required) The CLI command to execute. This should be valid for the current operating system. Ensure the command is properly formatted and does not contain any harmful instructions.\n- cwd: (optional) The working directory to execute the command in\n- timeout: (optional) Timeout in seconds. When exceeded, the command keeps running in the background and you receive the output so far. Set this for commands that may run indefinitely, such as dev servers or file watchers, so you can proceed without waiting for them to exit.\n\nExample: Executing npm run dev\n{ \"command\": \"npm run dev\", \"cwd\": null, \"timeout\": null }\n\nExample: Executing ls in a specific directory if directed\n{ \"command\": \"ls -la\", \"cwd\": \"/home/user/projects\", \"timeout\": null }\n\nExample: Using relative paths\n{ \"command\": \"touch ./testdata/example.file\", \"cwd\": null, \"timeout\": null }\n\nExample: Running a build with a timeout\n{ \"command\": \"npm run build\", \"cwd\": null, \"timeout\": 30 }",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "command": {
+              "type": "string",
+              "description": "Shell command to execute"
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "description": "Optional working directory for the command, relative or absolute"
+            },
+            "timeout": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "description": "Timeout in seconds. When exceeded, the command continues running in the background and output collected so far is returned. Use this for long-running processes like dev servers, file watchers, or any command that may not exit on its own"
+            }
+          },
+          "required": [
+            "command",
+            "cwd",
+            "timeout"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "type": "function",
+      "function": {
+        "name": "attempt_completion",
+        "description": "After each tool use, the user will respond with the result of that tool use, i.e. if it succeeded or failed, along with any reasons for failure. Once you've received the results of tool uses and can confirm that the task is complete, use this tool to present the result of your work to the user. The user may respond with feedback if they are not satisfied with the result, which you can use to make improvements and try again.\n\nIMPORTANT NOTE: This tool CANNOT be used until you've confirmed from the user that any previous tool uses were successful. Failure to do so will result in code corruption and system failure. Before using this tool, you must confirm that you've received successful results from the user for any previous tool uses. If not, then DO NOT use this tool.\n\nParameters:\n- result: (required) The result of the task. Formulate this result in a way that is final and does not require further input from the user. Don't end your result with questions or offers for further assistance.\n\nExample: Completing after updating CSS\n{ \"result\": \"I've updated the CSS to use flexbox layout for better responsiveness\" }",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "result": {
+              "type": "string",
+              "description": "Final result message to deliver to the user once the task is complete"
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  ],
+  "contract": "PACKET\n\nYou are an independent parallel worker for task E821. Work only in /work; it contains a snapshot of the parent's current changes. Treat this worktree as the repository root. Use assigned file paths literally and relative to this worktree (for example, docs/design.md); never climb with ../ or read the parent's checkout. Do not inspect any other parallel worker's worktree, including worktrees from earlier batches. The parent's assigned file scope takes precedence over file ownership suggested by a design document; do not edit or retire a sibling worker's files. If a dependency is incomplete, finish your own scope and report the integration contract to the parent instead of requesting reassignment. Complete the assigned scope yourself, without new_task or parallel_tasks. Report only local changes and checks. The parent owns patch integration.\n\nFinish with attempt_completion. Set result to a JSON string encoding one WorkerResult, without Markdown or surrounding prose. Use status \"completed\", \"blocked\" or \"failed\" and a short, nonempty summary. Example shape before encoding: {\"status\":\"completed\",\"summary\":\"short summary\",\"findings\":[{\"claim\":\"observation\"}],\"evidence\":[{\"type\":\"test\",\"reference\":\"check name\",\"result\":\"observed outcome\"}],\"changes\":[\"path\"],\"tests\":[\"check name: observed outcome\"],\"blockers\":[],\"artifacts\":[\"path\"]}. Use only strings in changes, tests, blockers and artifacts. Evidence types are file, test, command, url and screenshot. Include lines only for a known [start,end] range. Report only observed evidence. Use [] for empty arrays. Never claim an unrun check passed.",
+  "system": "Work as a coding agent with native tools. This is a disposable assignment. Use one tool call per turn. Tool responses are authoritative. No nested delegation."
+}

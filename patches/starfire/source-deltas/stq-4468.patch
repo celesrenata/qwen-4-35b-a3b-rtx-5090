@@ -1,0 +1,2034 @@
+diff --git a/cmake/cpu_prefill_libs.cmake b/cmake/cpu_prefill_libs.cmake
+index d2e21b3..2d0e24e 100644
+--- a/cmake/cpu_prefill_libs.cmake
++++ b/cmake/cpu_prefill_libs.cmake
+@@ -259,9 +259,17 @@ add_library(prefill_mxfp8 STATIC src/prefill/moe_mxfp8.cu src/prefill/mx8_dense.
+ set_target_properties(prefill_mxfp8 PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
+ target_include_directories(prefill_mxfp8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+ target_link_libraries(prefill_mxfp8 PUBLIC core ${_gpu_runtime_target})
++add_library(prefill_stq STATIC src/prefill/moe_stq.cu)
++set_target_properties(prefill_stq PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
++target_include_directories(prefill_stq PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
++target_link_libraries(prefill_stq PUBLIC core kernels_cpu ${_gpu_runtime_target})
+ # MMQ's MXFP8 products run on this GEMM
+ target_link_libraries(mmq PUBLIC prefill_mxfp8)
+ if(BUILD_TESTING)
++  add_executable(moe_stq_test tests/kernels/moe_stq_test.cpp)
++  target_link_libraries(moe_stq_test PRIVATE prefill_stq kernels kernels_cpu ${_gpu_runtime_target})
++  basalt_gpu_test(NAME moe_stq_test COMMAND moe_stq_test)
++  set_tests_properties(moe_stq_test PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+   add_executable(moe_mxfp8_test tests/kernels/moe_mxfp8_test.cpp)
+   target_link_libraries(moe_mxfp8_test PRIVATE prefill_mxfp8 ${_gpu_runtime_target})
+   basalt_gpu_test(NAME moe_mxfp8_test COMMAND moe_mxfp8_test)
+diff --git a/cmake/model_libs.cmake b/cmake/model_libs.cmake
+index 45d7b33..4fd7a09 100644
+--- a/cmake/model_libs.cmake
++++ b/cmake/model_libs.cmake
+@@ -84,7 +84,7 @@ if(_qwen4exp_cuobjdump)
+   # qwen4exp and the shared CUDA archives it links into basalt. The linked-binary test checks coverage.
+   set(_qwen4exp_kernel_archives
+     core kernels kernels_tile window_gemm fp8_tma mmq
+-    prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 vision_cuda
++    prefill_i8 prefill_q8 prefill_fp4 prefill_mxfp8 prefill_stq vision_cuda
+     model_qwen4exp_kernels model_qwen4exp_peer model_qwen4exp_hc_fp8_mix model_qwen4exp_prefill model_qwen4exp_moe_fused)
+   set(_qwen4exp_stack_inputs)
+   foreach(_archive IN LISTS _qwen4exp_kernel_archives)
+diff --git a/docs/precision/qwen4-35b-a3b-prefill.md b/docs/precision/qwen4-35b-a3b-prefill.md
+index b92e08a..c4fd36c 100644
+--- a/docs/precision/qwen4-35b-a3b-prefill.md
++++ b/docs/precision/qwen4-35b-a3b-prefill.md
+@@ -41,3 +41,31 @@ errors from 2,000 conversation bootstrap samples.
+ All 410 short conversations produced byte-identical score files. Across all 417, the
+ paired change was +0.00003485 ± 0.00005618 in mean KLD and
+ -0.005841 ± 0.008464 percentage points in top-1 agreement.
++
++## STQ PAIR1 fused prompt path
++
++For STQ-Trellis `PAIR1` routed experts (all 36 formats: W16 `n = 16..64` including sub-24 and W18 `n = 44..64`, tied or
++untied gate/up rates), the prompt path keeps expert weights compressed in their native inner Hadamard-128 basis with no
++intermediate FP16 weight buffer and no second weight quantization. Routed activations are transformed by an exact FP32
++FWHT-128 (`H_128(x * suh)`), scaled per 128-element block by an exact power of two (`kExpShift = 6`) to FP16, multiplied
++via `mma.m16n8k16.f16` with FP32 outer block folding over a fixed 4-warp K partition (`ws8`/`ws16`/`ws32`/`ws64`), and
++transformed back in FP32 with fused SwiGLU. Every token row is 32-bit invariant across batch widths and tile transitions.
++
++The [quality suite](quality-suite.md) compares the previous FP16 dequant + cuBLAS GEMM prompt path (`main` at
++`c3500f696`) against the fused path over all 417 conversations (205,459 assistant rows) against
++`ref_qwen4_35b_assistant.safetensors` (SHA-256 `6ad492ae43420865c5fa0fb73b1fab16a71a2c285f7ed9028a2293cf3dee3957`).
++Both builds used `--kv fp16 --spec 0 --expert-cache 10240 --adapt-swaps 0 --ple-io ram --max-context 36864` with
++2,000 conversation-bootstrap resamples:
++
++| Pack | Prompt path | Mean KLD | Top-1 agreement | PPL ratio |
++| --- | --- | ---: | ---: | ---: |
++| `3.000 bpw` STQ | FP16 dequant + GEMM (`main`) | 0.111718 ± 0.005703 | 91.9468 ± 0.3153% | 1.092896 ± 0.005055 |
++| `3.000 bpw` STQ | Fused FP16 block-MMA | 0.111172 ± 0.005689 | 92.0013 ± 0.3162% | 1.092560 ± 0.004876 |
++| `2.000 bpw` STQ | FP16 dequant + GEMM (`main`) | 0.250735 ± 0.011631 | 87.6282 ± 0.4448% | 1.264648 ± 0.014108 |
++| `2.000 bpw` STQ | Fused FP16 block-MMA | 0.251329 ± 0.011683 | 87.6535 ± 0.4423% | 1.264810 ± 0.013856 |
++
++Paired on the same rows (candidate minus `main`):
++- `3.000 bpw`: mean KLD `-0.000546 ± 0.000237`, top-1 `+0.0545 ± 0.0328` pp (7 long conversations, 4,011 rows: KLD
++  `-0.000983 ± 0.001626`, top-1 `-0.200 ± 0.342` pp).
++- `2.000 bpw`: mean KLD `+0.000594 ± 0.000359` (within the 95% CI of zero), top-1 `+0.0253 ± 0.0310` pp (7 long
++  conversations, 4,011 rows: KLD `-0.004910 ± 0.003336`, top-1 `+0.224 ± 0.293` pp).
+diff --git a/docs/precision/qwen4-35b-a3b.md b/docs/precision/qwen4-35b-a3b.md
+index 25de0f5..311466b 100644
+--- a/docs/precision/qwen4-35b-a3b.md
++++ b/docs/precision/qwen4-35b-a3b.md
+@@ -35,6 +35,7 @@ What the `qwen4exp` pack of Qwen4-35B-A3B costs against the BF16 model. Where ea
+ 
+ | Stage | Format |
+ | --- | --- |
++| Routed experts (STQ PAIR1, layout v8) | 16x16 Hadamard-128 rotated PAIR1 trellis tiles (types 192..212 and 213..216, 1.00 to 4.00 bpw): fp32 activations with fp16x2 codebook decode and fp32 accumulation on GPU (`exl3_expert_grouped_v8_dev`), Hadamard-128 rotated integer activations on CPU, fused on-the-fly inner-basis FP16 block-MMA (`kExpShift = 6`, FP32 outer block folding and FP32 SwiGLU) on prompt ([prefill detail](qwen4-35b-a3b-prefill.md#stq-pair1-fused-prompt-path)) |
+ | Routed experts | NVFP4 (E2M1 codes, UE4M3 scales per 16 values, an FP32 scale per matrix): from BF16, rounded against statistics of each expert's inputs (`--expert-stats`: weighted scales and GPTQ error feedback, the published pack), else per 16 values the scale of least squared error; or the checkpoint's own codes and scales for an NVFP4 checkpoint |
+ | Routed experts, MXFP8 pack (`--experts-mxfp8`) | MXFP8 (E4M3 codes, a UE8M0 scale per 32 values), rounded once from BF16, the scale bringing each block's largest magnitude within 448: 2.66% relative RMS against BF16 per matrix (Q8_0 0.56%, the published NVFP4 9.2%); a least-squared-error scale search gives the same codes. Decode reads them with bf16 activations, the prompt path with MXFP8 activations |
+ | Routed experts (STQ PAIR1, layout v8) | 16x16 Hadamard-128 rotated PAIR1 trellis tiles (types 192..212 and 213..216, 1.00 to 4.00 bpw): fp32 activations with fp16x2 codebook decode and fp32 accumulation on GPU (`exl3_expert_grouped_v8_dev`), Hadamard-128 rotated integer activations on CPU, fp16 dequant and fp16 GEMM on prompt |
+diff --git a/include/basalt/prefill/moe_stq.hpp b/include/basalt/prefill/moe_stq.hpp
+new file mode 100644
+index 0000000..b171be2
+--- /dev/null
++++ b/include/basalt/prefill/moe_stq.hpp
+@@ -0,0 +1,68 @@
++// include/basalt/prefill/moe_stq.hpp - fused on-the-fly STQ-Trellis (PAIR1) inner-basis FP16->FP16 block-MMA
++// MoE prefill kernels.
++//
++// Weights stay compressed in the expert blobs across all 36 PAIR1 formats (W16 n = 16..64 and W18 n = 44..64,
++// including untied gate/up rates) with no intermediate dequantized weight buffer and no second weight rounding.
++// Each routed activation is transformed into each expert's inner Hadamard-128 basis, scaled per 128-element block
++// with power-of-two overflow guard (kExpShift = 6), multiplied directly via mma.m16n8k16.f16 with FP32 outer block
++// folding across a fixed 4-warp K partition, and transformed back with fused SwiGLU. Every token row's output is
++// 32-bit invariant to batch width and position across WS8/WS16/WS32/WS64.
++#pragma once
++
++#include <cstddef>
++#include <cstdint>
++
++namespace basalt::prefill::stq {
++
++/// Maximum experts per batched launch.
++constexpr int kMaxGroup = 32;
++/// Default per-batch row cap keeping tile-major activation scratch compact and cache-resident.
++constexpr int kCapRows = 2048;
++
++/// Pre-resolved per-expert PAIR1 descriptor for one batched launch (supports tied or untied gate/up rates).
++struct Expert {
++    const uint8_t* blob = nullptr;
++    uint32_t up_off = 0;
++    uint32_t down_off = 0;
++    uint32_t vec_off = 0;
++    uint16_t g_n = 0;
++    uint16_t u_n = 0;
++    uint16_t d_n = 0;
++    uint16_t pad = 0;
++    uint32_t g_mult = 0, g_mask0 = 0, g_mask1 = 0, g_cw_mask = 0;
++    uint32_t u_mult = 0, u_mask0 = 0, u_mask1 = 0, u_cw_mask = 0;
++    uint32_t d_mult = 0, d_mask0 = 0, d_mask1 = 0, d_cw_mask = 0;
++};
++
++/// Build one `Expert` descriptor from PAIR1 type IDs (`cpu::stq_pair_supported`) and geometry `(n_embd, n_ff)`.
++Expert make_expert(int g_type, int u_type, int d_type, int64_t n_embd, int64_t n_ff, const uint8_t* blob);
++
++/// One batch of up to `kMaxGroup` experts (or slices of experts) whose total rows fit within `RunArgs::cap_rows`.
++struct Batch {
++    int n = 0;
++    Expert ex[kMaxGroup] = {};
++    int32_t row0[kMaxGroup] = {};     ///< absolute first row of each expert slice in `src_ids` / `dm` / `h_out`
++    int32_t n_rows[kMaxGroup] = {};   ///< row count of each expert slice (sum <= cap_rows)
++};
++
++/// Scratch bytes required by `run()` for a batch of up to `cap_rows` rows and `max_group` experts.
++size_t scratch_bytes(int64_t cap_rows, int max_group, int64_t n_embd, int64_t n_ff) noexcept;
++
++/// Shared arguments for one batched STQ MoE prefill launch (gate+up -> SwiGLU -> down).
++struct RunArgs {
++    int64_t n_embd = 0;               ///< model embedding width (multiple of 128)
++    int64_t n_ff = 0;                 ///< expert intermediate width (multiple of 128)
++    int64_t cap_rows = kCapRows;      ///< row capacity the scratch buffer was sized for
++    int max_group = kMaxGroup;        ///< expert capacity the scratch buffer was sized for
++    const float* x = nullptr;         ///< [T, n_embd] FP32 token activations
++    const int32_t* src_ids = nullptr; ///< [rows_total] absolute row -> token index in `x`
++    float* dm = nullptr;              ///< [rows_total, n_embd] FP32 output rows
++    float* h_out = nullptr;           ///< optional [rows_total, n_ff] FP32 SwiGLU rows (for routed adapters)
++    void* scratch = nullptr;          ///< device buffer of at least `scratch_bytes(...)` bytes
++    float swiglu_limit = 0.0f;        ///< > 0: gate capped at limit, up clamped to [-limit, limit]
++};
++
++/// Execute gate+up -> SwiGLU -> down for every expert slice in `b` on `stream`.
++void run(const Batch& b, const RunArgs& a, void* stream);
++
++}  // namespace basalt::prefill::stq
+diff --git a/src/models/qwen4exp/load/engine_run.cpp b/src/models/qwen4exp/load/engine_run.cpp
+index cee4bbe..6e640e2 100644
+--- a/src/models/qwen4exp/load/engine_run.cpp
++++ b/src/models/qwen4exp/load/engine_run.cpp
+@@ -513,6 +513,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+             // MXFP8 at 2048 x 512: the tensor-core tiles on the GPU in every window, the FP8 block-scaled products in
+             // the prompt path
+             const bool mx8 = f.gu_type == 46 && f.up_type == 46 && f.d_type == 46 && f.n_embd == 2048 && f.n_ff == 512;
++            const bool stq_pf = basalt::kernels::cpu::stq_pair_supported(f.gu_type) &&
++                                basalt::kernels::cpu::stq_pair_supported(f.up_type) &&
++                                basalt::kernels::cpu::stq_pair_supported(f.d_type) &&
++                                f.n_embd % 128 == 0 && f.n_ff % 128 == 0;
+             const bool xl_mixed = lay.has_per_expert((int) l) && (o.peer_device >= 1 || split_mode);
+             const bool tail = basalt::kernels::dec_moe_layer_ok(f, o.peer_device >= 1 || split_mode) && !xl_mixed;
+             basalt::log::info("basalt generate", "experts %s%s%s/%s, layers %lld-%lld: decode %s, prefill %s, CPU tier dot",
+@@ -522,6 +526,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
+                          mx8 ? (tail ? "device-planned tail + tensor-core tiles" : "tensor-core tiles")
+                              : tail ? "device-planned tail + grouped kernels" : "grouped kernels",
+                          mx8 ? "MXFP8 tensor cores"
++                             : stq_pf ? "fused FP16 block-MMA"
+                              : basalt::prefill::mmq::fits(f.gu_type, 2 * f.n_ff) && basalt::prefill::mmq::fits(f.up_type, 2 * f.n_ff) &&
+                                        basalt::prefill::mmq::fits(f.d_type, f.n_embd)
+                                    ? "MMQ" : "dequant GEMM");
+diff --git a/src/models/qwen4exp/load/resident_plan.cpp b/src/models/qwen4exp/load/resident_plan.cpp
+index de02864..c2929ee 100644
+--- a/src/models/qwen4exp/load/resident_plan.cpp
++++ b/src/models/qwen4exp/load/resident_plan.cpp
+@@ -104,8 +104,8 @@ int resident_plan(Context& context) {
+     // refills after the prompt, and the refill is the PCIe link's.  When experts stream from RAM, every chunk streams
+     // them again, so fewer, longer chunks read faster and that card keeps the larger cap; so do cards in a mode of their
+     // own (gpu-mode peer, layer split).
+-    // STQ PAIR1 packs dequantize routed experts to FP16 per chunk, so splitting a ~16K-24K prompt into two chunks
+-    // doubles expert dequant and GEMM launch work; allow up to 32768 tokens per chunk (bounded by lendable cache slots).
++    // STQ PAIR1 packs keep expert weights compressed and use compact prompt scratch, so allowing up to 32768 tokens
++    // per chunk avoids splitting ~16K-24K prompts into two chunks when lendable cache slots cover it.
+     const auto& ex_lay = basalt::kernels::cpu::expert_layout();
+     bool stq_dequant = false;
+     if (ex_lay.native) {
+diff --git a/src/models/qwen4exp/prefill/expert_mmq.cpp b/src/models/qwen4exp/prefill/expert_mmq.cpp
+index c28bc45..53e5505 100644
+--- a/src/models/qwen4exp/prefill/expert_mmq.cpp
++++ b/src/models/qwen4exp/prefill/expert_mmq.cpp
+@@ -15,12 +15,12 @@ namespace basalt::prefill {
+ using namespace detail;
+ 
+ bool Prefill::Run::Chunk::Experts::Group::prepare_products() {
+-    if (use_mmq || mx8_l) {
++    if (use_mmq || mx8_l || stq_l) {
+         // the layer's activations as q8_1 rows in expert order, straight from `mixed`
+         if (mx8_l) {   // the activations as MXFP8, once per token: the gate/up product reads a row's token
+             const Mx8Ptrs xp = mx8_ptrs(m.Xq, m.H, m.Hq, m.GU, m.T);
+             mxfp8::quantize_tokens(m.mixed32(T, m.cs), T, N, N, xp.xa, m.cs);
+-        } else if (!fp4_l) {
++        } else if (!fp4_l && !stq_l) {
+             mmq::quantize(m.mixed32(T, m.cs), m.src_dev, m.Xq, mmq_gt, N, N, T * K, m.cs);
+         }
+         // each group's rows: absolute bounds (gate/up reads the layer's rows), relative ones (down
+@@ -55,6 +55,7 @@ bool Prefill::Run::Chunk::Experts::Group::prepare_products() {
+ 
+ bool Prefill::Run::Chunk::Experts::Group::flush() {
+     if (mx8_l) return mx8_flush();
++    if (stq_l) return stq_flush();
+     if (fp4_l) return fp4_flush();
+     if (gg.n <= gg.first) return true;
+     const auto& f = lay.fmt[(size_t) l];
+diff --git a/src/models/qwen4exp/prefill/expert_stq.cpp b/src/models/qwen4exp/prefill/expert_stq.cpp
+new file mode 100644
+index 0000000..68597b3
+--- /dev/null
++++ b/src/models/qwen4exp/prefill/expert_stq.cpp
+@@ -0,0 +1,204 @@
++// The prompt path's STQ-Trellis (PAIR1) experts on the fused on-the-fly FP16->FP16 block-MMA kernels
++// (prefill/moe_stq.hpp): weights stay compressed in each expert's blob across all 36 PAIR1 formats (including untied
++// gate/up rates), with no intermediate dequantized weight buffer and no second weight rounding. Every chunk size takes
++// it: streamed layers grouped on the GPU (stq_flat), the others in the host-planned groups of Group::compute_stq.
++#include "experts.hpp"
++#include "basalt/core/progress.hpp"
++#include "basalt/log.hpp"
++#include "basalt/prefill/moe_stq.hpp"
++
++#include <algorithm>
++#include <vector>
++
++namespace basalt::prefill {
++using namespace detail;
++
++namespace {
++
++struct StqItem {
++    int32_t expert;
++    const uint8_t* blob;
++    int32_t row0;
++    int32_t n_rows;
++};
++
++// Packs arbitrary expert slices into bounded stq::Batch launches (<= stq::kMaxGroup experts and <= p.cap_rows rows
++// each), slicing any single expert whose row count exceeds p.cap_rows so scratch can never overflow under router skew.
++void run_stq_items(const StqPtrs& p, const basalt::kernels::cpu::ExpertLayout& lay, int64_t l,
++                   const StqItem* items, int n_items, const float* x, const int32_t* src_ids, float* dm,
++                   bool need_hf, cudaStream_t cs) {
++    stq::RunArgs args;
++    args.n_embd = N;
++    args.n_ff = FF;
++    args.cap_rows = p.cap_rows;
++    args.max_group = stq::kMaxGroup;
++    args.x = x;
++    args.src_ids = src_ids;
++    args.dm = dm;
++    args.h_out = need_hf ? p.hf : nullptr;
++    args.scratch = p.scratch;
++    args.swiglu_limit = lay.fmt[(size_t) l].swiglu_limit;
++
++    stq::Batch batch;
++    int64_t batch_rows = 0;
++    auto flush_batch = [&]() {
++        if (batch.n == 0) return;
++        stq::run(batch, args, cs);
++        batch.n = 0;
++        batch_rows = 0;
++    };
++
++    for (int i = 0; i < n_items; ++i) {
++        const StqItem& it = items[i];
++        if (it.n_rows <= 0) continue;
++        const int gt = lay.gu_type(l, it.expert);
++        const int ut = lay.up_type(l, it.expert);
++        const int dt = lay.d_type(l, it.expert);
++        const stq::Expert ex = stq::make_expert(gt, ut, dt, N, FF, it.blob);
++        int32_t rem = it.n_rows;
++        int32_t r0 = it.row0;
++        while (rem > 0) {
++            if (batch.n >= stq::kMaxGroup || (batch.n > 0 && batch_rows + rem > p.cap_rows)) {
++                flush_batch();
++            }
++            const int32_t take = (int32_t) std::min<int64_t>(rem, p.cap_rows - batch_rows);
++            const int slot = batch.n++;
++            batch.ex[slot] = ex;
++            batch.row0[slot] = r0;
++            batch.n_rows[slot] = take;
++            batch_rows += take;
++            r0 += take;
++            rem -= take;
++            if (batch.n >= stq::kMaxGroup || batch_rows >= p.cap_rows) flush_batch();
++        }
++    }
++    flush_batch();
++}
++
++}  // namespace
++
++bool Prefill::Run::Chunk::Experts::stq_flat() {
++    if (static bool said = false; !said) {
++        said = true;
++        basalt::log::info("basalt", "prompt STQ experts on fused FP16 block-MMA (GPU-grouped)");
++    }
++    const int E = (int) m.g->n_expert;
++    const StqPtrs p = stq_ptrs(m.Xq, m.H, m.GU, m.T);
++    const float* x = m.mixed32(T, m.cs);
++    fused::group(m.ids, T * K, (int) K, E, p.grp, m.slot_dev, m.src_dev, m.cs);
++    // moe_fused.hpp's tables: cnt[E], then off[E + 1] (each expert's first row, absolute)
++    const int32_t* off_dev = reinterpret_cast<const int32_t*>(p.grp) + E;
++    if (m.off.size() < (size_t) E + 1) m.off.resize((size_t) E + 1);
++    int32_t* off_host = (m.grp_host && m.grp_n >= 3 * m.grp_tk + (size_t) E + 1) ? (m.grp_host + 3 * m.grp_tk)
++                                                                                 : m.off.data();
++    if (cudaMemcpyAsync(off_host, off_dev, (size_t) (E + 1) * sizeof(int32_t), cudaMemcpyDeviceToHost, m.cs) !=
++        cudaSuccess) {
++        err = "prefill: copy STQ expert offsets";
++        return false;
++    }
++    if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
++        err = "prefill: sync STQ expert offsets";
++        return false;
++    }
++
++    const size_t per = (size_t) std::min<int>(stq::kMaxGroup, std::max(1, m.ring / 3));
++    size_t k = seq_start[(size_t) l];
++    const size_t kend = seq_start[(size_t) l + 1];
++    StqItem items[stq::kMaxGroup];
++
++    for (int32_t e = 0; e < E;) {
++        const int32_t e0 = e;
++        const size_t k0 = k;
++        int n_items = 0;
++        for (; e < E && e - e0 < stq::kMaxGroup; ++e) {
++            const uint8_t* blob = nullptr;
++            if (k < kend && seq[k].e == e) {
++                if (k - k0 == per) break;
++                blob = m.stage_dev[k % (size_t) m.ring];
++                ++k;
++            } else {
++                const int32_t rs = m.host_res && m.cache ? m.host_res[(size_t) l * (size_t) E + (size_t) e] : -1;
++                if (rs < 0) {
++                    err = "prefill: an expert is neither resident nor streamed";
++                    return false;
++                }
++                blob = m.cache->device_slot(rs);
++                if (blob == nullptr) {
++                    err = "prefill: a resident expert's slot is past the expert cache's live end";
++                    return false;
++                }
++                ++owner.stats_.experts_resident;
++            }
++            const int32_t r0 = off_host[e];
++            const int32_t cnt = off_host[e + 1] - r0;
++            if (cnt > 0) items[n_items++] = StqItem{e, blob, r0, cnt};
++        }
++        const int n_ex = e - e0;
++        if (k > k0) {   // one copy stream, in order: the batch's last blob covers the others
++            if (!wait_issued(k - 1) || !chunk.wait_copy((int) ((k - 1) % (size_t) m.ring))) return false;
++        }
++        core::progress_beat();
++        if (n_items > 0) {
++            run_stq_items(p, lay, l, items, n_items, x, m.src_dev, m.Dm, chunk.expert_steps, m.cs);
++            if (chunk.expert_steps) {
++                const int64_t batch_rows = (int64_t) off_host[e0 + n_ex] - (int64_t) off_host[e0];
++                std::vector<int32_t> of((size_t) n_ex);
++                for (int i = 0; i < n_ex; ++i) of[(size_t) i] = e0 + i;
++                chunk.adapt_experts(l, of.data(), n_ex, batch_rows, off_dev + e0, p.hf, basalt::adapter::Num::F32, 0,
++                                    m.Dm, basalt::adapter::Num::F32);
++            }
++        }
++        if (k > k0) {
++            const int rel = (int) ((k - 1) % (size_t) m.ring);
++            if (!chunk.record_used(rel, m.cs)) return false;
++            for (size_t kk = k0; kk < k; ++kk) m.used_of[kk % (size_t) m.ring] = rel;
++            consumed = k;
++            give_back(consumed);
++        }
++    }
++    return true;
++}
++
++bool Prefill::Run::Chunk::Experts::Group::stq_flush() {
++    if (fp4_n == 0) return true;
++    if (static bool said = false; !said) {
++        said = true;
++        basalt::log::info("basalt", "prompt STQ experts on fused FP16 block-MMA");
++    }
++    // Wait on every streamed slot individually: an ahead_slot may have been copied in an earlier layer.
++    for (int i = 0; i < gg_nslots; ++i)
++        if (!experts.chunk.wait_copy(gg_slots[i])) return false;
++    const StqPtrs p = stq_ptrs(m.Xq, m.H, m.GU, m.T);
++    const float* x = m.mixed32(T, m.cs);
++    StqItem items[MMQ_GROUP];
++    for (int i = 0; i < fp4_n; ++i) {
++        const int32_t ex = order[fp4_j0 + (size_t) i];
++        const int32_t r0 = m.bounds_host[fp4_j0 + (size_t) i];
++        const int32_t cnt = m.bounds_host[fp4_j0 + (size_t) i + 1] - r0;
++        items[i] = StqItem{ex, fp4_blob[i], r0, cnt};
++    }
++    run_stq_items(p, lay, l, items, fp4_n, x, m.src_dev, m.Dm, chunk.expert_steps, m.cs);
++    if (chunk.expert_steps) {
++        const int64_t rows = m.bounds_host[fp4_j0 + (size_t) fp4_n] - m.bounds_host[fp4_j0];
++        chunk.adapt_experts(l, order.data() + fp4_j0, fp4_n, rows, m.bounds_dev + fp4_j0, p.hf,
++                            basalt::adapter::Num::F32, 0, m.Dm, basalt::adapter::Num::F32);
++    }
++    if (gg_nslots > 0) {
++        const int rel_slot = gg_slots[gg_nslots - 1];
++        if (!experts.chunk.record_used(rel_slot, m.cs)) return false;
++        for (int i = 0; i < gg_nslots; ++i) m.used_of[gg_slots[i]] = rel_slot;
++        gg_nslots = 0;
++    }
++    fp4_n = 0;
++    return true;
++}
++
++bool Prefill::Run::Chunk::Experts::Group::compute_stq(size_t j, const uint8_t* blob_dev, int slot) {
++    if (fp4_n == 0) fp4_j0 = j;
++    fp4_blob[fp4_n++] = blob_dev;
++    if (slot >= 0) gg_slots[gg_nslots++] = slot;
++    if (!stream_all && j % MMQ_GROUP != MMQ_GROUP - 1 && j + 1 < order.size()) return true;
++    return stq_flush();
++}
++
++}  // namespace basalt::prefill
+diff --git a/src/models/qwen4exp/prefill/experts.cpp b/src/models/qwen4exp/prefill/experts.cpp
+index ae1e764..b33036a 100644
+--- a/src/models/qwen4exp/prefill/experts.cpp
++++ b/src/models/qwen4exp/prefill/experts.cpp
+@@ -16,6 +16,8 @@ bool Prefill::Run::Chunk::Experts::execute() {
+         if (!fp4_fused()) return false;
+     } else if (mx8_flat_l) {
+         if (!mx8_flat()) return false;
++    } else if (stq_flat_l) {
++        if (!stq_flat()) return false;
+     } else {
+         Group group(*this);
+         if (!group.execute()) {
+@@ -49,6 +51,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute(size_t j, const uint8_t* blob_
+         return false;
+     }
+     if (mx8_l) return compute_mx8(j, blob_dev, slot);
++    if (stq_l) return compute_stq(j, blob_dev, slot);
+     if (fp4_l) return compute_fp4(j, blob_dev, slot);
+     if (use_mmq) return compute_mmq(j, blob_dev, slot);
+     return compute_fp16(j, blob_dev, slot);
+diff --git a/src/models/qwen4exp/prefill/experts.hpp b/src/models/qwen4exp/prefill/experts.hpp
+index 34c0a6d..4bb168d 100644
+--- a/src/models/qwen4exp/prefill/experts.hpp
++++ b/src/models/qwen4exp/prefill/experts.hpp
+@@ -28,6 +28,7 @@ struct Prefill::Run::Chunk::Experts {
+     bool fused();
+     bool fp4_fused();
+     bool mx8_flat();
++    bool stq_flat();
+     bool finish();
+     bool wait_issued(size_t k) { return chunk.wait_issued(k); }
+     void give_back(size_t upto) { chunk.give_back(upto); }
+@@ -118,6 +119,9 @@ struct Prefill::Run::Chunk::Experts {
+     // (expert_mx8.cpp); the streamed walk's layers grouped on the GPU with no host sync, like the flat NVFP4 path
+     const bool mx8_l = mmq_plan().mx8_any && mmq_plan().mx8[(size_t) l];
+     const bool mx8_flat_l = mx8_l && stream_all && !ppc && fused::built();
++    // STQ-PAIR1 experts: fused on-the-fly FP16->FP16 block-MMA kernels at every chunk size (expert_stq.cpp)
++    const bool stq_l = mmq_plan().stq_any && mmq_plan().stq[(size_t) l];
++    const bool stq_flat_l = stq_l && stream_all && !ppc && fused::built();
+     bool peer_now = false;                // multi-GPU: the peer computed rows of this layer (MMQ path only)
+     const float* peer_acc = nullptr;      // non-null when PeerShare::Reduce wrote [T, N] sum into Dm
+     int32_t peer_lo = 0, peer_hi = 0;     // [peer_lo, peer_hi): slot range covered by peer_acc
+@@ -140,10 +144,12 @@ struct Prefill::Run::Chunk::Experts::Group {
+     bool stage_one(size_t j);
+     bool fp4_flush();
+     bool mx8_flush();
++    bool stq_flush();
+     bool flush();
+     bool compute(size_t j, const uint8_t* blob_dev, int slot);
+     bool compute_fp4(size_t j, const uint8_t* blob_dev, int slot);
+     bool compute_mx8(size_t j, const uint8_t* blob_dev, int slot);
++    bool compute_stq(size_t j, const uint8_t* blob_dev, int slot);
+     bool compute_mmq(size_t j, const uint8_t* blob_dev, int slot);
+     bool compute_fp16(size_t j, const uint8_t* blob_dev, int slot);
+     const uint8_t* resident_blob(size_t j);
+@@ -211,6 +217,7 @@ struct Prefill::Run::Chunk::Experts::Group {
+     decltype(Experts::mmq_ut)& mmq_ut = experts.mmq_ut;
+     decltype(Experts::fp4_l)& fp4_l = experts.fp4_l;
+     decltype(Experts::mx8_l)& mx8_l = experts.mx8_l;
++    decltype(Experts::stq_l)& stq_l = experts.stq_l;
+     decltype(Experts::fused_nat)& fused_nat = experts.fused_nat;
+     decltype(Experts::fused_l)& fused_l = experts.fused_l;
+     decltype(Experts::peer_now)& peer_now = experts.peer_now;
+diff --git a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill/layout.cpp
+index 8f330e4..fba0369 100644
+--- a/src/models/qwen4exp/prefill/layout.cpp
++++ b/src/models/qwen4exp/prefill/layout.cpp
+@@ -9,6 +9,7 @@
+ #include "basalt/models/qwen4exp/decode/layout.hpp"
+ #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+ #include "basalt/kernels/cpu/expert_layout.hpp"
++#include "basalt/kernels/cpu/exl3_cpu.hpp"
+ #include "basalt/models/qwen4exp/geometry.hpp"
+ #include "basalt/kernels/cpu/pool.hpp"
+ #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+@@ -25,6 +26,7 @@
+ #include "basalt/prefill/moe_mmq.hpp"
+ #include "basalt/prefill/moe_fp4.hpp"
+ #include "basalt/prefill/moe_mxfp8.hpp"
++#include "basalt/prefill/moe_stq.hpp"
+ #include "basalt/core/peer_experts.hpp"
+ #include "basalt/models/qwen4exp/prefill/kernels.hpp"
+ #include "basalt/log.hpp"
+@@ -190,6 +192,32 @@ const MmqPlan& mmq_plan() {
+         for (int64_t l = 0; l < layers; ++l) {
+             const int gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42, dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
+             const int ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;
++            // STQ-PAIR1 experts at N x FF (both tied and untied gate/up rates, all 36 PAIR1 formats): fused on-the-fly
++            // FP16->FP16 block-MMA kernels (expert_stq.cpp).
++            if (lay.native && lay.fmt[(size_t) l].n_embd == plan_n && lay.fmt[(size_t) l].n_ff == plan_ff &&
++                plan_n % 128 == 0 && plan_ff % 128 == 0) {
++                bool stq_ok = true;
++                if (lay.has_per_expert(l)) {
++                    for (int64_t e = 0; e < lay.n_expert; ++e) {
++                        if (!basalt::kernels::cpu::stq_pair_supported(lay.gu_type(l, e)) ||
++                            !basalt::kernels::cpu::stq_pair_supported(lay.up_type(l, e)) ||
++                            !basalt::kernels::cpu::stq_pair_supported(lay.d_type(l, e))) {
++                            stq_ok = false;
++                            break;
++                        }
++                    }
++                } else {
++                    stq_ok = basalt::kernels::cpu::stq_pair_supported(gt) &&
++                             basalt::kernels::cpu::stq_pair_supported(ut) &&
++                             basalt::kernels::cpu::stq_pair_supported(dt);
++                }
++                if (stq_ok) {
++                    if (p.stq.empty()) p.stq.assign(p.layer.size(), 0);
++                    p.stq[(size_t) l] = 1;
++                    p.stq_any = true;
++                    continue;
++                }
++            }
+             // a tile on every GPU for these shapes (gate+up: 1280 rows, or 640 each when their types differ; down: N
+             // rows), else the FP16 path
+             if (lay.native && gt == 46 && ut == 46 && dt == 46 && lay.fmt[(size_t) l].n_embd == plan_n &&
+@@ -336,12 +364,33 @@ Mx8Ptrs mx8_ptrs(void* xq, float* h, void* hq, void* gu, int64_t T) {
+     p.grp = gu;
+     return p;
+ }
++// The fused STQ-PAIR1 path's share of the buffers (StqPtrs): bounded tile-major scratch in Xq, optional FP32 H for
++// routed adapters in H, and the GPU grouping tables in GU.
++MoeBufs stq_bufs(size_t T, int64_t n_expert) {
++    const size_t cap = std::min<size_t>(T * K, (size_t) stq::kCapRows);
++    return {(fused::group_bytes((int64_t) (T * K), (int) n_expert) + 3) / 4, g_adapted_experts ? T * K * FF : 0,
++            al256(stq::scratch_bytes((int64_t) cap, stq::kMaxGroup, N, FF)), 0};
++}
++StqPtrs stq_ptrs(void* xq, float* h, void* gu, int64_t T) {
++    StqPtrs p;
++    p.scratch = xq;
++    p.hf = h;
++    p.grp = gu;
++    p.cap_rows = std::min<int64_t>(T * K, stq::kCapRows);
++    return p;
++}
+ MoeBufs moe_bufs(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
++    const MmqPlan& mp = mmq_plan();
++    if (mp.stq_any && !mp.any && !mp.fallback && !mp.mx8_any) return stq_bufs(T, n_expert);
+     MoeBufs b = moe_bufs_mmq(T, n_expert, fused, fp4_fused);
+-    if (mmq_plan().mx8_any) {
++    if (mp.mx8_any) {
+         const MoeBufs x = mx8_bufs(T, n_expert);
+         b = {std::max(b.gu, x.gu), std::max(b.h, x.h), std::max(b.xq, x.xq), std::max(b.hq, x.hq)};
+     }
++    if (mp.stq_any) {
++        const MoeBufs s = stq_bufs(T, n_expert);
++        b = {std::max(b.gu, s.gu), std::max(b.h, s.h), std::max(b.xq, s.xq), std::max(b.hq, s.hq)};
++    }
+     return b;
+ }
+ Fp4Ptrs fp4_ptrs(void* xq, void* hq, int64_t T, int64_t /*n_expert*/) {
+@@ -383,7 +432,7 @@ uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused, bool fp4_fused) {
+     if (mp.fallback) a.take<uint16_t>(T * K * FF, ok);
+     a.take<float>(dm_floats(T, fp4_fused), ok); a.take<uint16_t>(T * SFF, ok);
+     a.take<uint16_t>(T * SFF, ok); a.take<uint16_t>(T * N, ok); a.take<float>(T, ok);
+-    if (mp.any || mp.mx8_any) {
++    if (mp.any || mp.mx8_any || mp.stq_any) {
+         a.take<uint8_t>(mb.xq, ok);
+         a.take<float>(mb.h, ok);
+         a.take<uint8_t>(mb.hq, ok);
+@@ -402,7 +451,7 @@ static size_t group_down_offset(const MmqPlan& mp) {
+ static size_t output_bytes(size_t T, bool tp) {
+     const size_t rows = T * N * sizeof(uint16_t);
+     const MmqPlan& mp = mmq_plan();
+-    if (!tp || !(mp.any || mp.mx8_any)) return rows;
++    if (!tp || !(mp.any || mp.mx8_any || mp.stq_any)) return rows;
+     return std::max(rows, group_down_offset(mp) + MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES);
+ }
+ 
+@@ -520,22 +569,24 @@ bool Prefill::carve(size_t T, void* alloc) {
+         m.Dm = c.take<float>(dm_floats(T, fp4_fz), ok);
+         m.sgate = c.take<uint16_t>(T * SFF, ok); m.sup = c.take<uint16_t>(T * SFF, ok);
+         m.shared = c.take<uint16_t>(T * N, ok); m.sg = c.take<float>(T, ok);
+-        if (mp.any || mp.mx8_any) {
++        if (mp.any || mp.mx8_any || mp.stq_any) {
+             m.Xq = c.take<uint8_t>(mb.xq, ok);
+             m.H = c.take<float>(mb.h, ok);
+             m.Hq = c.take<uint8_t>(mb.hq, ok);
+         }
+         if (base == nullptr) ok = false;
+     }
+-    // Only the FP16 fallback dequantizes whole expert matrices.
+-    if (m.tp_sync == nullptr || mmq_plan().fallback) {
++    // Only the FP16 fallback dequantizes whole expert matrices; pure STQ packs skip the dequant ring too.
++    const MmqPlan& mp_dq = mmq_plan();
++    const bool pure_stq = mp_dq.stq_any && !mp_dq.fallback && !mp_dq.any && !mp_dq.mx8_any;
++    if ((m.tp_sync == nullptr && !pure_stq) || mp_dq.fallback) {
+         for (int i = 0; i < DQ; ++i) {
+             m.dq_gu[i] = o.take<uint16_t>(2 * FF * N, ok);
+             m.dq_d[i] = o.take<uint16_t>(N * FF, ok);
+         }
+     }
+-    if (mmq_plan().any || mmq_plan().mx8_any) {
+-        const MmqPlan& mp = mmq_plan();
++    if (mp_dq.any || mp_dq.mx8_any || mp_dq.stq_any) {
++        const MmqPlan& mp = mp_dq;
+         m.ids_identity = o.take<int32_t>(T * K, ok);
+         m.bounds_dev = o.take<int32_t>((size_t) (2 * (m.g->n_expert + m.g->n_expert / MMQ_GROUP + 2)), ok);
+         if (m.tp_sync != nullptr) {
+@@ -643,10 +694,12 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
+     o.take<uint8_t>((size_t) std::max({gdn_set_bytes(T, norm_rows(g)), qsa_set_bytes(T, cap, max_blocks, 256, 32, s, qsa_bf16_layout(ss, s, cap)),
+                                        moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)),
+                                        hc_set_bytes(T, g.hc_bf16, moe_set_bytes(T, g.n_expert, fused_layout(T, true), fp4_fused_layout(T, true)))}), ok);
+-    if (!tp || mmq_plan().fallback)
++    const MmqPlan& mp_bn = mmq_plan();
++    const bool pure_stq_bn = mp_bn.stq_any && !mp_bn.fallback && !mp_bn.any && !mp_bn.mx8_any;
++    if ((!tp && !pure_stq_bn) || mp_bn.fallback)
+         for (int i = 0; i < DQ; ++i) { o.take<uint16_t>(2 * FF * N, ok); o.take<uint16_t>(N * FF, ok); }
+-    if (mmq_plan().any || mmq_plan().mx8_any) {
+-        const MmqPlan& mp = mmq_plan();
++    if (mp_bn.any || mp_bn.mx8_any || mp_bn.stq_any) {
++        const MmqPlan& mp = mp_bn;
+         o.take<int32_t>(T * K, ok);
+         o.take<int32_t>((size_t) (2 * (g.n_expert + g.n_expert / MMQ_GROUP + 2)), ok);
+         if (!tp) {
+@@ -705,7 +758,7 @@ bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss,
+         if (mx.first != r.first + T * D * 2 || mx.second != bf.first || bf.second != h.first ||
+             h.second != r.second || m.ring != 0) ok = false;
+         const MmqPlan& mp = mmq_plan();
+-        if (mp.any || mp.mx8_any) {
++        if (mp.any || mp.mx8_any || mp.stq_any) {
+             const auto gu = span(m.grp_gu, MMQ_GROUP * mp.gu_max + MMQ_TAIL);
+             const auto dn = span(m.grp_d, MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES);
+             const auto bo = span(m.bo, output_bytes(T, true));
+diff --git a/src/models/qwen4exp/prefill/layout.hpp b/src/models/qwen4exp/prefill/layout.hpp
+index 46d93c9..f825a0d 100644
+--- a/src/models/qwen4exp/prefill/layout.hpp
++++ b/src/models/qwen4exp/prefill/layout.hpp
+@@ -59,6 +59,9 @@ struct MmqPlan {
+     // MXFP8 experts at N x FF (gate, up and down): the FP8 block-scaled tensor cores at every chunk size (expert_mx8.cpp)
+     bool mx8_any = false;
+     std::vector<char> mx8;                     // per layer
++    // STQ-PAIR1 experts at N x FF: fused on-the-fly FP16->FP16 block-MMA kernels at every chunk size (expert_stq.cpp)
++    bool stq_any = false;
++    std::vector<char> stq;                     // per layer
+ };
+ 
+ // A chunk shorter than this leaves most expert tiles nearly empty and the per-expert launches dominate: MMQ is faster.
+@@ -96,6 +99,16 @@ struct Mx8Ptrs {
+ };
+ Mx8Ptrs mx8_ptrs(void* xq, float* h, void* hq, void* gu, int64_t T);
+ 
++// The fused STQ-PAIR1 path's buffers (moe_bufs): bounded tile-major scratch in Xq, optional FP32 H for routed adapters
++// in H, and the GPU grouping tables in GU.
++struct StqPtrs {
++    void* scratch;
++    float* hf;
++    void* grp;
++    int64_t cap_rows;
++};
++StqPtrs stq_ptrs(void* xq, float* h, void* gu, int64_t T);
++
+ const MmqPlan& mmq_plan();
+ float* grp_scales(uint8_t* grp_d);
+ void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
+diff --git a/src/models/qwen4exp/prefill/peer.cpp b/src/models/qwen4exp/prefill/peer.cpp
+index 4c4044a..524ba37 100644
+--- a/src/models/qwen4exp/prefill/peer.cpp
++++ b/src/models/qwen4exp/prefill/peer.cpp
+@@ -110,7 +110,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err, PeerOptions op
+     if (peer == nullptr || !peer->valid()) { m.pp.reset(); return true; }
+     if (!mmq_plan().any) {
+         m.pp.reset();
+-        if (mmq_plan().mx8_any) return true;   // MXFP8 runs on CUDA0, reading peer/RAM blobs via staging
++        if (mmq_plan().mx8_any || mmq_plan().stq_any) return true;   // MXFP8 / STQ-PAIR1 run on CUDA0, reading peer/RAM blobs via staging
+         err = "prefill peer: needs the MMQ prompt path";
+         return false;
+     }
+diff --git a/src/models/qwen4exp/qwen4exp.cmake b/src/models/qwen4exp/qwen4exp.cmake
+index ffe19ee..d49e9ce 100644
+--- a/src/models/qwen4exp/qwen4exp.cmake
++++ b/src/models/qwen4exp/qwen4exp.cmake
+@@ -185,10 +185,11 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
+   src/models/qwen4exp/prefill/expert_mmq.cpp
+   src/models/qwen4exp/prefill/expert_fp4.cpp
+   src/models/qwen4exp/prefill/expert_mx8.cpp
++  src/models/qwen4exp/prefill/expert_stq.cpp
+   src/models/qwen4exp/prefill/expert_fp16.cpp
+   src/models/qwen4exp/prefill/peer_experts.cpp
+   src/models/qwen4exp/prefill/expert_stream.cpp
+   src/models/qwen4exp/prefill/combine.cpp
+   src/models/qwen4exp/prefill/handoff.cpp)
+ target_include_directories(model_qwen4exp_prefill PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
+-target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 cublas_library ${_gpu_runtime_target})
++target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_engine prefill_mxfp8 prefill_stq cublas_library ${_gpu_runtime_target})
+diff --git a/src/prefill/moe_stq.cu b/src/prefill/moe_stq.cu
+new file mode 100644
+index 0000000..01b0353
+--- /dev/null
++++ b/src/prefill/moe_stq.cu
+@@ -0,0 +1,848 @@
++// src/prefill/moe_stq.cu - see include/basalt/prefill/moe_stq.hpp.
++#include "basalt/prefill/moe_stq.hpp"
++
++#include "basalt/kernels/cpu/exl3_cpu.hpp"
++#include "basalt/kernels/pdl.hpp"
++#include "basalt/log.hpp"
++
++#include <cuda_fp16.h>
++#include <cuda_runtime.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <cstdlib>
++
++namespace basalt::prefill::stq {
++namespace {
++
++namespace bk = basalt::kernels;
++
++constexpr int kHad = 128;
++constexpr int kKWarps = 4;
++
++void ck(const char* what) {
++    const cudaError_t e = cudaGetLastError();
++    if (e != cudaSuccess) {
++        basalt::log::error("basalt", "prefill stq: %s: %s", what, cudaGetErrorString(e));
++        std::exit(1);
++    }
++}
++
++int current_device_sm_count() {
++    static std::atomic<int> cache[32]{};
++    int dev = 0;
++    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 32) return 70;
++    int n = cache[dev].load(std::memory_order_relaxed);
++    if (n <= 0) {
++        int attr = 0;
++        if (cudaDeviceGetAttribute(&attr, cudaDevAttrMultiProcessorCount, dev) == cudaSuccess && attr > 0) {
++            n = attr;
++            cache[dev].store(n, std::memory_order_relaxed);
++        } else {
++            n = 70;
++        }
++    }
++    return n;
++}
++
++struct TileWork {
++    int32_t ex;
++    int32_t row0;
++    int32_t local_row0;
++    int32_t n_tok;
++};
++
++struct BatchParam {
++    int n;
++    int t_tile;
++    Expert ex[kMaxGroup];
++    int32_t row0[kMaxGroup];
++    int32_t n_rows[kMaxGroup];
++};
++static_assert(sizeof(BatchParam) <= 3840, "BatchParam must stay under the CUDA by-value parameter limit");
++
++struct ScratchView {
++    Expert* descs = nullptr;
++    TileWork* work = nullptr;
++    __half* hi = nullptr;
++    float* inv = nullptr;
++    float* u = nullptr;
++};
++
++struct Carve {
++    uintptr_t base = 0;
++    size_t at = 0;
++    template<class T>
++    T* take(size_t n) {
++        at = (at + 255u) & ~(size_t) 255u;
++        T* p = base ? reinterpret_cast<T*>(base + at) : nullptr;
++        at += n * sizeof(T);
++        return p;
++    }
++};
++
++size_t max_tiles_for(int64_t cap_rows, int max_group, int t_tile) noexcept {
++    return (size_t) ((cap_rows + t_tile - 1) / t_tile) + (size_t) max_group;
++}
++
++ScratchView carve_scratch(void* base, int64_t cap_rows, int max_group, int64_t n_embd, int64_t n_ff, size_t* bytes_out) {
++    Carve c{reinterpret_cast<uintptr_t>(base), 0};
++    ScratchView v;
++    const size_t work_cap = max_tiles_for(cap_rows, max_group, 8);
++    size_t t_slots = max_tiles_for(cap_rows, max_group, 8) * 8u;
++    t_slots = std::max(t_slots, max_tiles_for(cap_rows, max_group, 16) * 16u);
++    t_slots = std::max(t_slots, max_tiles_for(cap_rows, max_group, 32) * 32u);
++    t_slots = std::max(t_slots, max_tiles_for(cap_rows, max_group, 64) * 64u);
++    const size_t hi_w = (size_t) std::max<int64_t>(2 * n_embd, n_ff);
++    const size_t inv_w = hi_w / (size_t) kHad;
++    const size_t u_w = (size_t) std::max<int64_t>(2 * n_ff, n_embd);
++    v.descs = c.take<Expert>((size_t) max_group);
++    v.work = c.take<TileWork>(work_cap);
++    v.hi = c.take<__half>(t_slots * hi_w);
++    v.inv = c.take<float>(t_slots * inv_w);
++    v.u = c.take<float>((size_t) cap_rows * u_w);
++    if (bytes_out) *bytes_out = c.at;
++    return v;
++}
++
++// ---- Device primitives --------------------------------------------------------------------------------------------
++
++__device__ __forceinline__ uint32_t pair_bits_rot3(uint32_t cw, uint32_t mult, uint32_t mask0, uint32_t mask1_rot3) {
++    const uint32_t product = cw * mult;
++    const uint32_t h0 = product & mask0;
++    const uint32_t h1 = __funnelshift_l(product, product, 3) & mask1_rot3;
++    const uint32_t lo = __byte_perm(h0, h1, 0x5410);
++    const uint32_t hi = __byte_perm(h0, h1, 0x7632);
++    const __half2 sum = __hadd2(*(const __half2*) &lo, *(const __half2*) &hi);
++    const __half2 scale = __halves2half2(__ushort_as_half(0x6c00u), __ushort_as_half(0x6c00u));
++    const __half2 w = __hmul2(sum, scale);
++    return *(const uint32_t*) &w;
++}
++
++__device__ __forceinline__ void mma16816_f16(uint32_t (&d)[2], const uint32_t (&a)[4], uint32_t b0, uint32_t b1) {
++    asm volatile("mma.sync.aligned.m16n8k16.row.col.f16.f16.f16.f16 {%0,%1}, {%2,%3,%4,%5}, {%6,%7}, {%0,%1};\n"
++                 : "+r"(d[0]), "+r"(d[1])
++                 : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
++}
++
++__device__ __forceinline__ void fold_f16_block(float (&rh0)[4], float (&rh1)[4], const uint32_t (&dh0)[2],
++                                               const uint32_t (&dh1)[2], float s0, float s1) {
++    const float2 p0a = __half22float2(*reinterpret_cast<const __half2*>(&dh0[0]));
++    const float2 p0b = __half22float2(*reinterpret_cast<const __half2*>(&dh0[1]));
++    const float2 p1a = __half22float2(*reinterpret_cast<const __half2*>(&dh1[0]));
++    const float2 p1b = __half22float2(*reinterpret_cast<const __half2*>(&dh1[1]));
++    rh0[0] = fmaf(p0a.x, s0, rh0[0]);
++    rh0[1] = fmaf(p0a.y, s1, rh0[1]);
++    rh0[2] = fmaf(p0b.x, s0, rh0[2]);
++    rh0[3] = fmaf(p0b.y, s1, rh0[3]);
++    rh1[0] = fmaf(p1a.x, s0, rh1[0]);
++    rh1[1] = fmaf(p1a.y, s1, rh1[1]);
++    rh1[2] = fmaf(p1b.x, s0, rh1[2]);
++    rh1[3] = fmaf(p1b.y, s1, rh1[3]);
++}
++
++__device__ __forceinline__ void cp_async_cg_16(void* smem_ptr, const void* glob_ptr) {
++    const unsigned smem_addr = (unsigned) __cvta_generic_to_shared(smem_ptr);
++    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;\n" :: "r"(smem_addr), "l"(glob_ptr));
++}
++
++__device__ __forceinline__ void cp_async_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
++
++template<int N_WAIT>
++__device__ __forceinline__ void cp_async_wait() {
++    asm volatile("cp.async.wait_group %0;\n" :: "n"(N_WAIT) : "memory");
++}
++
++// Unified branch-free 3-word PAIR1 bit-window extractor covering all 36 PAIR1 formats (W16 n = 16..64 and
++// W18 n = 44..64): since eb - ea <= 16 < 32, hi1 - hi0 is always 0 or 1 so at most 3 distinct 32-bit words are read.
++struct DynPairWin3 {
++    int idx[3];
++    int sh[2];
++    uint32_t d[2];
++    bool same;
++    __device__ __forceinline__ DynPairWin3(int lane, int n) {
++        const int tw = n >> 1;
++        const int e0 = ((8 * lane) * n) >> 4;
++        const int e1 = (2 * n) >> 4;
++        const int e3 = (4 * n) >> 4;
++        const int e5 = (6 * n) >> 4;
++        const int e7 = (8 * n) >> 4;
++        const int ea = e0 + e3;
++        const int eb = e0 + e7;
++        const int hi0 = (ea - 1) >> 5;
++        const int hi1 = (eb - 1) >> 5;
++        idx[0] = hi0;
++        idx[1] = (hi0 == 0) ? (tw - 1) : (hi0 - 1);
++        idx[2] = hi1;
++        sh[0] = ((hi0 + 1) << 5) - ea;
++        sh[1] = ((hi1 + 1) << 5) - eb;
++        d[0] = (uint32_t) (e3 - e1);
++        d[1] = (uint32_t) (e7 - e5);
++        same = (hi1 == hi0);
++    }
++    __device__ __forceinline__ void frag(const uint32_t* tile, uint32_t mult, uint32_t mask0, uint32_t mask1_rot3,
++                                         uint32_t cw_mask, uint32_t (&a)[4]) const {
++        const uint32_t w0 = tile[idx[0]];
++        const uint32_t w1 = tile[idx[1]];
++        const uint32_t w2 = tile[idx[2]];
++        const uint32_t v0 = __funnelshift_r(w0, w1, sh[0]);
++        const uint32_t v1 = __funnelshift_r(w2, same ? w1 : w0, sh[1]);
++        a[0] = pair_bits_rot3((v0 >> d[0]) & cw_mask, mult, mask0, mask1_rot3);
++        a[1] = pair_bits_rot3((v1 >> d[1]) & cw_mask, mult, mask0, mask1_rot3);
++        a[2] = pair_bits_rot3(v0 & cw_mask, mult, mask0, mask1_rot3);
++        a[3] = pair_bits_rot3(v1 & cw_mask, mult, mask0, mask1_rot3);
++    }
++};
++
++// Warp-only 128-point FWHT: each of the 32 lanes holds 4 consecutive elements [4*lane .. 4*lane+3].
++// Executes the exact same butterfly order as a 128-thread FWHT with zero __syncthreads() and zero shared memory.
++__device__ __forceinline__ void fwht128_4(float (&v)[4], int lane) {
++    float a0 = v[0] + v[1], a1 = v[0] - v[1];
++    float a2 = v[2] + v[3], a3 = v[2] - v[3];
++    v[0] = a0 + a2;
++    v[1] = a1 + a3;
++    v[2] = a0 - a2;
++    v[3] = a1 - a3;
++#pragma unroll
++    for (int mask = 1; mask < 32; mask <<= 1) {
++        const bool hi = (lane & mask) != 0;
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            const float o = __shfl_xor_sync(0xffffffffu, v[j], mask);
++            v[j] = hi ? (o - v[j]) : (v[j] + o);
++        }
++    }
++#pragma unroll
++    for (int j = 0; j < 4; ++j) v[j] *= 0.08838834764831845f;
++}
++
++__device__ __forceinline__ float warp_max_abs4(const float (&v)[4]) {
++    float mx = fmaxf(fmaxf(fabsf(v[0]), fabsf(v[1])), fmaxf(fabsf(v[2]), fabsf(v[3])));
++#pragma unroll
++    for (int o = 16; o > 0; o >>= 1) mx = fmaxf(mx, __shfl_xor_sync(0xffffffffu, mx, o));
++    return mx;
++}
++
++__device__ __forceinline__ int frag_pos16(int r) {
++    const int t = (r & 7) >> 1;
++    const int j = (r & 1) + ((r >> 3) << 1);
++    return 4 * t + j;
++}
++
++// ---- Stage 0: write batch descriptors and tile work items on the compute stream (no H2D copy queue stall) ---------
++
++__device__ __forceinline__ void write_batch_stage(int lane, const BatchParam& p, Expert* __restrict__ descs,
++                                                  TileWork* __restrict__ work) {
++    const bool active = lane < p.n;
++    const int cnt = active ? p.n_rows[lane] : 0;
++    const int nt = (cnt + p.t_tile - 1) / p.t_tile;
++    int t_off = nt;
++    int r_off = cnt;
++#pragma unroll
++    for (int o = 1; o < 32; o <<= 1) {
++        const int vt = __shfl_up_sync(0xffffffffu, t_off, o);
++        const int vr = __shfl_up_sync(0xffffffffu, r_off, o);
++        if (lane >= o) {
++            t_off += vt;
++            r_off += vr;
++        }
++    }
++    if (active) {
++        descs[lane] = p.ex[lane];
++        const int t_base = t_off - nt;
++        const int r_base = r_off - cnt;
++        const int abs_r0 = p.row0[lane];
++        for (int t = 0; t < nt; ++t) {
++            const int off = t * p.t_tile;
++            work[t_base + t] = TileWork{lane, abs_r0 + off, r_base + off, min(p.t_tile, cnt - off)};
++        }
++    }
++    bk::pdl_launch_dependents();
++}
++
++__global__ void __launch_bounds__(32) stq_moe_write_batch_kernel(BatchParam p, Expert* descs, TileWork* work) {
++    write_batch_stage((int) threadIdx.x, p, descs, work);
++}
++
++// ---- Stage 1: dual gate+up input Hadamard-128 (4 warps = 4 tokens in parallel, 1 barrier) + coalesced STG.128 -----
++
++template<int T_TILE>
++__device__ __forceinline__ void in_stage(unsigned bx, unsigned by, unsigned bz, unsigned tx,
++                                         __half (*sm_hi)[8][4][16], const Expert* __restrict__ descs,
++                                         const TileWork* __restrict__ work, const int32_t* __restrict__ src_ids,
++                                         const float* __restrict__ x, __half* __restrict__ hi, float* __restrict__ inv,
++                                         int n_embd, int n_ff) {
++    bk::pdl_wait();
++    bk::pdl_launch_dependents();
++    const int tid = (int) by;
++    const TileWork tw = work[tid];
++    const int lt0 = (int) bz * 4;
++    if (lt0 >= tw.n_tok) return;
++    const int cnt = min(4, tw.n_tok - lt0);
++
++    const int blk = (int) bx;
++    const int warp = (int) (tx >> 5), lane = (int) (tx & 31u);
++    if (warp < cnt) {
++        const int i0 = blk * kHad + 4 * lane;
++        const int kt_loc_w = lane >> 2;
++        const int q = lane & 3;
++        const int fp0 = frag_pos16(4 * q);
++        const int fp2 = frag_pos16(4 * q + 2);
++        const size_t nb = (size_t) (n_embd / kHad);
++
++        const Expert& d = descs[tw.ex];
++        const __half2* vec2 = (const __half2*) (d.blob + d.vec_off);
++        const float2 sg0 = __half22float2(vec2[(i0) >> 1]);
++        const float2 sg1 = __half22float2(vec2[(i0 + 2) >> 1]);
++        const float2 su0 = __half22float2(vec2[(n_embd + n_ff + i0) >> 1]);
++        const float2 su1 = __half22float2(vec2[(n_embd + n_ff + i0 + 2) >> 1]);
++
++        const int tok = src_ids[tw.row0 + lt0 + warp];
++        const float4 xv = *reinterpret_cast<const float4*>(x + (size_t) tok * (size_t) n_embd + (size_t) i0);
++
++        float vg[4] = {xv.x * sg0.x, xv.y * sg0.y, xv.z * sg1.x, xv.w * sg1.y};
++        float vu[4] = {xv.x * su0.x, xv.y * su0.y, xv.z * su1.x, xv.w * su1.y};
++        fwht128_4(vg, lane);
++        fwht128_4(vu, lane);
++
++        auto scale_store = [&](const float (&v)[4], int m) {
++            const float amax = warp_max_abs4(v);
++            const bool live = amax >= 0x1p-100f;
++            const int ex = live ? (int) ((__float_as_uint(amax) >> 23) & 0xff) - 126 : 0;
++            // Scale amax to <= 2^6 = 64 so a 128-element partial dot product with PAIR1 weights (|w| <= 4) stays
++            // strictly below FP16 max (32768 < 65504) for overflow-free FP16-accumulate MMA.
++            const float s = live ? __uint_as_float((uint32_t) (127 + 6 - ex) << 23) : 0.f;
++            *reinterpret_cast<__half2*>(&sm_hi[m][kt_loc_w][warp][fp0]) = __float22half2_rn(make_float2(v[0] * s, v[1] * s));
++            *reinterpret_cast<__half2*>(&sm_hi[m][kt_loc_w][warp][fp2]) = __float22half2_rn(make_float2(v[2] * s, v[3] * s));
++            if (lane == 0) {
++                const size_t tm = (size_t) tid * 2u + (size_t) m;
++                inv[(tm * nb + (size_t) blk) * (size_t) T_TILE + (size_t) (lt0 + warp)] =
++                    live ? __uint_as_float((uint32_t) (127 + ex - 6) << 23) : 0.f;
++            }
++        };
++        scale_store(vg, 0);
++        scale_store(vu, 1);
++    }
++    __syncthreads();
++
++    const int m = (int) (tx >> 6);
++    const int slot = (int) (tx & 63u);
++    const int kt_loc = slot >> 3;
++    const int k_tok = (slot >> 1) & 3;
++    const int u4_half = slot & 1;
++    if (k_tok < cnt) {
++        const size_t kt_n = (size_t) (n_embd >> 4);
++        const size_t kt = (size_t) blk * 8u + (size_t) kt_loc;
++        const size_t tm = (size_t) tid * 2u + (size_t) m;
++        uint4* dst4 = (uint4*) (hi + ((tm * kt_n + kt) * (size_t) T_TILE + (size_t) (lt0 + k_tok)) * 16u);
++        const uint4* src4 = (const uint4*) sm_hi[m][kt_loc][k_tok];
++        dst4[u4_half] = src4[u4_half];
++    }
++}
++
++template<int T_TILE>
++__global__ void __launch_bounds__(kHad) stq_moe_in_kernel(const Expert* descs, const TileWork* work,
++                                                          const int32_t* src_ids, const float* x, __half* hi,
++                                                          float* inv, int n_embd, int n_ff) {
++    alignas(16) __shared__ __half sm_hi[2][8][4][16];
++    in_stage<T_TILE>(blockIdx.x, blockIdx.y, blockIdx.z, threadIdx.x, sm_hi, descs, work, src_ids, x, hi, inv, n_embd,
++                     n_ff);
++}
++
++// ---- Stage 2: 4-warp band-pair WS8 / WS16 / WS32 / WS64 (0 bar.sync inside K-loop) --------------------------------
++
++template<int T_TILE>
++union Ws4Smem {
++    static constexpr int kPartTok = (T_TILE > 32) ? 32 : T_TILE;
++    uint32_t wsmem[kKWarps][2][256];       // 8 KiB during K-loop
++    float part[2][kKWarps][kPartTok][16];  // 4 / 8 / 16 KiB after K-loop (WS64 reduces in two 32-token halves)
++};
++
++template<int G_MAX, int T_TILE, bool IS_DOWN>
++__device__ __forceinline__ void ws4_stage(unsigned bx, unsigned by, int warp, int lane, const Expert* __restrict__ descs,
++                                          const TileWork* __restrict__ work, const __half* __restrict__ hi,
++                                          const float* __restrict__ inv, float* __restrict__ out, int K, int rows,
++                                          int cap_rows, Ws4Smem<T_TILE>& sm) {
++    bk::pdl_wait();
++    const int tid = (int) by;
++    const TileWork tw = work[tid];
++    const Expert& d = descs[tw.ex];
++    const int pbands = rows / 32;
++    const int m = IS_DOWN ? 0 : ((int) bx / pbands);
++    const int pb = IS_DOWN ? (int) bx : ((int) bx % pbands);
++    const int n = IS_DOWN ? (int) d.d_n : (m ? (int) d.u_n : (int) d.g_n);
++    const int W = n >> 1;
++    const uint32_t mult = IS_DOWN ? d.d_mult : (m ? d.u_mult : d.g_mult);
++    const uint32_t mask0 = IS_DOWN ? d.d_mask0 : (m ? d.u_mask0 : d.g_mask0);
++    const uint32_t mask1 = IS_DOWN ? d.d_mask1 : (m ? d.u_mask1 : d.g_mask1);
++    const uint32_t cw_mask = IS_DOWN ? d.d_cw_mask : (m ? d.u_cw_mask : d.g_cw_mask);
++
++    const int kt_n = K / 16;
++    const int nb = K / kHad;
++    const int b0 = warp * nb / kKWarps;
++    const int b1 = (warp + 1) * nb / kKWarps;
++    const size_t mat_off = IS_DOWN ? (size_t) d.down_off : (m ? (size_t) d.up_off : 0u);
++    const uint32_t* pair_tiles = (const uint32_t*) (d.blob + mat_off) + (size_t) pb * (size_t) kt_n * (size_t) n;
++
++    auto issue_half = [&](int stage, int hidx) {
++        const uint4* src4 = (const uint4*) (pair_tiles + (size_t) (4 * hidx) * (size_t) n);
++        uint4* dst4 = (uint4*) sm.wsmem[warp][stage];
++        if (lane < n) cp_async_cg_16(dst4 + lane, src4 + lane);
++        if (n > 32 && lane + 32 < n) cp_async_cg_16(dst4 + lane + 32, src4 + lane + 32);
++        cp_async_commit();
++    };
++    if (b0 < b1) issue_half(0, 2 * b0);
++
++    const int gid = lane >> 2;
++    const int tig = lane & 3;
++    constexpr int kNMat = IS_DOWN ? 1 : 2;
++    const size_t tm = (size_t) tid * (size_t) kNMat + (size_t) m;
++    const int kt_stride = T_TILE * 4;
++    const uint2* __restrict__ hi_m = (const uint2*) hi + tm * (size_t) kt_n * (size_t) kt_stride + tig;
++    const float* __restrict__ inv_m = inv + tm * (size_t) nb * (size_t) T_TILE;
++
++    int t_off[G_MAX];
++#pragma unroll
++    for (int g = 0; g < G_MAX; ++g) t_off[g] = 4 * min(8 * g + gid, tw.n_tok - 1);
++
++    float rh0[G_MAX][4] = {};
++    float rh1[G_MAX][4] = {};
++
++    if (b0 < b1) {
++        const DynPairWin3 lw(lane, n);
++        int stage = 0;
++#pragma unroll 1
++        for (int b = b0; b < b1; ++b) {
++            uint32_t dh0[G_MAX][2] = {};
++            uint32_t dh1[G_MAX][2] = {};
++#pragma unroll 1
++            for (int half = 0; half < 2; ++half) {
++                const bool has_next = (half == 0) || (b + 1 < b1);
++                if (has_next) issue_half(stage ^ 1, 2 * b + half + 1);
++                if (has_next) cp_async_wait<1>();
++                else cp_async_wait<0>();
++                __syncwarp();
++                const uint32_t* cur = sm.wsmem[warp][stage];
++                const uint2* xh_i = hi_m + (size_t) (8 * b + 4 * half) * (size_t) kt_stride;
++#pragma unroll 1
++                for (int i = 0; i < 4; ++i) {
++                    uint2 hv[G_MAX];
++#pragma unroll
++                    for (int g = 0; g < G_MAX; ++g) hv[g] = __ldg(xh_i + t_off[g]);
++                    xh_i += kt_stride;
++                    const uint32_t* t0 = cur + i * n;
++                    const uint32_t* t1 = t0 + W;
++                    uint32_t af[4];
++                    lw.frag(t0, mult, mask0, mask1, cw_mask, af);
++#pragma unroll
++                    for (int g = 0; g < G_MAX; ++g) mma16816_f16(dh0[g], af, hv[g].x, hv[g].y);
++                    lw.frag(t1, mult, mask0, mask1, cw_mask, af);
++#pragma unroll
++                    for (int g = 0; g < G_MAX; ++g) mma16816_f16(dh1[g], af, hv[g].x, hv[g].y);
++                }
++                __syncwarp();
++                stage ^= 1;
++            }
++            const float* inv_b = inv_m + (size_t) b * (size_t) T_TILE;
++#pragma unroll
++            for (int g = 0; g < G_MAX; ++g) {
++                const int c0 = min(8 * g + 2 * tig, tw.n_tok - 1);
++                const int c1 = min(8 * g + 2 * tig + 1, tw.n_tok - 1);
++                fold_f16_block(rh0[g], rh1[g], dh0[g], dh1[g], __ldg(inv_b + c0), __ldg(inv_b + c1));
++            }
++        }
++    }
++
++    // Signal dependents only after the K-loop so waiting blocks do not occupy SM slots during the compute loop.
++    bk::pdl_launch_dependents();
++    float* om = out + (size_t) m * (size_t) cap_rows * (size_t) rows;
++    constexpr int kPartG = (G_MAX > 4) ? 4 : G_MAX;
++    constexpr int kPartTok = kPartG * 8;
++#pragma unroll
++    for (int g_base = 0; g_base < G_MAX; g_base += kPartG) {
++        const int tok_base = g_base * 8;
++        if (tok_base >= tw.n_tok) break;
++        __syncthreads();
++#pragma unroll
++        for (int g_loc = 0; g_loc < kPartG; ++g_loc) {
++            const int g = g_base + g_loc;
++            const int lc0 = 8 * g_loc + 2 * tig, lc1 = lc0 + 1;
++            if (tok_base + lc0 < tw.n_tok) {
++                sm.part[0][warp][lc0][gid] = rh0[g][0];
++                sm.part[0][warp][lc0][gid + 8] = rh0[g][2];
++                sm.part[1][warp][lc0][gid] = rh1[g][0];
++                sm.part[1][warp][lc0][gid + 8] = rh1[g][2];
++            }
++            if (tok_base + lc1 < tw.n_tok) {
++                sm.part[0][warp][lc1][gid] = rh0[g][1];
++                sm.part[0][warp][lc1][gid + 8] = rh0[g][3];
++                sm.part[1][warp][lc1][gid] = rh1[g][1];
++                sm.part[1][warp][lc1][gid + 8] = rh1[g][3];
++            }
++        }
++        __syncthreads();
++        const int n_part = min(kPartTok, tw.n_tok - tok_base);
++        for (int idx = (int) threadIdx.x; idx < 32 * n_part; idx += 32 * kKWarps) {
++            const int c = idx >> 5, o = idx & 31, s2 = o >> 4, o16 = o & 15;
++            float v = sm.part[s2][0][c][o16];
++#pragma unroll
++            for (int w = 1; w < kKWarps; ++w) v += sm.part[s2][w][c][o16];
++            om[(size_t) (tw.local_row0 + tok_base + c) * (size_t) rows + (size_t) (32 * pb + o)] = v;
++        }
++    }
++}
++
++template<bool IS_DOWN>
++__global__ void __launch_bounds__(32 * kKWarps, 6)
++stq_moe_ws8_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
++                   int rows, int cap_rows) {
++    alignas(16) __shared__ Ws4Smem<8> sm;
++    ws4_stage<1, 8, IS_DOWN>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++                             hi, inv, out, K, rows, cap_rows, sm);
++}
++
++template<bool IS_DOWN>
++__global__ void __launch_bounds__(32 * kKWarps, 6)
++stq_moe_ws16_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
++                    int rows, int cap_rows) {
++    alignas(16) __shared__ Ws4Smem<16> sm;
++    ws4_stage<2, 16, IS_DOWN>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++                              hi, inv, out, K, rows, cap_rows, sm);
++}
++
++template<bool IS_DOWN>
++__global__ void __launch_bounds__(32 * kKWarps, 4)
++stq_moe_ws32_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
++                    int rows, int cap_rows) {
++    alignas(16) __shared__ Ws4Smem<32> sm;
++    ws4_stage<4, 32, IS_DOWN>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++                              hi, inv, out, K, rows, cap_rows, sm);
++}
++
++template<bool IS_DOWN>
++__global__ void __launch_bounds__(32 * kKWarps, 3)
++stq_moe_ws64_kernel(const Expert* descs, const TileWork* work, const __half* hi, const float* inv, float* out, int K,
++                    int rows, int cap_rows) {
++    alignas(16) __shared__ Ws4Smem<64> sm;
++    ws4_stage<8, 64, IS_DOWN>(blockIdx.x, blockIdx.y, (int) (threadIdx.x >> 5), (int) (threadIdx.x & 31u), descs, work,
++                              hi, inv, out, K, rows, cap_rows, sm);
++}
++
++// ---- Stage 3: fused output Hadamard + SwiGLU + down input Hadamard/scale (4 warps = 4 tokens, 1 barrier) ---------
++
++template<int T_TILE>
++__device__ __forceinline__ void swiglu_in_stage(unsigned bx, unsigned by, unsigned bz, unsigned tx,
++                                                __half (*sm_hi)[4][16], const Expert* __restrict__ descs,
++                                                const TileWork* __restrict__ work, const float* __restrict__ u_gu,
++                                                __half* __restrict__ hi_d, float* __restrict__ inv_d,
++                                                float* __restrict__ h_out, int n_embd, int n_ff, int cap_rows,
++                                                float swiglu_limit) {
++    bk::pdl_wait();
++    bk::pdl_launch_dependents();
++    const int tid = (int) by;
++    const TileWork tw = work[tid];
++    const int lt0 = (int) bz * 4;
++    if (lt0 >= tw.n_tok) return;
++    const int cnt = min(4, tw.n_tok - lt0);
++
++    const int blk = (int) bx;
++    const int warp = (int) (tx >> 5), lane = (int) (tx & 31u);
++    if (warp < cnt) {
++        const int i0 = blk * kHad + 4 * lane;
++        const int kt_loc_w = lane >> 2;
++        const int q = lane & 3;
++        const int fp0 = frag_pos16(4 * q);
++        const int fp2 = frag_pos16(4 * q + 2);
++        const size_t nb = (size_t) (n_ff / kHad);
++
++        const Expert& d = descs[tw.ex];
++        const __half2* vec2 = (const __half2*) (d.blob + d.vec_off);
++        const float2 svg0 = __half22float2(vec2[(n_embd + i0) >> 1]);
++        const float2 svg1 = __half22float2(vec2[(n_embd + i0 + 2) >> 1]);
++        const float2 svu0 = __half22float2(vec2[(2 * n_embd + n_ff + i0) >> 1]);
++        const float2 svu1 = __half22float2(vec2[(2 * n_embd + n_ff + i0 + 2) >> 1]);
++        const float2 sud0 = __half22float2(vec2[(2 * (n_embd + n_ff) + i0) >> 1]);
++        const float2 sud1 = __half22float2(vec2[(2 * (n_embd + n_ff) + i0 + 2) >> 1]);
++        const float svg[4] = {svg0.x, svg0.y, svg1.x, svg1.y};
++        const float svu[4] = {svu0.x, svu0.y, svu1.x, svu1.y};
++        const float sud[4] = {sud0.x, sud0.y, sud1.x, sud1.y};
++
++        const int lr = tw.local_row0 + lt0 + warp;
++        const float4 ug4 = *reinterpret_cast<const float4*>(u_gu + (size_t) lr * (size_t) n_ff + (size_t) i0);
++        const float4 uu4 =
++            *reinterpret_cast<const float4*>(u_gu + (size_t) (cap_rows + lr) * (size_t) n_ff + (size_t) i0);
++        float gv[4] = {ug4.x, ug4.y, ug4.z, ug4.w};
++        float uv[4] = {uu4.x, uu4.y, uu4.z, uu4.w};
++        fwht128_4(gv, lane);
++        fwht128_4(uv, lane);
++
++        float hv[4];
++        float dv[4];
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            float g = gv[j] * svg[j];
++            float u = uv[j] * svu[j];
++            if (swiglu_limit > 0.0f) {
++                g = fminf(g, swiglu_limit);
++                u = fminf(fmaxf(u, -swiglu_limit), swiglu_limit);
++            }
++            hv[j] = (g / (1.0f + expf(-g))) * u;
++            dv[j] = hv[j] * sud[j];
++        }
++        if (h_out) {
++            *reinterpret_cast<float4*>(h_out + (size_t) (tw.row0 + lt0 + warp) * (size_t) n_ff + (size_t) i0) =
++                make_float4(hv[0], hv[1], hv[2], hv[3]);
++        }
++        fwht128_4(dv, lane);
++
++        const float amax = warp_max_abs4(dv);
++        const bool live = amax >= 0x1p-100f;
++        const int ex = live ? (int) ((__float_as_uint(amax) >> 23) & 0xff) - 126 : 0;
++        const float s = live ? __uint_as_float((uint32_t) (127 + 6 - ex) << 23) : 0.f;
++        *reinterpret_cast<__half2*>(&sm_hi[kt_loc_w][warp][fp0]) = __float22half2_rn(make_float2(dv[0] * s, dv[1] * s));
++        *reinterpret_cast<__half2*>(&sm_hi[kt_loc_w][warp][fp2]) = __float22half2_rn(make_float2(dv[2] * s, dv[3] * s));
++        if (lane == 0) {
++            inv_d[((size_t) tid * nb + (size_t) blk) * (size_t) T_TILE + (size_t) (lt0 + warp)] =
++                live ? __uint_as_float((uint32_t) (127 + ex - 6) << 23) : 0.f;
++        }
++    }
++    __syncthreads();
++
++    if (tx < 64u) {
++        const int slot = (int) tx;
++        const int kt_loc = slot >> 3;
++        const int k_tok = (slot >> 1) & 3;
++        const int u4_half = slot & 1;
++        if (k_tok < cnt) {
++            const size_t kt_n = (size_t) (n_ff >> 4);
++            const size_t kt = (size_t) blk * 8u + (size_t) kt_loc;
++            uint4* dst4 = (uint4*) (hi_d + (((size_t) tid * kt_n + kt) * (size_t) T_TILE + (size_t) (lt0 + k_tok)) * 16u);
++            const uint4* src4 = (const uint4*) sm_hi[kt_loc][k_tok];
++            dst4[u4_half] = src4[u4_half];
++        }
++    }
++}
++
++template<int T_TILE>
++__global__ void __launch_bounds__(kHad)
++stq_moe_swiglu_in_kernel(const Expert* descs, const TileWork* work, const float* u_gu, __half* hi_d, float* inv_d,
++                         float* h_out, int n_embd, int n_ff, int cap_rows, float swiglu_limit) {
++    alignas(16) __shared__ __half sm_hi[8][4][16];
++    swiglu_in_stage<T_TILE>(blockIdx.x, blockIdx.y, blockIdx.z, threadIdx.x, sm_hi, descs, work, u_gu, hi_d, inv_d,
++                            h_out, n_embd, n_ff, cap_rows, swiglu_limit);
++}
++
++// ---- Stage 4: 4-token down output Hadamard-128 * svh_d -> Dm (4 warps = 4 tokens, 0 barriers, 0 SMEM) -------------
++
++__device__ __forceinline__ void out_stage(unsigned bx, unsigned by, unsigned bz, unsigned tx,
++                                          const Expert* __restrict__ descs, const TileWork* __restrict__ work,
++                                          const float* __restrict__ u_d, float* __restrict__ dm, int n_embd, int n_ff) {
++    bk::pdl_wait();
++    const int tid = (int) by;
++    const TileWork tw = work[tid];
++    const int lt0 = (int) bz * 4;
++    const int warp = (int) (tx >> 5), lane = (int) (tx & 31u);
++    if (lt0 + warp >= tw.n_tok) return;
++    const int i0 = (int) bx * kHad + 4 * lane;
++    const Expert& d = descs[tw.ex];
++    const __half2* svh2 = (const __half2*) ((const __half*) (d.blob + d.vec_off) + 2 * (n_embd + n_ff) + n_ff);
++    const float2 sv0 = __half22float2(svh2[i0 >> 1]);
++    const float2 sv1 = __half22float2(svh2[(i0 + 2) >> 1]);
++    const int lr = tw.local_row0 + lt0 + warp;
++    const float4 u4 = *reinterpret_cast<const float4*>(u_d + (size_t) lr * (size_t) n_embd + (size_t) i0);
++    float v[4] = {u4.x, u4.y, u4.z, u4.w};
++    fwht128_4(v, lane);
++    *reinterpret_cast<float4*>(dm + (size_t) (tw.row0 + lt0 + warp) * (size_t) n_embd + (size_t) i0) =
++        make_float4(v[0] * sv0.x, v[1] * sv0.y, v[2] * sv1.x, v[3] * sv1.y);
++}
++
++__global__ void __launch_bounds__(kHad) stq_moe_out_kernel(const Expert* descs, const TileWork* work, const float* u_d,
++                                                           float* dm, int n_embd, int n_ff) {
++    out_stage(blockIdx.x, blockIdx.y, blockIdx.z, threadIdx.x, descs, work, u_d, dm, n_embd, n_ff);
++}
++
++template<class Kernel, class... Args>
++void launch_ws_grid(Kernel kernel, dim3 grd, dim3 blk, int blk_per_sm, cudaStream_t st, Args... args) {
++    const unsigned wave = (unsigned) current_device_sm_count() * (unsigned) blk_per_sm;
++    if (grd.x * grd.y < wave) {
++        (void) bk::pdl_consume_plain();
++        kernel<<<grd, blk, 0, st>>>(args...);
++    } else {
++        bk::launch_pdl(kernel, grd, blk, 0, st, args...);
++    }
++}
++
++template<int T_TILE>
++void launch_pipeline(const BatchParam& bp, int total_tiles, const ScratchView& sc, const RunArgs& a, cudaStream_t st) {
++    constexpr int kBlkPerSm = (T_TILE == 64) ? 3 : ((T_TILE == 32) ? 4 : 6);
++    const int n_embd = (int) a.n_embd;
++    const int n_ff = (int) a.n_ff;
++    const int cap_rows = (int) a.cap_rows;
++    const unsigned tz = (unsigned) (T_TILE / 4);
++    const dim3 grd_in((unsigned) (n_embd / kHad), (unsigned) total_tiles, tz);
++    const dim3 grd_gu((unsigned) (2 * (n_ff / 32)), (unsigned) total_tiles);
++    const dim3 grd_sw((unsigned) (n_ff / kHad), (unsigned) total_tiles, tz);
++    const dim3 grd_dn((unsigned) (n_embd / 32), (unsigned) total_tiles);
++    const dim3 grd_out((unsigned) (n_embd / kHad), (unsigned) total_tiles, tz);
++    const dim3 blk_ws(32 * kKWarps);
++
++    stq_moe_write_batch_kernel<<<1, 32, 0, st>>>(bp, sc.descs, sc.work);
++    ck("write_batch");
++
++    bk::PdlScope pdl(true, /*first_plain=*/false);
++    bk::launch_pdl(stq_moe_in_kernel<T_TILE>, grd_in, dim3(kHad), 0, st, sc.descs, sc.work, a.src_ids, a.x, sc.hi,
++                   sc.inv, n_embd, n_ff);
++    ck("in");
++
++    if constexpr (T_TILE == 8) {
++        launch_ws_grid(stq_moe_ws8_kernel<false>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++                       sc.u, n_embd, n_ff, cap_rows);
++    } else if constexpr (T_TILE == 16) {
++        launch_ws_grid(stq_moe_ws16_kernel<false>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++                       sc.u, n_embd, n_ff, cap_rows);
++    } else if constexpr (T_TILE == 32) {
++        launch_ws_grid(stq_moe_ws32_kernel<false>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++                       sc.u, n_embd, n_ff, cap_rows);
++    } else {
++        launch_ws_grid(stq_moe_ws64_kernel<false>, grd_gu, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv,
++                       sc.u, n_embd, n_ff, cap_rows);
++    }
++    ck("gu");
++
++    bk::launch_pdl(stq_moe_swiglu_in_kernel<T_TILE>, grd_sw, dim3(kHad), 0, st, sc.descs, sc.work, sc.u, sc.hi, sc.inv,
++                   a.h_out, n_embd, n_ff, cap_rows, a.swiglu_limit);
++    ck("swiglu_in");
++
++    if constexpr (T_TILE == 8) {
++        launch_ws_grid(stq_moe_ws8_kernel<true>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
++                       n_ff, n_embd, cap_rows);
++    } else if constexpr (T_TILE == 16) {
++        launch_ws_grid(stq_moe_ws16_kernel<true>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
++                       n_ff, n_embd, cap_rows);
++    } else if constexpr (T_TILE == 32) {
++        launch_ws_grid(stq_moe_ws32_kernel<true>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
++                       n_ff, n_embd, cap_rows);
++    } else {
++        launch_ws_grid(stq_moe_ws64_kernel<true>, grd_dn, blk_ws, kBlkPerSm, st, sc.descs, sc.work, sc.hi, sc.inv, sc.u,
++                       n_ff, n_embd, cap_rows);
++    }
++    ck("down");
++
++    bk::launch_pdl(stq_moe_out_kernel, grd_out, dim3(kHad), 0, st, sc.descs, sc.work, sc.u, a.dm, n_embd, n_ff);
++    ck("out");
++}
++
++}  // namespace
++
++Expert make_expert(int g_type, int u_type, int d_type, int64_t n_embd, int64_t n_ff, const uint8_t* blob) {
++    namespace cpu = basalt::kernels::cpu;
++    if (!cpu::stq_pair_supported(g_type) || !cpu::stq_pair_supported(u_type) || !cpu::stq_pair_supported(d_type)) {
++        basalt::log::error("basalt", "prefill stq: unsupported PAIR1 types (%d, %d, %d)", g_type, u_type, d_type);
++        std::exit(1);
++    }
++    const int gn = cpu::stq_pair_n(g_type);
++    const int un = cpu::stq_pair_n(u_type);
++    const int dn = cpu::stq_pair_n(d_type);
++    const auto& gp = cpu::stq_pair_row(gn);
++    const auto& up = cpu::stq_pair_row(un);
++    const auto& dp = cpu::stq_pair_row(dn);
++    const auto rot3 = [](const cpu::StqPair& p) -> uint32_t {
++        return p.rot == 19 ? ((p.mask1 >> 16) | (p.mask1 << 16)) : p.mask1;
++    };
++    const auto cw_mask = [](int ty) -> uint32_t {
++        return cpu::stq_pair_window(ty) == cpu::kStqPairW18Window ? 0x3FFFFu : 0xFFFFu;
++    };
++    const size_t g_bytes = cpu::stq_pair_matrix_bytes(g_type, n_embd, n_ff);
++    const size_t u_bytes = cpu::stq_pair_matrix_bytes(u_type, n_embd, n_ff);
++    const size_t d_bytes = cpu::stq_pair_matrix_bytes(d_type, n_ff, n_embd);
++
++    Expert e{};
++    e.blob = blob;
++    e.up_off = (uint32_t) g_bytes;
++    e.down_off = (uint32_t) (g_bytes + u_bytes);
++    e.vec_off = (uint32_t) (g_bytes + u_bytes + d_bytes);
++    e.g_n = (uint16_t) gn;
++    e.u_n = (uint16_t) un;
++    e.d_n = (uint16_t) dn;
++    e.g_mult = gp.mult;
++    e.g_mask0 = gp.mask0;
++    e.g_mask1 = rot3(gp);
++    e.g_cw_mask = cw_mask(g_type);
++    e.u_mult = up.mult;
++    e.u_mask0 = up.mask0;
++    e.u_mask1 = rot3(up);
++    e.u_cw_mask = cw_mask(u_type);
++    e.d_mult = dp.mult;
++    e.d_mask0 = dp.mask0;
++    e.d_mask1 = rot3(dp);
++    e.d_cw_mask = cw_mask(d_type);
++    return e;
++}
++
++size_t scratch_bytes(int64_t cap_rows, int max_group, int64_t n_embd, int64_t n_ff) noexcept {
++    size_t bytes = 0;
++    (void) carve_scratch(nullptr, std::max<int64_t>(cap_rows, 1), std::max(max_group, 1), n_embd, n_ff, &bytes);
++    return bytes;
++}
++
++void run(const Batch& b, const RunArgs& a, void* stream) {
++    if (b.n <= 0) return;
++    if (b.n > kMaxGroup || b.n > a.max_group) {
++        basalt::log::error("basalt", "prefill stq: batch size %d exceeds limit %d", b.n,
++                           std::min(kMaxGroup, a.max_group));
++        std::exit(1);
++    }
++    if (a.n_embd <= 0 || a.n_ff <= 0 || a.n_embd % kHad != 0 || a.n_ff % kHad != 0) {
++        basalt::log::error("basalt", "prefill stq: geometry %lld x %lld not divisible by 128", (long long) a.n_embd,
++                           (long long) a.n_ff);
++        std::exit(1);
++    }
++    int64_t total_rows = 0;
++    int active_ex = 0;
++    for (int i = 0; i < b.n; ++i) {
++        if (b.n_rows[i] < 0) {
++            basalt::log::error("basalt", "prefill stq: negative row count %d at slot %d", b.n_rows[i], i);
++            std::exit(1);
++        }
++        if (b.n_rows[i] > 0) {
++            total_rows += b.n_rows[i];
++            ++active_ex;
++        }
++    }
++    if (total_rows == 0) return;
++    if (total_rows > a.cap_rows) {
++        basalt::log::error("basalt", "prefill stq: batch rows %lld exceed scratch cap %lld", (long long) total_rows,
++                           (long long) a.cap_rows);
++        std::exit(1);
++    }
++
++    int t_tile = 64;
++    if (total_rows <= (int64_t) active_ex * 8) t_tile = 8;
++    else if (total_rows <= (int64_t) active_ex * 20) t_tile = 16;
++    else if (total_rows <= (int64_t) active_ex * 40) t_tile = 32;
++
++    BatchParam bp{};
++    bp.n = b.n;
++    bp.t_tile = t_tile;
++    int total_tiles = 0;
++    for (int i = 0; i < b.n; ++i) {
++        bp.ex[i] = b.ex[i];
++        bp.row0[i] = b.row0[i];
++        bp.n_rows[i] = b.n_rows[i];
++        if (b.n_rows[i] > 0) total_tiles += (b.n_rows[i] + t_tile - 1) / t_tile;
++    }
++    if (total_tiles > 65535) {
++        basalt::log::error("basalt", "prefill stq: tile grid %d exceeds CUDA gridDim.y limit", total_tiles);
++        std::exit(1);
++    }
++
++    const ScratchView sc = carve_scratch(a.scratch, a.cap_rows, a.max_group, a.n_embd, a.n_ff, nullptr);
++    const cudaStream_t st = static_cast<cudaStream_t>(stream);
++    if (t_tile == 8) launch_pipeline<8>(bp, total_tiles, sc, a, st);
++    else if (t_tile == 16) launch_pipeline<16>(bp, total_tiles, sc, a, st);
++    else if (t_tile == 32) launch_pipeline<32>(bp, total_tiles, sc, a, st);
++    else launch_pipeline<64>(bp, total_tiles, sc, a, st);
++}
++
++}  // namespace basalt::prefill::stq
+diff --git a/tests/kernels/moe_stq_test.cpp b/tests/kernels/moe_stq_test.cpp
+new file mode 100644
+index 0000000..c4cdb87
+--- /dev/null
++++ b/tests/kernels/moe_stq_test.cpp
+@@ -0,0 +1,456 @@
++// tests/kernels/moe_stq_test.cpp - parity, 32-bit row/batch invariance, and untied/edge-geometry checks for
++// basalt::prefill::stq (fused on-the-fly PAIR1 inner-basis FP16->FP16 block-MMA MoE prefill).
++#include "basalt/kernels/cpu/exl3_cpu.hpp"
++#include "basalt/kernels/exl3_kernels.hpp"
++#include "basalt/prefill/moe_stq.hpp"
++
++#include <cuda_runtime.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <random>
++#include <vector>
++
++namespace {
++
++#define CK(expr)                                                                                              \
++    do {                                                                                                      \
++        const cudaError_t _e = (expr);                                                                        \
++        if (_e != cudaSuccess) {                                                                              \
++            std::fprintf(stderr, "CUDA error at %s:%d: %s\n", __FILE__, __LINE__, cudaGetErrorString(_e));    \
++            std::exit(1);                                                                                     \
++        }                                                                                                     \
++    } while (0)
++
++int type_for(int n, int win) {
++    if (win == 18) return basalt::kernels::cpu::kStqPairW18TypeBase + (n - 44) / 2;
++    return basalt::kernels::cpu::stq_pair_type_from_n(n);
++}
++
++void fwht128_f64(double* v) {
++    for (int len = 1; len < 128; len <<= 1) {
++        for (int i = 0; i < 128; i += 2 * len) {
++            for (int j = 0; j < len; ++j) {
++                const double a = v[i + j], b = v[i + j + len];
++                v[i + j] = a + b;
++                v[i + j + len] = a - b;
++            }
++        }
++    }
++    const double s = 1.0 / std::sqrt(128.0);
++    for (int i = 0; i < 128; ++i) v[i] *= s;
++}
++
++float fp16_to_f32(uint16_t bits) {
++    const uint32_t s = (uint32_t) (bits >> 15) << 31;
++    const uint32_t e = (bits >> 10) & 0x1fu;
++    const uint32_t m = bits & 0x3ffu;
++    uint32_t f = 0;
++    if (e == 0) {
++        if (m == 0) f = s;
++        else {
++            uint32_t em = m;
++            int shift = 127 - 14;
++            while ((em & 0x400u) == 0) { em <<= 1; --shift; }
++            em &= 0x3ffu;
++            f = s | ((uint32_t) shift << 23) | (em << 13);
++        }
++    } else if (e == 31) {
++        f = s | 0x7f800000u | (m << 13);
++    } else {
++        f = s | ((e + 112u) << 23) | (m << 13);
++    }
++    float out;
++    std::memcpy(&out, &f, sizeof(out));
++    return out;
++}
++
++uint16_t f32_to_fp16(float x) {
++    uint32_t u = 0;
++    std::memcpy(&u, &x, sizeof(u));
++    const uint16_t sign = (uint16_t) ((u >> 16) & 0x8000u);
++    const uint32_t exp = (u >> 23) & 0xffu;
++    const uint32_t mant = u & 0x7fffffu;
++    if (exp == 0xffu) return (uint16_t) (sign | 0x7c00u | (mant ? 0x0200u : 0u));
++    const int e = (int) exp - 127 + 15;
++    if (e >= 31) return (uint16_t) (sign | 0x7c00u);
++    if (e <= 0) {
++        if (e < -10) return sign;
++        const uint32_t m = mant | 0x800000u;
++        const int shift = 14 - e;
++        const uint32_t half_bit = 1u << (shift - 1);
++        const uint32_t rem = m & ((1u << shift) - 1u);
++        uint32_t res = m >> shift;
++        if (rem > half_bit || (rem == half_bit && (res & 1u))) ++res;
++        return (uint16_t) (sign | res);
++    }
++    const uint32_t rem = mant & 0x1fffu;
++    uint32_t res = ((uint32_t) e << 10) | (mant >> 13);
++    if (rem > 0x1000u || (rem == 0x1000u && (res & 1u))) ++res;
++    return (uint16_t) (sign | res);
++}
++
++void replaced_f16_ref(int gu_type, int d_type, int n_embd, int n_ff, const uint8_t* d_blob, const float* h_x,
++                      const int32_t* h_src, int rows, float swiglu_limit, cudaStream_t st, std::vector<double>& y_out) {
++    const auto L = basalt::kernels::exl3_expert_layout(gu_type, d_type, n_embd, n_ff);
++    uint16_t *d_gu = nullptr, *d_dn = nullptr;
++    const size_t gu_n = (size_t) 2 * (size_t) n_ff * (size_t) n_embd;
++    const size_t dn_n = (size_t) n_embd * (size_t) n_ff;
++    CK(cudaMalloc(&d_gu, gu_n * sizeof(uint16_t)));
++    CK(cudaMalloc(&d_dn, dn_n * sizeof(uint16_t)));
++    basalt::kernels::exl3_dequant_gu_f16(L, d_blob, d_gu, st);
++    basalt::kernels::exl3_dequant_down_f16(L, d_blob, d_dn, st);
++    CK(cudaStreamSynchronize(st));
++    std::vector<uint16_t> h_gu(gu_n), h_dn(dn_n);
++    CK(cudaMemcpy(h_gu.data(), d_gu, gu_n * sizeof(uint16_t), cudaMemcpyDeviceToHost));
++    CK(cudaMemcpy(h_dn.data(), d_dn, dn_n * sizeof(uint16_t), cudaMemcpyDeviceToHost));
++    cudaFree(d_gu);
++    cudaFree(d_dn);
++
++    y_out.assign((size_t) rows * (size_t) n_embd, 0.0);
++    std::vector<float> h_mid((size_t) n_ff);
++    for (int t = 0; t < rows; ++t) {
++        const float* xt = h_x + (size_t) h_src[t] * (size_t) n_embd;
++        for (int r = 0; r < n_ff; ++r) {
++            float g = 0.0f, u = 0.0f;
++            const uint16_t* wg = h_gu.data() + (size_t) (2 * r) * (size_t) n_embd;
++            const uint16_t* wu = h_gu.data() + (size_t) (2 * r + 1) * (size_t) n_embd;
++            for (int c = 0; c < n_embd; ++c) {
++                const float xh = fp16_to_f32(f32_to_fp16(xt[c]));
++                g += fp16_to_f32(wg[c]) * xh;
++                u += fp16_to_f32(wu[c]) * xh;
++            }
++            if (swiglu_limit > 0.0f) {
++                g = std::min(g, swiglu_limit);
++                u = std::min(std::max(u, -swiglu_limit), swiglu_limit);
++            }
++            h_mid[r] = fp16_to_f32(f32_to_fp16((g / (1.0f + std::exp(-g))) * u));
++        }
++        for (int r = 0; r < n_embd; ++r) {
++            float acc = 0.0f;
++            const uint16_t* wd = h_dn.data() + (size_t) r * (size_t) n_ff;
++            for (int c = 0; c < n_ff; ++c) acc += fp16_to_f32(wd[c]) * h_mid[c];
++            y_out[(size_t) t * (size_t) n_embd + (size_t) r] = (double) acc;
++        }
++    }
++}
++
++void dequant_pair1_cpu_f64(int type, const uint8_t* w, const uint16_t* suh, const uint16_t* svh, int n_in, int n_out,
++                           std::vector<double>& W) {
++    std::vector<float> inner((size_t) n_out * (size_t) n_in);
++    basalt::kernels::cpu::stq_dequant_inner(type, w, n_in, n_out, inner.data());
++    W.resize((size_t) n_out * (size_t) n_in);
++    for (size_t i = 0; i < inner.size(); ++i) W[i] = (double) inner[i];
++    for (int r = 0; r < n_out; ++r)
++        for (int b = 0; b < n_in; b += 128) fwht128_f64(&W[(size_t) r * (size_t) n_in + (size_t) b]);
++    double col[128];
++    for (int b = 0; b < n_out; b += 128) {
++        for (int c = 0; c < n_in; ++c) {
++            for (int r = 0; r < 128; ++r) col[r] = W[(size_t) (b + r) * (size_t) n_in + (size_t) c];
++            fwht128_f64(col);
++            for (int r = 0; r < 128; ++r) W[(size_t) (b + r) * (size_t) n_in + (size_t) c] = col[r];
++        }
++    }
++    for (int r = 0; r < n_out; ++r) {
++        const double sv = (double) fp16_to_f32(svh[r]);
++        for (int c = 0; c < n_in; ++c) W[(size_t) r * (size_t) n_in + (size_t) c] *= (double) fp16_to_f32(suh[c]) * sv;
++    }
++}
++
++void make_blob(int g_type, int u_type, int d_type, int n_embd, int n_ff, std::vector<uint8_t>& blob, uint64_t seed) {
++    namespace cpu = basalt::kernels::cpu;
++    const size_t gb = cpu::stq_pair_matrix_bytes(g_type, n_embd, n_ff);
++    const size_t ub = cpu::stq_pair_matrix_bytes(u_type, n_embd, n_ff);
++    const size_t db = cpu::stq_pair_matrix_bytes(d_type, n_ff, n_embd);
++    const size_t vb = cpu::stq_pair_vec_bytes(n_embd, n_ff);
++    const size_t vec_off = gb + ub + db;
++    blob.resize(vec_off + vb);
++    std::mt19937_64 rng(seed);
++    for (size_t i = 0; i < vec_off; ++i) blob[i] = (uint8_t) (rng() & 0xffu);
++    std::uniform_real_distribution<float> dist(-0.18f, 0.18f);
++    uint16_t* vec = reinterpret_cast<uint16_t*>(blob.data() + vec_off);
++    for (size_t i = 0; i < vb / 2; ++i) {
++        float v = dist(rng);
++        if (std::fabs(v) < 0.03f) v = (v >= 0.f ? 0.05f : -0.05f);
++        vec[i] = f32_to_fp16(v);
++    }
++}
++
++void cpu_ref_f64(int g_type, int u_type, int d_type, int n_embd, int n_ff, const uint8_t* blob, const float* x,
++                 const int32_t* src_ids, int rows, float swiglu_limit, std::vector<double>& y_out,
++                 std::vector<double>& h_out) {
++    namespace cpu = basalt::kernels::cpu;
++    const size_t gb = cpu::stq_pair_matrix_bytes(g_type, n_embd, n_ff);
++    const size_t ub = cpu::stq_pair_matrix_bytes(u_type, n_embd, n_ff);
++    const size_t db = cpu::stq_pair_matrix_bytes(d_type, n_ff, n_embd);
++    const uint16_t* vec = reinterpret_cast<const uint16_t*>(blob + gb + ub + db);
++    std::vector<double> Wg, Wu, Wd;
++    dequant_pair1_cpu_f64(g_type, blob, vec, vec + n_embd, n_embd, n_ff, Wg);
++    dequant_pair1_cpu_f64(u_type, blob + gb, vec + n_embd + n_ff, vec + 2 * n_embd + n_ff, n_embd, n_ff, Wu);
++    dequant_pair1_cpu_f64(d_type, blob + gb + ub, vec + 2 * (n_embd + n_ff), vec + 2 * (n_embd + n_ff) + n_ff, n_ff,
++                          n_embd, Wd);
++    y_out.assign((size_t) rows * (size_t) n_embd, 0.0);
++    h_out.assign((size_t) rows * (size_t) n_ff, 0.0);
++    for (int t = 0; t < rows; ++t) {
++        const float* xt = x + (size_t) src_ids[t] * (size_t) n_embd;
++        for (int r = 0; r < n_ff; ++r) {
++            double g = 0.0, u = 0.0;
++            for (int c = 0; c < n_embd; ++c) {
++                const double xv = (double) xt[c];
++                g += Wg[(size_t) r * (size_t) n_embd + (size_t) c] * xv;
++                u += Wu[(size_t) r * (size_t) n_embd + (size_t) c] * xv;
++            }
++            if (swiglu_limit > 0.0f) {
++                g = std::min(g, (double) swiglu_limit);
++                u = std::min(std::max(u, -(double) swiglu_limit), (double) swiglu_limit);
++            }
++            h_out[(size_t) t * (size_t) n_ff + (size_t) r] = (g / (1.0 + std::exp(-g))) * u;
++        }
++        for (int r = 0; r < n_embd; ++r) {
++            double acc = 0.0;
++            for (int c = 0; c < n_ff; ++c)
++                acc += Wd[(size_t) r * (size_t) n_ff + (size_t) c] * h_out[(size_t) t * (size_t) n_ff + (size_t) c];
++            y_out[(size_t) t * (size_t) n_embd + (size_t) r] = acc;
++        }
++    }
++}
++
++struct Err {
++    double max_abs = 0.0, rms_rel = 0.0;
++};
++
++Err calc_err(const float* got, const double* ref, size_t n) {
++    Err e{};
++    double se2 = 0.0, sr2 = 0.0;
++    for (size_t i = 0; i < n; ++i) {
++        const double d = std::fabs((double) got[i] - ref[i]);
++        e.max_abs = std::max(e.max_abs, d);
++        se2 += d * d;
++        sr2 += ref[i] * ref[i];
++    }
++    e.rms_rel = std::sqrt(se2 / (double) n) / std::max(std::sqrt(sr2 / (double) n), 1e-12);
++    return e;
++}
++
++bool check_parity_case(const char* name, int g_type, int u_type, int d_type, int n_embd, int n_ff, int ne,
++                       float swiglu_limit, bool capture_h, cudaStream_t st) {
++    std::mt19937 rng(1337u + (uint32_t) (g_type + u_type + d_type + n_embd));
++    std::normal_distribution<float> nd(0.0f, 0.8f);
++    std::vector<float> h_x((size_t) ne * (size_t) n_embd);
++    for (float& v : h_x) v = nd(rng);
++    for (int t = 0; t < ne; ++t) h_x[(size_t) t * (size_t) n_embd + 13] *= 16.0f;
++    std::vector<int32_t> h_src(ne);
++    for (int i = 0; i < ne; ++i) h_src[i] = (ne - 1) - i;
++
++    std::vector<uint8_t> h_blob;
++    make_blob(g_type, u_type, d_type, n_embd, n_ff, h_blob, 5000u + (uint64_t) (g_type * 13 + d_type));
++
++    std::vector<double> ref_y, ref_h;
++    cpu_ref_f64(g_type, u_type, d_type, n_embd, n_ff, h_blob.data(), h_x.data(), h_src.data(), ne, swiglu_limit, ref_y,
++                ref_h);
++
++    uint8_t* d_blob = nullptr;
++    float *d_x = nullptr, *d_dm = nullptr, *d_h = nullptr;
++    int32_t* d_src = nullptr;
++    void* d_sc = nullptr;
++    const size_t sc_bytes = basalt::prefill::stq::scratch_bytes(std::max(ne, 64), 4, n_embd, n_ff);
++    CK(cudaMalloc(&d_blob, h_blob.size()));
++    CK(cudaMalloc(&d_x, h_x.size() * sizeof(float)));
++    CK(cudaMalloc(&d_dm, (size_t) ne * (size_t) n_embd * sizeof(float)));
++    if (capture_h) CK(cudaMalloc(&d_h, (size_t) ne * (size_t) n_ff * sizeof(float)));
++    CK(cudaMalloc(&d_src, (size_t) ne * sizeof(int32_t)));
++    CK(cudaMalloc(&d_sc, sc_bytes));
++    CK(cudaMemcpy(d_blob, h_blob.data(), h_blob.size(), cudaMemcpyHostToDevice));
++    CK(cudaMemcpy(d_x, h_x.data(), h_x.size() * sizeof(float), cudaMemcpyHostToDevice));
++    CK(cudaMemcpy(d_src, h_src.data(), (size_t) ne * sizeof(int32_t), cudaMemcpyHostToDevice));
++
++    basalt::prefill::stq::Batch batch;
++    batch.n = 1;
++    batch.ex[0] = basalt::prefill::stq::make_expert(g_type, u_type, d_type, n_embd, n_ff, d_blob);
++    batch.row0[0] = 0;
++    batch.n_rows[0] = ne;
++
++    basalt::prefill::stq::RunArgs args;
++    args.n_embd = n_embd;
++    args.n_ff = n_ff;
++    args.cap_rows = std::max(ne, 64);
++    args.max_group = 4;
++    args.x = d_x;
++    args.src_ids = d_src;
++    args.dm = d_dm;
++    args.h_out = d_h;
++    args.scratch = d_sc;
++    args.swiglu_limit = swiglu_limit;
++
++    basalt::prefill::stq::run(batch, args, st);
++    CK(cudaStreamSynchronize(st));
++
++    std::vector<float> got_y((size_t) ne * (size_t) n_embd);
++    CK(cudaMemcpy(got_y.data(), d_dm, got_y.size() * sizeof(float), cudaMemcpyDeviceToHost));
++    const Err ey = calc_err(got_y.data(), ref_y.data(), ref_y.size());
++    bool ok = ey.rms_rel < 2e-3;
++    std::printf("  %-30s (%dx%d ne=%d) vs_f64: rms=%.2e max=%.2e", name, n_embd, n_ff, ne, ey.rms_rel, ey.max_abs);
++    if (g_type == u_type && basalt::kernels::exl3_expert_supported(g_type, d_type, n_embd, n_ff)) {
++        std::vector<double> old_y;
++        replaced_f16_ref(g_type, d_type, n_embd, n_ff, d_blob, h_x.data(), h_src.data(), ne, swiglu_limit, st, old_y);
++        const Err eo = calc_err(got_y.data(), old_y.data(), old_y.size());
++        std::printf(" | vs_old_f16: rms=%.2e max=%.2e", eo.rms_rel, eo.max_abs);
++        if (!(eo.rms_rel < 2e-3)) ok = false;
++    }
++    if (capture_h) {
++        std::vector<float> got_h((size_t) ne * (size_t) n_ff);
++        CK(cudaMemcpy(got_h.data(), d_h, got_h.size() * sizeof(float), cudaMemcpyDeviceToHost));
++        const Err eh = calc_err(got_h.data(), ref_h.data(), ref_h.size());
++        std::printf(" | h: rms=%.2e", eh.rms_rel);
++        if (!(eh.rms_rel < 2e-3)) ok = false;
++    }
++    std::printf(" %s\n", ok ? "PASS" : "FAIL");
++
++    cudaFree(d_blob);
++    cudaFree(d_x);
++    cudaFree(d_dm);
++    if (d_h) cudaFree(d_h);
++    cudaFree(d_src);
++    cudaFree(d_sc);
++    return ok;
++}
++
++bool check_row_invariance(cudaStream_t st) {
++    const int N = 2048, FF = 512;
++    const int ty_g = type_for(48, 18), ty_u = type_for(56, 16), ty_d = type_for(18, 16);
++    std::mt19937 rng(99);
++    std::normal_distribution<float> nd(0.0f, 0.7f);
++    std::vector<float> h_x((size_t) 140 * N);
++    for (float& v : h_x) v = nd(rng);
++    std::vector<uint8_t> h_blob;
++    make_blob(ty_g, ty_u, ty_d, N, FF, h_blob, 8888u);
++
++    uint8_t* d_blob = nullptr;
++    float *d_x = nullptr, *d_dm = nullptr;
++    int32_t* d_src = nullptr;
++    void* d_sc = nullptr;
++    const int cap = 256;
++    const size_t sc_bytes = basalt::prefill::stq::scratch_bytes(cap, 4, N, FF);
++    CK(cudaMalloc(&d_blob, h_blob.size()));
++    CK(cudaMalloc(&d_x, h_x.size() * sizeof(float)));
++    CK(cudaMalloc(&d_dm, (size_t) cap * N * sizeof(float)));
++    CK(cudaMalloc(&d_src, (size_t) cap * sizeof(int32_t)));
++    CK(cudaMalloc(&d_sc, sc_bytes));
++    CK(cudaMemcpy(d_blob, h_blob.data(), h_blob.size(), cudaMemcpyHostToDevice));
++    CK(cudaMemcpy(d_x, h_x.data(), h_x.size() * sizeof(float), cudaMemcpyHostToDevice));
++
++    basalt::prefill::stq::RunArgs args;
++    args.n_embd = N;
++    args.n_ff = FF;
++    args.cap_rows = cap;
++    args.max_group = 4;
++    args.x = d_x;
++    args.src_ids = d_src;
++    args.dm = d_dm;
++    args.scratch = d_sc;
++
++    const auto ex = basalt::prefill::stq::make_expert(ty_g, ty_u, ty_d, N, FF, d_blob);
++    const int32_t tok_probe = 11;
++    CK(cudaMemcpy(d_src, &tok_probe, sizeof(int32_t), cudaMemcpyHostToDevice));
++    basalt::prefill::stq::Batch b1;
++    b1.n = 1;
++    b1.ex[0] = ex;
++    b1.row0[0] = 0;
++    b1.n_rows[0] = 1;
++    basalt::prefill::stq::run(b1, args, st);
++    CK(cudaStreamSynchronize(st));
++    std::vector<float> ref(N);
++    CK(cudaMemcpy(ref.data(), d_dm, (size_t) N * sizeof(float), cudaMemcpyDeviceToHost));
++
++    const int widths[] = {1, 4, 8, 9, 16, 17, 20, 21, 32, 33, 40, 41, 64, 65, 128, 129, 193};
++    int checks = 0, passed = 0;
++    std::vector<int32_t> h_src(cap);
++    std::vector<float> got(N);
++    for (int w : widths) {
++        for (int pos : {0, w / 2, w - 1}) {
++            for (int i = 0; i < w; ++i) h_src[i] = (i == pos) ? tok_probe : ((i * 5 + 3) % 130);
++            CK(cudaMemcpy(d_src, h_src.data(), (size_t) w * sizeof(int32_t), cudaMemcpyHostToDevice));
++            CK(cudaMemsetAsync(d_dm, 0, (size_t) w * N * sizeof(float), st));
++            // Also include an empty expert at slot 0 and offset row0 > 0 to exercise multi-expert packing
++            basalt::prefill::stq::Batch b;
++            b.n = 2;
++            b.ex[0] = ex;
++            b.row0[0] = 0;
++            b.n_rows[0] = 0;
++            b.ex[1] = ex;
++            b.row0[1] = 0;
++            b.n_rows[1] = w;
++            basalt::prefill::stq::run(b, args, st);
++            CK(cudaStreamSynchronize(st));
++            CK(cudaMemcpy(got.data(), d_dm + (size_t) pos * N, (size_t) N * sizeof(float), cudaMemcpyDeviceToHost));
++            ++checks;
++            if (std::memcmp(got.data(), ref.data(), (size_t) N * sizeof(float)) == 0) ++passed;
++            else std::fprintf(stderr, "Row-invariance mismatch at w=%d pos=%d\n", w, pos);
++        }
++    }
++    // Multi-slice invariance: split ne=193 into cap_rows=96 slices (96 + 96 + 1) and verify 0-ULP match at probe row 120
++    {
++        const int w = 193, pos = 120;
++        for (int i = 0; i < w; ++i) h_src[i] = (i == pos) ? tok_probe : ((i * 5 + 3) % 130);
++        CK(cudaMemcpy(d_src, h_src.data(), (size_t) w * sizeof(int32_t), cudaMemcpyHostToDevice));
++        CK(cudaMemsetAsync(d_dm, 0, (size_t) w * N * sizeof(float), st));
++        basalt::prefill::stq::RunArgs sargs = args;
++        sargs.cap_rows = 96;
++        for (int r0 = 0; r0 < w; r0 += 96) {
++            basalt::prefill::stq::Batch sb;
++            sb.n = 1;
++            sb.ex[0] = ex;
++            sb.row0[0] = r0;
++            sb.n_rows[0] = std::min(96, w - r0);
++            basalt::prefill::stq::run(sb, sargs, st);
++        }
++        CK(cudaStreamSynchronize(st));
++        CK(cudaMemcpy(got.data(), d_dm + (size_t) pos * N, (size_t) N * sizeof(float), cudaMemcpyDeviceToHost));
++        ++checks;
++        if (std::memcmp(got.data(), ref.data(), (size_t) N * sizeof(float)) == 0) ++passed;
++        else std::fprintf(stderr, "Multi-slice row-invariance mismatch at pos=%d\n", pos);
++    }
++    std::printf("  32-bit row/batch/slice invariance (WS8/16/32/64, ne=1..193): %d / %d PASS\n", passed, checks);
++    cudaFree(d_blob);
++    cudaFree(d_x);
++    cudaFree(d_dm);
++    cudaFree(d_src);
++    cudaFree(d_sc);
++    return passed == checks;
++}
++
++}  // namespace
++
++int main() {
++    int count = 0;
++    if (cudaGetDeviceCount(&count) != cudaSuccess || count <= 0) return 77;
++    cudaDeviceProp prop{};
++    CK(cudaGetDeviceProperties(&prop, 0));
++    if (prop.major < 12) return 77;
++    cudaStream_t st = nullptr;
++    CK(cudaStreamCreate(&st));
++
++    bool ok = true;
++    ok &= check_parity_case("Qwen4 W16 n=18 (Sub-24)", type_for(18, 16), type_for(18, 16), type_for(18, 16), 2048, 512,
++                            16, 0.f, false, st);
++    ok &= check_parity_case("Qwen4 W16 n=48", type_for(48, 16), type_for(48, 16), type_for(48, 16), 2048, 512, 35, 0.f,
++                            true, st);
++    ok &= check_parity_case("Qwen4 W16 n=56", type_for(56, 16), type_for(56, 16), type_for(56, 16), 2048, 512, 8, 0.f,
++                            false, st);
++    ok &= check_parity_case("Qwen4 W18 n=48", type_for(48, 18), type_for(48, 18), type_for(48, 18), 2048, 512, 24, 0.f,
++                            false, st);
++    ok &= check_parity_case("Qwen4 W18 n=56", type_for(56, 18), type_for(56, 18), type_for(56, 18), 2048, 512, 65, 0.f,
++                            false, st);
++    ok &= check_parity_case("Untied g=W16n48 u=W18n56 d=n18", type_for(48, 16), type_for(56, 18), type_for(18, 16),
++                            2048, 512, 19, 7.0f, true, st);
++    ok &= check_parity_case("Non-mult4 nb (640x384)", type_for(40, 16), type_for(48, 18), type_for(22, 16), 640, 384,
++                            17, 0.f, true, st);
++    ok &= check_row_invariance(st);
++
++    cudaStreamDestroy(st);
++    return ok ? 0 : 1;
++}

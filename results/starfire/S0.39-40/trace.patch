@@ -1,0 +1,84 @@
+--- a/src/models/qwen4exp/kernels/kv_stream.cu
++++ b/src/models/qwen4exp/kernels/kv_stream.cu
+@@ -113,13 +113,22 @@
+ // LV-01 BASIN: a resolve that cannot place every selected block raises this flag in mapped host memory (no stream sync, no
+ // copy), so the host can fail the window at the sync it already does (kv_stream_overflow_take).
+ __device__ volatile int* g_ovf_flag = nullptr;
++// S0.39 one measured sequence per slot in a fresh process. Bit planes
++// store requested pages, fills, and victims, grouped by resolve epoch.
++constexpr int Words39 = 2056, Steps39 = 160, Maps39 = 48;
++__device__ unsigned int pages39[Maps39][Steps39][3][Words39];
++__device__ int next39;
++__device__ __forceinline__ void mark39(int id, int e, int plane, int page) {
++    if ((unsigned)id < Maps39 && (unsigned)(e-1) < Steps39 && (unsigned)page < Words39*32)
++        atomicOr(&pages39[id][e-1][plane][page >> 5],1u << (page & 31));
++}
+ // One map's resolve by the whole block (RT threads): resolve_kernel's body, and each block's of resolve_seg_kernel.
+ __device__ void resolve_block(const KvStreamMap& m, const int32_t* __restrict__ ids, const int32_t* __restrict__ steps,
+                               int n_q, int cap, int page_size) {
+     __shared__ int s_nmiss, s_lookups, s_cut;
+     __shared__ int warp_sums[32];
+     const int epoch = m.ctl[0] + 1;
+-    if (threadIdx.x == 0) { s_nmiss = 0; s_lookups = 0; }
++    if (threadIdx.x == 0) { s_nmiss = 0; s_lookups = 0; if (epoch == 1) m.ctl[10] = atomicAdd(&next39, 1); }
+     __syncthreads();
+     // 1. hits take this epoch and their reference bit; a missing block is claimed exactly once (-1 -> -2)
+     int lookups = 0;
+@@ -130,6 +139,7 @@
+             const int b = qi[i] / page_size;
+             if (i > 0 && qi[i - 1] / page_size == b) continue;   // ids are ascending: one lookup per block
+             ++lookups;
++            mark39(m.ctl[10],epoch,0,b);
+             const int sl = m.page_table[b];
+             if (sl >= 0) {
+                 m.slot_stamp[sl] = epoch;
+@@ -177,6 +187,8 @@
+         if (k >= placed) { m.page_table[b] = -1; continue; }   // overflow: never happens with a legal n_slots
+         const int sl = m.miss_slot[k];
+         const int old = m.slot_block[sl];
++        mark39(m.ctl[10],epoch,1,b);
++        if (old >= 0) mark39(m.ctl[10],epoch,2,old);
+         if (old >= 0) m.page_table[old] = -1;
+         m.slot_block[sl] = b;
+         m.slot_stamp[sl] = epoch;
+@@ -387,4 +399,21 @@
+     return r;
+ }
+ 
++void dump39(const KvStreamMap& m,int slot,int layer) {
++    int ctl[kKvCtlInts]{};
++    if (cudaMemcpy(ctl,m.ctl,sizeof ctl,cudaMemcpyDeviceToHost)!=cudaSuccess) std::abort();
++    if (!ctl[0]) return;
++    if (ctl[0]>Steps39 || (unsigned)ctl[10]>=Maps39 || m.n_blocks>Words39*32 || ctl[3]) {
++        basalt::log::error("basalt","sf39 invalid epoch=%d map=%d pages=%lld",ctl[0],ctl[10],(long long)m.n_blocks);
++        return;
++    }
++    const size_t bytes=(size_t)ctl[0]*sizeof pages39[0][0];
++    void* buf=std::malloc(bytes);
++    if (!buf || cudaMemcpyFromSymbol(buf,pages39,bytes,(size_t)ctl[10]*sizeof pages39[0])!=cudaSuccess) std::abort();
++    char path[96];
++    std::snprintf(path,sizeof path,"s%d-l%d.pages",slot,layer);
++    auto fp=std::fopen(path,"wb");
++    if(!fp || std::fwrite(ctl,1,sizeof ctl,fp)!=sizeof ctl || std::fwrite(buf,1,bytes,fp)!=bytes || std::fclose(fp)) std::abort();
++    std::free(buf);
++}
+ }  // namespace basalt::kernels
+--- a/src/models/qwen4exp/serve/qfn_slots.cpp
++++ b/src/models/qwen4exp/serve/qfn_slots.cpp
+@@ -9,6 +9,7 @@
+ #include "qfn_session.hpp"
+ #include "slot_read.hpp"
+ 
++namespace basalt::kernels { void dump39(const KvStreamMap&,int,int); }
+ namespace basalt::models::qwen4exp::serve {
+ 
+ using basalt::model::Result;
+@@ -268,6 +269,8 @@
+             const int64_t held = basalt::core::qsa_kv_host_cells(*sts[0]);
+             const uint64_t before = basalt::core::qsa_kv_host_pool()->committed_bytes();
+             cudaDeviceSynchronize();
++            if (positions<=0) for (size_t i=0;i<sts.size();++i)
++                if (sts[i]->map.ctl) basalt::kernels::dump39(sts[i]->map,b,(int)i);
+             for (basalt::core::QsaState* st : sts)
+                 basalt::core::qsa_kv_host_trim(*st, positions <= 0 ? 0 : cells_needed(stage_state((size_t) 0, b), positions));
+             if (basalt::core::qsa_kv_host_pool()->committed_bytes() < before) {

@@ -1,0 +1,267 @@
+--- a/include/basalt/model/adapter.hpp
++++ b/include/basalt/model/adapter.hpp
+@@ -221,6 +221,9 @@
+     /// The most rows at or below `rows` a window of this model runs from a graph captured ahead (at least the slots' one
+     /// row each when `rows` holds them): the planner trims draft rows down to it, so a round never captures. `rows` itself:
+     /// every row count is captured ahead, or captures on first use.
++    virtual bool adaptive_shapes() const { return false; }
++    virtual double tail_loss(const float*,int) const { return 1.; }
++    virtual int shape_trim(int,int,const double*,int) const { return 0; }
+     virtual int window_rows_class(int rows) const { return rows; }
+     /// False: the draft policies price a window's rows by a fixed model, not by the wall-clock time rounds took, so the window
+     /// widths a request runs (and with them everything counted in windows) do not vary with timing. True: measured.
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -188,6 +188,13 @@
+     }
+     bool zero_doorbell() const { return ar_on(); }   // every window plans its experts on the device (no host-planned rows)
+     /// The batch window's and its commit's graphs for R rows captured now (a start's warm-up), as its first window would.
++    // Called only at a prompt boundary after settling the previous window.
++    bool has_shape(int r) const {
++        const auto it=exec_bm_.find(bkey(r));
++        const auto cm=commit_bm_.find(r);
++        return it!=exec_bm_.end() && it->second && cm!=commit_bm_.end() && cm->second;
++    }
++    bool release_prompt_graph() { return evict_batch_graph(-1); }
+     bool capture_batch_rows(int R, std::string& err) {
+         return refresh_ar(err) && capture_batch(R, err) && capture_commit_batch(R, err);
+     }
+@@ -564,6 +571,7 @@
+     /// slots the rows are is data (the staged segment tables), so a membership change re-records nothing.
+     std::map<uint64_t, cudaGraphExec_t> exec_bm_;
+     std::map<int, cudaGraphExec_t> commit_bm_;
++    std::map<int, unsigned> bm_heat_;
+     std::map<int, uint64_t> bm_used_;     ///< the window counter of each row count's last window (the graphs the least lately used go first)
+     uint64_t bm_tick_ = 0;
+     /// Destroys the graphs of the row count whose last window is the oldest (not `keep`, not the last window's): the device
+--- a/src/models/qwen4exp/decode/verify/batch_capture.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_capture.cpp
+@@ -155,7 +155,12 @@
+         if (kv.second == nullptr || r == keep || r == last_t_) continue;
+         const auto u = bm_used_.find(r);
+         const uint64_t used = u == bm_used_.end() ? 0 : u->second;
+-        if (used < at) { at = used; victim = r; }
++        // Only remove a graph of the current doorbell class. Never evict the in-flight row.
++        if (kv.first != bkey(r)) continue;
++        const auto h = bm_heat_.find(r);
++        const uint64_t heat = h == bm_heat_.end() ? 0 : h->second;
++        const uint64_t score = used + 8 * std::min<uint64_t>(heat, 32);
++        if (score < at) { at = score; victim = r; }
+     }
+     if (victim < 0) return false;
+     (void) cudaDeviceSynchronize();
+@@ -164,6 +169,7 @@
+     auto c = commit_bm_.find(victim);
+     if (c != commit_bm_.end()) { if (c->second != nullptr) cudaGraphExecDestroy(c->second); commit_bm_.erase(c); }
+     bm_used_.erase(victim);
++    bm_heat_.erase(victim);
+     basalt::log::info("basalt verify", "the device is full: the %d-row batch window's graphs are given up for the %d-row one's", victim, keep);
+     return true;
+ }
+--- a/src/models/qwen4exp/decode/verify/batch_execution.cpp
++++ b/src/models/qwen4exp/decode/verify/batch_execution.cpp
+@@ -23,6 +23,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <cstdlib>
+ #include <string>
+ 
+ namespace basalt::core {
+@@ -70,9 +71,20 @@
+         err.clear();   // the cache cannot give more: a row count that has not run lately gives up its graphs instead
+         return evict_batch_graph(R);
+     };
++    static const bool trace31 = std::getenv("SF31_TRACE") != nullptr;
++    static const bool rank31 = std::getenv("SF31_RANK") != nullptr;
++    static const int cap31 = std::getenv("SF31_CAP") ? std::atoi(std::getenv("SF31_CAP")) : 0;
++    if (trace31) basalt::log::info("sf31", "rows %d slots %d", R, S);
++    if (cap31 >= 4 && exec_bm_.find(bkey(R)) == exec_bm_.end() &&
++        batch_graph_charge() >= uint64_t(cap31)*kBatchGraphBytes)
++        (void) evict_batch_graph(R);
+     if (!room_for() || !room_for()) return false;
+     if (!refresh_ar(err) || !capture_batch(R, err) || !capture_commit_batch(R, err)) return false;
+     bm_used_[R] = ++bm_tick_;
++    if (rank31) {
++        if (bm_tick_ % 128 == 0) for (auto& it : bm_heat_) it.second >>= 1;
++        ++bm_heat_[R];
++    }
+     const Clock::time_point t0 = Clock::now();
+     const QsaShapes s = shapes_of(g);
+     const int64_t CB = 2 + max_t_;
+--- a/src/models/qwen4exp/serve/qfn_read.cpp
++++ b/src/models/qwen4exp/serve/qfn_read.cpp
+@@ -656,9 +656,20 @@
+         bool oom = false;
+         if (!rt_.dflash2.lane1_map(e, &oom)) {
+             if (!oom) return false;
+-            e.clear();
+-            if (!rt_.graph_room(rt_.dflash2.lane1_vmm_bytes(), e, "the block drafter's prompt lane") || !rt_.dflash2.lane1_map(e))
+-                return false;
++            // A fixed expert pool may return success from graph_room without freeing anything.
++            // Retry only allocation failures, and only while a real graph can be reclaimed.
++            if (std::getenv("SF31_RECLAIM")) {
++                while (oom && rt_.ver.release_prompt_graph()) {
++                    e.clear();
++                    if (rt_.dflash2.lane1_map(e, &oom)) break;
++                    if (!oom) return false;
++                }
++            }
++            if (oom) {
++                e.clear();
++                if (!rt_.graph_room(rt_.dflash2.lane1_vmm_bytes(), e, "the block drafter's prompt lane") || !rt_.dflash2.lane1_map(e))
++                    return false;
++            }
+             basalt::log::warn("basalt batch", "as04: the block drafter's prompt lane took %.1f MiB the card did not have free",
+                               (double) rt_.dflash2.lane1_vmm_bytes() / 1048576.0);
+         }
+--- a/src/models/qwen4exp/serve/qfn_serve.cpp
++++ b/src/models/qwen4exp/serve/qfn_serve.cpp
+@@ -10,6 +10,8 @@
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "../../../program/serve/session_engine.hpp"
+ #include "qfn_session.hpp"
++#include <sstream>
++#include <cstdlib>
+ 
+ namespace basalt::models::qwen4exp::serve {
+ 
+@@ -105,6 +107,31 @@
+ void QfnEngine::warm_batch_graphs() {
+     basalt::models::qwen4exp::as04::memlog("before the batch window graphs");
+     warm_host_planned_graphs();
++    if (const char* list = std::getenv("SF31_WARM"); list && *list && !solo() && !turns && ver.zero_doorbell() && df_on) {
++        std::istringstream input(list);
++        std::string err;
++        size_t first=0, total=0, fr=0;
++        if (basalt::core::gpu_mem_info(&first,&total) != cudaSuccess) return;
++        const auto start31=std::chrono::steady_clock::now();
++        int r=0,n=0;
++        const int cap=std::getenv("SF31_CAP") ? std::atoi(std::getenv("SF31_CAP")) : 0;
++        const int limit=(cap>=4 && cap<80) ? cap : 80;
++        while (n<limit && input>>r) {
++            if (r<1 || r>ver.max_t()) continue;
++            if (basalt::core::gpu_mem_info(&fr,&total)!=cudaSuccess ||
++                fr < (size_t(o.vram_reserve_mib + 384) << 20) ||
++                first > fr + (352ull<<20)) break;
++            if (!ver.capture_batch_rows(r,err)) {
++                basalt::log::warn("sf31","warm stopped at %d: %s",r,err.c_str());
++                break;
++            }
++            ++n;
++        }
++        basalt::core::gpu_mem_info(&fr,&total);
++        basalt::log::info("sf31","warm %d shapes %.1f MiB %.1f ms",n,
++            double(first>fr?first-fr:0)/1048576.,std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start31).count());
++        return;
++    }
+     if (solo() || turns || !ver.zero_doorbell() || ver.max_t() < 2 || o.window_graph_bytes <= 0) return;
+     const auto t0 = Clock::now();
+     size_t f0 = 0, f1 = 0, total_b = 0;
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -51,7 +51,50 @@
+ 
+ // the batch windows' row counts captured at the start (QfnEngine::warm_batch_graphs): every count up to
+ // kBatchGraphDense, then multiples of kBatchGraphStep
++bool QfnSession::adaptive_shapes() const {
++    static const bool active=std::getenv("SF32_ADAPT")!=nullptr;
++    return active && e_.df_on && e_.ver.zero_doorbell() && !e_.o.reproducible;
++}
++double QfnSession::tail_loss(const float* p,int n) const {
++    double joint=1.;
++    for (int i=0;i<n;++i) {
++        if (!(p[i]>=0.f && p[i]<=1.f)) return 2.;
++        joint *= p[i];
++    }
++    // Confidence in reaching this draft position, discounted by observed slot acceptance.
++    return joint*(0.55+0.45*acc_);
++}
++int QfnSession::shape_trim(int total,int slots,const double* costs,int n) const {
++    const bool hit=e_.ver.has_shape(total);
++    static const int mode=std::atoi(std::getenv("SF32_ADAPT"));
++    static const bool trace=std::getenv("SF32_TRACE")!=nullptr;
++    int pick=0;
++    // Exact resident shapes win except for very weak tails in mode 2.
++    if (!hit || mode==2) {
++        const double limit=hit ? 0.09 : (slots>=8 ? 1.55 : slots>=4 ? 0.90 : 0.42);
++        double loss=0;
++        for (int d=1;d<=n;++d) {
++            loss+=costs[d-1];
++            if (loss>limit) break;
++            if (e_.ver.has_shape(total-d)) { pick=d;break; }
++        }
++        // When neither shape is ready, consolidate new captures above the dense range.
++        const int step=slots>=8 ? 4 : 2;
++        const int trim=total%step;
++        if (!hit && !pick && total>16 && trim>0 && trim<=n) {
++            double sum=0;
++            for(int j=0;j<trim;++j) sum+=costs[j];
++            if(sum<=limit) pick=trim;
++        }
++    }
++    if(trace) basalt::log::info("sf32","rows %d slots %d hit %d trim %d cached %d", total,slots,int(hit),pick,int(e_.ver.has_shape(total-pick)));
++    return pick;
++}
++
+ int QfnSession::window_rows_class(int rows) const {
++    static const int step31 = std::getenv("SF31_STEP") ? std::atoi(std::getenv("SF31_STEP")) : 0;
++    if ((step31 == 2 || step31 == 4 || step31 == 8) && rows > 16 && e_.df_on && e_.ver.zero_doorbell())
++        return rows / step31 * step31;
+     if (!e_.batch_graphs_warm || rows <= QfnEngine::kBatchGraphDense) return rows;
+     return std::max(QfnEngine::kBatchGraphDense, rows / QfnEngine::kBatchGraphStep * QfnEngine::kBatchGraphStep);
+ }
+--- a/src/models/qwen4exp/serve/qfn_session.hpp
++++ b/src/models/qwen4exp/serve/qfn_session.hpp
+@@ -26,6 +26,9 @@
+     basalt::model::Result prepare() override;
+     int batch_rows() const override;
+     int round_rows(int slots) const override;
++    bool adaptive_shapes() const override;
++    double tail_loss(const float*,int) const override;
++    int shape_trim(int,int,const double*,int) const override;
+     int window_rows_class(int rows) const override;
+     bool timed_windows() const override { return false; }
+     bool measured_rounds() const override { return false; }   // one group a round (batch_groups): no split from measured times
+--- a/src/program/serve/batch_round.cpp
++++ b/src/program/serve/batch_round.cpp
+@@ -1119,6 +1119,39 @@
+     for (const std::vector<size_t>& group : groups) {
+         int total = 0;
+         for (const size_t i : group) total += rows[i];
++        auto& planner=slot_session(act[group.front()]);
++        if (group.size()>1 && planner.adaptive_shapes()) {
++            // Each option removes a tail, never the anchor, prompt, grammar or lookup rows.
++            // Keep a prefix of the removal order, then rebuild each changed slot once.
++            size_t cut[3]={};
++            double cost[3]={};
++            int choices=0;
++            for (;choices<3;++choices) {
++                double best=1.01;
++                size_t at=SIZE_MAX;
++                for (size_t i:group) {
++                    const auto& w=wins[i];
++                    if (w.reading || w.from_sfx || w.from_grammar || !bs[(size_t)act[i]].pend.empty()) continue;
++                    int dr=rows[i]-1;
++                    for(int j=0;j<choices;++j) if(cut[j]==i) --dr;
++                    if (dr<1 || dr>bs[(size_t)act[i]].n_dr) continue;
++                    const double loss=slot_session(act[i]).tail_loss(w.chance,dr);
++                    if(loss<best) { best=loss; at=i; }
++                }
++                if(at==SIZE_MAX) break;
++                cut[choices]=at;cost[choices]=best;
++            }
++            const int count=planner.shape_trim(total,(int)group.size(),cost,choices);
++            for (size_t i:group) {
++                int want=rows[i];
++                for(int j=0;j<count;++j) if(cut[j]==i) --want;
++                if(want<rows[i]) {
++                    slot_window_begin(act[i],wins[i],want);
++                    rows[i]=wins[i].T;
++                }
++            }
++            continue;
++        }
+         const int target = slot_session(act[0]).window_rows_class(total);
+         if (target >= total) continue;
+         std::vector<int> want(rows);

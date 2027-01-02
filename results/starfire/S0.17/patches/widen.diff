@@ -1,0 +1,20 @@
+--- a/src/models/qwen4exp/decode/dflash2.cpp
++++ b/src/models/qwen4exp/decode/dflash2.cpp
+@@ -1031,7 +1031,7 @@
+             gemm(w, r, y, 1, AQ, act_, B, lane_[0].ws, s, kernels::q8mma::Table::Projection);
+         }
+         if (basalt::core::exp_flag("sf_fuse", 0) == 1 && N == 2048 && c_.conv_group == 16 &&
+-            (B == 8 || B == 32 || B == 128)) {
++            (B == 8)) {
+             kernels::dyn_conv2_add_norm_pack(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_,
+                                               D.post_norm, c_.eps, act_, xn_, B, N, c_.conv_group, 0, s, &segs);
+         } else {
+@@ -1201,7 +1201,7 @@
+             gemm(w, r, y, 1, AQ, act_, RB, lane_[0].ws, s, kernels::q8mma::Table::Projection);
+         }
+         if (basalt::core::exp_flag("sf_fuse", 0) == 1 && N == 2048 && c_.conv_group == 16 &&
+-            (RB == 8 || RB == 32 || RB == 128)) {
++            (B == 8 && (count == 1 || count == 2 || count == 3 || count == 4 || count == 8 || count == 12 || count == 16))) {
+             kernels::dyn_conv2_add_norm_pack(tmp_, dyn_ + 2 * groups, 4LL * groups, D.base_a + 2 * N, x_,
+                                               D.post_norm, c_.eps, act_, xn_, RB, N, c_.conv_group, 0, s, &segs);
+         } else {

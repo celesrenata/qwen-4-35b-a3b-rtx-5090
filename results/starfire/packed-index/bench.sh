@@ -1,0 +1,19 @@
+set -euo pipefail
+: "${GPUQ_JOB_DIR:?}"
+umask 022
+ulimit -c 0
+cd /tmp/opencode/starfire/stq4468
+p=/tmp/opencode/starfire/pack28.ORyY7c
+out="$PWD/runs/$GPUQ_JOB"
+mkdir "$out"
+exec > "$out/progress.log" 2>&1
+export TZ=America/Los_Angeles LD_LIBRARY_PATH=/run/opengl-driver/lib CUDA_MODULE_LOADING=LAZY
+trap 'echo "exit $? $(date -Is)"' EXIT
+if systemctl is-active --quiet foxfire-qwen4; then exit 2;fi
+sha256sum --quiet -c "$p/bench.lock"
+export BASALT_QSA_FP8_BUDGET_MULT=1
+nvidia-smi --query-gpu=timestamp,clocks.sm,clocks.mem,power.draw,temperature.gpu,utilization.gpu,memory.used --format=csv,noheader,nounits -lms 100 >"$out/gpu.csv" &
+sampler=$!
+trap 'echo "exit $? $(date -Is)";kill "$sampler" || :' EXIT
+timeout -k 5 540 python3 -B "$p/bench.py" "$out/bench" /home/celes/.local/share/starfire/packs/58b1cbd6/Qwen4-35B-A3B-STQ-4.000bpw-24GB.basalt
+echo pass >"$GPUQ_JOB_DIR/verdict"

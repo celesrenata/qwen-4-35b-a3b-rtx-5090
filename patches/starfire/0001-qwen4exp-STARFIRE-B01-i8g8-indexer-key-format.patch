@@ -1,0 +1,59 @@
+STARFIRE B01 candidate — qwen4exp: `--indexer-repr i8g8`, INT8 pooled indexer keys with sixteen values per scale group.
+STATUS: CANDIDATE SPECIFICATION, NOT AN APPLICABLE DIFF. This repository carries no engine source tree (no `src/`, no `third_party/`;
+`git ls-files | grep -c '^src/'` is 0), so no hunk in this file could be checked against real context. It states the change, the toggle,
+the provenance and what is blocked, and it must NOT be read as a patch that applies.
+
+Toggle: `--indexer-repr i8g8` (existing flag, new value). DEFAULT OFF. The default is `fp32`, no flag, and nothing in this candidate
+changes the default path: the process-wide format is `QsaKeyFmt::F32` unless a flag names another format, `--indexer-repr i8g8` sets it
+to the new value, and the later of `--indexer-fp8` / `--indexer-repr` wins exactly as CR-03 already implements. Revert = drop this file.
+
+Provenance [source-derived, read in this worktree; not a measured claim]:
+  * The row-format machinery this candidate extends exists and is ours:
+      patches/crown/indexer/0001-qwen4exp-CR-03-pooled-key-row-formats-QsaKeyFmt-and-.patch
+        `include/basalt/models/qwen4exp/kernels/qsa_key_format.hpp`:
+            enum class QsaKeyFmt : int { F32 = 0, E4M3, E4M3R, E4M3G2, E4M3G4, E4M3G8, I8R, I8G4, F16, BF16 }
+            static const char* const names[kQsaKeyFmtCount] = {"fp32","e4m3","e4m3r","e4m3g2","e4m3g4","e4m3g8","i8r","i8g4","f16","bf16"};
+        one encoder (`qsa_key_store`), one decode (`float(code) * scale`, one FP32 multiply), `QSA_KEYFMT_DISPATCH`, and
+        `qsa_key_row_bytes(fmt, 128)`.
+      patches/crown/indexer/0002-* : `native_qsa_indexer.cu`, `qsa_dec_fused.cu` — the writers and the fused decode reader.
+      patches/crown/indexer/0003-* : flags (`--indexer-repr`, `--indexer-fp32-layers`), `CMakeLists`, the start banner.
+  * The byte rule the new name must obey is CR-03's own: a coded row is `[codes][FP32 scales]`, self-contained, moved as one span
+    (docs/crown/CR03_INDEXER.md "Design"). Row bytes at idx_dim 128: 128 int8 codes + 8 float32 scales = 160 B. Bytes per token over the
+    10 QSA layers, CR-03's formula `10 * row_bytes / 4 + 10` = 410.0 B/cell, i.e. the same 410 as `e4m3g8`, and 40 B/row above `i8g4`.
+  * The group size is not arbitrary: sixteen values per scale is the NVFP4 block size of `tools/quantize/nvfp4_ref.py` (`BLOCK = 16`), and
+    the arithmetic rule is CR-03's INT8 rule verbatim — `scale = amax(group) / 127` in float32, code `rn(y / scale)` clamped to [-127, 127],
+    a zero or denormal-scale group stores scale 0 and codes 0, decode is one FP32 multiply.
+  * Screening precedent, and why this is a candidate rather than a decision: CR-03 screened ten formats and the pre-declared rule
+    (docs/crown/CR03_INDEXER.md "Decision") rejected all of them — whole-run overlap 0.83 to 0.87 against a 0.995 gate, margins 5 to 9
+    slots against a 4-slot limit — so "No representation meets the rule. The default stays FP32 (no flag)." `i8g8` is the one INT8 group
+    size CR-03 did not screen (`i8r` 1 scale, `i8g4` 4 scales); CR-03's own shortlist text (docs/crown/AMENDMENT_II.md section 5) asks for
+    "controlled FP16 or INT8 scoring with aligned tokens and activations", and this candidate is that request in one format.
+  * CPU reference for this candidate, written in this worktree: `tools/starfire/indexer_i8g8.py` (160 B/row, 400.0 B/cell over 10 layers,
+    `MODE = "i8g8"`, class `synthetic`) and its tests `tests/starfire/test_starfire_b01_i8g8.py`. The screen in that file is synthetic Q/K;
+    it checks the arithmetic and the byte counts, and it reuses CR-03's gate unchanged rather than inventing a threshold.
+  * Not carried: the selective-FP32 arm. It is descoped by the owner (docs/crown/AMENDMENT_II.md section 5: selective FP32 491/510 against
+    FP32 498/510 and E4M3 489/510, "Not sufficient benefit over E4M3; do not promote") and is refused beside `--vram-elastic`.
+
+Applicability (what a real patch would have to touch, stated so a reviewer can check it against a tree we do not have):
+  1. `qsa_key_format.hpp`: append `I8G8` to the enum (ordinal 10), to `names[]`, to `kQsaKeyFmtCount` (10 -> 11), to `qsa_key_row_bytes`
+     (128 + 8 * 4 = 160), to the scale-group count used by the encoder and the readers, and to `qsa_key_parse` ("i8g8").
+     Snapshot format id follows CR-03's rule `64 + 128 * (ordinal - 1)`, so a snapshot of one format never restores into another's state.
+  2. `qsa_key_format.cuh`: one encoder arm (INT8, 8 groups a row, group max = warp max then a shared-memory max, the zero/denormal rule
+     unchanged) and the existing decode, which is format-independent.
+  3. `native_qsa_indexer.cu`, `qsa_dec_fused.cu`, and every `QSA_KEYFMT_DISPATCH` site: the new ordinal, nothing else.
+  4. `flags.cpp` / `CMakeLists`: the name list in the error message and the start banner (`indexer-repr i8g8: pooled key row 160 B (FP32
+     512 B), 8 scale(s) a row`), so the server's startup line shows `indexer-repr=i8g8` — the evidence a screening arm is graded on
+     (docs/crown/CR03_INDEXER.md "Design", last bullet; `tools/crown/cr03_arms.py` `flag_words`).
+  5. The 256-wide head and the opt-in BF16 scorer keep declining every non-FP32/non-E4M3 format (CR-03's rule), unchanged.
+  Nothing in the default path changes: with no flag the engine builds FP32 rows exactly as it does today, which is the property CR-03's
+  own equivalence job (`20261211-080704-cr03b-eq`: no flag = base) established for the other nine formats.
+
+MEASURED SCOPE: [MEASURED-SCOPE: NOT MEASURED — PENDING GPU AUTHORIZATION]
+  No engine was built, no kernel was run, no timing was taken for this candidate. In particular, the following are NOT known and are
+  listed under `blocked_pending_gpu_authorization` in results/starfire/manifests/starfire-patches.sha256.json:
+    - selection exactness of `i8g8` against real activations (CR-03's Stage 0 overlap and Stage 1 slots on the cr03_selmatch /
+      cr03_ctxanalyze harness, not on synthetic keys);
+    - kernel time for the 8-group encode and decode against the 1- and 4-scale INT8 arms;
+    - the effect of the extra 16 B/row on the six-session memory envelope;
+    - whether `i8g8` clears CR-03's pre-declared rule at all. CR-03's own result is that nothing screened clears it, so the prior
+      expectation is that this arm does not either; that expectation is a prior, not a measurement, and is recorded as such.

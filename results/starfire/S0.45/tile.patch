@@ -1,0 +1,21 @@
+--- /tmp/sf43-build/engine/src/kernels/cuda/moe_tile.cu	2026-12-29 11:31:15.172845133 -0800
++++ /tmp/sf45-build/engine/src/kernels/cuda/moe_tile.cu	2026-12-29 17:51:33.430870447 -0800
+@@ -196,7 +196,17 @@
+         using Small33 = xt::TmaCfg<kHidden,4,8,4,true,256,4,true>;
+         using Mid33 = xt::TmaCfg<kHidden,4,16,2,false,512,1,true>;
+         using Slim33 = xt::TmaCfg<kHidden,4,8,2,false,512,2,true>;
+-        if (p.pairs<kWideGateUp) gate_up_one<Small33>(e,p,x,h,s);
++        if (p.pairs<kWideGateUp) {
++            using Twin45 = xt::TmaCfg<kHidden,4,8,2,true,256,2,true>;
++            using Quad45 = xt::TmaCfg<kHidden,4,8,2,true,256,4,true>;
++            using Tri45 = xt::TmaCfg<kHidden,4,8,3,true,256,2,true>;
++            const char* tune = std::getenv(rows<=8 ? "SF45_LOW" : "SF45_MID");
++            const int mode = tune ? std::atoi(tune) : 0;
++            if (mode==1) gate_up_one<Twin45>(e,p,x,h,s);
++            else if (mode==2) gate_up_one<Quad45>(e,p,x,h,s);
++            else if (mode==3) gate_up_one<Tri45>(e,p,x,h,s);
++            else gate_up_one<Small33>(e,p,x,h,s);
++        }
+         else {
+             const int words=rows*kHidden/2;
+             launch_pdl(rows_kernel,dim3((unsigned)((words+255)/256)),dim3(256),0,s,x,words,reinterpret_cast<uint32_t*>(xh));

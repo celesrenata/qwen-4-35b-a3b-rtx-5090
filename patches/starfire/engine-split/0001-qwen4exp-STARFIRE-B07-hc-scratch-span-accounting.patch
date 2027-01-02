@@ -1,0 +1,253 @@
+From STARFIRE worker-2 round-2 B07: qwen4exp prefill/serve: HC scratch-span accounting and prompt-read report
+Split of engine commit 183b00dba648f1ebd86de04759042b6ef787d513 (parent 62f605f, engine tree work/starfire/basalt@master) into one independently revertible candidate per file set.
+Files: src/models/qwen4exp/prefill/layout.cpp src/models/qwen4exp/serve/qfn_read.cpp
+Generated with: git -C <engine-tree> diff 62f605f 183b00d -- src/models/qwen4exp/prefill/layout.cpp src/models/qwen4exp/serve/qfn_read.cpp
+Apply check: applies to a 62f605f export with patch -p1, 0 rejects. Stacking 0001+0002+0003 reproduces 183b00d byte for byte in all four files (verified by diff).
+Status: default-off diagnostics / accounting / ordering only. Not a member of any patches/basalt/series* file; the flake does not build it.
+
+diff --git a/src/models/qwen4exp/prefill/layout.cpp b/src/models/qwen4exp/prefill/layout.cpp
+index 1740391..ceff1b6 100644
+--- a/src/models/qwen4exp/prefill/layout.cpp
++++ b/src/models/qwen4exp/prefill/layout.cpp
+@@ -33,6 +33,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstdlib>
+ #include <string>
+ #include <memory>
+@@ -126,6 +127,132 @@ uint64_t hc_set_bytes(size_t T, bool hc_bf16, uint64_t moe_bytes) {
+     e.take<float>(T * N, ok);   // the embedding rows (before the first layer), over the same bytes
+     return std::max({a.used, e.used, hc_bf16 ? moe_bytes + x.used : 0});
+ }
++
++// STARFIRE B07: accounting for the hyper-connection scratch spans inside the shared
++// prefill region.  BASALT_QWEN4_HC_SCRATCH_AUDIT=1 enables a diagnostic report;
++// the default remains off.  Nothing here changes allocation, lifetime or layout, and
++// R1 sharing remains rejected.
++struct HcSpan {
++    const char* name;
++    const char* role;
++    uint64_t offset;
++    uint64_t bytes;
++};
++
++inline uint64_t hc_arena_bytes(uint64_t data_bytes) {
++    return (data_bytes + 255) & ~static_cast<uint64_t>(255);
++}
++
++// Offsets use the exact allocation order in Prefill::carve.  gated/emb is one span
++// because emb deliberately aliases gated; the remaining rows are distinct.
++std::vector<HcSpan> hc_spans(size_t T, uint64_t region_base) {
++    const uint64_t data[] = {
++        (uint64_t) T * D * sizeof(float),
++        (uint64_t) T * LR * sizeof(float),
++        (uint64_t) T * LR * sizeof(uint16_t),
++        (uint64_t) T * D * sizeof(uint16_t),
++        (uint64_t) T * HC * sizeof(float)
++    };
++    const char* names[] = {"gated/emb", "lo", "lo16", "xn16", "grs"};
++    const char* roles[] = {"in-place", "write", "write", "write", "write"};
++    std::vector<HcSpan> spans;
++    uint64_t offset = region_base;
++    for (size_t i = 0; i < 5; ++i) {
++        spans.push_back({names[i], roles[i], offset, data[i]});
++        offset += hc_arena_bytes(data[i]);
++    }
++    return spans;
++}
++
++inline bool hc_spans_overlap(const HcSpan& a, const HcSpan& b) {
++    return a.bytes != 0 && b.bytes != 0 &&
++           a.offset < b.offset + b.bytes &&
++           b.offset < a.offset + a.bytes;
++}
++
++inline uint64_t hc_spans_shared_bytes(const HcSpan& a, const HcSpan& b) {
++    if (!hc_spans_overlap(a, b)) return 0;
++    const uint64_t begin = std::max(a.offset, b.offset);
++    const uint64_t end = std::min(a.offset + a.bytes, b.offset + b.bytes);
++    return end - begin;
++}
++
++struct HcSpanAudit {
++    std::vector<HcSpan> hc;
++    std::vector<HcSpan> readers;
++    size_t overlap_count = 0;
++    uint64_t shared_bytes = 0;
++    bool writer_reader_checked = false;
++};
++
++HcSpanAudit hc_span_audit(size_t T, uint64_t region_base,
++                          const std::vector<HcSpan>& readers = {}) {
++    HcSpanAudit audit;
++    audit.hc = hc_spans(T, region_base);
++    audit.readers = readers;
++    for (size_t i = 0; i < audit.hc.size(); ++i) {
++        for (size_t j = i + 1; j < audit.hc.size(); ++j) {
++            const uint64_t shared = hc_spans_shared_bytes(audit.hc[i], audit.hc[j]);
++            if (shared != 0) {
++                ++audit.overlap_count;
++                audit.shared_bytes += shared;
++            }
++        }
++    }
++    if (!audit.readers.empty()) {
++        audit.writer_reader_checked = true;
++        for (const HcSpan& writer : audit.hc) {
++            for (const HcSpan& reader : audit.readers) {
++                const uint64_t shared = hc_spans_shared_bytes(writer, reader);
++                if (shared != 0) {
++                    ++audit.overlap_count;
++                    audit.shared_bytes += shared;
++                }
++            }
++        }
++    }
++    return audit;
++}
++
++bool hc_scratch_audit_enabled() {
++    static const bool enabled = [] {
++        const char* value = std::getenv("BASALT_QWEN4_HC_SCRATCH_AUDIT");
++        return value != nullptr && std::atoi(value) != 0;
++    }();
++    return enabled;
++}
++
++void hc_scratch_report(const char* where, size_t T, uint64_t region_base,
++                       uint64_t region_bytes, uint64_t used, uint64_t capacity,
++                       const std::vector<HcSpan>& readers = {}) {
++    if (!hc_scratch_audit_enabled()) return;
++    const HcSpanAudit audit = hc_span_audit(T, region_base, readers);
++    std::fprintf(stderr,
++                 "B07 hc_scratch where=%s T=%zu region_base=%llu region_bytes=%llu "
++                 "used=%llu capacity=%llu hc_bytes=%llu overlaps=%zu "
++                 "shared_bytes=%zu fits=%s\n",
++                 where, T, (unsigned long long) region_base,
++                 (unsigned long long) region_bytes,
++                 (unsigned long long) used,
++                 (unsigned long long) capacity,
++                 (unsigned long long) hc_set_bytes(T, true, 0),
++                 audit.overlap_count,
++                 (unsigned long long) audit.shared_bytes,
++                 (audit.overlap_count == 0 && used <= capacity) ? "yes" : "no");
++    for (const HcSpan& span : audit.hc) {
++        std::fprintf(stderr,
++                     "B07 span name=%s role=%s offset=%llu bytes=%llu\n",
++                     span.name, span.role,
++                     (unsigned long long) span.offset,
++                     (unsigned long long) span.bytes);
++    }
++    if (!audit.writer_reader_checked) {
++        std::fprintf(stderr,
++                     "B07 writer_reader_checked=0 reason=the pinned revision has no separate "
++                     "hc_bf16 xn16 image and no resident MoE reader spans in this call\n");
++    }
++    std::fflush(stderr);
++}
+ // The QSA layer's rows in BF16 and the attention without an FP32 output: the default int8 / FP16 KV (no rotation, no
+ // hybrid, no Q4 or K8V5 pools) on the union kernels' geometry.  The other KV forms keep the FP32 rows and the decode
+ // kernels' fallbacks.
+@@ -423,23 +550,23 @@ bool Prefill::carve(size_t T, void* alloc) {
+         uint8_t* base = o.take<uint8_t>((size_t) region, ok);
+         m.region = base;
+         m.region_bytes = region;
+-        {
+-            // the hyper-connection's rows are only live between one half's end and the next half's mix, when the
+-            // region holds no scratch, and the embedding rows before the first layer's: they sit at its start, except
+-            // the normed rows' image, written by the hc read that still sums the MoE set's rows (hc_set_bytes)
+-            Alloc h;
+-            h.base = base; h.cap = region; h.owned = &m.owned;
+-            m.lo = h.take<float>(T * LR, ok);
+-            if (m.g->hc_bf16) {
+-                m.gated = h.take<float>(T * D, ok); m.lo16 = h.take<uint16_t>(T * LR, ok);
+-                Alloc x;
+-                x.base = base + moe_bytes; x.cap = region - moe_bytes; x.owned = &m.owned;
+-                m.xn16 = x.take<uint16_t>(T * D, ok);
+-            }
+-            Alloc e;
+-            e.base = base; e.cap = region; e.owned = &m.owned;
+-            m.emb = e.take<float>(T * N, ok);
++        Alloc h;
++        h.base = base; h.cap = region; h.owned = &m.owned;
++        // the hyper-connection's rows are only live between one half's end and the next half's mix, when the
++        // region holds no scratch, and the embedding rows before the first layer's: they sit at its start, except
++        // the normed rows' image, written by the hc read that still sums the MoE set's rows (hc_set_bytes)
++        m.lo = h.take<float>(T * LR, ok);
++        if (m.g->hc_bf16) {
++            m.gated = h.take<float>(T * D, ok); m.lo16 = h.take<uint16_t>(T * LR, ok);
++            Alloc x;
++            x.base = base + moe_bytes; x.cap = region - moe_bytes; x.owned = &m.owned;
++            m.xn16 = x.take<uint16_t>(T * D, ok);
+         }
++        Alloc e;
++        e.base = base; e.cap = region; e.owned = &m.owned;
++        m.emb = e.take<float>(T * N, ok);
++        hc_scratch_report("carve", (size_t) T, (uint64_t) (uintptr_t) base,
++                          region, h.used, region);
+         Alloc a;
+         a.base = base; a.cap = region; a.owned = &m.owned;
+         m.qkv = a.take<uint16_t>(T * C, ok); m.z = a.take<uint16_t>(T * ZV, ok); m.ab = a.take<float>(T * 2 * HV, ok);
+@@ -650,6 +777,12 @@ bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss,
+     for (const auto& a : written)
+         for (const auto& b : read)
+             if (a.first < b.second && b.first < a.second) ok = false;
++    // B07 reports the actual layout_fits result without changing its predicate.  The
++    // pinned revision has no separate hc_bf16 image and no resident MoE reader
++    // pointers available here, so the report states that writer/reader checking was
++    // unavailable rather than inventing a measurement.
++    hc_scratch_report("layout_fits", (size_t) chunk,
++                      (uint64_t) (uintptr_t) o.base, cap, o.used, cap);
+     if (used) *used = o.used;
+     if (capacity) *capacity = cap;
+     return ok && o.used <= cap;
+diff --git a/src/models/qwen4exp/serve/qfn_read.cpp b/src/models/qwen4exp/serve/qfn_read.cpp
+index fdf7504..7d1ece3 100644
+--- a/src/models/qwen4exp/serve/qfn_read.cpp
++++ b/src/models/qwen4exp/serve/qfn_read.cpp
+@@ -14,6 +14,30 @@ namespace basalt::models::qwen4exp::serve {
+ namespace {
+ // The ring depth of a read laid out for an idle card: deeper than any chunk needs, so the layout takes its own.
+ constexpr int kFullRing = 1 << 20;
++
++// STARFIRE B07: report the prompt-read region the read actually lends or owns.  This
++// is the serving-side half of the hc scratch accounting: it records the region size
++// and the borrowed/own decision, and never reuses, resizes or shares a span.  The
++// R1 sharing decision stays rejected.
++bool hc_scratch_read_report_enabled() {
++    static const bool enabled = [] {
++        const char* value = std::getenv("BASALT_QWEN4_HC_SCRATCH_AUDIT");
++        return value != nullptr && std::atoi(value) != 0;
++    }();
++    return enabled;
++}
++
++void hc_scratch_read_report(const QfnRead::PfPart& p, int64_t tokens, int64_t want, bool borrowed,
++                            uint64_t need, uint64_t lent_bytes) {
++    if (!hc_scratch_read_report_enabled()) return;
++    std::fprintf(stderr,
++                 "B07 hc_scratch where=read tokens=%lld want=%lld borrowed=%d "
++                 "need=%llu lent_bytes=%llu own=%d own_bytes=%llu\n",
++                 (long long) tokens, (long long) want, borrowed ? 1 : 0,
++                 (unsigned long long) need, (unsigned long long) lent_bytes,
++                 p.own != nullptr ? 1 : 0, (unsigned long long) p.own_bytes);
++    std::fflush(stderr);
++}
+ }  // namespace
+ 
+ struct QfnEngine::LoanEvents {
+@@ -546,9 +570,11 @@ bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head)
+                     " bytes and " + std::to_string(p.cache->mapped_bytes()) + " are mapped";
+                 return false;
+             }
+-            if (!p.sp->relayout(want, p.cache->device_slot(first), span, e)) return false;
++            const uint64_t lent_bytes = span;
++            if (!p.sp->relayout(want, p.cache->device_slot(first), lent_bytes, e)) return false;
+             free_own(p);   // the layout has left its own memory
+             p.first_now = first;
++            hc_scratch_read_report(p, tokens, want, true, lent_bytes, lent_bytes);
+         }
+         for (int64_t l = p.lb; l < p.le; ++l)              // this participant's layers only
+             for (int64_t ex = 0; ex < rt_.g.n_expert; ++ex) {

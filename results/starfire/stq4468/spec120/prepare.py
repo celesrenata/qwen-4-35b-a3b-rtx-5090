@@ -1,0 +1,10 @@
+from pathlib import Path
+s=Path('measure.py').read_text()
+s=s.replace('    for c in ([1]','    for c in ([1]').replace('        for trial in range(2):',"""        run(['repeat'+str(i) for i in range(c)],96,-2)
+        for trial in range(4 if c==1 else 2):""").replace('if trial==0','if trial%2==0')
+s=s.replace('    start=time.monotonic()',"""    start=time.monotonic()""")
+s=s.replace("    rec=dict(keys=", """    assert all(len(t)==n for t in results)
+    rec=dict(keys=""")
+Path('balanced.py').write_text(s)
+s=Path('run.sh').read_text().replace('$p/lock','$p/lock2').replace('1-8 1-10 16-8 16-10','1-8 1-10 1-14 16-14 16-10 16-8 16-8 16-10 16-14 1-14 1-10 1-8').replace('fail=0','fail=0; i=0').replace('    date -Is','    i=$((i+1)); date -Is').replace('$out/$entry','$out/$i-$entry').replace('measure.py','balanced.py').replace('test "$fail" = 0','test "$fail" = 0\npython3 -I "$p/validate.py" "$out"')
+Path('balance.sh').write_text(s)

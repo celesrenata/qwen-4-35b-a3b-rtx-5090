@@ -1,0 +1,19 @@
+--- a/src/prefill/moe_stq.cu
++++ b/src/prefill/moe_stq.cu
+@@ -1060,6 +1060,16 @@
+             }
+             row+=bp.n_rows[i];
+         }
++        // Run expensive residuals together before the steady full-tile wave.
++        for (int i=1; i<partial; ++i) {
++            const TileWork item=plan.tile[i];
++            int j=i;
++            while(j>0 && plan.tile[j-1].n_tok<item.n_tok) {
++                plan.tile[j]=plan.tile[j-1];
++                --j;
++            }
++            plan.tile[j]=item;
++        }
+         bk::launch_pdl(stq_moe_in_kernel_plan<2>,dim3(8,16,total_tiles),dim3(128),0,st,plan,sc.descs,sc.work,a.src_ids,xh,sc.hi,sc.inv);
+     } else {
+     stq_moe_write_batch_kernel<<<1, 32, 0, st>>>(bp, sc.descs, sc.work);

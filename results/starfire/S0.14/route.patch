@@ -1,0 +1,50 @@
+--- a/src/models/qwen4exp/prefill/routing.cpp
++++ b/src/models/qwen4exp/prefill/routing.cpp
+@@ -51,7 +51,7 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
+     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
+     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
+     if (!publish_route(l)) return false;
+-    if (ahead_n > 0 && l + 1 < LE) {   // the next layer's routing guessed (the logits are free again)
++    if (ahead_n > 0 && l + 1 < LE && needs_route_guess(m.host_res, l + 1, g.n_expert)) {
+         const core::LayerView vn(*m.wt, l + 1);
+         const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
+         std::string e2;
+--- a/src/models/qwen4exp/prefill/stream_copy.hpp
++++ b/src/models/qwen4exp/prefill/stream_copy.hpp
+@@ -1,9 +1,16 @@
+ #pragma once
+ 
++#include <algorithm>
+ #include <cstdint>
+ 
+ namespace basalt::prefill::detail {
+ 
++// A fully resident layer has nothing to copy ahead. Its speculative router and host readback can be skipped.
++inline bool needs_route_guess(const int32_t* slots, int64_t layer, int64_t experts) {
++    const auto* first = slots + layer * experts;
++    return std::any_of(first, first + experts, [](int32_t slot) { return slot < 0; });
++}
++
+ struct StreamEntry {
+     int32_t l, e;
+     const uint8_t* blob;
+--- a/tests/models/qwen4exp/prefill/prefill_pinned_copy_test.cpp
++++ b/tests/models/qwen4exp/prefill/prefill_pinned_copy_test.cpp
+@@ -49,6 +49,17 @@ int main() {
+     const StreamEntry staged{layer, 0, &blob, 0, nullptr};
+     const StreamEntry peer{layer, 0, nullptr, -1, &blob};
+     int failures = 0;
++    using basalt::prefill::detail::needs_route_guess;
++    int32_t slots[] = {-1, 3, 0, 2, 1, -1};
++    if (!needs_route_guess(slots, 0, 2) || needs_route_guess(slots, 1, 2) || !needs_route_guess(slots, 2, 2)) {
++        std::printf("FAIL route guesses must depend only on the target layer's missing experts\n");
++        ++failures;
++    }
++    slots[2] = -1;
++    if (!needs_route_guess(slots, 1, 2)) {
++        std::printf("FAIL a lent slot must re-enable route guesses\n");
++        ++failures;
++    }
+     auto check = [&](const char* name, PinnedCopyDecision& decision, Routing& routing,
+                      const StreamEntry& entry, bool snapshot, bool slot_live,
+                      bool expected_skip, std::string_view expected_calls) {

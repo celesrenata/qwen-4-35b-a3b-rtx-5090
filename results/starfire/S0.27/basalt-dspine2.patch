@@ -1,0 +1,378 @@
+--- a/include/basalt/models/qwen4exp/decode/verify.hpp
++++ b/include/basalt/models/qwen4exp/decode/verify.hpp
+@@ -401,6 +401,7 @@
+     /// Waits for the last commit graph when commit() did not (an event recorded after it, not the whole device);
+     /// false with `err` when it failed.  Free when nothing is pending.
+     bool wait_commit(std::string& err);
++    void spine_order(){ order_after_commit(false); }
+     /// The solo windows (run, commit) work on session `s` from here on: a session carved like init's, kept at one
+     /// address (its graphs are keyed by it).  Back to init's session: bind_session(&ss).  No copy of any state; a
+     /// session's graphs are captured on its first use, or ahead of it by warm_session.
+--- a/src/models/qwen4exp/cli/options.cpp
++++ b/src/models/qwen4exp/cli/options.cpp
+@@ -1,3 +1,4 @@
++#include "../spine.hpp"
+ #include "basalt/models/qwen4exp/shared_names.hpp"
+ #include "options.hpp"
+ #include "../../../program/cli/help.hpp"
+@@ -175,6 +176,15 @@
+ bool normalize_speculation_options(Options& o) {
+     // --serve with --spec 0 or 1: no speculation.  The drafter is not loaded, prompt lookup is off, and every step
+     // is a one-token window through the verify path.
++    if(o.drafter=="dspine2"){
++        if(!o.serve || !o.greedy || o.batch>1 || o.spec!=8 || o.short_read!=0 || !std::getenv("SF26_PYLIB")){
++            std::fprintf(stderr,"DSpine2 requires configured single-slot greedy serve, spec 8, short-read 0\n");std::exit(2);
++        }
++        spine::init();
++        o.suffix_draft=0;
++        o.mtp.clear(); o.dflash2.clear();
++        return true; // suppress built-in weight loading, retain eight-row verifier
++    }
+     const bool no_spec = o.serve && o.spec < 2;
+     if (no_spec) {
+         o.spec = 1;   // one-token windows; the verifier is still sized for 2 or more tokens
+--- a/src/models/qwen4exp/decode/verify/record_gdn.cpp
++++ b/src/models/qwen4exp/decode/verify/record_gdn.cpp
+@@ -1,3 +1,4 @@
++#include "../../spine.hpp"
+ #include "common.hpp"
+ #include "record.hpp"
+ #include "expert_plan.hpp"
+@@ -30,6 +31,7 @@
+         !native_of(wout, v.name("ssm_out.weight"), err))
+         return false;
+     const int64_t gi = gdn_idx[(size_t) l];
++    if(spine::on()) spine::stride=(int)gdn_floats;
+     float* state = ss.gdn_state + (size_t) (gi - ss.gdn_ord0) * gdn_floats;
+     float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
+     float* qkv = v_.qkv_L_ + (size_t) gi * MT * C;
+--- a/src/models/qwen4exp/decode/verify/record_head.cpp
++++ b/src/models/qwen4exp/decode/verify/record_head.cpp
+@@ -1,3 +1,4 @@
++#include "../../spine.hpp"
+ #include "common.hpp"
+ #include "record.hpp"
+ #include "expert_plan.hpp"
+@@ -72,6 +73,7 @@
+             }
+         }
+         // the block drafter's tap of the last layer: the mix entering the final norm (the head's read)
++        if(!v_.batch_rec_) spine::stage(39,v_.head_mixed_,T,cs);
+         bool taps_last = false;
+         for (size_t k = 0; k < v_.df_layers_.size() && v_.df_taps_ != nullptr; ++k)
+             if (v_.df_layers_[k] + 1 == g.n_layers) {
+--- a/src/models/qwen4exp/decode/verify/record_layer.cpp
++++ b/src/models/qwen4exp/decode/verify/record_layer.cpp
+@@ -1,3 +1,4 @@
++#include "../../spine.hpp"
+ #include "common.hpp"
+ #include "record.hpp"
+ #include "expert_plan.hpp"
+@@ -236,6 +237,8 @@
+             gr_read_group(0, pending, v_.inj2_, v_.inj_);
+         }
+     }
++    if(spine::on()) spine::stride=(int)gdn_floats;
++    if(l!=39 && !v_.batch_rec_) spine::stage(l,v_.mixed_,n,cs);
+     stamp(l, 1);
+     // the block drafter's taps of layer l - 1: layer l's block input (the hc read's mixed rows), what the drafter was
+     // trained on
+--- a/src/models/qwen4exp/decode/verify/record_qsa.cpp
++++ b/src/models/qwen4exp/decode/verify/record_qsa.cpp
+@@ -1,3 +1,4 @@
++#include "../../spine.hpp"
+ #include "common.hpp"
+ #include "basalt/core/diag.hpp"
+ #include "record.hpp"
+@@ -332,6 +333,7 @@
+         qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s,
+                        v_.sel_, cs);
+     }
++    spine::selection(l,n,v_.cap_,s.page_size,v_.sel_,cs);
+     stamp(l, 11);
+     // KV streaming: the n selections' blocks resident (device-side, inside the graph)
+     qsa_kv_resolve(st, *v_.g_, v_.sel_, v_.step_, n, v_.cap_, cs);
+--- a/src/models/qwen4exp/flags.cpp
++++ b/src/models/qwen4exp/flags.cpp
+@@ -1,3 +1,4 @@
++#include "spine.hpp"
+ // The flags Flash-Next takes on top of the common ones.
+ #include "models/qwen4exp/adapter.hpp"
+ 
+@@ -88,8 +89,8 @@
+     else if (a == "--suffix-draft") o.suffix_draft = std::max(0, std::atoi(args.next("--suffix-draft")));
+     else if (a == "--drafter") {
+         o.drafter = args.next("--drafter");
+-        if (o.drafter != "mtp" && o.drafter != "dflash2" && o.drafter != "dmtp") {
+-            basalt::log::error("basalt", "--drafter: mtp, dflash2 or dmtp"); { code = 2; return true; }
++        if (o.drafter != "dspine2" && o.drafter != "mtp" && o.drafter != "dflash2" && o.drafter != "dmtp") {
++            basalt::log::error("basalt", "--drafter: mtp, dflash2, dspine2 or dmtp"); { code = 2; return true; }
+         }
+     }
+     else if (a == "--dmtp-weights") {
+--- a/src/models/qwen4exp/prefill/layer.cpp
++++ b/src/models/qwen4exp/prefill/layer.cpp
+@@ -1,3 +1,4 @@
++#include "../spine.hpp"
+ #include "basalt/kernels/fp8_gemm.hpp"
+ #include "run.hpp"
+ #include "basalt/models/qwen4exp/prefill/prefill.hpp"
+@@ -109,7 +110,8 @@
+         for (size_t k = 0; half == 0 && k < owner.df_layers_.size() && owner.df_taps_ != nullptr; ++k)
+             if (owner.df_layers_[k] + 1 == l) tap = (int) k;
+         // the FP32 rows: the taps, and the BF16 path's FFN half; the int8 path's FFN half reads mixed_h (m.mixed32())
+-        float* mixed32 = tap < 0 ? nullptr : m.mixed;
++        const bool tap26 = spine::on() && half==0 && spine::plane(l)>=0 && l!=39;
++        float* mixed32 = tap < 0 && !tap26 ? nullptr : m.mixed;
+         m.mixed32_ok = mixed32 != nullptr;
+         uint16_t* const mixed_bf = half == 0 && core::is_qsa_layer(g, l) && qsa_reads_fp16_only(v) ? nullptr : m.mixed_bf;
+         if (bf)
+@@ -123,6 +125,7 @@
+             gr_up_mix_q(m.lo, (int8_t*) m.gemm.i8_plane(), i8::plane_scales(m.gemm.i8_plane(), T, LR),
+                         (const int8_t*) wu->i8, (const float*) wu->i8_scales, m.Rb, m.grs, (const float*) wn->data,
+                         mixed32, mixed_bf, m.mixed_h, T, m.cs);
++        if (tap26) spine::prompt(l,m.mixed,T,p0,m.cs);
+         if (tap >= 0) {   // the chunk's last rows
+             const int64_t nt = owner.dflash2_tap_rows(T);
+             cudaMemcpy2DAsync(owner.df_taps_ + (size_t) tap * N, (size_t) owner.df_ld_ * sizeof(float),
+--- a/src/models/qwen4exp/prefill/qsa.cpp
++++ b/src/models/qwen4exp/prefill/qsa.cpp
+@@ -1,3 +1,4 @@
++#include "../spine.hpp"
+ #include "run.hpp"
+ #include "basalt/models/qwen4exp/prefill/prefill.hpp"
+ #include "basalt/models/qwen4exp/decode/mtp.hpp"
+--- a/src/models/qwen4exp/serve/qfn_session.cpp
++++ b/src/models/qwen4exp/serve/qfn_session.cpp
+@@ -1,3 +1,4 @@
++#include "../spine.hpp"
+ #include <algorithm>
+ #include <cstdlib>
+ // src/models/qwen4exp/serve/qfn_session.cpp - a slot as a session of the shared engine: its windows on the verifier, its kept
+@@ -65,7 +66,7 @@
+     if (e_.solo() || e_.turns) return 0;
+     return std::min(e_.ver.zero_doorbell() ? basalt::kernels::kVerifyMaxT : basalt::kernels::kVerifyHostMaxT, e_.ver.max_t());
+ }
+-int QfnSession::max_window() const { return e_.solo() ? (e_.mtp_on || e_.df_on ? e_.S : 1) : e_.batch_spec ? e_.S : 1; }
++int QfnSession::max_window() const { if(spine::on())return 8; return e_.solo() ? (e_.mtp_on || e_.df_on ? e_.S : 1) : e_.batch_spec ? e_.S : 1; }
+ // a batch window runs on its first session with every slot's rows: the bound is the largest slot context (CROWN CR-07
+ // --slot-contexts: each slot's own ceiling is the serve layer's slot_context(b), and its state is sized for it)
+ int64_t QfnSession::batch_context() const {
+@@ -391,7 +392,7 @@
+ }
+ 
+ // the drafts the draft-length rule keeps, as the chain applied it, within the drafter's windows
+-int QfnSession::own_window(const float* chance, int n) const {
++int QfnSession::own_window(const float* chance, int n) const { if(spine::on())return std::min(n+1,8);
+     const int cap = (e_.df_on || e_.dm_on) ? e_.S : e_.S_mtp;
+     if (solo_now() && e_.solo_rule_on_ && !e_.df_on && !e_.dm_on) return basalt::core::DraftRuleAdapt::window(e_.solo_rule_now_, chance, n, cap);
+     int T = 1;
+--- a/src/models/qwen4exp/serve/qfn_solo.cpp
++++ b/src/models/qwen4exp/serve/qfn_solo.cpp
+@@ -1,3 +1,4 @@
++#include "../spine.hpp"
+ #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+ // src/models/qwen4exp/serve/qfn_solo.cpp - a start without slots (a KV format whose attention cannot run batch windows): the
+ // one conversation's windows run on the verifier's solo path, its kept rows commit at once, and the draft layer drafts from
+@@ -222,6 +223,8 @@
+ Result QfnEngine::solo_kept(int keep) {
+     std::string e;
+     solo_kept_ = keep;
++    if(spine::on())spine::before_accept(keep,solo_T_);
++    if(spine::on()) spine::accept(solo_pos_,keep,ver.stream());
+     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
+     if (solo_rule_on_) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
+     if (solo_rule_on_ && solo_rule_.use_top1 && solo_T_ == 1) {   // a window without drafts: the target's confidence
+@@ -241,6 +244,31 @@
+     (void) n;
+     std::string e;
+     solo_n_ = 0;
++    if(spine::on()){
++        auto* st=solo_bound_ ? solo_bound_ : &ss;
++        if(!solo_sp_.greedy || st->gdn_ord0!=0 || solo_b_>0 || pos!=solo_pos_+solo_kept_)
++            return {Status::Error,"DSpine requires one greedy session"};
++        if(!ver.commit_flush(e))return {Status::Error,e};
++        ver.spine_order();
++        const cudaStream_t stream=ver.stream();
++        spine::timing(0,stream);
++        spine::launch(anchor,pos,st,stream);
++        if(solo_hook_)(*solo_hook_)();
++        int32_t result[15];
++        spine::ck(cudaMemcpyAsync(result,(void*)spine::io[5],sizeof(result),cudaMemcpyDeviceToHost,stream));
++        spine::ck(cudaStreamSynchronize(stream));
++        spine::timing(2,stream);
++        if(result[7]!=0)return {Status::Error,"invalid selected target page"};
++        std::copy(result,result+7,solo_draft_);
++        spine::test_proposal(solo_draft_,anchor);
++        solo_n_=7;
++        for(int j=0;j<solo_n_;++j) {
++            if(solo_draft_[j]<0 || solo_draft_[j]>=n_vocab)return {Status::Error,"DSpine token out of bounds"};
++            solo_conf_[j]=1.f;
++            if(spine::adaptive && !spine::forced)std::memcpy(solo_conf_+j,result+8+j,4);
++        }
++        return {};
++    }
+     if (dm_on) return solo_draft_dmtp(anchor, pos);
+     if (df_on) return solo_draft_block(anchor, pos);
+     if (!mtp_on) return {Status::NotImplemented, "this model has no drafter"};
+--- /dev/null
++++ b/src/models/qwen4exp/spine.hpp
+@@ -0,0 +1,143 @@
++#include <algorithm>
++#pragma once
++#include <cuda_runtime.h>
++#include <cstdint>
++#include <cstdlib>
++#include <cstdio>
++#include <dlfcn.h>
++#include <cstring>
++namespace spine {
++inline uintptr_t io[8]{};
++inline bool on(){return io[0]!=0;}
++inline float* buf(int i){return reinterpret_cast<float*>(io[i]);}
++inline bool adaptive=false,profile=false;
++inline cudaEvent_t ev[3]{};
++inline void timing(int i,cudaStream_t s){
++ if(!profile)return;
++ if(!ev[0])for(auto& e:ev)cudaEventCreate(&e);
++ if(i<2)cudaEventRecord(ev[i],s);
++ else {
++  float prep=0,graph=0;
++  cudaEventElapsedTime(&prep,ev[0],ev[1]);
++  cudaEventElapsedTime(&graph,ev[1],ev[2]);
++  std::fprintf(stderr,"SF27 timing %.5f %.5f\n",prep,graph);
++ }
++}
++inline int committed=-1;
++inline int stride=0;
++constexpr int cap=263168, width=2048, rows=8, state=128*128*32;
++inline void ck(cudaError_t rc){
++ if(rc!=cudaSuccess){std::fprintf(stderr,"DSpine CUDA %s\n",cudaGetErrorString(rc));std::abort();}
++}
++// Only a separate rollback run sets SF26_FORCE. Never used for timing.
++inline bool first=false;
++inline int expected=-1;
++inline FILE* forced=nullptr;
++inline void before_accept(int n,int total){
++ if(!forced || expected<0)return;
++ std::fprintf(stderr,"SF26 rollback expected=%d kept=%d width=%d\n",expected,n-1,total);
++ if(total!=8 || n!=expected+1) std::abort();
++ expected=-1;
++}
++inline void test_proposal(int32_t* tokens,int anchor){
++ if(!first)return;
++ first=false;
++ if(!forced)return;
++ int id;
++ if(std::fscanf(forced,"%d%d",&expected,&id)!=2 || anchor!=id || expected<0 || expected>7)std::abort();
++ for(int j=0;j<7;++j)
++   if(std::fscanf(forced,"%d",tokens+j)!=1 || tokens[j]<0 || tokens[j]>=248320)std::abort();
++ if(expected<7) tokens[expected]=(tokens[expected]+1)%248320;
++}
++inline void init(){
++ profile=std::getenv("TRACE")!=nullptr;
++ adaptive=std::getenv("ADAPT")!=nullptr;
++ if(const char* test=std::getenv("SF26_FORCE")){
++    forced=std::fopen(test,"r");if(!forced)std::abort();
++ }
++ if(!std::getenv("SF26"))std::abort();
++ void* lib=dlopen(std::getenv("SF26_PYLIB"),RTLD_NOW|RTLD_GLOBAL);
++ if(!lib){std::fprintf(stderr,"%s\n",dlerror());std::abort();}
++ auto boot=(void(*)())dlsym(lib,"Py_Initialize");
++ auto run=(int(*)(const char*,void*))dlsym(lib,"PyRun_SimpleStringFlags");
++ if(!boot||!run)std::abort();
++ boot();
++ char code[512];
++ std::snprintf(code,sizeof code,"import sys,os;sys.executable=os.environ['PY'];sys.path.insert(0,os.getcwd());import graph26; graph26.bind(%llu)",(unsigned long long)(uintptr_t)io);
++ if(run(code,nullptr)||!on())std::abort();
++ for(auto addr:io)if(!addr)std::abort();
++}
++inline void copy(float* d,const float* s,size_t n,cudaStream_t stream){
++ ck(cudaMemcpyAsync(d,s,n*sizeof(float),cudaMemcpyDeviceToDevice,stream));
++}
++inline int plane(int l){
++ switch(l){case 20:return 0;case 24:return 1;case 28:return 2;case 32:return 3;case 36:return 4;case 34:return 5;case 38:return 6;case 39:return 7;default:return -1;}
++}
++constexpr int pitch=12, maxsel=4128;
++inline int selwidth=0,ps=0,last=0;
++using Kernel=void(*)(const unsigned char*,const unsigned char*,const unsigned char*,const unsigned char*,const int*,const int*,int,int,int,void*,int*,cudaStream_t);
++inline Kernel reader=nullptr;
++inline float* hidden(int l,int pos){return buf(1)+(plane(l)*pitch+pos)*width;}
++inline void ring(int dst,int n,const float* src,int count,cudaStream_t s){
++ int end=dst+n;
++ int len=std::min(n,4),start=(end-len)%4;
++ int firstn=std::min(4-start,len);
++ auto move=[&](int off,int at,int size){
++   ck(cudaMemcpy2DAsync(buf(1)+off*width,pitch*width*4,src+at*width,pitch*width*4,size*width*4,count,cudaMemcpyDeviceToDevice,s));
++ };
++ move(start,n-len,firstn);
++ if(firstn<len)move(0,n-len+firstn,len-firstn);
++}
++inline void prompt(int l,const float* x,int n,int p,cudaStream_t s){
++ if(!on()||plane(l)<0)return;
++ if(p<0||n<1||p+n>cap)std::abort();
++ if(l==20){
++   if(p==0){committed=0;first=true;}
++   if(committed!=p){std::fprintf(stderr,"SF27 noncontiguous prompt %d vs %d\n",committed,p);std::abort();}
++   committed=p+n;
++ }
++ if(l!=34&&l!=38)return;
++ for(int j=std::max(0,n-3);j<n;++j)copy(hidden(l,(p+j)%4),x+j*width,width,s);
++}
++inline void stage(int l,const float* x,int n,cudaStream_t s){
++ if(!on()||plane(l)<0)return;
++ if(n>rows)std::abort();
++ copy(hidden(l,4),x,n*width,s);
++}
++inline void selection(int l,int n,int w,int page,const int* ids,cudaStream_t s){
++ if(!on()||l<23)return;
++ if(n>8||w>maxsel||w<2048)std::abort();
++ selwidth=w;ps=page;
++ ck(cudaMemcpy2DAsync((int*)io[6]+(l-23)/4*8*maxsel,maxsel*4,ids,w*4,w*4,n,cudaMemcpyDeviceToDevice,s));
++}
++inline void accept(int p,int n,cudaStream_t s){
++ if(n<1||n>rows||p!=committed||p+n>cap){
++   std::fprintf(stderr,"DSpine invalid prefix p=%d n=%d cursor=%d\n",p,n,committed);std::abort();}
++ ring(p,n,buf(1)+4*width,8,s);
++ last=n-1;committed+=n;
++}
++template<class Session> inline void launch(int token,int pos,Session* st,cudaStream_t s){
++ if(pos!=committed||!stride||pos>=cap||pos<3||!ps||!selwidth)std::abort();
++ if(!reader) {
++  auto lib=dlopen("/tmp/sf27-celes/read.so",RTLD_NOW|RTLD_LOCAL);
++  if(!lib){std::fprintf(stderr,"%s\n",dlerror());std::abort();}
++  reader=(Kernel)dlsym(lib,"gather27");if(!reader)std::abort();
++ }
++ for(int j=0;j<5;j++){
++   auto& a=st->qsa_states[5+j];
++   if(!a.kv_fp4||!a.kv_rot||!a.k_q4||!a.v_q4||!a.page_table)std::abort();
++   reader(a.k_q4,a.v_q4,a.host.k_q4,a.host.v_q4,a.page_table,(int*)io[6]+(j*8+last)*maxsel,ps,pos,selwidth,(uint16_t*)io[2]+j*2048*512,(int*)io[7],s);
++ }
++ ck(cudaGetLastError());
++ auto gdn=st->gdn_state;
++
++ copy(buf(3),gdn+26*stride,state,s);
++ copy(buf(3)+state,gdn+29*stride,state,s);
++ int64_t meta[2]={token,pos};
++ ck(cudaMemcpyAsync((void*)io[4],meta,sizeof(meta),cudaMemcpyHostToDevice,s));
++ timing(1,s);
++ ck(cudaGraphLaunch((cudaGraphExec_t)io[0],s));
++ if(profile)ck(cudaEventRecord(ev[2],s));
++}
++}
++
+--- a/src/program/serve/session_engine.cpp
++++ b/src/program/serve/session_engine.cpp
+@@ -1,3 +1,4 @@
++#include "../../models/qwen4exp/spine.hpp"
+ // src/program/serve/session_engine.cpp - the shared server over a model's ModelSession: one token per window.
+ #include "basalt/core/gpu_mem_info.hpp"
+ #include "session_engine.hpp"
+@@ -1386,6 +1387,7 @@
+     int max_window() const { return rt_.session().max_window(); }
+     int max_verify_window() const { return std::max({1, rt_.session().max_window(), rt_.session().max_verify_window()}); }
+     int draft_window() {
++        if(spine::forced && spine::expected>=0 && n_draft_==7 && most_rows()>=8)return 8;
+         if (n_draft_ > 0 && conf_[0] > 1.5f)
+             return (int) std::max<int64_t>(1, std::min<int64_t>(n_draft_ + 1, most_rows()));
+         const int T = rt_.policy->window(conf_.data(), n_draft_);

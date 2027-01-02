@@ -1,0 +1,30 @@
+# STARFIRE rebase series: patches applied on top of upstream Basalt v0.12.0 (09a63c289), in order.
+# One patch file name per line; text after whitespace is a comment. Empty until a patch is ported.
+#
+# The rebase set (worker 9 order, docs/starfire/UPGRADE_PLAN.md section 1). 16 of the 26
+# production-chain dirs are superseded upstream and DROP (w9_crown_stack.md); what remains:
+#
+#   1. c072d            one-liner: dmtp accepts pack name qwen4-35b-a3b-nvfp4 (decode/dmtp_load.cpp:134)  [trivial, first]
+#   2. as01 + fp8-budget  FP8 indexer --indexer-fp8 + doubled selection budget (rides 0040-0044)          [HARD]
+#   3. h-own            BASALT_QWEN4_OWN_MIN_RING=1 owned read at minimal ring (PromptRead::lend)        [deploy-required]
+#   4. crown/rc CR-07   --slot-contexts, --kv-ram-pool-mib, HostKvPool, ledger (largest; CR-08 later)    [deploy-required]
+#   5. c072w            BASALT_QWEN4_PROMPT_WHOLE=1 one-part prompt reads (measure first)                [S-M]
+#   6. as01n            BASALT_QWEN4_NATIVE_WINDOW_ROWS=1 solo verifier window (verify_kernels.hpp:53)   [small]
+#   7. as04 / as03e     carry-or-drop decision points (AS04_* gates / MID_I8_CAND default)               [decision]
+#   8. diagnostics      0004 spectre, 0020-0023 + 0012/0013/0014/0016/0018/0019 (dflash2 repr, proposal
+#                       log, sched events, routing counters; skip 0014/0018 under solo-graph replay)
+#
+# Every flag-adding patch must run `python3 tools/flags/gen.py` and commit the regenerated
+# include/basalt/model/flag_table.inc (cmake/flag_table.cmake hard-fails configure otherwise).
+# Every qfn_* target file is GONE in v0.12.0: all ports are retargets, not applies.
+
+# Ported so far (in rebase order):
+0001-dmtp-accept-the-model-name-of-the-RadixArk-derived-Q.patch  # c072d retarget: draft_models dmtp.cpp:141 -> dmtp_load.cpp:134, one line
+0002-qwen4exp-spectre-counters.patch  # 0004 retarget: spectre counters line; reuses v0.12.0's existing `before` var (decode.cpp)
+0003-qwen4exp-dflash2-loaded-representation.patch  # 0020 retarget: dflash2 load representation report; load() -> dflash2_load.cpp, draft() split (dflash2_solo.cpp), dev() via device_take, guard -> engine_run.cpp, CMake -> cmake/model_libs.cmake
+0004-qwen4exp-proposal-log.patch  # 0021 retarget: BASALT_QWEN4_PROPOSAL_LOG golden JSON-lines; proposal_log.hpp verbatim, decode.cpp generate-loop write, engine_run.cpp set_drafter, serve loop window_timing -> proposal_record (session_request.cpp), test rides 0003's dflash2_report_test.cpp
+0005-qwen4exp-scheduler-events.patch  # 0022 retarget: sched_events.hpp + sched_events_test.cpp verbatim, Window/note_rows/note_graph/note_state/note_target_call/note_prefill hooks; pipeline.cpp hunk DROPPED (pl_save/pl_restore/pl_qsa_copy/snap_pos0_/snap_ple_ gone in v0.12.0); qfn_solo.cpp -> solo.cpp; note_prefill re-homed to session_request_read.cpp (3 per-branch sites); proposal_record -> session_runtime.hpp decl + session_request.cpp def, called from window_timing; CMake -> cmake/model_libs.cmake
+0006-qwen4exp-expert-routing-counters.patch  # 0023 retarget: expert routing counters (BASALT_QWEN4_SCHED_CATEGORIES=expert); expert_counters.hpp/expert_stats.hpp/expert_counters.cu/expert_stats_test.cpp verbatim; expert_counters.cu into qwen4exp.cmake after native_router.cu; test registration in cmake/model_libs.cmake; batch hook after ar_plan_intact in batch_execution.cpp (non-TP path, gated sched::on(kExpert) && le_ >= n_layers); execution.cpp hook after gm.mark(2) in run_end; lifecycle.cpp hook after prepare_device() in init(); record_layer.cpp hook after moe_route loop; depends on 0005 (sched::on/kExpert/expert_record)
+0007-qwen4exp-prompt-read-min-ring.patch  # h-own retarget: BASALT_QWEN4_OWN_MIN_RING/OWN_CHUNK/OWN_HEADROOM_MIB + BASALT_PHX_PF_INV inventory in PromptRead::lend (serve/prompt_read.cpp; qfn_read.cpp gone); keep_loan_flag -> rt_.keep_own_; kOwnHeadroom -> own_headroom(rt_.o.batch, tokens, want); layout.cpp inventory hunk dropped (lend-path inventory covers it)
+
+0008-qwen4exp-indexer-fp8.patch

@@ -1,0 +1,49 @@
+--- a/src/kernels/cuda/gdn_window.cu
++++ b/src/kernels/cuda/gdn_window.cu
+@@ -11,6 +11,7 @@
+ // beta, and the others read them the same way.  The state and every constant are loaded before the grid
+ // dependency wait (the window never writes the state).
+ #include "basalt/kernels/gdn_window.hpp"
++#include "basalt/core/diag.hpp"
+ #include "basalt/kernels/pdl.hpp"
+ #include "basalt/kernels/window_segs.hpp"
+ #include "basalt/kernels/q8_1_finite.hpp"
+@@ -88,6 +89,23 @@
+ }
+ 
+ // the rows a kernel of MAXT rows keeps in shared memory: 8 up to 8 rows (one layout for every narrow window), else MAXT
++
++// --exp gdn_rec_narrow=1 (default 0, off): by_rows picks the kernel's MAXT from the window's row count, and
++// MAXT is also how many times rec_block's per-token loops run.  A 3-token window in the max_t <= 4 bucket
++// therefore runs those loops 4 times and iterates one dead token; a 5-token window in the <= 8 bucket runs 8.
++// rec_rows(MAXT) is the shared-memory row count either way, so the staged rows are the same and only the loop
++// trip count changes.  With the flag set by_rows narrows the bucket to the window's own width, so no dead token
++// is iterated.  kDecMaxT is 16, so widths 1..16 are covered by <2>, <3>, <4>, <8>, <16>.  Every one of those
++// five is already instantiated in this file: the pristine bucketing reaches only 2, 4, 8 and 16, so the flag
++// adds the trip count 3 to a template that is already there and adds no template of its own.  (Checked, not
++// assumed: tools/starfire/gdn_rec_narrow.py enumerates both bucketings over the whole 1..16 domain and
++// reports the one width whose bucket changes, 3, as a set difference rather than as prose.)
++// Off by default: the else branch below is the bucketing this file has always had, byte for byte.  A host-side
++// gate, like gu_rows2 in iq_kernels.cu.
++static bool gdn_rec_narrow() {
++    static const bool on = basalt::core::exp_flag("gdn_rec_narrow", 0) != 0.0;
++    return on;
++}
+ __host__ __device__ constexpr int rec_rows(int maxt) { return maxt <= 8 ? 8 : maxt; }
+ 
+ template<int M>
+@@ -838,7 +856,13 @@
+ // the kernel for a block width: NJ = n_embd / 256
+ template<template<int, int> class K, int NJ, class L>
+ static void by_rows(int max_t, L launch) {
+-    if (max_t <= 2) launch(K<2, NJ>::f); else if (max_t <= 4) launch(K<4, NJ>::f); else if (max_t <= 8) launch(K<8, NJ>::f);
++    if (gdn_rec_narrow()) {   // --exp gdn_rec_narrow=1: the window's own width, no dead token
++        if (max_t <= 2) launch(K<2, NJ>::f);
++        else if (max_t <= 3) launch(K<3, NJ>::f);
++        else if (max_t <= 4) launch(K<4, NJ>::f);
++        else if (max_t <= 8) launch(K<8, NJ>::f);
++        else launch(K<16, NJ>::f);
++    } else if (max_t <= 2) launch(K<2, NJ>::f); else if (max_t <= 4) launch(K<4, NJ>::f); else if (max_t <= 8) launch(K<8, NJ>::f);
+     else launch(K<16, NJ>::f);
+ }
+ template<template<int, int> class K, class L>
