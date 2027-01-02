@@ -35,6 +35,11 @@ import time
 import urllib.error
 import urllib.request
 
+try:
+    import pytest
+except ImportError:  # standalone run
+    pytest = None
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 WATCHDOG = os.path.join(ROOT, "deploy", "foxfire", "watchdog", "foxfire-restore-watchdog.py")
@@ -720,6 +725,12 @@ def test_watchdog_refuses_obsolete_primary_env():
     finally:
         fakes.stop_all()
         shutil.rmtree(state, ignore_errors=True)
+
+
+if pytest:
+    @pytest.mark.parametrize("name, scenario", SCENARIOS, ids=[n for n, _ in SCENARIOS])
+    def test_scenario(name, scenario):
+        scenario()
 
 
 def main() -> int:
